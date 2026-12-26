@@ -175,6 +175,13 @@ All pass: `ok: check`, `0 lint findings`, 78 tests. A consumer/app package
 uses `purebloodedrtos` in `deps` and calls the API in namespace
 `purebloodedrtos` (no `port` sub-namespace).
 
+Note: in `/tmp/blood-dev` 01:43 the `--linker-script` flag appears ignored
+(an invalid path is accepted); the built-in default esp32s3 script is already
+split I/D (vectors/text IRAM, rodata/data/bss/stack DRAM, `__stack_top =
+0x3FCDB700`, 64K main-stack reserve, 64 KiB static heap). For larger probes,
+`--opt=s` shrinks code/data enough to satisfy the default script's
+`stack overlaps .bss` assertion; check `readelf -S` after linking.
+
 Target build with target 0d5f9685:
 
 ```sh
