@@ -115,6 +115,11 @@ issue a blocking timer command that waits on the daemon itself.
   kicks the other core if needed, selects the next task when a switch is
   required, releases the lock, and requests the switch through
   `std.port.context_request_switch_from_isr`.
+- IRQ numbering (platform/runtime `a6a2410`): tick core 0 = CPU IRQ 6, tick
+  core 1 = CPU IRQ 15, cross-core software interrupt = CPU IRQ 0. The port
+  passes handlers through `std.port.tick_timer_start` /
+  `register_crosscore_handler` and does not hardcode old 8/9 numbers; those
+  IRQs are reserved and `runtime.irq_route` rejects them.
 - `crosscore_isr` (IRAM section): takes the lock, checks
   `yield_pending_core(core)`, selects and requests a switch if pending,
   releases the lock.
@@ -169,8 +174,20 @@ divide/mod helpers (`__udivdi3`/`__umoddi3`/`__divdi3`/`__moddi3`).
     (or use the proven `esp32s3.Console.UsbSerialJtag` layer), write bytes
     until free then flush once per string, print continuously rather than
     halting, and stage a console-only probe before the RTOS probe.
-  - Logs: `/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/rtos-hwprobe/` (`serial_capture.bin`,
-    `boot_region_backup.bin`, `worldflip_restore_capture.bin`).
+  - Second hardware run (console probe + minimal raw byte probes, including a
+    528-byte image with no strings/heap/RTOS that writes bytes directly to USB
+    registers) also produced no probe output before the TG0WDT reset loop.
+    This points to target bare-metal startup/execution before or during
+    `main`, not merely console setup; reported to target.
+  - Separate target compiler/linker bug found: ESP32-S3 ELFs from both custom
+    and default linker scripts contain no `.rodata` section; string literal
+    pointers resolve past `.text` into `.bss`/unloaded RAM. Reported to target
+    (affects string-based probes in port/esp32s3).
+  - Logs: `/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/rtos-hwprobe/`
+    (first run), `rtos-consoleprobe/`, `rtos-rawconsole/`, `rtos-rawconsole2/`,
+    `rtos-hwprobe2/` (second run, backup, restored WorldFlip capture). All
+    runs restored bootloader/partition region + `world_flip.bin` at 0x10000
+    and verified WorldFlip booted.
 - Compiler/std merge: once `std.port`/`std.target` are in the released
   compiler/std store, remove `unloaded: ["port/"]` from `package.blood` and
   run the target build/finish gate.

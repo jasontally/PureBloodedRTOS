@@ -447,6 +447,9 @@ priv fn timer_task_entry(_arg: u32) {
 
 // ---------------------------------------------------------------------------
 // Interrupt handlers (IRAM-resident)
+// std.port owns the ESP32-S3 IRQ map: tick core0 = IRQ 6, tick core1 = IRQ 15,
+// cross-core software interrupt = IRQ 0 (runtime a6a2410). No IRQ numbers are
+// hardcoded here; tick_timer_start/register_crosscore_handler wire them.
 // ---------------------------------------------------------------------------
 
 @section(".iram1.text")
