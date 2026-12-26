@@ -212,6 +212,16 @@ pub fn Queue.registry_name<T: Copy>(q: Queue<T>) -> str {
     q.registry_name.clone()
 }
 
+pub fn Queue.registry_unregister<T: Copy>(mut q: Queue<T>) {
+    q.registry_name = ""
+}
+
+pub fn Queue.delete<T: Copy>(mut q: Queue<T>, mut k: Kernel) {
+    q.items.clear()
+    q.registry_name = ""
+    let _ = k
+}
+
 // Resets a queue: empty, waiting lists preserved, and wakes one waiting sender
 // when resetting an existing queue (FreeRTOS xQueueGenericReset xNewQueue false).
 pub fn Queue.reset<T: Copy>(mut q: Queue<T>, mut k: Kernel, new_queue: bool) -> i32 {

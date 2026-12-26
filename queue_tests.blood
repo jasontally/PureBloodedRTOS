@@ -248,6 +248,20 @@ test "queue set semaphore ISR give notifies set and woken is call-local" {
     assert id == sem.id()
 }
 
+test "queue registry name set get unregister and delete" {
+    let k = Kernel.new(q_config())
+    let q: Queue<u32> = Queue.new<u32>(mut k, 2)
+    assert q.registry_name() == ""
+    q.registry_add("my-queue")
+    assert q.registry_name() == "my-queue"
+    q.registry_unregister()
+    assert q.registry_name() == ""
+    q.registry_add("temp")
+    q.delete(mut k)
+    assert q.registry_name() == ""
+    assert q.messages_waiting() == 0
+}
+
 test "queue reset wakes waiting sender" {
     let k = Kernel.new(q_config())
     let _ = k.start_scheduler()
