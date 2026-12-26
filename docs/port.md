@@ -67,8 +67,13 @@ addresses: `std.port.context_create` allocates each task stack in valid data
 SRAM and returns a data-alias stack pointer (for example stack top
 `0x3FCDB700`). The linker script and `BootTarget`/bootstrap stack top must use
 the data alias; the earlier hardware probe traps/no-output were caused by
-linking stack/data in the `0x403...` alias (target and esp32s3 fixes in
-progress).
+linking stack/data in the `0x403...` alias. This is fixed in esp32s3 commit
+`900fa30` (`linker/internal_ram.ld` splits IRAM text at `0x40370000+` and
+DRAM rodata/data/bss/stack at `0x3FC88000+`, `DEFAULT_APP_STACK_TOP =
+0x3FCDB700`); rebuilt RTOS probe2 now has `.iram1.vectors`/`.text` in IRAM,
+`.rodata` at `0x3FCA0D38`, `.data`/`.bss` in DRAM, and target runtime
+`/tmp/blood-dev` 01:25 + `/tmp/stdstore-pureblooded` 01:25 passes port
+check/lint and builds ELF/staticlib.
 
 ### Tasks and startup
 

@@ -45,11 +45,13 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
    were restored and WorldFlip booted after both runs. Root cause found by
    target: IRAM `0x40370000..0x40378000` has no data alias; D/IRAM data/stack
    must use the `0x3FC88000..0x3FCF0000` alias (`0x403...` data traps
-   `EXCCAUSE=3`). Target/esp32s3 are fixing linkers and BootTarget stack top
-   (`0x3FCDB700`); the port delegates stacks to `std.port.context_create`.
-   Separately, target ESP32-S3 ELFs lacked any `.rodata` section/string
-   literal data; reported to target. IRQ map updated to runtime `a6a2410`:
-   tick core0=6, core1=15, crosscore=0.
+   `EXCCAUSE=3`). Fixed in esp32s3 commit `900fa30` (split I/D linker:
+   `.iram1.vectors`/`.text` in IRAM, `.rodata`/`.data`/`.bss`/stack in DRAM,
+   stack top `0x3FCDB700`). Rebuilt RTOS probe2 ELF has `.rodata` at
+   `0x3FCA0D38`, `.data`/`.bss` in DRAM and `image_info`-valid segments; target
+   compiler/store 01:25 pass port check/lint and ELF build. Hardware run still
+   to be repeated under lease. IRQ map updated to runtime `a6a2410`: tick
+   core0=6, core1=15, crosscore=0.
 3. **Release/merge of `std.port`/`std.target`**: the installed 0.0.23 compiler
    and sealed std store do not expose `std.port`/`@section`. `package.blood`
    keeps `unloaded: ["port/"]` so the host finish gate stays green; remove it
