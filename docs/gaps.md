@@ -41,8 +41,10 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
    builds link cleanly. First board boot attempt (wrapped ELF at 0x0, ROM
    loaded all segments and entered 0x4037002c) produced no probe output and
    looped with TG0WDT_SYS_RST; bootloader and WorldFlip were restored and
-   WorldFlip boots. Bare-metal startup/probe boot needs investigation before
-   hardware/SMP verification.
+   WorldFlip boots. Likely probe-side causes: resetting USB-Serial-JTAG after
+   ROM configured it, per-byte WR_DONE, and immediate halt with un-fed WDT.
+   Next run should stage a console-only probe using ROM's USB-JTAG setup and
+   print continuously; then RTOS context/switch/tick probes.
 3. **Release/merge of `std.port`/`std.target`**: the installed 0.0.23 compiler
    and sealed std store do not expose `std.port`/`@section`. `package.blood`
    keeps `unloaded: ["port/"]` so the host finish gate stays green; remove it

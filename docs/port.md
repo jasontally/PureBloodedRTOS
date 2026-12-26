@@ -157,8 +157,20 @@ divide/mod helpers (`__udivdi3`/`__umoddi3`/`__divdi3`/`__moddi3`).
   coordinator lease (wrapped ELF at flash 0x0, entry 0x4037002c, all four IRAM
   segments loaded by ROM) entered the image but produced no console output and
   looped through TG0WDT_SYS_RST resets; stopped per guidance and restored
-  bootloader + WorldFlip (verified WorldFlip boots). Bare-metal startup/probe
-  boot needs investigation before retrying hardware/SMP verification.
+  bootloader + WorldFlip (verified WorldFlip boots).
+  - Result limitation: this only proves ROM loaded/entered the image; it did
+    not distinguish early startup failure from console output loss.
+  - Likely console-loss causes in the probe (not yet verified on hardware):
+    the probe re-enabled/reset the USB-Serial-JTAG peripheral after ROM had
+    already configured it (possible host re-enumeration while early bytes were
+    polled/dropped), wrote `WR_DONE` after every byte instead of once per
+    string, and halted immediately so the un-fed TG0WDT reset the chip.
+  - Next probe should leave ROM's USB-Serial-JTAG clock/reset/pads untouched
+    (or use the proven `esp32s3.Console.UsbSerialJtag` layer), write bytes
+    until free then flush once per string, print continuously rather than
+    halting, and stage a console-only probe before the RTOS probe.
+  - Logs: `/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/rtos-hwprobe/` (`serial_capture.bin`,
+    `boot_region_backup.bin`, `worldflip_restore_capture.bin`).
 - Compiler/std merge: once `std.port`/`std.target` are in the released
   compiler/std store, remove `unloaded: ["port/"]` from `package.blood` and
   run the target build/finish gate.
