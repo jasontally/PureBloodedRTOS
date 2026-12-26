@@ -182,7 +182,9 @@ divide/mod helpers (`__udivdi3`/`__umoddi3`/`__divdi3`/`__moddi3`).
   repeated task-context output, with bootloader/WorldFlip restored after.
   Still to verify on device: tick-driven `delay`/blocking wakeups, timer
   daemon callbacks, and dual-core SMP tick/cross-core yield.
-- Earlier (pre-fix) hardware attempts for the record:
+- Earlier (pre-fix) hardware attempts for the record: wrapped ELF at 0x0 was
+  loaded by ROM (segments loaded, entry 0x4037002c) but produced no probe
+  output and looped through TG0WDT resets.
   - Result limitation: this only proves ROM loaded/entered the image; it did
     not distinguish early startup failure from console output loss.
   - Likely console-loss causes in the probe (not yet verified on hardware):

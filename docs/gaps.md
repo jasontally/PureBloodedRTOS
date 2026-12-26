@@ -35,23 +35,24 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
    `libportprobe.a` 1,208,284 bytes). Fixes landed in target: root-slice
    lowering, @section IR attribute ordering, unit/noreturn halt results, and
    pure-Blood 64-bit divide/mod runtime helpers.
-2. **Target runtime dispatch/hardware**: target tick/irq_register/
-   cross-core dispatch is currently fail-closed pending vector dispatch. The
-   port's handlers are written and IRAM-sectioned against the contract, and
-   builds link cleanly. Two board attempts (wrapped ELF at 0x0, ROM loaded
-   segment(s) and entered 0x4037002c) produced no probe output and looped with
-   TG0WDT_SYS_RST; even a 528-byte raw-byte probe with no strings/heap/RTOS
-   and direct USB register writes emitted nothing. Bootloader and WorldFlip
-   were restored and WorldFlip booted after both runs. Root cause found by
-   target: IRAM `0x40370000..0x40378000` has no data alias; D/IRAM data/stack
-   must use the `0x3FC88000..0x3FCF0000` alias (`0x403...` data traps
-   `EXCCAUSE=3`). Fixed in esp32s3 commit `900fa30` (split I/D linker:
-   `.iram1.vectors`/`.text` in IRAM, `.rodata`/`.data`/`.bss`/stack in DRAM,
-   stack top `0x3FCDB700`). Rebuilt RTOS probe2 ELF has `.rodata` at
-   `0x3FCA0D38`, `.data`/`.bss` in DRAM and `image_info`-valid segments; target
-   compiler/store 01:25 pass port check/lint and ELF build. Hardware run still
-   to be repeated under lease. IRQ map updated to runtime `a6a2410`: tick
-   core0=6, core1=15, crosscore=0.
+2. **Target runtime dispatch/hardware**: target vector/runtime dispatch
+   landed (Xtensa IRAM vectors, ISR save/restore, tick CCOMPARE auto-rearm,
+   cross-core IRQ0, deferred switch, syscall context switch); split I/D linker
+   fixed the data alias. On-device `rtos_probe2` after the fix printed
+   `RTOS PROBE START`, `INIT PASS`, `IRQ_REGISTER TRUE`, `SPAWN PASS`,
+   `TASK_A`, `TASK_B`, `CONTEXT_SWITCH PASS`, and repeated `RTOS PROBE PASS`
+   with no reset loop; console probe printed continuously. Bootloader and
+   WorldFlip were restored and verified booting. Verified: root init, spawn
+   two task contexts + idle, bootstrap switch, task A yield -> task B via
+   target syscall context switch, task-context USB output. Remaining on-device
+   verification: tick-driven delay/blocking wakeups, timer callbacks, dual-core
+   SMP tick/cross-core yield, then mark piece done. IRQ map updated to runtime
+   `a6a2410`: tick core0=6, core1=15, crosscore=0.
+   Earlier pre-fix attempts failed with no output/TG0WDT because IRAM
+   `0x40370000..0x40378000` has no data alias; D/IRAM data/stack must use
+   `0x3FC88000..0x3FCF0000` (`0x403...` data traps `EXCCAUSE=3`); fixed in
+   esp32s3 `900fa30` (`.iram1.vectors`/`.text` IRAM, `.rodata`/`.data`/`.bss`/
+   stack DRAM, stack top `0x3FCDB700`).
 3. **Release/merge of `std.port`/`std.target`**: the installed 0.0.23 compiler
    and sealed std store do not expose `std.port`/`@section`. `package.blood`
    keeps `unloaded: ["port/"]` so the host finish gate stays green; remove it
