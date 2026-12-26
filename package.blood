@@ -1,0 +1,6 @@
+Package {
+    name: "blood_freertos"
+    version: "0.1.0"
+    entry: "blood_freertos.main"
+    toolchain: "0.0.23"
+}
