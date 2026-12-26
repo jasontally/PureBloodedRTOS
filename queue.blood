@@ -172,6 +172,10 @@ pub fn Queue.id<T: Copy>(q: Queue<T>) -> u32 {
     q.queue_id
 }
 
+pub fn Queue.receive_wait_list<T: Copy>(q: Queue<T>) -> u32 {
+    q.wait_receive
+}
+
 pub fn Queue.member_set_id<T: Copy>(q: Queue<T>) -> u32 {
     q.queue_set_number
 }

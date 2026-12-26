@@ -572,3 +572,42 @@ pub fn TimerService.next_wait(ts: TimerService, mut k: Kernel) -> (u32, bool, bo
 pub fn TimerService.process_expired_now(mut ts: TimerService, mut k: Kernel) {
     let _ = ts.process(mut k)
 }
+
+
+@derive(Copy, Eq)
+pub enum TimerDaemonWait {
+    WorkReady,
+    Blocked,
+}
+
+/// Place the calling daemon task on the timer queue's restricted wait when
+/// there is no due timer and no queued command. Returns WorkReady when the
+/// daemon should call `process` instead of blocking. Mirrors
+/// prvProcessTimerOrBlockTask/vQueueWaitForMessageRestricted.
+pub fn TimerService.daemon_wait_attempt(mut ts: TimerService, mut k: Kernel) -> TimerDaemonWait {
+    if k.tick_count() < ts.last_time {
+        return .WorkReady
+    }
+    let (next_expire, list_empty) = ts.get_next_expire_time(mut k)
+    let time_now = k.tick_count()
+    if !list_empty && next_expire <= time_now {
+        return .WorkReady
+    }
+    if !ts.queue.is_empty() {
+        return .WorkReady
+    }
+    let wait_indefinitely = false
+    let wait_ticks = next_expire.wrapping_sub(time_now)
+    if list_empty {
+        // Current timer list empty: block until rollover/overflow list event
+        // unless the overflow list is also empty, in which case block forever.
+        wait_indefinitely = k.list_is_empty(ts.overflow_list)
+        wait_ticks = next_expire.wrapping_sub(time_now)
+    }
+    if wait_indefinitely {
+        k.place_current_on_event_list(ts.queue.receive_wait_list(), PORT_MAX_DELAY)
+    } else {
+        k.place_current_on_event_list(ts.queue.receive_wait_list(), wait_ticks)
+    }
+    .Blocked
+}

@@ -218,6 +218,49 @@ test "timer daemon task creation and from ISR commands" {
     assert ts.is_timer_active(t) == PD_FALSE
 }
 
+test "timer daemon wait wakes on command and on timer expiry" {
+    let k = Kernel.new(tmr_config())
+    let ts = TimerService.new(mut k)
+    let t = ts.create_timer(mut k, "t", 5, false, 0, noop_cb)
+    let _ = ts.start_daemon(mut k)
+    let _ = k.start_scheduler()
+    let daemon = ts.daemon_task_handle()
+    // Run the daemon task and let it wait with empty queue and empty timers.
+    k.switch_context(0)
+    if k.current_task() != daemon {
+        while k.current_task() != daemon {
+            k.switch_context(0)
+        }
+    }
+    assert k.current_task() == daemon
+    match ts.daemon_wait_attempt(mut k) {
+        .Blocked => {}
+        .WorkReady => { assert false }
+    }
+    k.switch_context(0)
+    assert k.task_state(daemon) == .Blocked
+    assert ts.start(mut k, t, 0) == PD_PASS
+    assert k.task_state(daemon) == .Ready
+    k.switch_context(0)
+    assert k.current_task() == daemon
+    let _ = ts.process(mut k)
+    assert ts.is_timer_active(t) == PD_TRUE
+    // Next daemon wait blocks until the timer expiry tick.
+    match ts.daemon_wait_attempt(mut k) {
+        .Blocked => {}
+        .WorkReady => { assert false }
+    }
+    k.switch_context(0)
+    assert k.task_state(daemon) == .Blocked
+    let i: u32 = 0
+    while i < 5 { let _ = k.tick_increment(); i += 1 }
+    assert k.task_state(daemon) == .Ready
+    k.switch_context(0)
+    assert k.current_task() == daemon
+    let _ = ts.process(mut k)
+    assert ts.callbacks_invoked == 1
+}
+
 test "timer remaining queue commands wait state" {
     let k = Kernel.new(tmr_config())
     let ts = TimerService.new(mut k)

@@ -133,3 +133,14 @@ here relaxes the no-C/no-assembly/no-FFI rule.
     compliance wrappers that abort on ISR misuse await the compiler port
     primitives in `gaps.md`; mutex give from a non-owner and recursive mutex
     misuse trap as the reference configASSERT does.
+
+15. **Event-group set/clear from ISR apply immediately instead of through the
+    timer daemon.**
+    FreeRTOS `xEventGroupSetBitsFromISR`/`xEventGroupClearBitsFromISR` queue a
+    pended callback on the timer command queue, so the bits change when the
+    daemon runs. A pure-Blood event group is an owned value with no stable
+    address to pass through a captureless pended callback, and there is no
+    global timer service; the kernel applies ISR set/clear directly under the
+    event-group critical section and reports the call-local woken flag. The
+    resulting bit values, wait wakeups, and timeout/clear semantics match; only
+    the deferral to the daemon task differs and no timer service is required.
