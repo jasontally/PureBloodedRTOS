@@ -4,7 +4,7 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 
 ## Project notes
 
-- Name/repo: PureBloodRTOS (https://github.com/jasontally/PureBloodRTOS); package `purebloodrtos`.
+- Name/repo: PureBloodedRTOS (https://github.com/jasontally/PureBloodedRTOS); package `purebloodedrtos`.
 
 - Goal: pure-Blood FreeRTOS rewrite. No C, assembly, or other-language sources;
   no FFI to other languages. Keep the public repo self-contained.

@@ -1,6 +1,6 @@
 Package {
-    name: "purebloodrtos"
+    name: "purebloodedrtos"
     version: "0.1.0"
-    entry: "purebloodrtos.main"
+    entry: "purebloodedrtos.main"
     toolchain: "0.0.23"
 }
