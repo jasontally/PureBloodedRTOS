@@ -370,3 +370,489 @@ pub fn send_crosscore_yield(core: u32) -> bool {
 pub fn halt() -> () {
     std.port.halt()
 }
+
+// ---------------------------------------------------------------------------
+// Blocking kernel wrappers (mask IRQs, switch context, resume with continuation)
+// ---------------------------------------------------------------------------
+
+pub fn queue_send<T: Copy + std.Storable>(mut q: Queue<T>, item: T, position: SendPosition, ticks: u32) -> i32 {
+    let cont = WaitContinuation { ticks_remaining: ticks }
+    loop {
+        let attempt = with_rtos(|mut st| -> QueueSendAttempt {
+            let irq = std.port.interrupt_save()
+            let core = std.port.core_id()
+            st.kernel.set_active_core(core)
+            let r = q.send_attempt(mut st.kernel, item, position, cont)
+            match r {
+                .Blocked { .. } => switch_locked(mut st)
+                .Done(_) => {}
+            }
+            std.port.interrupt_restore(irq)
+            r
+        })
+        match attempt {
+            .Done(status) => return status,
+            .Blocked { cont: next } => { cont = next }
+        }
+    }
+}
+
+pub fn queue_receive<T: Copy + std.Storable>(mut q: Queue<T>, ticks: u32) -> Option<T> {
+    let cont = WaitContinuation { ticks_remaining: ticks }
+    loop {
+        let attempt = with_rtos(|mut st| -> QueueReceiveAttempt<T> {
+            let irq = std.port.interrupt_save()
+            let core = std.port.core_id()
+            st.kernel.set_active_core(core)
+            let r = q.receive_attempt(mut st.kernel, cont)
+            match r {
+                .Blocked { .. } => switch_locked(mut st)
+                .Done { .. } => {}
+            }
+            std.port.interrupt_restore(irq)
+            r
+        })
+        match attempt {
+            .Done { status, item } => {
+                if status == PD_PASS { return item }
+                return .None
+            }
+            .Blocked { cont: next } => { cont = next }
+        }
+    }
+}
+
+pub fn queue_peek<T: Copy + std.Storable>(mut q: Queue<T>, ticks: u32) -> Option<T> {
+    let cont = WaitContinuation { ticks_remaining: ticks }
+    loop {
+        let attempt = with_rtos(|mut st| -> QueueReceiveAttempt<T> {
+            let irq = std.port.interrupt_save()
+            let core = std.port.core_id()
+            st.kernel.set_active_core(core)
+            let r = q.peek_attempt(mut st.kernel, cont)
+            match r {
+                .Blocked { .. } => switch_locked(mut st)
+                .Done { .. } => {}
+            }
+            std.port.interrupt_restore(irq)
+            r
+        })
+        match attempt {
+            .Done { status, item } => {
+                if status == PD_PASS { return item }
+                return .None
+            }
+            .Blocked { cont: next } => { cont = next }
+        }
+    }
+}
+
+pub fn queue_take(mut q: Queue<()>, ticks: u32) -> i32 {
+    let cont = WaitContinuation { ticks_remaining: ticks }
+    loop {
+        let attempt = with_rtos(|mut st| -> QueueTakeAttempt {
+            let irq = std.port.interrupt_save()
+            let core = std.port.core_id()
+            st.kernel.set_active_core(core)
+            let r = q.take_attempt(mut st.kernel, cont)
+            match r {
+                .Blocked { .. } => switch_locked(mut st)
+                .Done(_) => {}
+            }
+            std.port.interrupt_restore(irq)
+            r
+        })
+        match attempt {
+            .Done(status) => return status,
+            .Blocked { cont: next } => { cont = next }
+        }
+    }
+}
+
+pub fn queue_take_recursive(mut q: Queue<()>, ticks: u32) -> i32 {
+    let cont = WaitContinuation { ticks_remaining: ticks }
+    loop {
+        let attempt = with_rtos(|mut st| -> QueueTakeAttempt {
+            let irq = std.port.interrupt_save()
+            let core = std.port.core_id()
+            st.kernel.set_active_core(core)
+            let r = q.take_recursive_attempt(mut st.kernel, cont)
+            match r {
+                .Blocked { .. } => switch_locked(mut st)
+                .Done(_) => {}
+            }
+            std.port.interrupt_restore(irq)
+            r
+        })
+        match attempt {
+            .Done(status) => return status,
+            .Blocked { cont: next } => { cont = next }
+        }
+    }
+}
+
+pub fn queue_give(mut q: Queue<()>) -> i32 {
+    with_rtos(|mut st| -> i32 {
+        let irq = std.port.interrupt_save()
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let status = q.give(mut st.kernel)
+        if st.kernel.yield_pending_core(core) {
+            switch_locked(mut st)
+        }
+        std.port.interrupt_restore(irq)
+        status
+    })
+}
+
+pub fn queue_give_recursive(mut q: Queue<()>) -> i32 {
+    with_rtos(|mut st| -> i32 {
+        let irq = std.port.interrupt_save()
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let status = q.give_recursive(mut st.kernel)
+        if st.kernel.yield_pending_core(core) {
+            switch_locked(mut st)
+        }
+        std.port.interrupt_restore(irq)
+        status
+    })
+}
+
+pub fn queue_send_from_isr<T: Copy + std.Storable>(mut q: Queue<T>, item: T, position: SendPosition) -> (i32, bool) {
+    with_rtos(|mut st| -> (i32, bool) {
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let (status, woken) = q.send_from_isr(mut st.kernel, item, position)
+        if woken {
+            switch_from_isr_locked(mut st)
+        }
+        (status, woken)
+    })
+}
+
+pub fn queue_receive_from_isr<T: Copy + std.Storable>(mut q: Queue<T>) -> (i32, Option<T>, bool) {
+    with_rtos(|mut st| -> (i32, Option<T>, bool) {
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let (status, item, woken) = q.receive_from_isr(mut st.kernel)
+        if woken {
+            switch_from_isr_locked(mut st)
+        }
+        (status, item, woken)
+    })
+}
+
+pub fn queue_give_from_isr(mut q: Queue<()>) -> (i32, bool) {
+    with_rtos(|mut st| -> (i32, bool) {
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let (status, woken) = q.give_from_isr(mut st.kernel)
+        if woken {
+            switch_from_isr_locked(mut st)
+        }
+        (status, woken)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Event groups
+// ---------------------------------------------------------------------------
+
+pub fn event_set_bits(mut g: EventGroup, bits: u32) -> u32 {
+    with_rtos(|mut st| -> u32 {
+        let irq = std.port.interrupt_save()
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let value = g.set_bits(mut st.kernel, bits)
+        if st.kernel.yield_pending_core(core) {
+            switch_locked(mut st)
+        }
+        std.port.interrupt_restore(irq)
+        value
+    })
+}
+
+pub fn event_clear_bits(mut g: EventGroup, bits: u32) -> u32 {
+    with_rtos(|mut st| -> u32 {
+        let irq = std.port.interrupt_save()
+        let value = g.clear_bits(bits)
+        std.port.interrupt_restore(irq)
+        value
+    })
+}
+
+pub fn event_wait_bits(mut g: EventGroup, bits: u32, clear_on_exit: bool,
+        wait_for_all: bool, ticks: u32) -> u32 {
+    with_rtos(|mut st| -> u32 {
+        let irq = std.port.interrupt_save()
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let result = match g.wait_bits_attempt(mut st.kernel, bits, clear_on_exit, wait_for_all, ticks) {
+            .Done(value) => value,
+            .Blocked => {
+                switch_locked(mut st)
+                g.wait_bits_finish(mut st.kernel, bits, clear_on_exit, wait_for_all)
+            }
+        }
+        std.port.interrupt_restore(irq)
+        result
+    })
+}
+
+pub fn event_sync(mut g: EventGroup, bits_to_set: u32, bits_to_wait_for: u32, ticks: u32) -> u32 {
+    with_rtos(|mut st| -> u32 {
+        let irq = std.port.interrupt_save()
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let result = match g.sync_attempt(mut st.kernel, bits_to_set, bits_to_wait_for, ticks) {
+            .Done(value) => value,
+            .Blocked => {
+                switch_locked(mut st)
+                g.sync_finish(mut st.kernel, bits_to_wait_for)
+            }
+        }
+        std.port.interrupt_restore(irq)
+        result
+    })
+}
+
+pub fn event_set_bits_from_isr(mut g: EventGroup, bits: u32) -> (i32, bool) {
+    with_rtos(|mut st| -> (i32, bool) {
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let (status, woken) = g.set_bits_from_isr(mut st.kernel, bits)
+        if woken {
+            switch_from_isr_locked(mut st)
+        }
+        (status, woken)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Stream and message buffers
+// ---------------------------------------------------------------------------
+
+pub fn stream_send(mut sb: StreamBuffer, data: [u8], ticks: u32) -> u32 {
+    let cont = WaitContinuation { ticks_remaining: ticks }
+    loop {
+        let attempt = with_rtos(|mut st| -> StreamSendAttempt {
+            let irq = std.port.interrupt_save()
+            let core = std.port.core_id()
+            st.kernel.set_active_core(core)
+            let r = sb.send_attempt(mut st.kernel, data, 0, cont)
+            match r {
+                .Blocked { .. } => switch_locked(mut st)
+                .Done(_) => {}
+            }
+            std.port.interrupt_restore(irq)
+            r
+        })
+        match attempt {
+            .Done(n) => return n,
+            .Blocked { cont: next } => { cont = next }
+        }
+    }
+}
+
+pub fn stream_receive(mut sb: StreamBuffer, max_bytes: u32, ticks: u32) -> Vec<u8> {
+    let cont = WaitContinuation { ticks_remaining: ticks }
+    loop {
+        let attempt = with_rtos(|mut st| -> StreamReceiveAttempt {
+            let irq = std.port.interrupt_save()
+            let core = std.port.core_id()
+            st.kernel.set_active_core(core)
+            let r = sb.receive_attempt(mut st.kernel, max_bytes, 0, cont)
+            match r {
+                .Blocked { .. } => switch_locked(mut st)
+                .Done(_) => {}
+            }
+            std.port.interrupt_restore(irq)
+            r
+        })
+        match attempt {
+            .Done(bytes) => return bytes,
+            .Blocked { cont: next } => { cont = next }
+        }
+    }
+}
+
+pub fn stream_send_from_isr(mut sb: StreamBuffer, data: [u8]) -> (u32, bool) {
+    with_rtos(|mut st| -> (u32, bool) {
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let (n, woken) = sb.send_from_isr(mut st.kernel, data)
+        if woken {
+            switch_from_isr_locked(mut st)
+        }
+        (n, woken)
+    })
+}
+
+pub fn stream_receive_from_isr(mut sb: StreamBuffer, max_bytes: u32) -> (Vec<u8>, bool) {
+    with_rtos(|mut st| -> (Vec<u8>, bool) {
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let (bytes, woken) = sb.receive_from_isr(mut st.kernel, max_bytes)
+        if woken {
+            switch_from_isr_locked(mut st)
+        }
+        (bytes, woken)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
+pub fn notify_task(task: u32, index: u32, value: u32, action: NotifyAction) -> NotifySetResult {
+    with_rtos(|mut st| -> NotifySetResult {
+        let irq = std.port.interrupt_save()
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let result = st.kernel.notify_task(task, index, value, action)
+        if st.kernel.yield_pending_core(core) {
+            switch_locked(mut st)
+        }
+        std.port.interrupt_restore(irq)
+        result
+    })
+}
+
+pub fn notify_task_from_isr(task: u32, index: u32, value: u32, action: NotifyAction) -> NotifyIsrResult {
+    with_rtos(|mut st| -> NotifyIsrResult {
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let result = st.kernel.notify_task_from_isr(task, index, value, action)
+        if result.woken {
+            switch_from_isr_locked(mut st)
+        }
+        result
+    })
+}
+
+pub fn notify_wait(index: u32, clear_on_entry: u32, clear_on_exit: u32, ticks: u32) -> (bool, u32) {
+    let result = with_rtos(|mut st| -> NotifyWaitResult {
+        let irq = std.port.interrupt_save()
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let result = match st.kernel.notify_wait_attempt(index, clear_on_entry, clear_on_exit, ticks) {
+            .Done { notified, value } => NotifyWaitResult { notified: notified, value: value },
+            .Blocked => {
+                switch_locked(mut st)
+                st.kernel.notify_wait_finish(index, clear_on_exit)
+            }
+        }
+        std.port.interrupt_restore(irq)
+        result
+    })
+    (result.notified, result.value)
+}
+
+pub fn notify_take(index: u32, clear_count_on_exit: bool, ticks: u32) -> u32 {
+    with_rtos(|mut st| -> u32 {
+        let irq = std.port.interrupt_save()
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let result = match st.kernel.notify_take_attempt(index, clear_count_on_exit, ticks) {
+            .None => 0u32,
+            .Some(.Done { notified: _n, value }) => value,
+            .Some(.Blocked) => {
+                switch_locked(mut st)
+                st.kernel.notify_take_finish(index, clear_count_on_exit)
+            }
+        }
+        std.port.interrupt_restore(irq)
+        result
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Timer service root wrappers
+// ---------------------------------------------------------------------------
+
+pub fn timer_create(name: str, period: u32, auto_reload: bool, timer_id: u64,
+        callback: fn(u32) -> ()) -> u32 {
+    with_rtos(|mut st| -> u32 {
+        let irq = std.port.interrupt_save()
+        let id = st.timers.create_timer(mut st.kernel, name, period, auto_reload, timer_id, callback)
+        std.port.interrupt_restore(irq)
+        id
+    })
+}
+
+priv fn timer_command_blocking(kind: i32, timer: u32, value: u32, ticks: u32) -> i32 {
+    let cont = WaitContinuation { ticks_remaining: ticks }
+    loop {
+        let attempt = with_rtos(|mut st| -> TimerCommandAttempt {
+            let irq = std.port.interrupt_save()
+            let core = std.port.core_id()
+            st.kernel.set_active_core(core)
+            let r = st.timers.generic_command_attempt(mut st.kernel, TimerCommand {
+                kind: kind,
+                timer: timer,
+                value: value,
+            }, cont)
+            match r {
+                .Blocked { .. } => switch_locked(mut st)
+                .Done(_) => {}
+            }
+            std.port.interrupt_restore(irq)
+            r
+        })
+        match attempt {
+            .Done(status) => return status,
+            .Blocked { cont: next } => { cont = next }
+        }
+    }
+}
+
+pub fn timer_start(timer: u32, ticks: u32) -> i32 {
+    let now = with_rtos(|st| -> u32 { st.kernel.tick_count() })
+    timer_command_blocking(TMR_COMMAND_START, timer, now, ticks)
+}
+
+pub fn timer_reset(timer: u32, ticks: u32) -> i32 {
+    let now = with_rtos(|st| -> u32 { st.kernel.tick_count() })
+    timer_command_blocking(TMR_COMMAND_RESET, timer, now, ticks)
+}
+
+pub fn timer_stop(timer: u32, ticks: u32) -> i32 {
+    timer_command_blocking(TMR_COMMAND_STOP, timer, 0, ticks)
+}
+
+pub fn timer_change_period(timer: u32, new_period: u32, ticks: u32) -> i32 {
+    timer_command_blocking(TMR_COMMAND_CHANGE_PERIOD, timer, new_period, ticks)
+}
+
+pub fn timer_delete(timer: u32, ticks: u32) -> i32 {
+    timer_command_blocking(TMR_COMMAND_DELETE, timer, 0, ticks)
+}
+
+pub fn timer_is_active(timer: u32) -> i32 {
+    with_rtos(|st| -> i32 { st.timers.is_timer_active(timer) })
+}
+
+pub fn timer_set_timer_id(timer: u32, id: u64) -> () {
+    with_rtos(|mut st| { st.timers.set_timer_id(timer, id) })
+}
+
+pub fn timer_get_timer_id(timer: u32) -> u64 {
+    with_rtos(|st| -> u64 { st.timers.get_timer_id(timer) })
+}
+
+pub fn timer_set_reload_mode(timer: u32, auto_reload: bool) -> () {
+    with_rtos(|mut st| { st.timers.set_reload_mode(timer, auto_reload) })
+}
+
+pub fn timer_get_reload_mode(timer: u32) -> i32 {
+    with_rtos(|st| -> i32 { st.timers.get_reload_mode(timer) })
+}
+
+pub fn timer_get_period(timer: u32) -> u32 {
+    with_rtos(|st| -> u32 { st.timers.get_period(timer) })
+}
+
+pub fn timer_get_expiry_time(timer: u32) -> u32 {
+    with_rtos(|mut st| -> u32 { st.timers.get_expiry_time(mut st.kernel, timer) })
+}

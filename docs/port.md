@@ -50,5 +50,16 @@ Pending / coordination:
   kernel attempt/continuation APIs on top of `switch_locked` are the next
   step, plus app-state sharing design (single pinned root vs user state) and
   dual-core startup/SMP testing.
+- Added blocking wrappers around kernel attempt/continuation APIs for queues,
+  semaphores/mutexes, event groups, stream/message buffers, notifications, and
+  timer commands; wrappers mask interrupts over state updates and call
+  `switch_locked`/`switch_from_isr_locked` with continuations.
+- Target root limitation raised with target session: `std.port.set_root<T:
+  std.Storable>` rejects the RTOS root because `Kernel`/`TimerService` hold
+  captureless `fn` callback fields (structurally not Storable), and the
+  current 480-byte root may be too small for `RtosState`. Requested either a
+  `T: ?Discard` root bound with ~1 KiB capacity or a heap-backed root handle;
+  port is written against `std.port` signatures and type-checked against a
+  local mock.
 - Hardware testing requires a coordinator hardware lease and backup per
   `resources/hardware.md`; no board access has been requested yet.
