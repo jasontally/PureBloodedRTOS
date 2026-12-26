@@ -28,3 +28,9 @@ port loaded. `docs/reviews/arch-review-2.md` remains the port architecture
 pass; core1/SMP hardware verification remains open pending target
 `std.port.start_core1`.
 Final verdict: **pass**.
+
+Post-review target update: final runtime `4591fcde` (compiler/store 02:16)
+reduced reserves for WorldFlip (heap 32 KiB, ISR stacks 8 KiB total, core1
+stack 8 KiB, emutls 4 KiB; default stack top `0x3FCF0000`). Current stack
+budget in `docs/port.md` is updated to the 32 KiB heap; probe6 uses 18,432
+stack bytes. This is a target-reserve change, not a port logic change.

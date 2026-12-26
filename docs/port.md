@@ -61,15 +61,20 @@ The port is pure Blood and uses no C, assembly, FFI, or hand-written shims.
 ### Stack budget (ESP32-S3)
 
 Each task stack consumes `stack_depth` words × 4 bytes (`stack_bytes`), plus
-context/TCB metadata, from the target's 64 KiB static Blood heap (the same
-heap used by `RtosState` Vectors and application `Vec`/`String` allocations).
-In the probe5c configuration two 2048-word tasks, a 2048-word timer daemon,
-and a 256-word idle task total 25,600 bytes of stacks (before metadata), which
-fits; a realistic spawn set with multiple tasks should budget
-`sum(depth_words) * 4 + metadata <= 64 KiB`. The DRAM linker region is
-`0x3FC88000..0x3FCDB700` (`0x53700` bytes, with 64 KiB reserved for the main
-stack). The word→byte conversion is exercised by the target probes; `port/` is
-not loaded by the host release compiler, so no host unit test covers it.
+context/TCB metadata, from the target's static Blood heap (the same heap used
+by `RtosState` Vectors and application `Vec`/`String` allocations). Target
+final runtime (branch `pureblooded-target` `4591fcde`, compiler/store 02:16)
+reduced reserves for WorldFlip memory fit: heap 64 KiB → **32 KiB**, ISR
+stacks 8 KiB total (4 KiB/core), core1 stack 8 KiB, emutls 4 KiB. Budget every
+task set as `sum(depth_words) * 4 + metadata <= 32 KiB`; probe6 (core0+core1)
+uses two 2048-word tasks plus two 256-word idle tasks = 18,432 stack bytes,
+leaving ~14 KiB for metadata/objects. Probe5c's 25,600 stack bytes is close to
+the 32 KiB ceiling and should be trimmed if more tasks/objects are added. The
+final default linker uses the full IRAM/DRAM layout and a 32 KiB main stack
+with `__stack_top = 0x3FCF0000` (earlier esp32s3 `900fa30` linker used
+`0x3FCDB700` with 64 KiB stack); the port does not hardcode the stack top.
+The word→byte conversion is exercised by the target probes; `port/` is not
+loaded by the host release compiler, so no host unit test covers it.
 
 ### Stack and data address aliases (ESP32-S3)
 
@@ -77,13 +82,14 @@ ESP32-S3 IRAM at `0x40370000..0x40378000` has no data alias; D/IRAM maps to
 the data alias `0x3FC88000..0x3FCF0000`. Stack pointers and data/bss accesses
 in the `0x403...` alias trap (`EXCCAUSE=3`). The port does not hardcode stack
 addresses: `std.port.context_create` allocates each task stack in valid data
-SRAM and returns a data-alias stack pointer (for example stack top
-`0x3FCDB700`). The linker script and `BootTarget`/bootstrap stack top must use
-the data alias; the earlier hardware probe traps/no-output were caused by
-linking stack/data in the `0x403...` alias. This is fixed in esp32s3 commit
-`900fa30` (`linker/internal_ram.ld` splits IRAM text at `0x40370000+` and
-DRAM rodata/data/bss/stack at `0x3FC88000+`, `DEFAULT_APP_STACK_TOP =
-0x3FCDB700`); rebuilt RTOS probe2 now has `.iram1.vectors`/`.text` in IRAM,
+SRAM and returns a data-alias stack pointer (current final default stack top
+`0x3FCF0000` with 32 KiB main stack; esp32s3 `900fa30` used `0x3FCDB700` with
+64 KiB). The linker script and `BootTarget`/bootstrap stack top must use the
+data alias; the earlier hardware probe traps/no-output were caused by linking
+stack/data in the `0x403...` alias. This is fixed in esp32s3 commit `900fa30`
+(`linker/internal_ram.ld` splits IRAM text at `0x40370000+` and DRAM
+rodata/data/bss/stack at `0x3FC88000+`); rebuilt RTOS probe2 now has
+`.iram1.vectors`/`.text` in IRAM,
 `.rodata` at `0x3FCA0D38`, `.data`/`.bss` in DRAM, and target runtime
 `/tmp/blood-dev` 01:25 + `/tmp/stdstore-pureblooded` 01:25 passes port
 check/lint and builds ELF/staticlib.
@@ -178,7 +184,9 @@ uses `purebloodedrtos` in `deps` and calls the API in namespace
 Note: in `/tmp/blood-dev` 01:43 the `--linker-script` flag appears ignored
 (an invalid path is accepted); the built-in default esp32s3 script is already
 split I/D (vectors/text IRAM, rodata/data/bss/stack DRAM, `__stack_top =
-0x3FCDB700`, 64K main-stack reserve, 64 KiB static heap). For larger probes,
+0x3FCDB700`, 64K main-stack reserve, 64 KiB static heap in that revision; the
+final `4591fcde` runtime uses full IRAM/DRAM, 32K stack top `0x3FCF0000`, 32 KiB
+heap). For larger probes,
 `--opt=s` shrinks code/data enough to satisfy the default script's
 `stack overlaps .bss` assertion; check `readelf -S` after linking. Reported to
 target.

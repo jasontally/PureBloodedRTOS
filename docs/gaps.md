@@ -64,7 +64,8 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
    `0x40370000..0x40378000` has no data alias; D/IRAM data/stack must use
    `0x3FC88000..0x3FCF0000` (`0x403...` data traps `EXCCAUSE=3`); fixed in
    esp32s3 `900fa30` (`.iram1.vectors`/`.text` IRAM, `.rodata`/`.data`/`.bss`/
-   stack DRAM, stack top `0x3FCDB700`).
+   stack DRAM, stack top `0x3FCDB700`; target final `4591fcde` uses full
+   IRAM/DRAM, 32K stack top `0x3FCF0000`).
 3. **Release/merge of `std.port`/`std.target`**: `package.blood` now loads
    `port/` unconditionally so app packages (WorldFlip) can consume the RTOS
    and port with the target-branch compiler/store; the installed release
@@ -78,10 +79,13 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
    IPI/IRQ0 wake, concurrent core0/core1 scheduling, shared pinned-root
    observation. Core0 tick/delay/queue timeout/blocked notify/timer
    callback/self-IPI are also hardware-verified.
-5. **Hardware testing**: core0 probes passed under coordinator leases with
-   bootloader + WorldFlip restored after each run. Stack depths are FreeRTOS
-   words and the port converts `stack_depth * 4` bytes (min 1024) for
-   `std.port.context_create`.
+5. **Hardware testing**: core0 and combined SMP probes passed under
+   coordinator leases with bootloader + WorldFlip restored after each run.
+   Stack depths are FreeRTOS words and the port converts `stack_depth * 4`
+   bytes (min 1024) for `std.port.context_create`. Target final runtime
+   `4591fcde` (compiler/store 02:16) shrinks reserves for WorldFlip: heap
+   32 KiB, ISR stacks 8 KiB total, core1 stack 8 KiB, emutls 4 KiB; budget
+   `sum(depth_words)*4 + metadata <= 32 KiB` (probe6 uses 18,432 stack bytes).
 
 ## Design constraints kept
 
