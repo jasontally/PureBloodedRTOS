@@ -1,4 +1,4 @@
-# blood-freertos
+# PureBloodRTOS
 
 A clean-room, pure-Blood re-implementation of the FreeRTOS kernel behavior.
 

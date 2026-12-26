@@ -1,7 +1,7 @@
-namespace blood_freertos
+namespace purebloodrtos
 
 pub fn greet() -> str {
-    "hello from blood_freertos\n"
+    "hello from purebloodrtos\n"
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -9,5 +9,5 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 
 test "greets" {
-    assert greet() == "hello from blood_freertos\n"
+    assert greet() == "hello from purebloodrtos\n"
 }
