@@ -58,6 +58,18 @@ The port is pure Blood and uses no C, assembly, FFI, or hand-written shims.
   `Kernel.yield_pending_core(other)` and calls
   `std.port.send_crosscore_yield(other)` when needed.
 
+### Stack and data address aliases (ESP32-S3)
+
+ESP32-S3 IRAM at `0x40370000..0x40378000` has no data alias; D/IRAM maps to
+the data alias `0x3FC88000..0x3FCF0000`. Stack pointers and data/bss accesses
+in the `0x403...` alias trap (`EXCCAUSE=3`). The port does not hardcode stack
+addresses: `std.port.context_create` allocates each task stack in valid data
+SRAM and returns a data-alias stack pointer (for example stack top
+`0x3FCDB700`). The linker script and `BootTarget`/bootstrap stack top must use
+the data alias; the earlier hardware probe traps/no-output were caused by
+linking stack/data in the `0x403...` alias (target and esp32s3 fixes in
+progress).
+
 ### Tasks and startup
 
 - `start(hz)`: creates the timer daemon (if enabled) and idle-task contexts,
@@ -177,12 +189,16 @@ divide/mod helpers (`__udivdi3`/`__umoddi3`/`__divdi3`/`__moddi3`).
   - Second hardware run (console probe + minimal raw byte probes, including a
     528-byte image with no strings/heap/RTOS that writes bytes directly to USB
     registers) also produced no probe output before the TG0WDT reset loop.
-    This points to target bare-metal startup/execution before or during
-    `main`, not merely console setup; reported to target.
-  - Separate target compiler/linker bug found: ESP32-S3 ELFs from both custom
-    and default linker scripts contain no `.rodata` section; string literal
-    pointers resolve past `.text` into `.bss`/unloaded RAM. Reported to target
-    (affects string-based probes in port/esp32s3).
+    Target found the root cause on-device: IRAM `0x40370000..0x40378000` has
+    no data alias; D/IRAM `0x403...` maps to data alias
+    `0x3FC88000..0x3FCF0000`, so stack/data accesses in the `0x403...` alias
+    trap with `EXCCAUSE=3`. Target/esp32s3 are fixing linkers and BootTarget
+    stack top (`0x3FCDB700`); the port already delegates stack allocation to
+    `std.port.context_create` and hardcodes no stack address.
+  - Separate target compiler/linker issue observed: ESP32-S3 ELFs from both
+    custom and default linker scripts contained no `.rodata` section; string
+    literal pointers resolved past `.text` into `.bss`/unloaded RAM. Reported
+    to target (affects string-based probes in port/esp32s3).
   - Logs: `/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/rtos-hwprobe/`
     (first run), `rtos-consoleprobe/`, `rtos-rawconsole/`, `rtos-rawconsole2/`,
     `rtos-hwprobe2/` (second run, backup, restored WorldFlip capture). All

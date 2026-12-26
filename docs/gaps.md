@@ -42,10 +42,14 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
    segment(s) and entered 0x4037002c) produced no probe output and looped with
    TG0WDT_SYS_RST; even a 528-byte raw-byte probe with no strings/heap/RTOS
    and direct USB register writes emitted nothing. Bootloader and WorldFlip
-   were restored and WorldFlip booted after both runs. Separately, target
-   ESP32-S3 ELFs lacked any `.rodata` section/string literal data; reported
-   to target with the startup/output issue. IRQ map updated to runtime
-   `a6a2410`: tick core0=6, core1=15, crosscore=0.
+   were restored and WorldFlip booted after both runs. Root cause found by
+   target: IRAM `0x40370000..0x40378000` has no data alias; D/IRAM data/stack
+   must use the `0x3FC88000..0x3FCF0000` alias (`0x403...` data traps
+   `EXCCAUSE=3`). Target/esp32s3 are fixing linkers and BootTarget stack top
+   (`0x3FCDB700`); the port delegates stacks to `std.port.context_create`.
+   Separately, target ESP32-S3 ELFs lacked any `.rodata` section/string
+   literal data; reported to target. IRQ map updated to runtime `a6a2410`:
+   tick core0=6, core1=15, crosscore=0.
 3. **Release/merge of `std.port`/`std.target`**: the installed 0.0.23 compiler
    and sealed std store do not expose `std.port`/`@section`. `package.blood`
    keeps `unloaded: ["port/"]` so the host finish gate stays green; remove it

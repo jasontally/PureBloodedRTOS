@@ -138,6 +138,10 @@ pub fn tick_hz() -> u32 {
 // Context registration and locked context selection
 // ---------------------------------------------------------------------------
 
+// Target stack/data rule: ESP32-S3 IRAM 0x40370000..0x40378000 has no data
+// alias; stacks/data must use the D/IRAM data alias 0x3FC88000..0x3FCF0000
+// (e.g. stack top 0x3FCDB700). std.port.context_create owns stack allocation
+// and must supply a data-alias SP; this port never hardcodes a stack address.
 priv fn register_context(mut st: RtosState, id: u32, entry: fn(u32) -> (), arg: u32, stack_depth: u32) {
     ensure_context_slots(mut st, id)
     let slot = context_slot_for(id)
