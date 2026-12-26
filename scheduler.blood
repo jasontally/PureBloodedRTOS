@@ -2020,3 +2020,69 @@ pub fn Kernel.notify_take_finish(mut k: Kernel, index: u32, clear_count_on_exit:
     k.tasks[ti].notifications[index.to_u64()].state = .NotWaiting
     value
 }
+
+pub fn Kernel.idle_task_handle_for_core(k: Kernel, core: u32) -> u32 {
+    k.idle_task_handle(core)
+}
+
+pub fn Kernel.current_task_handle_for_core(k: Kernel, core: u32) -> u32 {
+    k.current_task_on_core(core)
+}
+
+pub fn Kernel.get_task_application_tag_from_isr(k: Kernel, task: u32) -> fn(u32) -> i32 {
+    k.get_task_application_tag(task)
+}
+
+pub fn Kernel.idle_run_time_counter(k: Kernel, core: u32) -> u64 {
+    let idle = k.idle_task_handle(core)
+    if idle == 0 || !k.task_exists(idle) { return 0 }
+    k.tasks[task_index(idle)].run_time_counter
+}
+
+pub fn Kernel.idle_run_time_percent(k: Kernel, core: u32) -> u64 {
+    let idle = k.idle_task_handle(core)
+    if idle == 0 || !k.task_exists(idle) { return 0 }
+    let total: u64 = 0
+    let i: u64 = 0
+    while i < k.tasks.len() {
+        if k.tasks[i].allocated {
+            total += k.tasks[i].run_time_counter
+        }
+        i += 1
+    }
+    if total == 0 { return 0 }
+    k.tasks[task_index(idle)].run_time_counter * 100u64 / total
+}
+
+pub fn Kernel.run_time_stats(k: Kernel) -> str {
+    let s: str = "Task            Abs Time        % Time\n"
+    let total: u64 = 0
+    let i: u64 = 0
+    while i < k.tasks.len() {
+        if k.tasks[i].allocated {
+            total += k.tasks[i].run_time_counter
+        }
+        i += 1
+    }
+    i = 0
+    while i < k.tasks.len() {
+        if k.tasks[i].allocated {
+            let t = k.tasks[i]
+            s.push(t.name)
+            let namelen = t.name.len().to_u32()
+            let spaces: u32 = if namelen < 16 { 16 - namelen } else { 0 }
+            let si: u32 = 0
+            while si < spaces {
+                s.push(" ")
+                si += 1
+            }
+            std.text.push_u64(mut s, t.run_time_counter)
+            s.push("\t")
+            let pct: u64 = if total == 0 { 0 } else { t.run_time_counter * 100u64 / total }
+            std.text.push_u64(mut s, pct)
+            s.push("%\n")
+        }
+        i += 1
+    }
+    s
+}

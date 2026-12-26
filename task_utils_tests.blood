@@ -248,6 +248,27 @@ test "tick hook runs while suspended and catch up ticks" {
     let _ = y
 }
 
+test "run time stats and per-core aliases" {
+    let k = Kernel.new(tu_config())
+    let _ = k.start_scheduler()
+    let t = k.create_task("worker", 128, 3, 0, 0)
+    let idle = k.idle_task_handle_for_core(0)
+    assert idle != 0
+    k.switch_context(0)
+    assert k.current_task_handle_for_core(0) == t
+    k.task_add_run_time(t, 75)
+    k.task_add_run_time(idle, 25)
+    assert k.idle_run_time_counter(0) == 25
+    assert k.idle_run_time_percent(0) == 25
+    let stats = k.run_time_stats()
+    assert stats.contains("worker")
+    assert stats.contains("75")
+    assert stats.contains("25%")
+    k.set_task_application_tag(t, tag_hook)
+    let h = k.get_task_application_tag_from_isr(t)
+    assert h(10) == 11
+}
+
 test "task list formatting contains names" {
     let k = Kernel.new(tu_config())
     let _ = k.start_scheduler()
