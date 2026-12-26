@@ -74,19 +74,36 @@ repo:
   save/restore, EXCM mask level).
 - `std.port.core_id() -> u32` (getcoreid), `std.port.fence_sync()` (already
   available via std.sync).
-- A context-switch intrinsic pair, e.g.
-  `context_save(frame_ptr) -> u32 old_sp` and
-  `context_restore(new_sp, kind)` that emits the exact Xtensa save/restore
-  sequence with a compiler-owned machine frame, plus
-  `context_init_stack(stack_top, entry_fn, arg, flags)` that writes the
-  initial frame/CP/TLS areas. The compiler owns register selection/layout, so
-  no user assembly or FFI is exposed.
+- A context-switch/context-lifetime primitive, e.g.
+  `context_create(entry: fn(u32) -> (), arg: u32, stack_size: u32) -> ContextId`,
+  `context_switch(to: ContextId)`, `context_destroy(id)`, and
+  `context_request_switch_from_isr(to)` that emits the exact Xtensa
+  windowed-ABI save/restore sequence with a compiler-owned machine frame and
+  writes the initial frame/CP/TLS areas. The compiler owns register
+  selection/layout, so no user assembly or FFI is exposed. Context switches
+  must preserve FPU and per-task TLS/THREADPTR/emulated-TLS state and work from
+  the bootstrap/main context for first-task start.
 - Interrupt handler support: `@interrupt("xtensa")` or a sealed callback type
   that emits proper save/restore/rfe and allows calling Blood code, plus
   `std.port.irq_alloc(source, priority)` / `irq_enable` / `irq_clear` wrappers
   for ESP32-S3 interrupt matrix/allocator registers (pure MMIO where
   possible).
-- `@section(".iram...")` or a target section attribute for ISR-safe code.
+- A static pinned-root primitive so captureless interrupt handlers can reach
+  the single RTOS port state without mutable globals or FFI, e.g.
+  `set_root<T>(move value)` and `with_root<T, R>(|mut T| -> R)` (type-checked,
+  once-initialized, accessible from task and ISR context). Stored `fn` values
+  cannot capture state, so without this an ISR handler cannot call into the
+  kernel/port.
+- Interrupt/tick/cross-core helpers: generic `irq_register(source, priority,
+  handler: fn(u32) -> ())`, enable/disable/clear; per-core periodic
+  `tick_timer_start(core, hz, handler: fn() -> ())`/`stop`; `cycle_count()` for
+  tick catch-up; and `send_crosscore_yield(core)` plus cross-core handler
+  registration. Interrupt entry must save full task context, use a per-core
+  ISR stack, run handlers with kernel-aware interrupts masked at the syscall
+  level, and perform any `context_request_switch_from_isr` on interrupt exit.
+- `@section(".iram...")` or a target section attribute for ISR-safe code
+  (interrupt entry/exit, context switch, critical sections, tick/cross-core
+  handlers) and internal-RAM stack/root storage.
 - Optional per-task TLS/threadptr access if Blood TLS lowering needs it on
   Xtensa (current emulated-TLS path may be enough for single-threaded; a
   per-task runtime model would use THREADPTR).
