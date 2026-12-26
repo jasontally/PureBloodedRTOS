@@ -2,12 +2,11 @@
 
 Status: implemented against the target interface contract in
 `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` (`std.target`,
-`std.port`, `@section(".iram1.text")`). With the fresh target-branch compiler
-(`/tmp/blood-dev`, 00:16) and sealed std store (`/tmp/stdstore-pureblooded`,
-00:17), `blood check` and `blood lint` pass with `port/` loaded. Target
-`esp32s3` ELF/staticlib emission is blocked on target compiler bugs (section
-attribute LLVM ordering and an undefined LLVM value in the probe build); see
-"Pending" below.
+`std.port`, `@section(".iram1.text")`). With target build 0d5f9685
+(`/tmp/blood-dev` 00:43, `/tmp/stdstore-pureblooded` 00:46), `blood check`
+and `blood lint` pass with `port/` loaded, and both `blood build --target
+esp32s3` ELF and `--emit staticlib` of the port probe pass. Hardware/SMP
+execution is still pending.
 
 The port is pure Blood and uses no C, assembly, FFI, or hand-written shims.
 
@@ -135,20 +134,28 @@ BLOOD_STD_STORE=/tmp/stdstore-pureblooded /tmp/blood-dev lint .
 
 Both pass: `ok: check`, `ok: 0 lint findings`.
 
-Target build (`--target esp32s3` ELF or `--emit staticlib`) currently fails in
-target compiler emission:
-- `@section` functions emit `noinline section ".iram1.text" align 64 #0 {`,
-  rejected by esp-clang/LLVM (`expected '{' in function body`).
-- With `@section` lines temporarily stripped in a probe copy, emission reaches
-  LLVM then fails with `use of undefined value '%r_2'` in `ret i8 %r_2`.
-Both are reported to the target owner; port check/lint is clean.
+Target build with target 0d5f9685:
+
+```sh
+BLOOD_STD_STORE=/tmp/stdstore-pureblooded /tmp/blood-dev build --target esp32s3 purebloodedrtos.main -o portprobe.elf
+BLOOD_STD_STORE=/tmp/stdstore-pureblooded /tmp/blood-dev build --target esp32s3 --emit staticlib purebloodedrtos.main -o libportprobe.a
+```
+
+Both pass: `portprobe.elf` is an 88,848-byte 32-bit Xtensa statically linked
+ELF; `libportprobe.a` is 1,208,284 bytes. The probe uses `init(Config)`,
+`spawn(...)`, and `current_task()`, exercising root setup, task context
+creation, and @section ISR/task entries. Target fixes required along the way:
+`std.port.with_root` root-slice lowering, @section LLVM attribute ordering,
+unit/noreturn result lowering (`std.target.halt`), and pure-Blood 64-bit
+divide/mod helpers (`__udivdi3`/`__umoddi3`/`__divdi3`/`__moddi3`).
 
 ## Pending / coordination
 
-- Target piece: fix `@section` LLVM attribute ordering and the undefined
-  `%r_2` LLVM value in the target probe build, finish context/IRQ/tick/
-  cross-core runtime dispatch, and verify a target build of the port probe
-  (standalone ELF/staticlib). Target check/lint of the port now passes.
+- Target build check/lint/ELF/staticlib now pass on target 0d5f9685.
+- Hardware/SMP execution: target ISR/tick/cross-core runtime dispatch is
+  fail-closed pending vector dispatch and untested on the board. Hardware
+  lease requested for task context switch, core-0 tick/IRQ, and core-1 SMP
+  tick/cross-core verification when the boot/flash path is available.
 - Compiler/std merge: once `std.port`/`std.target` are in the released
   compiler/std store, remove `unloaded: ["port/"]` from `package.blood` and
   run the target build/finish gate.

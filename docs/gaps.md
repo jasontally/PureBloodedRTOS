@@ -28,17 +28,18 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
 
 ## Remaining gaps / verification
 
-1. **Target compiler emission**: with the fresh target compiler/std store,
-   port `blood check` and `blood lint` pass with `port/` loaded. A target
-   `esp32s3` build still fails in target compiler emission: `@section`
-   functions emit `noinline section ".iram1.text" align 64 #0 {` which
-   esp-clang/LLVM rejects (`expected '{' in function body`); with `@section`
-   temporarily stripped, emission fails on `use of undefined value '%r_2'`
-   (`ret i8 %r_2`). Both are reported to the target owner.
-2. **Target runtime dispatch**: target implementation status lists ISR
-   entry/dispatch, tick, and cross-core IPI as still landing. The port's
-   handlers are written and IRAM-sectioned against the contract, but cannot
-   be verified on target/hardware until dispatch lands.
+1. **Target check/lint/build**: with target 0d5f9685
+   (`/tmp/blood-dev` 00:43, `/tmp/stdstore-pureblooded` 00:46), port
+   `blood check`, `blood lint`, `blood build --target esp32s3` ELF, and
+   `--emit staticlib` all pass (`portprobe.elf` 88,848 bytes,
+   `libportprobe.a` 1,208,284 bytes). Fixes landed in target: root-slice
+   lowering, @section IR attribute ordering, unit/noreturn halt results, and
+   pure-Blood 64-bit divide/mod runtime helpers.
+2. **Target runtime dispatch/hardware**: target tick/irq_register/
+   cross-core dispatch is currently fail-closed pending vector dispatch. The
+   port's handlers are written and IRAM-sectioned against the contract, and
+   builds link cleanly, but execution on the board is not yet verified; a
+   hardware lease has been requested once the boot/flash path is confirmed.
 3. **Release/merge of `std.port`/`std.target`**: the installed 0.0.23 compiler
    and sealed std store do not expose `std.port`/`@section`. `package.blood`
    keeps `unloaded: ["port/"]` so the host finish gate stays green; remove it
