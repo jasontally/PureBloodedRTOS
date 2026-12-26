@@ -1,0 +1,372 @@
+namespace purebloodedrtos
+
+// Pure-Blood Xtensa/ESP32-S3 port for the PureBloodedRTOS kernel.
+// Built against the target branch interface in docs/pureblooded-target.md:
+// std.port (contexts, pinned root, interrupt/tick/crosscore) and @section.
+// No C, assembly, FFI, or hand-written shims.
+
+pub struct RtosState {
+    pub kernel: Kernel,
+    pub timers: TimerService,
+    contexts: Vec<Option<std.port.ContextId>>,
+    started: bool,
+    tick_hz: u32,
+    timer_task: u32,
+}
+
+priv fn context_slot_for(id: u32) -> u64 {
+    (id - 1).to_u64()
+}
+
+priv fn ensure_context_slots(mut st: RtosState, id: u32) {
+    while st.contexts.len() < id.to_u64() {
+        st.contexts.push(.None)
+    }
+}
+
+priv fn stack_bytes(requested: u32) -> u32 {
+    if requested < 1024 { 1024 } else { requested }
+}
+
+// ---------------------------------------------------------------------------
+// Root initialization and access
+// ---------------------------------------------------------------------------
+
+pub fn init(config: Config) -> () {
+    let kernel = Kernel.new(config)
+    let timers = TimerService.new(mut kernel)
+    let contexts: Vec<Option<std.port.ContextId>> = []
+    let state = RtosState {
+        kernel: kernel,
+        timers: timers,
+        contexts: contexts,
+        started: false,
+        tick_hz: 1000,
+        timer_task: 0,
+    }
+    std.port.set_root<RtosState>(move state)
+}
+
+pub fn with_rtos<R: ?Discard>(f: |mut RtosState| -> R from {}) -> R {
+    std.port.with_root<RtosState, R>(f)
+}
+
+pub fn is_started() -> bool {
+    with_rtos(|st| -> bool { st.started })
+}
+
+pub fn tick_hz() -> u32 {
+    with_rtos(|st| -> u32 { st.tick_hz })
+}
+
+// ---------------------------------------------------------------------------
+// Context registration and locked context switch
+// ---------------------------------------------------------------------------
+
+priv fn register_context(mut st: RtosState, id: u32, entry: fn(u32) -> (), arg: u32, stack_depth: u32) {
+    ensure_context_slots(mut st, id)
+    let slot = context_slot_for(id)
+    let existing = st.contexts[slot]
+    match existing {
+        .Some(old) => {
+            std.port.context_destroy(old)
+        }
+        .None => {}
+    }
+    let ctx = std.port.context_create(entry, arg, stack_bytes(stack_depth))
+    st.contexts[slot] = .Some(ctx)
+}
+
+priv fn switch_locked(mut st: RtosState) {
+    if !st.started { return }
+    let core = std.port.core_id()
+    st.kernel.set_active_core(core)
+    let before = st.kernel.current_task_on_core(core)
+    st.kernel.switch_context(core)
+    let after = st.kernel.current_task_on_core(core)
+    if after == 0 { return }
+    if after != before {
+        let slot = context_slot_for(after)
+        if slot < st.contexts.len() {
+            match st.contexts[slot] {
+                .Some(ctx) => std.port.context_switch(ctx),
+                .None => {}
+            }
+        }
+    }
+}
+
+priv fn switch_from_isr_locked(mut st: RtosState) {
+    if !st.started { return }
+    let core = std.port.core_id()
+    st.kernel.set_active_core(core)
+    let before = st.kernel.current_task_on_core(core)
+    st.kernel.switch_context(core)
+    let after = st.kernel.current_task_on_core(core)
+    if after == 0 || after == before { return }
+    let slot = context_slot_for(after)
+    if slot < st.contexts.len() {
+        match st.contexts[slot] {
+            .Some(ctx) => std.port.context_request_switch_from_isr(ctx),
+            .None => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Task entry helpers
+// ---------------------------------------------------------------------------
+
+@section(".iram1.text")
+priv fn idle_task_entry(_arg: u32) {
+    while true {
+        with_rtos(|mut st| {
+            let irq = std.port.interrupt_save()
+            let core = std.port.core_id()
+            st.kernel.set_active_core(core)
+            let reaped = st.kernel.idle_step()
+            for id in reaped {
+                let slot = context_slot_for(id)
+                if slot < st.contexts.len() {
+                    match st.contexts[slot] {
+                        .Some(ctx) => {
+                            st.contexts[slot] = .None
+                            std.port.context_destroy(ctx)
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            if st.kernel.yield_pending_core(core) {
+                switch_locked(mut st)
+            }
+            std.port.interrupt_restore(irq)
+        })
+    }
+}
+
+@section(".iram1.text")
+priv fn timer_task_entry(_arg: u32) {
+    while true {
+        with_rtos(|mut st| {
+            let irq = std.port.interrupt_save()
+            let core = std.port.core_id()
+            st.kernel.set_active_core(core)
+            let _ = st.timers.process(mut st.kernel)
+            match st.timers.daemon_wait_attempt(mut st.kernel) {
+                .WorkReady => {}
+                .Blocked => {
+                    switch_locked(mut st)
+                }
+            }
+            std.port.interrupt_restore(irq)
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interrupt handlers (IRAM-resident)
+// ---------------------------------------------------------------------------
+
+@section(".iram1.text")
+priv fn tick_isr() {
+    with_rtos(|mut st| {
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let sw = st.kernel.tick_increment()
+        if sw || st.kernel.yield_pending_core(core) {
+            switch_from_isr_locked(mut st)
+        }
+    })
+}
+
+@section(".iram1.text")
+priv fn crosscore_isr() {
+    with_rtos(|mut st| {
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        if st.kernel.yield_pending_core(core) {
+            switch_from_isr_locked(mut st)
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Public startup and task operations
+// ---------------------------------------------------------------------------
+
+pub fn start(hz: u32) -> () {
+    with_rtos(|mut st| {
+        let irq = std.port.interrupt_save()
+        if st.started {
+            std.port.interrupt_restore(irq)
+            return
+        }
+        st.tick_hz = hz
+        if st.kernel.config.enable_timers {
+            let created = st.timers.start_daemon(mut st.kernel)
+            let daemon = st.timers.daemon_task_handle()
+            if created == PD_PASS && daemon != 0 {
+                st.timer_task = daemon
+                let stack_depth = st.kernel.config.timer_task_stack_depth
+                register_context(mut st, daemon, timer_task_entry, 0, stack_depth)
+            }
+        }
+        let _ = st.kernel.start_scheduler()
+        let cores = st.kernel.config.number_of_cores
+        let c: u32 = 0
+        while c < cores {
+            let idle = st.kernel.idle_task_handle(c)
+            if idle != 0 {
+                let stack_depth = st.kernel.config.min_stack_size
+                register_context(mut st, idle, idle_task_entry, 0, stack_depth)
+            }
+            let _ = std.port.tick_timer_start(c, hz, tick_isr)
+            c += 1
+        }
+        std.port.register_crosscore_handler(crosscore_isr)
+        st.started = true
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        st.kernel.switch_context(core)
+        let first = st.kernel.current_task_on_core(core)
+        if first != 0 {
+            let slot = context_slot_for(first)
+            if slot < st.contexts.len() {
+                match st.contexts[slot] {
+                    .Some(ctx) => {
+                        std.port.context_switch(ctx)
+                    }
+                    .None => {}
+                }
+            }
+        }
+        std.port.interrupt_restore(irq)
+    })
+}
+
+pub fn spawn(name: str, stack_depth: u32, priority: u32, param: u32,
+        core_id: i32, entry: fn(u32) -> ()) -> u32 {
+    with_rtos(|mut st| -> u32 {
+        let irq = std.port.interrupt_save()
+        let id = st.kernel.create_task(name, stack_depth, priority, param, core_id)
+        register_context(mut st, id, entry, param, stack_depth)
+        if st.started && st.kernel.yield_pending_core(std.port.core_id()) {
+            switch_locked(mut st)
+        }
+        std.port.interrupt_restore(irq)
+        id
+    })
+}
+
+pub fn delete_task(task: u32) -> () {
+    with_rtos(|mut st| {
+        let irq = std.port.interrupt_save()
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let target = if task == 0 { st.kernel.current_task() } else { task }
+        let self_delete = target == st.kernel.current_task_on_core(core)
+        st.kernel.delete_task(task)
+        if !self_delete && target != 0 && target.to_u64() <= st.contexts.len() {
+            let slot = context_slot_for(target)
+            match st.contexts[slot] {
+                .Some(ctx) => {
+                    st.contexts[slot] = .None
+                    std.port.context_destroy(ctx)
+                }
+                .None => {}
+            }
+        }
+        if st.kernel.yield_pending_core(core) {
+            switch_locked(mut st)
+        }
+        std.port.interrupt_restore(irq)
+    })
+}
+
+pub fn yield_now() -> () {
+    with_rtos(|mut st| {
+        let irq = std.port.interrupt_save()
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        st.kernel.missed_yield()
+        switch_locked(mut st)
+        std.port.interrupt_restore(irq)
+    })
+}
+
+pub fn delay(ticks: u32) -> () {
+    with_rtos(|mut st| {
+        let irq = std.port.interrupt_save()
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        st.kernel.delay(ticks)
+        switch_locked(mut st)
+        std.port.interrupt_restore(irq)
+    })
+}
+
+pub fn delay_until(previous_wake_time: u32, increment: u32) -> (bool, u32) {
+    with_rtos(|mut st| -> (bool, u32) {
+        let irq = std.port.interrupt_save()
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let result = st.kernel.delay_until(previous_wake_time, increment)
+        switch_locked(mut st)
+        std.port.interrupt_restore(irq)
+        result
+    })
+}
+
+pub fn current_task() -> u32 {
+    with_rtos(|st| -> u32 {
+        let core = std.port.core_id()
+        st.kernel.current_task_on_core(core)
+    })
+}
+
+pub fn suspend_task(task: u32) -> () {
+    with_rtos(|mut st| {
+        let irq = std.port.interrupt_save()
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        st.kernel.suspend_task(task)
+        if st.kernel.yield_pending_core(core) {
+            switch_locked(mut st)
+        }
+        std.port.interrupt_restore(irq)
+    })
+}
+
+pub fn resume_task(task: u32) -> () {
+    with_rtos(|mut st| {
+        let irq = std.port.interrupt_save()
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        st.kernel.resume_task(task)
+        if st.kernel.yield_pending_core(core) {
+            switch_locked(mut st)
+        }
+        std.port.interrupt_restore(irq)
+    })
+}
+
+pub fn resume_from_isr(task: u32) -> bool {
+    with_rtos(|mut st| -> bool {
+        let core = std.port.core_id()
+        st.kernel.set_active_core(core)
+        let woken = st.kernel.resume_from_isr(task)
+        if woken {
+            switch_from_isr_locked(mut st)
+        }
+        woken
+    })
+}
+
+pub fn send_crosscore_yield(core: u32) -> bool {
+    std.port.send_crosscore_yield(core)
+}
+
+pub fn halt() -> () {
+    std.port.halt()
+}
