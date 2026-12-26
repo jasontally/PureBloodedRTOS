@@ -35,6 +35,13 @@ pub enum TimerCommandAttempt {
     Blocked { cont: WaitContinuation },
 }
 
+/// A callback resolved under the timer lock and invoked after it is released.
+@derive(Copy)
+pub enum TimerCallback {
+    Timer { timer: u32, callback: fn(u32) -> () },
+    Pended { callback: fn(u32, u32) -> (), p1: u32, p2: u32 },
+}
+
 @derive(Copy)
 struct PendingCall {
     func: fn(u32, u32) -> (),
@@ -62,6 +69,8 @@ pub struct TimerService {
     timers: Vec<TimerRecord>,
     queue: Queue<TimerCommand>,
     pending_calls: Vec<PendingCall>,
+    defer_callbacks: bool,
+    deferred: std.VecDeque<TimerCallback>,
     last_time: u32,
     daemon_task: u32,
     pub callbacks_invoked: u64,
@@ -82,6 +91,8 @@ pub fn TimerService.new(mut k: Kernel) -> TimerService {
         timers: [],
         queue: q,
         pending_calls: [],
+        defer_callbacks: false,
+        deferred: std.VecDeque.new<TimerCallback>(),
         last_time: 0,
         daemon_task: 0,
         callbacks_invoked: 0,
@@ -392,6 +403,10 @@ pub fn TimerService.pend_function_call_from_isr(mut ts: TimerService, mut k: Ker
 priv fn TimerService.invoke_callback(mut ts: TimerService, timer: u32) {
     let ti = timer_index(timer)
     let cb = ts.timers[ti].callback
+    if ts.defer_callbacks {
+        ts.deferred.push_back(TimerCallback.Timer { timer: timer, callback: cb })
+        return
+    }
     ts.callbacks_invoked += 1
     ts.last_callback_timer = timer
     cb(timer)
@@ -496,6 +511,14 @@ priv fn TimerService.process_received_commands(mut ts: TimerService, mut k: Kern
             assert ts.pending_calls[idx].used
             let call = ts.pending_calls[idx]
             ts.pending_calls[idx].used = false
+            if ts.defer_callbacks {
+                ts.deferred.push_back(TimerCallback.Pended {
+                    callback: call.func,
+                    p1: call.p1,
+                    p2: call.p2,
+                })
+                continue
+            }
             ts.pending_invocations += 1
             ts.last_pending_p1 = call.p1
             ts.last_pending_p2 = call.p2
@@ -571,6 +594,40 @@ pub fn TimerService.next_wait(ts: TimerService, mut k: Kernel) -> (u32, bool, bo
 
 pub fn TimerService.process_expired_now(mut ts: TimerService, mut k: Kernel) {
     let _ = ts.process(mut k)
+}
+
+/// When enabled, process/command callbacks are queued for the port to invoke
+/// after releasing its kernel lock. Default is false (callbacks run inline, as
+/// the deterministic kernel tests expect).
+pub fn TimerService.set_defer_callbacks(mut ts: TimerService, enabled: bool) {
+    ts.defer_callbacks = enabled
+}
+
+pub fn TimerService.deferred_count(ts: TimerService) -> u64 {
+    ts.deferred.len()
+}
+
+/// Remove and account for the next deferred callback; the caller invokes it
+/// outside the lock.
+pub fn TimerService.take_deferred(mut ts: TimerService) -> Option<TimerCallback> {
+    let item = ts.deferred.pop_front()
+    match item {
+        .Some(c) => {
+            match c {
+                .Timer { timer, .. } => {
+                    ts.callbacks_invoked += 1
+                    ts.last_callback_timer = timer
+                }
+                .Pended { p1, p2, .. } => {
+                    ts.pending_invocations += 1
+                    ts.last_pending_p1 = p1
+                    ts.last_pending_p2 = p2
+                }
+            }
+            .Some(c)
+        }
+        .None => .None,
+    }
 }
 
 

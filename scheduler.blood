@@ -52,6 +52,13 @@ struct TaskRecord {
     is_idle: bool,
 }
 
+@derive(Copy)
+pub struct DeferredTls {
+    pub index: u32,
+    pub value: u64,
+    pub callback: fn(u32, u64) -> (),
+}
+
 pub struct Kernel {
     pub config: Config,
     // Node/list slabs. Handle 0 is absent; handle h is index h - 1.
@@ -93,6 +100,8 @@ pub struct Kernel {
     pub idle_hook_calls: u32,
     pub tls_delete_calls: u32,
     pub last_tls_deleted_index: u32,
+    defer_tls_delete: bool,
+    deferred_tls: std.VecDeque<DeferredTls>,
 }
 
 priv fn noop_hook() {}
@@ -157,6 +166,8 @@ pub fn Kernel.new(config: Config) -> Kernel {
         idle_hook_calls: 0,
         tls_delete_calls: 0,
         last_tls_deleted_index: 0,
+        defer_tls_delete: false,
+        deferred_tls: std.VecDeque.new<DeferredTls>(),
     }
 
     // Allocate list headers once. FreeRTOS initialises them on the first task,
@@ -971,8 +982,23 @@ pub fn Kernel.remove_task_from_unordered_event_list(mut k: Kernel, task: u32, va
 }
 
 pub fn Kernel.tick_increment(mut k: Kernel) -> bool {
+    let (switch_required, hook) = k.tick_increment_impl(false)
+    match hook {
+        .Some(h) => h(),
+        .None => {}
+    }
+    switch_required
+}
+
+/// Tick increment that returns the tick hook instead of invoking it, so a
+/// port can call the hook after releasing its cross-core lock.
+pub fn Kernel.tick_increment_deferred(mut k: Kernel) -> (bool, Option<fn() -> ()>) {
+    k.tick_increment_impl(true)
+}
+
+priv fn Kernel.tick_increment_impl(mut k: Kernel, defer_hook: bool) -> (bool, Option<fn() -> ()>) {
     if k.config.number_of_cores > 1 && k.active_core != 0 {
-        return k.tick_increment_other_cores()
+        return (k.tick_increment_other_cores(), .None)
     }
     let switch_required = false
     if k.scheduler_suspended[0] != 0 {
@@ -980,9 +1006,10 @@ pub fn Kernel.tick_increment(mut k: Kernel) -> bool {
         if k.has_tick_hook && !k.unwinding_pended_ticks {
             k.tick_hook_calls += 1
             let h = k.tick_hook
+            if defer_hook { return (switch_required, .Some(h)) }
             h()
         }
-        return switch_required
+        return (switch_required, .None)
     }
     let next_tick = k.tick_count.wrapping_add(1)
     k.tick_count = next_tick
@@ -1045,9 +1072,10 @@ pub fn Kernel.tick_increment(mut k: Kernel) -> bool {
     if k.has_tick_hook && !k.unwinding_pended_ticks {
         k.tick_hook_calls += 1
         let h = k.tick_hook
+        if defer_hook { return (switch_required, .Some(h)) }
         h()
     }
-    switch_required
+    (switch_required, .None)
 }
 
 pub fn Kernel.tick_increment_other_cores(mut k: Kernel) -> bool {
@@ -1734,7 +1762,15 @@ priv fn Kernel.cleanup_task_resources(mut k: Kernel, id: u32) {
             let val = k.tasks[ti].tls[i]
             k.tls_delete_calls += 1
             k.last_tls_deleted_index = i.to_u32()
-            cb(i.to_u32(), val)
+            if k.defer_tls_delete {
+                k.deferred_tls.push_back(DeferredTls {
+                    index: i.to_u32(),
+                    value: val,
+                    callback: cb,
+                })
+            } else {
+                cb(i.to_u32(), val)
+            }
         }
         i += 1
     }
@@ -1947,11 +1983,29 @@ pub fn Kernel.sleep_mode_status(k: Kernel) -> SleepStatus {
 /// request a yield when idle should yield to another equal-priority ready task.
 pub fn Kernel.idle_step(mut k: Kernel) -> Vec<u32> {
     let reaped = k.reap_terminated()
+    match k.take_idle_hook() {
+        .Some(h) => h(),
+        .None => {}
+    }
+    k.idle_yield_check()
+    reaped
+}
+
+/// Consume one idle-hook invocation: increments the call count and returns the
+/// hook for the caller to invoke outside any port lock.
+pub fn Kernel.take_idle_hook(mut k: Kernel) -> Option<fn() -> ()> {
     if k.has_idle_hook {
         k.idle_hook_calls += 1
         let h = k.idle_hook
-        h()
+        .Some(h)
+    } else {
+        .None
     }
+}
+
+/// Request a yield when the idle task should hand off to an equal-priority
+/// ready task.
+pub fn Kernel.idle_yield_check(mut k: Kernel) {
     if k.config.idle_should_yield {
         let cur = k.current_task()
         if cur != 0 && k.tasks[task_index(cur)].is_idle {
@@ -1961,7 +2015,14 @@ pub fn Kernel.idle_step(mut k: Kernel) -> Vec<u32> {
             }
         }
     }
-    reaped
+}
+
+pub fn Kernel.set_defer_tls_delete(mut k: Kernel, enabled: bool) {
+    k.defer_tls_delete = enabled
+}
+
+pub fn Kernel.take_deferred_tls(mut k: Kernel) -> Option<DeferredTls> {
+    k.deferred_tls.pop_front()
 }
 
 pub fn Kernel.tick_count_from_isr(k: Kernel) -> u32 {

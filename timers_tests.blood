@@ -272,3 +272,41 @@ test "timer remaining queue commands wait state" {
     let (next2, empty2, indef2) = ts.next_wait(mut k)
     assert next2 == 5 && !empty2 && !indef2
 }
+
+test "deferred timer and pended callbacks run on take_deferred" {
+    let k = Kernel.new(tmr_config())
+    let ts = TimerService.new(mut k)
+    let t = ts.create_timer(mut k, "d", 2, false, 0, noop_cb)
+    ts.set_defer_callbacks(true)
+    let _ = ts.start(mut k, t, 0)
+    let _ = ts.process(mut k)
+    let _ = k.set_tick_count(2)
+    let _ = ts.process(mut k)
+    assert ts.callbacks_invoked == 0
+    assert ts.deferred_count() == 1
+    match ts.take_deferred() {
+        .Some(.Timer { timer, callback }) => {
+            assert timer == t
+            callback(timer)
+        }
+        .Some(.Pended { .. }) => { assert false }
+        .None => { assert false }
+    }
+    assert ts.callbacks_invoked == 1
+    assert ts.last_callback_timer == t
+    assert ts.deferred_count() == 0
+    assert ts.pend_function_call(mut k, noop_pend, 11, 22, 0) == PD_PASS
+    let _ = ts.process(mut k)
+    assert ts.pending_invocations == 0
+    assert ts.deferred_count() == 1
+    match ts.take_deferred() {
+        .Some(.Pended { callback, p1, p2 }) => {
+            assert p1 == 11 && p2 == 22
+            callback(p1, p2)
+        }
+        .Some(.Timer { .. }) => { assert false }
+        .None => { assert false }
+    }
+    assert ts.pending_invocations == 1
+    assert ts.deferred_count() == 0
+}

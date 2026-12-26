@@ -279,3 +279,30 @@ test "task list formatting contains names" {
     let _ = t
     let _ = k.tick_count_from_isr()
 }
+
+test "deferred tls delete callback queues until taken" {
+    let k = Kernel.new(tu_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 2, 0, 0)
+    let b = k.create_task("b", 128, 1, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == a
+    k.set_defer_tls_delete(true)
+    k.set_tls_pointer_and_del_callback(b, 1, 77, tls_del_noop)
+    k.delete_task(b)
+    assert k.tls_delete_calls == 1
+    assert k.last_tls_deleted_index == 1
+    match k.take_deferred_tls() {
+        .Some(t) => {
+            assert t.index == 1 && t.value == 77
+            let f = t.callback
+            f(t.index, t.value)
+        }
+        .None => { assert false }
+    }
+    match k.take_deferred_tls() {
+        .Some(_) => { assert false }
+        .None => {}
+    }
+    let _ = a
+}

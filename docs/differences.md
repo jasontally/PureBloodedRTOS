@@ -28,8 +28,10 @@ here relaxes the no-C/no-assembly/no-FFI rule.
    primitive yet (see `gaps.md`). The kernel core performs all state changes
    and returns a `Blocked`/yield request; the port/API runner switches the
    task and retries blocking operations. Observable API semantics, blocking
-   reasons, timeouts, priority inheritance, and wake order are preserved. The
-   actual stack switch on ESP32-S3 waits on compiler/stdlib support rather
+   reasons, timeouts, priority inheritance, and wake order are preserved. On
+   ESP32-S3 the port (`port/esp32s3.blood`) uses `std.port` contexts and
+   emits blocking wrappers that hide the attempt/continuation split; the
+   compiler-owned context switch/trampolines live in the target branch rather
    than an FFI/assembly shim.
 
 4. **Typed queues instead of raw byte buffers.**
@@ -78,14 +80,16 @@ here relaxes the no-C/no-assembly/no-FFI rule.
    surface exists where semantically meaningful; capability selection is a
    port/allocation concern outside the pure kernel.
 
-9. **ESP-IDF SMP/dual-core behavior is modeled without unverified hardware.**
+9. **ESP-IDF SMP/dual-core behavior is modeled; hardware execution is not yet
+   claimed.**
    The pure kernel implements the dual-core scheduling rules (affinity,
    per-core current/pending/suspend/yield/idle, tick on core 0, cross-core
-   yield) and tests them deterministically. The real ESP32-S3 interrupt/port
-   path requires the compiler primitives in `gaps.md`; until then, the
-   hardware port is not claimed to run and no C/assembly workaround exists.
-   Hardware-only tests (FPU/PIE/DSP/watchpoints/spinlock timing/tickless idle)
-   require that port and target execution.
+   yield) and tests them deterministically. The ESP32-S3 port implements
+   per-core startup, a cross-core root spinlock, tick observation on core 1,
+   and cross-core yield kicks against `std.port`; hardware/target execution
+   awaits target ISR/tick/cross-core dispatch and lowering verification (see
+   `gaps.md`). Hardware-only tests (FPU/PIE/DSP/watchpoints/spinlock timing/
+   tickless idle) require that execution. No C/assembly workaround exists.
 
 10. **Debug/formatting helpers may return Blood strings.**
     `vTaskList`/`vTaskGetRunTimeStats` write into C caller buffers in
@@ -128,11 +132,12 @@ here relaxes the no-C/no-assembly/no-FFI rule.
 
 14. **ESP-IDF SMP/dual-core spinlocks and compliance abort wrappers.**
     Pure kernel state operations are atomic in the sequential model; the SMP
-    scheduler/per-core rules are modeled. Real hardware interrupt masking,
-    spinlock acquire/release timing, cross-core IPI delivery, and the
-    compliance wrappers that abort on ISR misuse await the compiler port
-    primitives in `gaps.md`; mutex give from a non-owner and recursive mutex
-    misuse trap as the reference configASSERT does.
+    scheduler/per-core rules are modeled. The ESP32-S3 port masks local
+    interrupts with `std.port.interrupt_save` and serializes root access with
+    one `std.sync.Atomic<u32>` spinlock in `RtosState`, releasing it before
+    context switches and ISR exit. Cross-core IPI delivery and hardware spin
+    timing await target dispatch verification. Mutex give from a non-owner and
+    recursive mutex misuse trap as the reference configASSERT does.
 
 15. **Event-group set/clear from ISR apply immediately instead of through the
     timer daemon.**

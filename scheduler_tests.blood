@@ -294,3 +294,46 @@ test "mutation compiles" {
     let a = k.create_task("a", 128, 1, 0, 0)
     assert a == 1
 }
+
+priv fn deferred_hook() {}
+
+test "deferred tick and idle hooks return callbacks" {
+    let k = Kernel.new(test_config())
+    k.set_idle_hook(deferred_hook)
+    k.set_tick_hook(deferred_hook)
+    match k.take_idle_hook() {
+        .Some(h) => h(),
+        .None => { assert false }
+    }
+    assert k.idle_hook_calls == 1
+    match k.take_idle_hook() {
+        .Some(h) => {
+            h()
+            assert k.idle_hook_calls == 2
+        }
+        .None => { assert false }
+    }
+    let (sw, hook) = k.tick_increment_deferred()
+    assert !sw
+    match hook {
+        .Some(h) => h(),
+        .None => { assert false }
+    }
+    assert k.tick_hook_calls == 1
+}
+
+test "task ids are monotonic and never reused after reap" {
+    let k = Kernel.new(test_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let b = k.create_task("b", 128, 3, 0, 0)
+    k.switch_context(0)
+    // Delete the non-current task directly; its id becomes not allocated.
+    k.delete_task(a)
+    let _ = k.idle_step()
+    assert !k.task_is_allocated(a)
+    let c = k.create_task("c", 128, 3, 0, 0)
+    assert c > b && c != a
+    assert k.task_is_allocated(c)
+    let _ = b
+}
