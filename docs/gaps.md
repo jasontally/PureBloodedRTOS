@@ -28,11 +28,13 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
 
 ## Remaining gaps / verification
 
-1. **Target lowering of `std.port.with_root`**: a target build of the port
-   probe fails inside target's `std/port.blood`:
-   `[lower] unsupported construct: write_shape (std.port.with_root)` at the
-   generic `let s: [T] = port_root_slice_at<T>(slot)` binding. Host
-   `blood check` passes. Target piece owns the fix and target probe build.
+1. **Target compiler emission**: with the fresh target compiler/std store,
+   port `blood check` and `blood lint` pass with `port/` loaded. A target
+   `esp32s3` build still fails in target compiler emission: `@section`
+   functions emit `noinline section ".iram1.text" align 64 #0 {` which
+   esp-clang/LLVM rejects (`expected '{' in function body`); with `@section`
+   temporarily stripped, emission fails on `use of undefined value '%r_2'`
+   (`ret i8 %r_2`). Both are reported to the target owner.
 2. **Target runtime dispatch**: target implementation status lists ISR
    entry/dispatch, tick, and cross-core IPI as still landing. The port's
    handlers are written and IRAM-sectioned against the contract, but cannot
@@ -40,7 +42,8 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
 3. **Release/merge of `std.port`/`std.target`**: the installed 0.0.23 compiler
    and sealed std store do not expose `std.port`/`@section`. `package.blood`
    keeps `unloaded: ["port/"]` so the host finish gate stays green; remove it
-   when the target branch lands in the released compiler/std.
+   when the target branch lands in the released compiler/std. The port's
+   `.to_u64()` on a `u64` was fixed when the target compiler checked it.
 4. **SMP verification**: the port implements per-core startup
    (`start`/`start_secondary`), a cross-core spinlock, cross-core yield kicks,
    and core-1 tick observation. Dual-core behavior needs target runtime and

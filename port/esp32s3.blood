@@ -204,7 +204,7 @@ priv fn mark_zombie(mut st: RtosState, core: u32, task: u32, ctx: std.port.Conte
 priv fn is_zombie(st: RtosState, task: u32) -> bool {
     let i: u64 = 0
     while i < st.zombies.len() {
-        if st.zombies[i.to_u64()].task == task { return true }
+        if st.zombies[i].task == task { return true }
         i += 1
     }
     false

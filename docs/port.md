@@ -2,10 +2,12 @@
 
 Status: implemented against the target interface contract in
 `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` (`std.target`,
-`std.port`, `@section(".iram1.text")`). Type-checked with the target-branch
-compiler (`/tmp/blood-dev`) and sealed std store (`/tmp/stdstore-pureblooded`).
-Target code generation for `std.port.with_root` is still pending in the target
-piece; see "Pending" below.
+`std.port`, `@section(".iram1.text")`). With the fresh target-branch compiler
+(`/tmp/blood-dev`, 00:16) and sealed std store (`/tmp/stdstore-pureblooded`,
+00:17), `blood check` and `blood lint` pass with `port/` loaded. Target
+`esp32s3` ELF/staticlib emission is blocked on target compiler bugs (section
+attribute LLVM ordering and an undefined LLVM value in the probe build); see
+"Pending" below.
 
 The port is pure Blood and uses no C, assembly, FFI, or hand-written shims.
 
@@ -124,22 +126,29 @@ Host release compiler (`~/.blood/bin/blood`, 0.0.23) does not have
 `std.port`/`@section`, so `package.blood` keeps `unloaded: ["port/"]`; remove
 that entry when building with a compiler that provides the target contract.
 
-Target-branch check (from a copy with `port/` loaded):
+Target-branch check/lint (from a copy with `port/` loaded):
 
 ```sh
 BLOOD_STD_STORE=/tmp/stdstore-pureblooded /tmp/blood-dev check .
+BLOOD_STD_STORE=/tmp/stdstore-pureblooded /tmp/blood-dev lint .
 ```
 
-Target build is blocked at lowering in target's `std/port.blood`
-(`with_root` generic `rt_slice_mut_at<T>` local binding: `unsupported construct:
-write_shape`); the port itself type-checks cleanly.
+Both pass: `ok: check`, `ok: 0 lint findings`.
+
+Target build (`--target esp32s3` ELF or `--emit staticlib`) currently fails in
+target compiler emission:
+- `@section` functions emit `noinline section ".iram1.text" align 64 #0 {`,
+  rejected by esp-clang/LLVM (`expected '{' in function body`).
+- With `@section` lines temporarily stripped in a probe copy, emission reaches
+  LLVM then fails with `use of undefined value '%r_2'` in `ret i8 %r_2`.
+Both are reported to the target owner; port check/lint is clean.
 
 ## Pending / coordination
 
-- Target piece: fix `std.port.with_root` lowering on `esp32s3` (the latest
-  compiler/std-store seal did not certify clean while the fix was landing),
-  finish context/IRQ/tick/cross-core runtime dispatch, and verify a target
-  build of the port probe (standalone ELF/staticlib).
+- Target piece: fix `@section` LLVM attribute ordering and the undefined
+  `%r_2` LLVM value in the target probe build, finish context/IRQ/tick/
+  cross-core runtime dispatch, and verify a target build of the port probe
+  (standalone ELF/staticlib). Target check/lint of the port now passes.
 - Compiler/std merge: once `std.port`/`std.target` are in the released
   compiler/std store, remove `unloaded: ["port/"]` from `package.blood` and
   run the target build/finish gate.
