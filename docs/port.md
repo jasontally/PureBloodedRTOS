@@ -180,8 +180,17 @@ divide/mod helpers (`__udivdi3`/`__umoddi3`/`__divdi3`/`__moddi3`).
   alias. **Verified on device** in `rtos_probe2`: console output, `init`,
   `spawn` two tasks, context switch from bootstrap, task A yield -> task B,
   repeated task-context output, with bootloader/WorldFlip restored after.
-  Still to verify on device: tick-driven `delay`/blocking wakeups, timer
-  daemon callbacks, and dual-core SMP tick/cross-core yield.
+  Core0 tick/blocking hardware run `rtos_probe4` also passed:
+  `DELAY PASS` (delay(3) blocked then woke via CCOMPARE0 IRQ6 deferred
+  switch), `QUEUE_TIMEOUT PASS` (empty queue receive with 3-tick timeout),
+  `NOTIFY_WAKE PASS` (stored 0x1234 value), `SELF_IPI_SEND PASS` and
+  `SELF_IPI_RECV PASS` (register_crosscore_handler + send_crosscore_yield(0)
+  via FROM_CPU79->IRQ0 incremented a pinned-root counter), followed by
+  repeated `RTOS PROBE4 PASS` with no reset loop. Caveat: task B notified
+  task A before A reached `notify_wait`, so that line validated the stored
+  notification path rather than a blocked notify wake.
+  Still to verify on device: timer daemon callbacks, blocking notification
+  wake, and dual-core SMP tick IRQ15/cross-core IPI with core1 startup.
 - Earlier (pre-fix) hardware attempts for the record: wrapped ELF at 0x0 was
   loaded by ROM (segments loaded, entry 0x4037002c) but produced no probe
   output and looped through TG0WDT resets.
