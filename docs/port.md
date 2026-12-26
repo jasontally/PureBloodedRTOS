@@ -180,7 +180,8 @@ Note: in `/tmp/blood-dev` 01:43 the `--linker-script` flag appears ignored
 split I/D (vectors/text IRAM, rodata/data/bss/stack DRAM, `__stack_top =
 0x3FCDB700`, 64K main-stack reserve, 64 KiB static heap). For larger probes,
 `--opt=s` shrinks code/data enough to satisfy the default script's
-`stack overlaps .bss` assertion; check `readelf -S` after linking.
+`stack overlaps .bss` assertion; check `readelf -S` after linking. Reported to
+target.
 
 Target build with target 0d5f9685:
 
@@ -222,12 +223,16 @@ divide/mod helpers (`__udivdi3`/`__umoddi3`/`__divdi3`/`__moddi3`).
   0x5678), `TIMER_CALLBACK PASS` (5-tick one-shot timer daemon processed and
   invoked the deferred callback outside the spinlock, incrementing a pinned
   root counter), then `RTOS PROBE5 PASS` (18,984x) with no reset loop.
-  Still to verify on device: dual-core SMP tick IRQ15/cross-core IPI with
-  core1 startup (`std.port.start_core1` pending target). If the target does
-  not expose core1 startup before finalization, RTOS ships with documented
-  core0-only hardware verification: SMP scheduling rules remain host-tested,
-  the port's `start_secondary`/core1 paths remain built against the contract
-  but are not hardware-verified.
+  Combined dual-core SMP probe `rtos_probe6` passed on device:
+  `CORE0 TASK START`, `START_CORE1 PASS` (`std.port.start_core1(core1_entry)`),
+  `CORE1 TASK START`, `CORE1 TICK PASS` (core1 `delay(3)` woke via core0
+  CCOMPARE0 IRQ6 tick + crosscore IPI/IRQ0 deferred switch, core1 IRQ15 tick
+  running), `CORE0 SAW C1 READY`, `CORE0 NOTIFY SENT`, `CORE1 CROSS PASS`
+  (core0 `notify_task` -> port kick `send_crosscore_yield(1)` -> FROM_CPU80 ->
+  IRQ0 core1 -> blocked `notify_wait` woke with 0x99), and concurrent
+  `CORE1 SMP PASS` / `RTOS SMP PROBE PASS` output with no FAIL. Bootloader +
+  WorldFlip were restored and WorldFlip boots (app init rc=0, LCD/touch/audio,
+  ~53-57 fps). Core0+core1 port hardware verification is complete.
 - Earlier (pre-fix) hardware attempts for the record: wrapped ELF at 0x0 was
   loaded by ROM (segments loaded, entry 0x4037002c) but produced no probe
   output and looped through TG0WDT resets.

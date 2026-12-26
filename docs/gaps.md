@@ -52,10 +52,14 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
    truly blocked notify wake (`NOTIFY_BLOCKED PASS`) and timer daemon
    one-shot callback outside the spinlock (`TIMER_CALLBACK PASS`; callback
    receives the timer handle, not the user timer id), repeated
-   `RTOS PROBE5 PASS`. Remaining on-device verification: dual-core SMP tick
-   IRQ15/cross-core IPI after target adds `std.port.start_core1(entry)`, then
-   mark piece done. IRQ map updated to runtime `a6a2410`: tick core0=6,
-   core1=15, crosscore=0.
+   `RTOS PROBE5 PASS`. Combined SMP probe `rtos_probe6` then passed:
+   `START_CORE1 PASS`, `CORE1 TASK START`, `CORE1 TICK PASS` (core1 delay
+   woke via core0 tick + crosscore IPI/IRQ0 deferred switch, core1 IRQ15
+   running), `CORE1 CROSS PASS` (core0 `notify_task` -> port kick
+   `send_crosscore_yield(1)` -> FROM_CPU80->IRQ0 -> blocked `notify_wait`
+   value 0x99), concurrent SMP PASS; WorldFlip restored/verified. All RTOS
+   port hardware gates pass. IRQ map updated to runtime `a6a2410`: tick
+   core0=6, core1=15, crosscore=0.
    Earlier pre-fix attempts failed with no output/TG0WDT because IRAM
    `0x40370000..0x40378000` has no data alias; D/IRAM data/stack must use
    `0x3FC88000..0x3FCF0000` (`0x403...` data traps `EXCCAUSE=3`); fixed in
@@ -69,11 +73,11 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
    loaded; `spawn`/`start`/blocking port APIs are in namespace
    `purebloodedrtos`. The port's `.to_u64()` on a `u64` was fixed when the
    target compiler checked it.
-4. **SMP verification**: the port implements per-core startup
-   (`start`/`start_secondary`), a cross-core spinlock, cross-core yield kicks,
-   and core-1 tick observation. Core0 tick/delay/queue timeout/blocked
-   notify/timer callback/self-IPI are hardware-verified; core1/APPCPU bring-up
-   waits on target `std.port.start_core1(entry)` for a joint SMP slot.
+4. **SMP verification**: complete on device (`rtos_probe6`): `start_core1`
+   entry + `start_secondary`, core1 task delay/tick wake, core1 crosscore
+   IPI/IRQ0 wake, concurrent core0/core1 scheduling, shared pinned-root
+   observation. Core0 tick/delay/queue timeout/blocked notify/timer
+   callback/self-IPI are also hardware-verified.
 5. **Hardware testing**: core0 probes passed under coordinator leases with
    bootloader + WorldFlip restored after each run. Stack depths are FreeRTOS
    words and the port converts `stack_depth * 4` bytes (min 1024) for
