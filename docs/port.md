@@ -58,6 +58,19 @@ The port is pure Blood and uses no C, assembly, FFI, or hand-written shims.
   `Kernel.yield_pending_core(other)` and calls
   `std.port.send_crosscore_yield(other)` when needed.
 
+### Stack budget (ESP32-S3)
+
+Each task stack consumes `stack_depth` words × 4 bytes (`stack_bytes`), plus
+context/TCB metadata, from the target's 64 KiB static Blood heap (the same
+heap used by `RtosState` Vectors and application `Vec`/`String` allocations).
+In the probe5c configuration two 2048-word tasks, a 2048-word timer daemon,
+and a 256-word idle task total 25,600 bytes of stacks (before metadata), which
+fits; a realistic spawn set with multiple tasks should budget
+`sum(depth_words) * 4 + metadata <= 64 KiB`. The DRAM linker region is
+`0x3FC88000..0x3FCDB700` (`0x53700` bytes, with 64 KiB reserved for the main
+stack). The word→byte conversion is exercised by the target probes; `port/` is
+not loaded by the host release compiler, so no host unit test covers it.
+
 ### Stack and data address aliases (ESP32-S3)
 
 ESP32-S3 IRAM at `0x40370000..0x40378000` has no data alias; D/IRAM maps to
@@ -86,7 +99,11 @@ check/lint and builds ELF/staticlib.
   core 1's bootstrap context. Returns `false` until the primary `start` has
   completed; the boot/secondary entry can retry.
 - `spawn(name, stack_depth, priority, param, core_id, entry)`: creates the
-  kernel task plus a wrapped target context (`user_task_entry`). The wrapper
+  kernel task plus a wrapped target context (`user_task_entry`). Stack depths
+  are FreeRTOS `StackType_t` words; the port converts them to bytes (`*4`,
+  minimum 1024 bytes, cap `0xFFFF_FFF0`; `spawn` returns 0 for a depth above
+  `0x3FFF_FFFC` words). `std.port.context_create` rounds the size up to
+  16-byte alignment. The wrapper
   looks up the task's entry function, runs it with `param`, then self-deletes
   through `delete_task(0)` and halts if it somehow returns.
 - `delete_task(task)`: deletes through the kernel; if the kernel actually
@@ -189,8 +206,15 @@ divide/mod helpers (`__udivdi3`/`__umoddi3`/`__divdi3`/`__moddi3`).
   repeated `RTOS PROBE4 PASS` with no reset loop. Caveat: task B notified
   task A before A reached `notify_wait`, so that line validated the stored
   notification path rather than a blocked notify wake.
-  Still to verify on device: timer daemon callbacks, blocking notification
-  wake, and dual-core SMP tick IRQ15/cross-core IPI with core1 startup.
+  Follow-up single-core `rtos_probe5` (fixed probe callback: it receives the
+  timer handle, not the user timer id) passed on device:
+  `TIMER_CREATE PASS`, `TIMER_START PASS`, `NOTIFY_BLOCKED PASS` (task A
+  entered `notify_wait` before task B ran; B delayed 2 ticks then notified
+  0x5678), `TIMER_CALLBACK PASS` (5-tick one-shot timer daemon processed and
+  invoked the deferred callback outside the spinlock, incrementing a pinned
+  root counter), then `RTOS PROBE5 PASS` (18,984x) with no reset loop.
+  Still to verify on device: dual-core SMP tick IRQ15/cross-core IPI with
+  core1 startup (`std.port.start_core1` pending target).
 - Earlier (pre-fix) hardware attempts for the record: wrapped ELF at 0x0 was
   loaded by ROM (segments loaded, entry 0x4037002c) but produced no probe
   output and looped through TG0WDT resets.

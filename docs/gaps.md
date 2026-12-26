@@ -44,10 +44,18 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
    with no reset loop; console probe printed continuously. Bootloader and
    WorldFlip were restored and verified booting. Verified: root init, spawn
    two task contexts + idle, bootstrap switch, task A yield -> task B via
-   target syscall context switch, task-context USB output. Remaining on-device
-   verification: tick-driven delay/blocking wakeups, timer callbacks, dual-core
-   SMP tick/cross-core yield, then mark piece done. IRQ map updated to runtime
-   `a6a2410`: tick core0=6, core1=15, crosscore=0.
+   target syscall context switch, task-context USB output.
+   Core0 `rtos_probe4` then passed: `DELAY PASS` (tick deferred-switch wake),
+   `QUEUE_TIMEOUT PASS`, `NOTIFY_WAKE PASS` (stored notification value),
+   `SELF_IPI_SEND PASS`/`SELF_IPI_RECV PASS` (FROM_CPU79 -> IRQ0 handler),
+   repeated `RTOS PROBE4 PASS` with no reset loop. `rtos_probe5` then passed
+   truly blocked notify wake (`NOTIFY_BLOCKED PASS`) and timer daemon
+   one-shot callback outside the spinlock (`TIMER_CALLBACK PASS`; callback
+   receives the timer handle, not the user timer id), repeated
+   `RTOS PROBE5 PASS`. Remaining on-device verification: dual-core SMP tick
+   IRQ15/cross-core IPI after target adds `std.port.start_core1(entry)`, then
+   mark piece done. IRQ map updated to runtime `a6a2410`: tick core0=6,
+   core1=15, crosscore=0.
    Earlier pre-fix attempts failed with no output/TG0WDT because IRAM
    `0x40370000..0x40378000` has no data alias; D/IRAM data/stack must use
    `0x3FC88000..0x3FCF0000` (`0x403...` data traps `EXCCAUSE=3`); fixed in
@@ -60,10 +68,13 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
    `.to_u64()` on a `u64` was fixed when the target compiler checked it.
 4. **SMP verification**: the port implements per-core startup
    (`start`/`start_secondary`), a cross-core spinlock, cross-core yield kicks,
-   and core-1 tick observation. Dual-core behavior needs target runtime and
-   hardware/emulator tests once target dispatch is live.
-5. **Hardware testing**: none yet; requires a coordinator hardware lease and
-   backup per `resources/hardware.md`.
+   and core-1 tick observation. Core0 tick/delay/queue timeout/blocked
+   notify/timer callback/self-IPI are hardware-verified; core1/APPCPU bring-up
+   waits on target `std.port.start_core1(entry)` for a joint SMP slot.
+5. **Hardware testing**: core0 probes passed under coordinator leases with
+   bootloader + WorldFlip restored after each run. Stack depths are FreeRTOS
+   words and the port converts `stack_depth * 4` bytes (min 1024) for
+   `std.port.context_create`.
 
 ## Design constraints kept
 

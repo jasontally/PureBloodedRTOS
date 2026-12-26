@@ -46,8 +46,23 @@ priv fn ensure_context_slots(mut st: RtosState, id: u32) {
     }
 }
 
+// FreeRTOS stack depths are in StackType_t words (32-bit on Xtensa); target
+// std.port.context_create takes stack bytes, enforces a 1024-byte minimum, and
+// rounds the size up to 16-byte alignment internally. The ceiling below is a
+// defensive clamp for internal config callers; public `spawn` rejects a depth
+// whose byte size exceeds it before creating a kernel task.
+priv const MAX_STACK_BYTES: u32 = 0xFFFF_FFF0u32
+priv const MAX_STACK_WORDS: u32 = 0x3FFF_FFFCu32
+
 priv fn stack_bytes(requested: u32) -> u32 {
-    if requested < 1024 { 1024 } else { requested }
+    let bytes = requested.to_u64() * 4u64
+    if bytes < 1024u64 {
+        1024u32
+    } else if bytes > MAX_STACK_BYTES.to_u64() {
+        MAX_STACK_BYTES
+    } else {
+        bytes.to_u32()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -595,6 +610,7 @@ pub fn start_secondary() -> bool {
 
 pub fn spawn(name: str, stack_depth: u32, priority: u32, param: u32,
         core_id: i32, entry: fn(u32) -> ()) -> u32 {
+    if stack_depth > MAX_STACK_WORDS { return 0u32 }
     let irq = std.port.interrupt_save()
     port_lock()
     let (id, next) = borrow_rtos(|mut st| -> (u32, Option<std.port.ContextId>) {
