@@ -1,0 +1,526 @@
+namespace purebloodedrtos
+
+// Stream and message buffers (stream_buffer.c). The message length prefix is
+// 4 bytes (ESP-IDF Xtensa size_t), matching the 32-bit target behavior.
+
+pub const MESSAGE_LENGTH_BYTES: u32 = 4
+
+pub struct StreamBuffer {
+    storage: Vec<u8>,
+    head: u32,
+    tail: u32,
+    length: u32,
+    trigger_level: u32,
+    task_waiting_receive: u32,
+    task_waiting_send: u32,
+    is_message_buffer: bool,
+    static_allocation: bool,
+    stream_buffer_number: u32,
+}
+
+@derive(Copy, Eq)
+pub enum StreamSendAttempt {
+    Done(u32),
+    Blocked { cont: WaitContinuation },
+}
+
+pub enum StreamReceiveAttempt {
+    Done(Vec<u8>),
+    Blocked { cont: WaitContinuation },
+}
+
+priv fn sb_min(a: u32, b: u32) -> u32 {
+    if a < b { a } else { b }
+}
+
+priv fn sb_make_storage(n: u32) -> Vec<u8> {
+    let storage: Vec<u8> = Vec.with_capacity<u8>(n.to_u64())
+    let i: u32 = 0
+    while i < n {
+        storage.push(0u8)
+        i += 1
+    }
+    storage
+}
+
+pub fn StreamBuffer.new(buffer_size_bytes: u32, trigger_level: u32) -> StreamBuffer {
+    assert buffer_size_bytes > 0
+    assert trigger_level <= buffer_size_bytes
+    let trig = if trigger_level == 0 { 1 } else { trigger_level }
+    // Dynamic xStreamBufferGenericCreate increments the buffer size by one so
+    // the reported space equals the requested size.
+    let length = buffer_size_bytes + 1
+    StreamBuffer {
+        storage: sb_make_storage(length),
+        head: 0,
+        tail: 0,
+        length: length,
+        trigger_level: trig,
+        task_waiting_receive: 0,
+        task_waiting_send: 0,
+        is_message_buffer: false,
+        static_allocation: false,
+        stream_buffer_number: 0,
+    }
+}
+
+pub fn StreamBuffer.new_static(buffer_size_bytes: u32, trigger_level: u32) -> StreamBuffer {
+    assert buffer_size_bytes > 0
+    assert trigger_level <= buffer_size_bytes
+    let trig = if trigger_level == 0 { 1 } else { trigger_level }
+    // Static create uses the supplied buffer size directly (length-1 usable).
+    StreamBuffer {
+        storage: sb_make_storage(buffer_size_bytes),
+        head: 0,
+        tail: 0,
+        length: buffer_size_bytes,
+        trigger_level: trig,
+        task_waiting_receive: 0,
+        task_waiting_send: 0,
+        is_message_buffer: false,
+        static_allocation: true,
+        stream_buffer_number: 0,
+    }
+}
+
+pub fn MessageBuffer.new(buffer_size_bytes: u32, trigger_level: u32) -> StreamBuffer {
+    assert buffer_size_bytes > MESSAGE_LENGTH_BYTES
+    assert trigger_level <= buffer_size_bytes
+    let trig = if trigger_level == 0 { 1 } else { trigger_level }
+    let length = buffer_size_bytes + 1
+    StreamBuffer {
+        storage: sb_make_storage(length),
+        head: 0,
+        tail: 0,
+        length: length,
+        trigger_level: trig,
+        task_waiting_receive: 0,
+        task_waiting_send: 0,
+        is_message_buffer: true,
+        static_allocation: false,
+        stream_buffer_number: 0,
+    }
+}
+
+pub fn MessageBuffer.new_static(buffer_size_bytes: u32, trigger_level: u32) -> StreamBuffer {
+    assert buffer_size_bytes > MESSAGE_LENGTH_BYTES
+    assert trigger_level <= buffer_size_bytes
+    let trig = if trigger_level == 0 { 1 } else { trigger_level }
+    StreamBuffer {
+        storage: sb_make_storage(buffer_size_bytes),
+        head: 0,
+        tail: 0,
+        length: buffer_size_bytes,
+        trigger_level: trig,
+        task_waiting_receive: 0,
+        task_waiting_send: 0,
+        is_message_buffer: true,
+        static_allocation: true,
+        stream_buffer_number: 0,
+    }
+}
+
+pub fn StreamBuffer.bytes_available(sb: StreamBuffer) -> u32 {
+    if sb.head >= sb.tail {
+        sb.head - sb.tail
+    } else {
+        sb.length - (sb.tail - sb.head)
+    }
+}
+
+pub fn StreamBuffer.spaces_available(sb: StreamBuffer) -> u32 {
+    sb.length - 1 - sb.bytes_available()
+}
+
+pub fn StreamBuffer.is_empty(sb: StreamBuffer) -> bool {
+    sb.head == sb.tail
+}
+
+pub fn StreamBuffer.is_full(sb: StreamBuffer) -> bool {
+    let prefix = if sb.is_message_buffer { MESSAGE_LENGTH_BYTES } else { 0 }
+    sb.spaces_available() <= prefix
+}
+
+pub fn StreamBuffer.set_trigger_level(mut sb: StreamBuffer, trigger_level: u32) -> i32 {
+    let t = if trigger_level == 0 { 1 } else { trigger_level }
+    if t < sb.length {
+        sb.trigger_level = t
+        PD_PASS
+    } else {
+        PD_FAIL
+    }
+}
+
+pub fn StreamBuffer.trigger_level(sb: StreamBuffer) -> u32 {
+    sb.trigger_level
+}
+
+pub fn StreamBuffer.reset(mut sb: StreamBuffer) -> i32 {
+    if sb.task_waiting_receive == 0 && sb.task_waiting_send == 0 {
+        sb.head = 0
+        sb.tail = 0
+        PD_PASS
+    } else {
+        PD_FAIL
+    }
+}
+
+pub fn StreamBuffer.delete(mut sb: StreamBuffer) {
+    sb.head = 0
+    sb.tail = 0
+    sb.task_waiting_receive = 0
+    sb.task_waiting_send = 0
+    sb.storage.clear()
+    sb.length = 0
+}
+
+pub fn StreamBuffer.stream_buffer_number(sb: StreamBuffer) -> u32 {
+    sb.stream_buffer_number
+}
+
+pub fn StreamBuffer.set_stream_buffer_number(mut sb: StreamBuffer, number: u32) {
+    sb.stream_buffer_number = number
+}
+
+pub fn StreamBuffer.stream_buffer_type(sb: StreamBuffer) -> u8 {
+    if sb.is_message_buffer { 1 } else { 0 }
+}
+
+priv fn StreamBuffer.write_bytes(mut sb: StreamBuffer, data: [u8], start_head: u32) -> u32 {
+    let n = data.len().to_u32()
+    let h = start_head
+    let first = sb_min(sb.length - h, n)
+    let i: u32 = 0
+    while i < first {
+        sb.storage[(h + i).to_u64()] = data[i.to_u64()]
+        i += 1
+    }
+    if n > first {
+        let rest = n - first
+        let j: u32 = 0
+        while j < rest {
+            sb.storage[j.to_u64()] = data[(first + j).to_u64()]
+            j += 1
+        }
+    }
+    h += n
+    if h >= sb.length { h -= sb.length }
+    h
+}
+
+priv fn StreamBuffer.write_u32_prefix(mut sb: StreamBuffer, value: u32, start_head: u32) -> u32 {
+    let bytes: [u8; 4] = [value.to_u8(), (value >> 8).to_u8(), (value >> 16).to_u8(), (value >> 24).to_u8()]
+    sb.write_bytes(bytes, start_head)
+}
+
+priv fn StreamBuffer.read_bytes(sb: StreamBuffer, count: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(count.to_u64())
+    let t = sb.tail
+    let first = sb_min(sb.length - t, count)
+    let i: u32 = 0
+    while i < first {
+        out.push(sb.storage[(t + i).to_u64()])
+        i += 1
+    }
+    if count > first {
+        let rest = count - first
+        let j: u32 = 0
+        while j < rest {
+            out.push(sb.storage[j.to_u64()])
+            j += 1
+        }
+    }
+    let _ = t
+    out
+}
+
+priv fn StreamBuffer.advance_tail(mut sb: StreamBuffer, count: u32) -> u32 {
+    let t = sb.tail + count
+    if t >= sb.length { t -= sb.length }
+    // count is always <= length; a single subtraction is enough.
+    sb.tail = t
+    t
+}
+
+priv fn StreamBuffer.read_prefix(sb: StreamBuffer) -> u32 {
+    let b: Vec<u8> = sb.read_bytes(MESSAGE_LENGTH_BYTES)
+    b[0u64].to_u32() | (b[1u64].to_u32() << 8) | (b[2u64].to_u32() << 16) | (b[3u64].to_u32() << 24)
+}
+
+priv fn StreamBuffer.write_message(mut sb: StreamBuffer, data: [u8], space: u32, required_space: u32) -> u32 {
+    let data_len = data.len().to_u32()
+    if sb.is_message_buffer {
+        if space >= required_space {
+            let nh = sb.write_u32_prefix(data_len, sb.head)
+            nh = sb.write_bytes(data, nh)
+            sb.head = nh
+            data_len
+        } else {
+            0
+        }
+    } else {
+        let n = sb_min(data_len, space)
+        if n > 0 {
+            let nh = sb.write_bytes(data[0..n.to_u64()], sb.head)
+            sb.head = nh
+        }
+        n
+    }
+}
+
+priv fn StreamBuffer.send_completed(mut sb: StreamBuffer, mut k: Kernel) {
+    if sb.task_waiting_receive != 0 {
+        let target = sb.task_waiting_receive
+        sb.task_waiting_receive = 0
+        let _ = k.notify_task(target, 0, 0, .NoAction)
+    }
+}
+
+priv fn StreamBuffer.receive_completed(mut sb: StreamBuffer, mut k: Kernel) {
+    if sb.task_waiting_send != 0 {
+        let target = sb.task_waiting_send
+        sb.task_waiting_send = 0
+        let _ = k.notify_task(target, 0, 0, .NoAction)
+    }
+}
+
+pub fn StreamBuffer.send_attempt(mut sb: StreamBuffer, mut k: Kernel, data: [u8],
+        ticks_to_wait: u32, cont_in: WaitContinuation) -> StreamSendAttempt {
+    let data_len = data.len().to_u32()
+    let max_space = sb.length - 1
+    let required_space = data_len
+    if cont_in.waiting_notify {
+        let _ = k.notify_wait_attempt(0, 0, 0, 0)
+    }
+    let cont = cont_in
+    cont.waiting_notify = false
+    if !cont.entry_time_set && cont.ticks_remaining == 0 && ticks_to_wait > 0 {
+        cont.ticks_remaining = ticks_to_wait
+    }
+    let ticks = cont.ticks_remaining
+    if sb.is_message_buffer {
+        // data_len + 4 must not overflow.
+        assert data_len <= 0xffff_fffb
+        required_space += MESSAGE_LENGTH_BYTES
+        if required_space > max_space {
+            ticks = 0
+        }
+    } else {
+        if required_space > max_space {
+            required_space = max_space
+        }
+    }
+    if ticks > 0 {
+        loop {
+            let space = sb.spaces_available()
+            if space >= required_space { break }
+            if !cont.entry_time_set {
+                cont.timeout = k.set_timeout_state()
+                cont.entry_time_set = true
+            }
+            let (expired, new_timeout, remaining) = k.check_for_timeout(cont.timeout, cont.ticks_remaining)
+            cont.timeout = new_timeout
+            cont.ticks_remaining = remaining
+            if expired {
+                cont.ticks_remaining = 0
+                break
+            }
+            let _ = k.notify_state_clear(0, 0)
+            // FreeRTOS configASSERTs that only one task waits to send.
+            assert sb.task_waiting_send == 0
+            sb.task_waiting_send = k.current_task()
+            match k.notify_wait_attempt(0, 0, 0, cont.ticks_remaining) {
+                .Blocked => {
+                    cont.waiting_notify = true
+                    return .Blocked { cont: cont }
+                }
+                .Done { .. } => {
+                    // Woken/settled without blocking (unlikely); retry loop.
+                    if sb.task_waiting_send == k.current_task() {
+                        sb.task_waiting_send = 0
+                    }
+                }
+            }
+        }
+    }
+    let space = sb.spaces_available()
+    let sent = sb.write_message(data, space, required_space)
+    if sent > 0 && sb.bytes_available() >= sb.trigger_level {
+        sb.send_completed(mut k)
+    }
+    .Done(sent)
+}
+
+pub fn StreamBuffer.receive_attempt(mut sb: StreamBuffer, mut k: Kernel, max_bytes: u32,
+        ticks_to_wait: u32, cont_in: WaitContinuation) -> StreamReceiveAttempt {
+    let prefix = if sb.is_message_buffer { MESSAGE_LENGTH_BYTES } else { 0 }
+    if cont_in.waiting_notify {
+        let _ = k.notify_wait_attempt(0, 0, 0, 0)
+    }
+    let cont = cont_in
+    cont.waiting_notify = false
+    if !cont.entry_time_set && cont.ticks_remaining == 0 && ticks_to_wait > 0 {
+        cont.ticks_remaining = ticks_to_wait
+    }
+    let ticks = cont.ticks_remaining
+    let available = sb.bytes_available()
+    if ticks > 0 {
+        loop {
+            available = sb.bytes_available()
+            if available > prefix { break }
+            if !cont.entry_time_set {
+                cont.timeout = k.set_timeout_state()
+                cont.entry_time_set = true
+            }
+            let (expired, new_timeout, remaining) = k.check_for_timeout(cont.timeout, cont.ticks_remaining)
+            cont.timeout = new_timeout
+            cont.ticks_remaining = remaining
+            if expired {
+                cont.ticks_remaining = 0
+                break
+            }
+            let _ = k.notify_state_clear(0, 0)
+            assert sb.task_waiting_receive == 0
+            sb.task_waiting_receive = k.current_task()
+            match k.notify_wait_attempt(0, 0, 0, cont.ticks_remaining) {
+                .Blocked => {
+                    cont.waiting_notify = true
+                    return .Blocked { cont: cont }
+                }
+                .Done { .. } => {
+                    if sb.task_waiting_receive == k.current_task() {
+                        sb.task_waiting_receive = 0
+                    }
+                }
+            }
+        }
+    }
+    available = sb.bytes_available()
+    let received: Vec<u8> = []
+    if available > prefix {
+        if sb.is_message_buffer {
+            let msg_len = sb.read_prefix()
+            if msg_len <= max_bytes && available >= MESSAGE_LENGTH_BYTES + msg_len {
+                let saved_tail = sb.tail
+                // Temporarily skip the 4-byte prefix to read the payload, then
+                // commit the whole prefix+payload advance.
+                let t_after_prefix = saved_tail + MESSAGE_LENGTH_BYTES
+                if t_after_prefix >= sb.length { t_after_prefix -= sb.length }
+                sb.tail = t_after_prefix
+                received = sb.read_bytes(msg_len)
+                sb.tail = saved_tail
+                sb.advance_tail(MESSAGE_LENGTH_BYTES + msg_len)
+            }
+        } else {
+            let count = sb_min(available, max_bytes)
+            received = sb.read_bytes(count)
+            sb.advance_tail(count)
+        }
+    }
+    if received.len() > 0 {
+        sb.receive_completed(mut k)
+    }
+    .Done(received)
+}
+
+pub fn StreamBuffer.send_now(mut sb: StreamBuffer, mut k: Kernel, data: [u8]) -> u32 {
+    match sb.send_attempt(mut k, data, 0, WaitContinuation { ticks_remaining: 0 }) {
+        .Done(n) => n,
+        .Blocked { .. } => 0,
+    }
+}
+
+pub fn StreamBuffer.receive_now(mut sb: StreamBuffer, mut k: Kernel, max_bytes: u32) -> Vec<u8> {
+    match sb.receive_attempt(mut k, max_bytes, 0, WaitContinuation { ticks_remaining: 0 }) {
+        .Done(v) => v,
+        .Blocked { .. } => [],
+    }
+}
+
+pub fn StreamBuffer.send_from_isr(mut sb: StreamBuffer, mut k: Kernel, data: [u8]) -> (u32, bool) {
+    let data_len = data.len().to_u32()
+    let max_space = sb.length - 1
+    let required_space = data_len
+    if sb.is_message_buffer {
+        assert data_len <= 0xffff_fffb
+        required_space += MESSAGE_LENGTH_BYTES
+    }
+    let space = sb.spaces_available()
+    let sent = sb.write_message(data, space, required_space)
+    let woken = false
+    if sent > 0 && sb.bytes_available() >= sb.trigger_level {
+        if sb.task_waiting_receive != 0 {
+            let target = sb.task_waiting_receive
+            sb.task_waiting_receive = 0
+            let res = k.notify_task_from_isr(target, 0, 0, .NoAction)
+            woken = res.woken
+        }
+    }
+    let _ = max_space
+    (sent, woken)
+}
+
+pub fn StreamBuffer.receive_from_isr(mut sb: StreamBuffer, mut k: Kernel, max_bytes: u32) -> (Vec<u8>, bool) {
+    let prefix = if sb.is_message_buffer { MESSAGE_LENGTH_BYTES } else { 0 }
+    let available = sb.bytes_available()
+    let received: Vec<u8> = []
+    if available > prefix {
+        if sb.is_message_buffer {
+            let msg_len = sb.read_prefix()
+            if msg_len <= max_bytes && available >= MESSAGE_LENGTH_BYTES + msg_len {
+                let saved_tail = sb.tail
+                let t_after = saved_tail + MESSAGE_LENGTH_BYTES
+                if t_after >= sb.length { t_after -= sb.length }
+                sb.tail = t_after
+                received = sb.read_bytes(msg_len)
+                sb.tail = saved_tail
+                sb.advance_tail(MESSAGE_LENGTH_BYTES + msg_len)
+            }
+        } else {
+            let count = sb_min(available, max_bytes)
+            received = sb.read_bytes(count)
+            sb.advance_tail(count)
+        }
+    }
+    let woken = false
+    if received.len() > 0 && sb.task_waiting_send != 0 {
+        let target = sb.task_waiting_send
+        sb.task_waiting_send = 0
+        let res = k.notify_task_from_isr(target, 0, 0, .NoAction)
+        woken = res.woken
+    }
+    (received, woken)
+}
+
+pub fn StreamBuffer.next_message_length_bytes(sb: StreamBuffer) -> u32 {
+    if !sb.is_message_buffer { return 0 }
+    let available = sb.bytes_available()
+    if available > MESSAGE_LENGTH_BYTES {
+        let b: Vec<u8> = sb.read_bytes(MESSAGE_LENGTH_BYTES)
+        b[0u64].to_u32() | (b[1u64].to_u32() << 8) | (b[2u64].to_u32() << 16) | (b[3u64].to_u32() << 24)
+    } else {
+        0
+    }
+}
+
+pub fn StreamBuffer.send_completed_from_isr(mut sb: StreamBuffer, mut k: Kernel) -> (i32, bool) {
+    if sb.task_waiting_receive != 0 {
+        let target = sb.task_waiting_receive
+        sb.task_waiting_receive = 0
+        let res = k.notify_task_from_isr(target, 0, 0, .NoAction)
+        (PD_PASS, res.woken)
+    } else {
+        (PD_FAIL, false)
+    }
+}
+
+pub fn StreamBuffer.receive_completed_from_isr(mut sb: StreamBuffer, mut k: Kernel) -> (i32, bool) {
+    if sb.task_waiting_send != 0 {
+        let target = sb.task_waiting_send
+        sb.task_waiting_send = 0
+        let res = k.notify_task_from_isr(target, 0, 0, .NoAction)
+        (PD_PASS, res.woken)
+    } else {
+        (PD_FAIL, false)
+    }
+}

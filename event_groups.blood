@@ -1,0 +1,214 @@
+namespace purebloodedrtos
+
+// Event groups (event_groups.c). Bits 24..31 encode wait-item control bits in
+// task event list items, matching the reference 32-bit layout.
+
+pub const EVENT_CLEAR_EVENTS_ON_EXIT_BIT: u32 = 0x0100_0000
+pub const EVENT_UNBLOCKED_DUE_TO_BIT_SET: u32 = 0x0200_0000
+pub const EVENT_WAIT_FOR_ALL_BITS: u32 = 0x0400_0000
+pub const EVENT_EVENT_BITS_CONTROL_BYTES: u32 = 0xff00_0000
+
+pub struct EventGroup {
+    bits: u32,
+    wait_list: u32,
+    event_group_number: u32,
+    static_allocation: bool,
+}
+
+@derive(Copy, Eq)
+pub enum EventWaitAttempt {
+    Done(u32),
+    Blocked,
+}
+
+pub fn EventGroup.new(mut k: Kernel) -> EventGroup {
+    EventGroup {
+        bits: 0,
+        wait_list: k.list_new(),
+        event_group_number: 0,
+        static_allocation: false,
+    }
+}
+
+pub fn EventGroup.new_static(mut k: Kernel) -> EventGroup {
+    EventGroup {
+        bits: 0,
+        wait_list: k.list_new(),
+        event_group_number: 0,
+        static_allocation: true,
+    }
+}
+
+pub fn EventGroup.bits(g: EventGroup) -> u32 {
+    g.bits
+}
+
+pub fn EventGroup.bits_from_isr(g: EventGroup) -> u32 {
+    g.bits
+}
+
+pub fn EventGroup.event_group_number(g: EventGroup) -> u32 {
+    g.event_group_number
+}
+
+pub fn EventGroup.set_event_group_number(mut g: EventGroup, number: u32) {
+    g.event_group_number = number
+}
+
+pub fn EventGroup.clear_bits(mut g: EventGroup, bits_to_clear: u32) -> u32 {
+    assert (bits_to_clear & EVENT_EVENT_BITS_CONTROL_BYTES) == 0
+    let old = g.bits
+    g.bits &= ~bits_to_clear
+    old
+}
+
+pub fn EventGroup.clear_bits_from_isr(mut g: EventGroup, bits_to_clear: u32) -> i32 {
+    assert (bits_to_clear & EVENT_EVENT_BITS_CONTROL_BYTES) == 0
+    g.bits &= ~bits_to_clear
+    PD_PASS
+}
+
+priv fn EventGroup.set_bits_with_woken(mut g: EventGroup, mut k: Kernel, bits_to_set: u32) -> (u32, bool) {
+    assert (bits_to_set & EVENT_EVENT_BITS_CONTROL_BYTES) == 0
+    g.bits |= bits_to_set
+    let bits_to_clear: u32 = 0
+    let any_woken = false
+    let cur = k.list_head(g.wait_list)
+    while cur != 0 {
+        let next = k.node_next(cur)
+        let item_value = k.node_value(cur)
+        let control = item_value & EVENT_EVENT_BITS_CONTROL_BYTES
+        let waited_for = item_value & ~EVENT_EVENT_BITS_CONTROL_BYTES
+        let matched = false
+        if (control & EVENT_WAIT_FOR_ALL_BITS) == 0 {
+            if (waited_for & g.bits) != 0 { matched = true }
+        } else if (waited_for & g.bits) == waited_for {
+            matched = true
+        }
+        if matched {
+            if (control & EVENT_CLEAR_EVENTS_ON_EXIT_BIT) != 0 {
+                bits_to_clear |= waited_for
+            }
+            let owner = k.node_owner(cur)
+            if k.remove_task_from_unordered_event_list(owner,
+                g.bits | EVENT_UNBLOCKED_DUE_TO_BIT_SET) {
+                any_woken = true
+            }
+        }
+        cur = next
+    }
+    g.bits &= ~bits_to_clear
+    (g.bits, any_woken)
+}
+
+pub fn EventGroup.set_bits(mut g: EventGroup, mut k: Kernel, bits_to_set: u32) -> u32 {
+    let (bits, _woke) = g.set_bits_with_woken(mut k, bits_to_set)
+    bits
+}
+
+pub fn EventGroup.set_bits_from_isr(mut g: EventGroup, mut k: Kernel, bits_to_set: u32) -> (i32, bool) {
+    let (_bits, woken) = g.set_bits_with_woken(mut k, bits_to_set)
+    (PD_PASS, woken)
+}
+
+pub fn EventGroup.delete(mut g: EventGroup, mut k: Kernel) {
+    while !k.list_is_empty(g.wait_list) {
+        let head = k.list_head(g.wait_list)
+        let owner = k.node_owner(head)
+        let _ = k.remove_task_from_unordered_event_list(owner, EVENT_UNBLOCKED_DUE_TO_BIT_SET)
+    }
+    g.bits = 0
+}
+
+priv fn test_wait_condition(current: u32, bits_to_wait_for: u32, wait_for_all: bool) -> bool {
+    if wait_for_all {
+        (current & bits_to_wait_for) == bits_to_wait_for
+    } else {
+        (current & bits_to_wait_for) != 0
+    }
+}
+
+pub fn EventGroup.wait_bits_attempt(mut g: EventGroup, mut k: Kernel,
+        bits_to_wait_for: u32, clear_on_exit: bool, wait_for_all: bool,
+        ticks_to_wait: u32) -> EventWaitAttempt {
+    assert (bits_to_wait_for & EVENT_EVENT_BITS_CONTROL_BYTES) == 0
+    assert bits_to_wait_for != 0
+    if test_wait_condition(g.bits, bits_to_wait_for, wait_for_all) {
+        let ret = g.bits
+        if clear_on_exit {
+            g.bits &= ~bits_to_wait_for
+        }
+        return .Done(ret)
+    }
+    if ticks_to_wait == 0 {
+        return .Done(g.bits)
+    }
+    let control: u32 = 0
+    if clear_on_exit { control |= EVENT_CLEAR_EVENTS_ON_EXIT_BIT }
+    if wait_for_all { control |= EVENT_WAIT_FOR_ALL_BITS }
+    k.place_current_on_unordered_event_list(g.wait_list,
+        bits_to_wait_for | control, ticks_to_wait)
+    .Blocked
+}
+
+pub fn EventGroup.wait_bits_finish(mut g: EventGroup, mut k: Kernel,
+        bits_to_wait_for: u32, clear_on_exit: bool, wait_for_all: bool) -> u32 {
+    let ret = k.task_reset_event_item_value(0)
+    if (ret & EVENT_UNBLOCKED_DUE_TO_BIT_SET) == 0 {
+        ret = g.bits
+        if test_wait_condition(ret, bits_to_wait_for, wait_for_all) {
+            if clear_on_exit {
+                g.bits &= ~bits_to_wait_for
+            }
+        }
+    }
+    ret & ~EVENT_EVENT_BITS_CONTROL_BYTES
+}
+
+pub fn EventGroup.wait_bits_now(mut g: EventGroup, mut k: Kernel,
+        bits_to_wait_for: u32, clear_on_exit: bool, wait_for_all: bool) -> u32 {
+    match g.wait_bits_attempt(mut k, bits_to_wait_for, clear_on_exit, wait_for_all, 0) {
+        .Done(v) => v,
+        .Blocked => 0,
+    }
+}
+
+pub fn EventGroup.sync_attempt(mut g: EventGroup, mut k: Kernel,
+        bits_to_set: u32, bits_to_wait_for: u32, ticks_to_wait: u32) -> EventWaitAttempt {
+    assert (bits_to_wait_for & EVENT_EVENT_BITS_CONTROL_BYTES) == 0
+    assert bits_to_wait_for != 0
+    let original = g.bits
+    let _ = g.set_bits(mut k, bits_to_set)
+    if ((original | bits_to_set) & bits_to_wait_for) == bits_to_wait_for {
+        let ret = original | bits_to_set
+        g.bits &= ~bits_to_wait_for
+        return .Done(ret)
+    }
+    if ticks_to_wait == 0 {
+        return .Done(g.bits)
+    }
+    k.place_current_on_unordered_event_list(g.wait_list,
+        bits_to_wait_for | EVENT_CLEAR_EVENTS_ON_EXIT_BIT | EVENT_WAIT_FOR_ALL_BITS,
+        ticks_to_wait)
+    .Blocked
+}
+
+pub fn EventGroup.sync_finish(mut g: EventGroup, mut k: Kernel,
+        bits_to_wait_for: u32) -> u32 {
+    let ret = k.task_reset_event_item_value(0)
+    if (ret & EVENT_UNBLOCKED_DUE_TO_BIT_SET) == 0 {
+        ret = g.bits
+        if (ret & bits_to_wait_for) == bits_to_wait_for {
+            g.bits &= ~bits_to_wait_for
+        }
+    }
+    ret & ~EVENT_EVENT_BITS_CONTROL_BYTES
+}
+
+pub fn EventGroup.sync_now(mut g: EventGroup, mut k: Kernel,
+        bits_to_set: u32, bits_to_wait_for: u32) -> u32 {
+    match g.sync_attempt(mut k, bits_to_set, bits_to_wait_for, 0) {
+        .Done(v) => v,
+        .Blocked => 0,
+    }
+}

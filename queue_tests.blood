@@ -1,0 +1,264 @@
+namespace purebloodedrtos
+
+priv fn q_config() -> Config {
+    Config {
+        max_priorities: 25,
+        tick_rate_hz: 1000,
+        number_of_cores: 1,
+        max_task_name_len: 17,
+        notification_entries: 1,
+        use_preemption: true,
+        use_time_slicing: true,
+        idle_should_yield: true,
+    }
+}
+
+test "queue fifo front overwrite peek and counts" {
+    let k = Kernel.new(q_config())
+    let q: Queue<u32> = Queue.new<u32>(mut k, 3)
+    assert q.len() == 0
+    assert q.spaces_available() == 3
+    assert q.try_send(mut k, 10, .Back) == PD_PASS
+    assert q.try_send(mut k, 20, .Back) == PD_PASS
+    assert q.try_send(mut k, 5, .Front) == PD_PASS
+    assert q.messages_waiting() == 3
+    assert q.try_send(mut k, 30, .Back) == ERR_QUEUE_FULL
+    assert q.try_peek(mut k) == .Some(5)
+    assert q.messages_waiting() == 3
+    assert q.try_receive(mut k) == .Some(5)
+    assert q.try_receive(mut k) == .Some(10)
+    assert q.try_receive(mut k) == .Some(20)
+    assert q.try_receive(mut k) == .None
+    assert q.is_empty()
+
+    let one: Queue<u32> = Queue.new<u32>(mut k, 1)
+    assert one.try_send(mut k, 1, .Back) == PD_PASS
+    assert one.try_send(mut k, 2, .Overwrite) == PD_PASS
+    assert one.messages_waiting() == 1
+    assert one.try_receive(mut k) == .Some(2)
+    assert one.try_send(mut k, 3, .Overwrite) == PD_PASS
+    assert one.messages_waiting() == 1
+}
+
+test "queue blocking send wakes on receive and retries" {
+    let k = Kernel.new(q_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let q: Queue<u32> = Queue.new<u32>(mut k, 1)
+    k.switch_context(0)
+    assert k.current_task() == a
+    let wait = WaitContinuation { ticks_remaining: 0 }
+    match q.send_attempt(mut k, 1, .Back, wait) {
+        .Done(status) => { assert status == PD_PASS }
+        .Blocked { .. } => { assert false }
+    }
+    let blocked = q.send_attempt(mut k, 2, .Back, WaitContinuation { ticks_remaining: 5 })
+    let cont = match blocked {
+        .Blocked { cont } => cont,
+        .Done(_) => { assert false; WaitContinuation {} },
+    }
+    assert k.task_state(a) == .Running
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked
+    // Another task runs and receives the first item, waking the blocked sender.
+    let b = k.create_task("b", 128, 2, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == b
+    let got = q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 0 })
+    match got {
+        .Done { status, item } => {
+            assert status == PD_PASS && item == .Some(1)
+        }
+        .Blocked { .. } => { assert false }
+    }
+    assert k.task_state(a) == .Ready
+    k.switch_context(0)
+    assert k.current_task() == a
+    let retry = q.send_attempt(mut k, 2, .Back, cont)
+    match retry {
+        .Done(status) => { assert status == PD_PASS }
+        .Blocked { .. } => { assert false }
+    }
+    assert q.messages_waiting() == 1
+}
+
+test "queue blocking receive times out" {
+    let k = Kernel.new(q_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let q: Queue<u32> = Queue.new<u32>(mut k, 1)
+    k.switch_context(0)
+    let blocked = q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 3 })
+    let cont = match blocked {
+        .Blocked { cont } => cont,
+        .Done { .. } => { assert false; WaitContinuation {} },
+    }
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked
+    let i: u32 = 0
+    while i < 3 { let _ = k.tick_increment(); i += 1 }
+    assert k.task_state(a) == .Ready
+    k.switch_context(0)
+    let retry = q.receive_attempt(mut k, cont)
+    match retry {
+        .Done { status, item } => {
+            assert status == ERR_QUEUE_EMPTY && item == .None
+        }
+        .Blocked { .. } => { assert false }
+    }
+}
+
+test "queue ISR send receive woken flag and semaphore give" {
+    let k = Kernel.new(q_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let q: Queue<u32> = Queue.new<u32>(mut k, 1)
+    k.switch_context(0)
+    // a blocks on receive
+    let _ = q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 10 })
+    k.switch_context(0)
+    let (status, woken) = q.send_from_isr(mut k, 99, .Back)
+    assert status == PD_PASS && woken
+    assert k.task_state(a) == .Ready
+
+    let sem: Queue<()> = Queue.new_binary(mut k)
+    assert sem.take_try(mut k) == ERR_QUEUE_EMPTY
+    assert sem.give(mut k) == PD_PASS
+    assert sem.give(mut k) == ERR_QUEUE_FULL
+    assert sem.take_try(mut k) == PD_PASS
+    assert sem.take_try(mut k) == ERR_QUEUE_EMPTY
+}
+
+test "counting semaphore limits and initial count" {
+    let k = Kernel.new(q_config())
+    let sem: Queue<()> = Queue.new_counting(mut k, 3, 2)
+    assert sem.messages_waiting() == 2
+    assert sem.take_try(mut k) == PD_PASS
+    assert sem.take_try(mut k) == PD_PASS
+    assert sem.take_try(mut k) == ERR_QUEUE_EMPTY
+    assert sem.give(mut k) == PD_PASS
+    assert sem.give(mut k) == PD_PASS
+    assert sem.give(mut k) == PD_PASS
+    assert sem.give(mut k) == ERR_QUEUE_FULL
+    assert sem.messages_waiting() == 3
+}
+
+test "mutex priority inheritance and disinherit" {
+    let k = Kernel.new(q_config())
+    let _ = k.start_scheduler()
+    let low = k.create_task("low", 128, 1, 0, 0)
+    let med = k.create_task("med", 128, 2, 0, 0)
+    let m: Queue<()> = Queue.new_mutex(mut k)
+    k.switch_context(0)
+    assert k.current_task() == med
+    k.set_priority(low, 1)
+    k.switch_context(0)
+    // low is lower priority so med stays; drop med priority temporarily to run low
+    k.set_priority(med, 1)
+    k.switch_context(0)
+    // same priority round robin; select low by suspending med then resuming
+    k.suspend_task(med)
+    k.switch_context(0)
+    assert k.current_task() == low
+    assert m.take_try(mut k) == PD_PASS
+    assert m.mutex_holder() == low
+    assert k.task_priority(low) == 1
+    let high = k.create_task("high", 128, 4, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == high
+    let blocked = m.take_attempt(mut k, WaitContinuation { ticks_remaining: 10 })
+    let cont = match blocked {
+        .Blocked { cont } => cont,
+        .Done(s) => { assert s == PD_PASS; WaitContinuation {} },
+    }
+    assert k.task_priority(low) == 4
+    k.resume_task(med)
+    k.switch_context(0)
+    assert k.current_task() == low
+    let _ = cont
+    assert m.give(mut k) == PD_PASS
+    assert k.task_priority(low) == 1
+    assert m.mutex_holder() == 0
+    k.switch_context(0)
+    assert k.current_task() == high
+    // high retries take
+    let retry = m.take_attempt(mut k, WaitContinuation { ticks_remaining: 10 })
+    match retry {
+        .Done(status) => { assert status == PD_PASS }
+        .Blocked { .. } => { assert false }
+    }
+    assert m.mutex_holder() == high
+    assert k.task_priority(high) == 4
+}
+
+test "recursive mutex nested take and give" {
+    let k = Kernel.new(q_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 2, 0, 0)
+    let m: Queue<()> = Queue.new_recursive_mutex(mut k)
+    k.switch_context(0)
+    assert m.take_recursive_try(mut k) == PD_PASS
+    assert m.recursive_count() == 1
+    assert m.take_recursive_try(mut k) == PD_PASS
+    assert m.recursive_count() == 2
+    assert m.mutex_holder() == a
+    assert m.give_recursive(mut k) == PD_PASS
+    assert m.recursive_count() == 1
+    assert m.mutex_holder() == a
+    assert m.give_recursive(mut k) == PD_PASS
+    assert m.recursive_count() == 0
+    assert m.mutex_holder() == 0
+    assert m.take_try(mut k) == PD_PASS
+}
+
+test "queue ISR receive returns item and ISR woken flag is call-local" {
+    let k = Kernel.new(q_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let q: Queue<u32> = Queue.new<u32>(mut k, 2)
+    let (st, item, woken) = q.receive_from_isr(mut k)
+    assert st == ERR_QUEUE_EMPTY && item == .None && !woken
+    assert q.try_send(mut k, 77, .Back) == PD_PASS
+    // An unrelated pending yield must not make this ISR call claim a wake.
+    k.missed_yield()
+    let (st2, item2, woken2) = q.receive_from_isr(mut k)
+    assert st2 == PD_PASS && item2 == .Some(77) && !woken2
+    let _ = k.take_yield_pending(0)
+    // A waiting higher priority task makes the ISR report woken.
+    k.switch_context(0)
+    assert k.current_task() == a
+    let _ = q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 10 })
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked
+    let (st3, woken3) = q.send_from_isr(mut k, 88, .Back)
+    assert st3 == PD_PASS && woken3
+    assert k.task_state(a) == .Ready
+}
+
+test "queue set semaphore ISR give notifies set and woken is call-local" {
+    let k = Kernel.new(q_config())
+    let set = QueueSet.new(mut k, 2)
+    let sem: Queue<()> = Queue.new_binary(mut k)
+    assert sem.add_to_set(set) == PD_PASS
+    k.missed_yield()
+    let (st, woken) = sem.give_from_isr(mut k)
+    assert st == PD_PASS && !woken
+    assert set.messages_waiting(k) == 1
+    let id = set.select_from_set_from_isr(mut k)
+    assert id == sem.id()
+}
+
+test "queue reset wakes waiting sender" {
+    let k = Kernel.new(q_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let q: Queue<u32> = Queue.new<u32>(mut k, 1)
+    k.switch_context(0)
+    assert q.try_send(mut k, 1, .Back) == PD_PASS
+    let _ = q.send_attempt(mut k, 2, .Back, WaitContinuation { ticks_remaining: 10 })
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked
+    assert q.reset(mut k, false) == PD_PASS
+    assert k.task_state(a) == .Ready
+    assert q.messages_waiting() == 0
+}

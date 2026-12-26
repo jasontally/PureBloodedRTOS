@@ -1,0 +1,243 @@
+namespace purebloodedrtos
+
+priv fn tu_config() -> Config {
+    Config {
+        max_priorities: 25,
+        tick_rate_hz: 1000,
+        number_of_cores: 1,
+        max_task_name_len: 17,
+        notification_entries: 1,
+        use_preemption: true,
+        use_time_slicing: true,
+        idle_should_yield: true,
+        num_tls_pointers: 3,
+    }
+}
+
+priv fn hook_noop() {}
+
+priv fn tag_hook(param: u32) -> i32 {
+    param.to_i32() + 1
+}
+
+priv fn tls_del_noop(index: u32, value: u64) {
+    let _ = index
+    let _ = value
+}
+
+test "task stack metadata numbers static tags and info" {
+    let k = Kernel.new(tu_config())
+    let a = k.create_task("a", 256, 3, 11, 0)
+    let b = k.create_task_static("b", 128, 1, 22, 0)
+    assert k.task_is_static(b)
+    assert !k.task_is_static(a)
+    assert k.task_is_idle(a) == false
+    k.task_set_stack_bounds(a, 1000, 2000, 77)
+    assert k.task_stack_start(a) == 1000
+    assert k.task_stack_high_address(a) == 2000
+    assert k.task_stack_high_water_mark(a) == 77
+    k.task_set_number(a, 9)
+    assert k.task_get_number(a) == 9
+    assert k.task_get_number(0) == 0
+    // application task tag hook
+    assert k.call_task_application_hook(a, 0) == PD_FAIL
+    k.set_task_application_tag(a, tag_hook)
+    assert k.call_task_application_hook(a, 41) == 42
+    assert k.call_task_application_hook(0, 4) == 5
+    k.clear_task_application_tag(a)
+    assert k.call_task_application_hook(a, 1) == PD_FAIL
+    // info and system state
+    let info = k.task_get_info(a)
+    assert info.handle == a && info.task_number == 9 && info.priority == 3
+    assert info.name == "a" && info.stack_high_water_mark == 77
+    let list = k.task_get_system_state()
+    assert list.len() == 2
+    // helpers
+    assert k.task_handle_from_name("b") == b
+    assert k.task_handle_from_name("none") == 0
+    assert k.number_of_tasks() == 2
+    k.task_add_run_time(a, 123)
+    assert k.task_get_info(a).run_time_counter == 123
+}
+
+test "task TLS pointers and deletion callbacks" {
+    let k = Kernel.new(tu_config())
+    let a = k.create_task("a", 128, 2, 0, 0)
+    k.set_tls_pointer(0, 0, 1234)
+    assert k.get_tls_pointer(0, 0) == 1234
+    assert k.get_tls_pointer(a, 0) == 1234
+    k.set_tls_pointer_and_del_callback(a, 1, 99, tls_del_noop)
+    assert k.get_tls_pointer(a, 1) == 99
+    assert k.tls_delete_calls == 0
+    // a is current; create b and delete b externally for immediate cleanup
+    let b = k.create_task("b", 128, 3, 0, 0)
+    k.delete_task(a)
+    // external delete runs cleanup callbacks immediately
+    assert k.tls_delete_calls == 1
+    assert k.last_tls_deleted_index == 1
+    // out-of-range indices are ignored
+    k.set_tls_pointer(b, 9, 5)
+    assert k.get_tls_pointer(b, 9) == 0
+}
+
+test "hooks idle step and sleep status" {
+    let k = Kernel.new(tu_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 2, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == a
+    k.set_tick_hook(hook_noop)
+    let _ = k.tick_increment()
+    assert k.tick_hook_calls == 1
+    k.clear_tick_hook()
+    let _ = k.tick_increment()
+    assert k.tick_hook_calls == 1
+    k.set_idle_hook(hook_noop)
+    k.delete_task(a)
+    k.switch_context(0)
+    let reaped = k.idle_step()
+    assert reaped.len() == 1
+    assert k.idle_hook_calls == 1
+    assert k.sleep_mode_status() == .Sleep
+    k.suspend_all()
+    let _ = k.tick_increment()
+    assert k.sleep_mode_status() == .AbortSleep
+    let _ = k.resume_all()
+    assert k.sleep_mode_status() == .Sleep
+}
+
+test "critical nesting missed yield scheduler end" {
+    let k = Kernel.new(tu_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 2, 0, 0)
+    k.switch_context(0)
+    k.enter_critical()
+    k.enter_critical()
+    assert k.critical_nesting(a) == 2
+    k.exit_critical()
+    assert k.critical_nesting(0) == 1
+    k.exit_critical()
+    assert k.critical_nesting(a) == 0
+    k.missed_yield()
+    assert k.yield_pending_core(0)
+    k.end_scheduler()
+    assert k.scheduler_state() == .NotStarted
+}
+
+test "smp affinity per-core current and tick on core zero" {
+    let k = Kernel.new(Config {
+        number_of_cores: 2,
+        max_priorities: 25,
+        tick_rate_hz: 1000,
+        max_task_name_len: 17,
+        notification_entries: 1,
+        use_preemption: true,
+        use_time_slicing: true,
+        idle_should_yield: true,
+    })
+    let a = k.create_task("a", 128, 2, 0, 0)
+    let b = k.create_task("b", 128, 2, 0, 1)
+    let c = k.create_task("c", 128, 1, 0, TSK_NO_AFFINITY)
+    let _ = k.start_scheduler()
+    k.set_active_core(0)
+    k.switch_context(0)
+    assert k.current_task_on_core(0) == a
+    k.set_active_core(1)
+    k.switch_context(1)
+    assert k.current_task_on_core(1) == b
+    // core 1 tick does not advance the tick count
+    k.set_active_core(1)
+    let _ = k.tick_increment()
+    assert k.tick_count() == 0
+    k.set_active_core(0)
+    let _ = k.tick_increment()
+    assert k.tick_count() == 1
+    // unpinned task can run on core 1 when core 1 has no higher task
+    k.suspend_task(b)
+    k.set_active_core(1)
+    k.switch_context(1)
+    assert k.current_task_on_core(1) == c
+    let _ = a
+}
+
+test "smp equal priority unpinned tasks rotate on a core" {
+    let k = Kernel.new(Config {
+        number_of_cores: 2,
+        max_priorities: 25,
+        tick_rate_hz: 1000,
+        max_task_name_len: 17,
+        notification_entries: 1,
+        use_preemption: true,
+        use_time_slicing: true,
+        idle_should_yield: true,
+    })
+    let a = k.create_task("a", 128, 2, 0, 0)
+    let b = k.create_task("b", 128, 2, 0, 0)
+    let _ = k.start_scheduler()
+    k.set_active_core(0)
+    k.switch_context(0)
+    let first = k.current_task_on_core(0)
+    k.switch_context(0)
+    let second = k.current_task_on_core(0)
+    assert first != second
+    assert (first == a && second == b) || (first == b && second == a)
+}
+
+test "priority disinherit does not ready a blocked holder" {
+    let k = Kernel.new(tu_config())
+    let _ = k.start_scheduler()
+    let low = k.create_task("low", 128, 1, 0, 0)
+    let m: Queue<()> = Queue.new_mutex(mut k)
+    let blocked_q: Queue<u32> = Queue.new<u32>(mut k, 1)
+    k.switch_context(0)
+    assert k.current_task() == low
+    assert m.take_try(mut k) == PD_PASS
+    assert m.mutex_holder() == low
+    let high = k.create_task("high", 128, 4, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == high
+    let _ = m.take_attempt(mut k, WaitContinuation { ticks_remaining: 10 })
+    assert k.task_priority(low) == 4
+    k.switch_context(0)
+    assert k.current_task() == low
+    // low blocks while still holding the mutex at inherited priority
+    let _ = blocked_q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 10 })
+    k.switch_context(0)
+    assert k.task_state(low) == .Blocked
+    assert k.task_priority(low) == 4
+    // Direct disinherit while blocked restores base priority but must not ready it.
+    let r = k.priority_disinherit(low)
+    assert r
+    assert k.task_priority(low) == 1
+    assert k.task_state(low) == .Blocked
+    let _ = high
+}
+
+test "step tick boundary defers unblock to resume all" {
+    let k = Kernel.new(tu_config())
+    let _ = k.start_scheduler()
+    let t = k.create_task("t", 128, 3, 0, 0)
+    k.switch_context(0)
+    k.delay(5)
+    k.switch_context(0)
+    assert k.task_state(t) == .Blocked
+    k.suspend_all()
+    k.step_tick(5)
+    assert k.tick_count() == 4
+    assert k.task_state(t) == .Blocked
+    let _ = k.resume_all()
+    assert k.tick_count() == 5
+    k.switch_context(0)
+    assert k.current_task() == t
+}
+
+test "task list formatting contains names" {
+    let k = Kernel.new(tu_config())
+    let _ = k.start_scheduler()
+    let t = k.create_task("worker", 128, 3, 0, 0)
+    let text = k.task_list()
+    assert text.contains("worker")
+    assert text.contains("IDLE")
+    let _ = t
+    let _ = k.tick_count_from_isr()
+}

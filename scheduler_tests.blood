@@ -1,0 +1,277 @@
+namespace purebloodedrtos
+
+priv fn test_config() -> Config {
+    Config {
+        max_priorities: 25,
+        tick_rate_hz: 1000,
+        number_of_cores: 1,
+        max_task_name_len: 17,
+        notification_entries: 2,
+        use_preemption: true,
+        use_time_slicing: true,
+        idle_should_yield: true,
+    }
+}
+
+test "task create initializes priority state and current" {
+    let k = Kernel.new(test_config())
+    let a = k.create_task("a", 128, 3, 10, 0)
+    let b = k.create_task("b", 128, 5, 20, 0)
+    assert a == 1 && b == 2
+    assert k.number_of_tasks() == 2
+    assert k.current_task() == b
+    assert k.task_state(b) == .Running
+    assert k.task_state(a) == .Ready
+    assert k.task_priority(a) == 3
+    assert k.task_priority(b) == 5
+    assert k.task_name(a) == "a"
+    assert k.task_context(b) == 20
+}
+
+test "task create clamps priority and truncates name" {
+    let k = Kernel.new(test_config())
+    let a = k.create_task("a-very-long-task-name", 128, 999, 0, 0)
+    assert k.task_priority(a) == 24
+    assert k.task_name(a) == "a-very-long-task"
+}
+
+test "start scheduler creates idle task and switch chooses priority" {
+    let k = Kernel.new(test_config())
+    let low = k.create_task("low", 128, 1, 0, 0)
+    let high = k.create_task("high", 128, 4, 0, 0)
+    assert k.start_scheduler() == PD_PASS
+    assert k.number_of_tasks() == 3
+    let idle = k.idle_task_handle(0)
+    assert idle != 0
+    assert k.task_name(idle) == "IDLE"
+    k.switch_context(0)
+    assert k.current_task() == high
+    k.delay(1)
+    k.switch_context(0)
+    assert k.task_state(high) == .Blocked
+    assert k.current_task() == low
+    let _ = low
+}
+
+test "time slicing round robin rotates equal priority tasks" {
+    let k = Kernel.new(test_config())
+    let a = k.create_task("a", 128, 2, 0, 0)
+    let b = k.create_task("b", 128, 2, 0, 0)
+    assert k.start_scheduler() == PD_PASS
+    // create_task while scheduler not running makes the latest equal priority
+    // task current, matching prvAddNewTaskToReadyList.
+    assert k.current_task() == b
+    k.switch_context(0)
+    assert k.current_task() == a
+    k.switch_context(0)
+    assert k.current_task() == b
+    k.switch_context(0)
+    assert k.current_task() == a
+    let _ = a
+}
+
+test "delay blocks task and tick unblocks at wake tick" {
+    let k = Kernel.new(test_config())
+    let a = k.start_scheduler()
+    let _ = a
+    let hi = k.idle_task_handle(0)
+    let t = k.create_task("t", 128, 3, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == t
+    k.delay(5)
+    k.switch_context(0)
+    assert k.task_state(t) == .Blocked
+    assert k.current_task() == hi
+    let i: u32 = 0
+    while i < 4 {
+        let sw = k.tick_increment()
+        assert !sw
+        i += 1
+    }
+    assert k.tick_count() == 4
+    assert k.task_state(t) == .Blocked
+    let sw = k.tick_increment()
+    assert sw
+    assert k.tick_count() == 5
+    assert k.task_state(t) == .Ready
+    k.switch_context(0)
+    assert k.current_task() == t
+}
+
+test "delay until and timeout wrap arithmetic" {
+    let k = Kernel.new(test_config())
+    let _ = k.start_scheduler()
+    let t = k.create_task("t", 128, 2, 0, 0)
+    k.switch_context(0)
+    let (should, wake) = k.delay_until(0, 3)
+    assert should && wake == 3
+    k.switch_context(0)
+    assert k.task_state(t) == .Blocked
+    let i: u32 = 0
+    while i < 3 { let _ = k.tick_increment(); i += 1 }
+    assert k.task_state(t) == .Ready
+    k.switch_context(0)
+    let ts = k.set_timeout_state()
+    let (timed_out, _, left) = k.check_for_timeout(ts, 10)
+    assert !timed_out && left == 10
+    let _ = k.tick_increment()
+    let (timed_out2, _, left2) = k.check_for_timeout(ts, left)
+    assert !timed_out2 && left2 == 9
+}
+
+test "suspend resume and suspend self" {
+    let k = Kernel.new(test_config())
+    let _ = k.start_scheduler()
+    let t = k.create_task("t", 128, 4, 0, 0)
+    k.switch_context(0)
+    k.suspend_task(t)
+    assert k.yield_pending_core(0)
+    k.switch_context(0)
+    assert k.task_state(t) == .Suspended
+    assert k.current_task() != t
+    k.resume_task(t)
+    assert k.task_state(t) == .Ready
+    k.switch_context(0)
+    assert k.current_task() == t
+    let _ = k.resume_from_isr(t)
+}
+
+test "delete self waits for idle cleanup and delete external frees" {
+    let k = Kernel.new(test_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let _b = k.create_task("b", 128, 2, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == a
+    k.delete_task(a)
+    assert k.deleted_tasks_waiting_cleanup() == 1
+    assert k.yield_pending_core(0)
+    k.switch_context(0)
+    assert k.task_state(a) == .Deleted
+    let reaped = k.reap_terminated()
+    assert reaped.len() == 1
+    assert k.number_of_tasks() == 2
+    let c = k.create_task("c", 128, 1, 0, 0)
+    k.delete_task(c)
+    assert k.task_state(c) == .Invalid
+    assert k.number_of_tasks() == 2
+}
+
+test "scheduler suspend all queues pending ready and pended ticks" {
+    let k = Kernel.new(test_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 4, 0, 0)
+    k.switch_context(0)
+    k.suspend_all()
+    assert k.scheduler_state() == .Suspended
+    let _ = k.tick_increment()
+    let _ = k.tick_increment()
+    assert k.tick_count() == 0
+    k.delay(1)
+    let yielded = k.resume_all()
+    assert yielded
+    assert k.tick_count() == 2
+    k.switch_context(0)
+    assert k.current_task() == a
+    assert k.scheduler_state() == .Running
+}
+
+test "priority set moves ready list and pends yield" {
+    let k = Kernel.new(test_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 2, 0, 0)
+    let b = k.create_task("b", 128, 1, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == a
+    k.set_priority(b, 5)
+    assert k.task_priority(b) == 5
+    assert k.yield_pending_core(0)
+    k.switch_context(0)
+    assert k.current_task() == b
+}
+
+test "notifications set bits overwrite increment and wait" {
+    let k = Kernel.new(test_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let b = k.create_task("b", 128, 2, 0, 0)
+    let r = k.notify_task(b, 0, 5, .SetBits)
+    assert r.status == PD_PASS && r.previous_value == 0
+    let r2 = k.notify_task(b, 0, 2, .SetBits)
+    assert r2.previous_value == 5
+    assert k.task_state(b) == .Ready || k.task_state(b) == .Ready
+    k.switch_context(0)
+    assert k.current_task() == a
+    k.delete_task(a)
+    let _ = k.reap_terminated()
+    k.switch_context(0)
+    assert k.current_task() == b
+    let out = k.notify_wait_attempt(0, 0, 0xffff_ffff, 0)
+    match out {
+        .Done { notified, value } => {
+            assert notified && value == 7
+        }
+        .Blocked => { assert false }
+    }
+    let r3 = k.notify_task(b, 1, 0, .Increment)
+    assert r3.status == PD_PASS
+    let t = k.notify_take_attempt(1, true, 0)
+    match t {
+        .Some(.Done { notified, value }) => { assert notified && value == 1 }
+        _ => { assert false }
+    }
+}
+
+test "notification wait blocks and timeout wakes it" {
+    let k = Kernel.new(test_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let b = k.create_task("b", 128, 2, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == a
+    let out = k.notify_wait_attempt(0, 0, 0, 4)
+    match out {
+        .Blocked => {}
+        _ => { assert false }
+    }
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked
+    assert k.current_task() == b
+    let i: u32 = 0
+    while i < 4 { let _ = k.tick_increment(); i += 1 }
+    assert k.task_state(a) == .Ready
+    k.switch_context(0)
+    let res = k.notify_wait_finish(0, 0)
+    assert !res.notified && res.value == 0
+}
+
+test "notification wait finish after notification and take finish" {
+    let k = Kernel.new(test_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let b = k.create_task("b", 128, 2, 0, 0)
+    k.switch_context(0)
+    match k.notify_wait_attempt(0, 0, 0, 100) {
+        .Blocked => {}
+        _ => { assert false }
+    }
+    k.switch_context(0)
+    let _ = k.notify_task(a, 0, 0x55, .SetValueWithOverwrite)
+    assert k.task_state(a) == .Ready
+    k.switch_context(0)
+    let res2 = k.notify_wait_finish(0, 0)
+    assert res2.notified && res2.value == 0x55
+    // take finish decrements or clears count
+    let _ = k.notify_task(a, 1, 0, .Increment)
+    let _ = k.notify_task(a, 1, 0, .Increment)
+    assert k.notify_take_finish(1, false) == 2
+    assert k.notify_take_finish(1, true) == 1
+    assert k.notify_take_finish(1, true) == 0
+    let _ = b
+}
+
+test "mutation compiles" {
+    let k = Kernel.new(test_config())
+    let a = k.create_task("a", 128, 1, 0, 0)
+    assert a == 1
+}

@@ -1,0 +1,158 @@
+namespace purebloodedrtos
+
+priv fn eg_config() -> Config {
+    Config {
+        max_priorities: 25,
+        tick_rate_hz: 1000,
+        number_of_cores: 1,
+        max_task_name_len: 17,
+        notification_entries: 1,
+        use_preemption: true,
+        use_time_slicing: true,
+        idle_should_yield: true,
+    }
+}
+
+test "event group set clear get and immediate waits" {
+    let k = Kernel.new(eg_config())
+    let g = EventGroup.new(mut k)
+    assert g.bits() == 0
+    assert g.set_bits(mut k, 0x05) == 0x05
+    assert g.bits() == 0x05
+    assert g.clear_bits(0x01) == 0x05
+    assert g.bits() == 0x04
+    assert g.set_bits(mut k, 0x0a) == 0x0e
+    // any bit
+    assert g.wait_bits_now(mut k, 0x02, false, false) == 0x0e
+    // all bits unmet returns current bits
+    assert g.wait_bits_now(mut k, 0x12, false, true) == 0x0e
+    // all bits met with clear on exit clears waited bits only
+    assert g.wait_bits_now(mut k, 0x0a, true, true) == 0x0e
+    assert g.bits() == 0x04
+    // any bit with clear on exit clears all requested bits
+    let _ = g.set_bits(mut k, 0x21)
+    assert g.wait_bits_now(mut k, 0x03, true, false) == 0x25
+    assert g.bits() == 0x24
+}
+
+test "event group blocking wait wakes when bits set" {
+    let k = Kernel.new(eg_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let b = k.create_task("b", 128, 2, 0, 0)
+    let g = EventGroup.new(mut k)
+    k.switch_context(0)
+    assert k.current_task() == a
+    match g.wait_bits_attempt(mut k, 0x03, true, true, 10) {
+        .Blocked => {}
+        .Done(_) => { assert false }
+    }
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked
+    assert k.current_task() == b
+    // b sets one of two required bits; a stays blocked until all are set
+    let _ = g.set_bits(mut k, 0x01)
+    assert k.task_state(a) == .Blocked
+    let _ = g.set_bits(mut k, 0x02)
+    assert k.task_state(a) == .Ready
+    // clear-on-exit clears bits when a resumes (set_bits already clears upon match)
+    assert g.bits() == 0
+    k.switch_context(0)
+    assert k.current_task() == a
+    let bits = g.wait_bits_finish(mut k, 0x03, true, true)
+    assert bits == 0x03
+}
+
+test "event group blocking wait timeout returns current bits" {
+    let k = Kernel.new(eg_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let g = EventGroup.new(mut k)
+    k.switch_context(0)
+    match g.wait_bits_attempt(mut k, 0x01, false, false, 3) {
+        .Blocked => {}
+        .Done(_) => { assert false }
+    }
+    k.switch_context(0)
+    let b = k.create_task("b", 128, 2, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == b
+    // Bits set after a timed out but before a runs again should be cleared on timeout path.
+    let _ = k.tick_increment()
+    let _ = k.tick_increment()
+    let _ = k.tick_increment()
+    assert k.task_state(a) == .Ready
+    let _ = g.set_bits(mut k, 0x03)
+    k.switch_context(0)
+    assert k.current_task() == a
+    let bits = g.wait_bits_finish(mut k, 0x01, true, false)
+    assert bits == 0x03
+    assert g.bits() == 0x02
+}
+
+test "event group sync rendezvous" {
+    let k = Kernel.new(eg_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let b = k.create_task("b", 128, 2, 0, 0)
+    let g = EventGroup.new(mut k)
+    k.switch_context(0)
+    assert k.current_task() == a
+    match g.sync_attempt(mut k, 0x01, 0x03, 10) {
+        .Blocked => {}
+        .Done(_) => { assert false }
+    }
+    k.switch_context(0)
+    assert k.current_task() == b
+    assert k.task_state(a) == .Blocked
+    let r = g.sync_attempt(mut k, 0x02, 0x03, 10)
+    match r {
+        .Done(v) => {
+            assert v == 0x03
+        }
+        .Blocked => { assert false }
+    }
+    assert g.bits() == 0
+    assert k.task_state(a) == .Ready
+    k.switch_context(0)
+    assert k.current_task() == a
+    let bits = g.sync_finish(mut k, 0x03)
+    assert bits == 0x03
+}
+
+test "event group delete wakes all waiters" {
+    let k = Kernel.new(eg_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let b = k.create_task("b", 128, 2, 0, 0)
+    let g = EventGroup.new(mut k)
+    k.switch_context(0)
+    let _ = g.wait_bits_attempt(mut k, 0x01, false, false, 100)
+    k.switch_context(0)
+    let _ = g.wait_bits_attempt(mut k, 0x02, false, false, 100)
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked && k.task_state(b) == .Blocked
+    g.delete(mut k)
+    assert k.task_state(a) == .Ready && k.task_state(b) == .Ready
+    assert g.bits() == 0
+}
+
+test "event group set bits from isr returns woken" {
+    let k = Kernel.new(eg_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let g = EventGroup.new(mut k)
+    k.switch_context(0)
+    let _ = g.wait_bits_attempt(mut k, 0x01, false, false, 10)
+    k.switch_context(0)
+    let (status, woken) = g.set_bits_from_isr(mut k, 0x01)
+    assert status == PD_PASS && woken
+    assert k.task_state(a) == .Ready
+}
+
+test "event group trace number" {
+    let k = Kernel.new(eg_config())
+    let g = EventGroup.new(mut k)
+    g.set_event_group_number(7)
+    assert g.event_group_number() == 7
+}

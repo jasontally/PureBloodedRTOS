@@ -1,0 +1,231 @@
+namespace purebloodedrtos
+
+priv fn tmr_config() -> Config {
+    Config {
+        max_priorities: 25,
+        tick_rate_hz: 1000,
+        number_of_cores: 1,
+        max_task_name_len: 17,
+        notification_entries: 1,
+        use_preemption: true,
+        use_time_slicing: true,
+        idle_should_yield: true,
+    }
+}
+
+priv fn noop_cb(timer: u32) {}
+
+priv fn noop_pend(p1: u32, p2: u32) {}
+
+test "timer creation properties and one-shot expiry" {
+    let k = Kernel.new(tmr_config())
+    let ts = TimerService.new(mut k)
+    let t = ts.create_timer(mut k, "t1", 5, false, 42, noop_cb)
+    assert t == 1
+    assert ts.get_name(t) == "t1"
+    assert ts.get_period(t) == 5
+    assert ts.get_timer_id(t) == 42
+    assert ts.is_timer_active(t) == PD_FALSE
+    assert ts.get_reload_mode(t) == PD_FALSE
+    ts.set_timer_id(t, 99)
+    assert ts.get_timer_id(t) == 99
+    ts.set_reload_mode(t, true)
+    assert ts.get_reload_mode(t) == PD_TRUE
+    ts.set_reload_mode(t, false)
+    ts.set_timer_number(t, 7)
+    assert ts.get_timer_number(t) == 7
+    assert ts.get_static_buffer(t) == PD_FALSE
+    let t2 = ts.create_timer_static(mut k, "s", 2, false, 0, noop_cb)
+    assert ts.get_static_buffer(t2) == PD_TRUE
+
+    // start before scheduler running queues a command with command time 0
+    assert ts.start(mut k, t, 0) == PD_PASS
+    assert ts.process(mut k)
+    assert ts.is_timer_active(t) == PD_TRUE
+    assert ts.get_expiry_time(mut k, t) == 5
+    assert ts.callbacks_invoked == 0
+    let i: u32 = 0
+    while i < 4 { let _ = k.tick_increment(); i += 1 }
+    let _ = ts.process(mut k)
+    assert ts.callbacks_invoked == 0
+    assert ts.is_timer_active(t) == PD_TRUE
+    let _ = k.tick_increment()
+    let _ = ts.process(mut k)
+    assert ts.callbacks_invoked == 1
+    assert ts.last_callback_timer == t
+    assert ts.is_timer_active(t) == PD_FALSE
+}
+
+test "timer auto reload and backlog catch up" {
+    let k = Kernel.new(tmr_config())
+    let ts = TimerService.new(mut k)
+    let t = ts.create_timer(mut k, "r", 3, true, 0, noop_cb)
+    assert ts.start(mut k, t, 0) == PD_PASS
+    let _ = ts.process(mut k)
+    assert ts.get_expiry_time(mut k, t) == 3
+    let _ = k.set_tick_count(3)
+    let _ = ts.process(mut k)
+    assert ts.callbacks_invoked == 1
+    assert ts.is_timer_active(t) == PD_TRUE
+    assert ts.get_expiry_time(mut k, t) == 6
+    // jump past two expiries: 6 and 9 when now is 10
+    let _ = k.set_tick_count(10)
+    let _ = ts.process(mut k)
+    // one callback for missed reload at 9 and one for expiry at 6
+    assert ts.callbacks_invoked == 3
+    assert ts.get_expiry_time(mut k, t) == 12
+}
+
+test "timer stop reset change period" {
+    let k = Kernel.new(tmr_config())
+    let ts = TimerService.new(mut k)
+    let t = ts.create_timer(mut k, "t", 5, false, 0, noop_cb)
+    let _ = ts.start(mut k, t, 0)
+    let _ = ts.process(mut k)
+    let _ = k.set_tick_count(3)
+    let _ = ts.reset(mut k, t, 0)
+    let _ = ts.process(mut k)
+    assert ts.get_expiry_time(mut k, t) == 8
+    // change period at tick 4: expiry becomes 4+10
+    let _ = k.set_tick_count(4)
+    let _ = ts.change_period(mut k, t, 10, 0)
+    let _ = ts.process(mut k)
+    assert ts.get_period(t) == 10
+    assert ts.get_expiry_time(mut k, t) == 14
+    let _ = ts.stop(mut k, t, 0)
+    let _ = ts.process(mut k)
+    assert ts.is_timer_active(t) == PD_FALSE
+    let _ = k.set_tick_count(100)
+    let _ = ts.process(mut k)
+    assert ts.callbacks_invoked == 0
+}
+
+test "timer command processing when scheduler not started and delete" {
+    let k = Kernel.new(tmr_config())
+    let ts = TimerService.new(mut k)
+    let t = ts.create_timer(mut k, "t", 4, false, 0, noop_cb)
+    let _ = ts.start(mut k, t, 0)
+    assert ts.delete_timer(mut k, t, 0) == PD_PASS
+    let _ = ts.process(mut k)
+}
+
+test "timer expired before start command processed invokes callback" {
+    let k = Kernel.new(tmr_config())
+    let ts = TimerService.new(mut k)
+    let t = ts.create_timer(mut k, "t", 4, false, 0, noop_cb)
+    // Command issued at tick 0, processed at tick 10: expiry 4 <= now, elapsed
+    // since command (10) >= period (4), so it expires immediately.
+    let _ = ts.start(mut k, t, 0)
+    let _ = k.set_tick_count(10)
+    // Set last_time high enough that sample_time_now does not see an overflow.
+    let _ = ts.process(mut k)
+    assert ts.callbacks_invoked == 1
+    assert ts.last_callback_timer == t
+    assert ts.is_timer_active(t) == PD_FALSE
+}
+
+test "timer list overflow switches and expires wrapped timer" {
+    let k = Kernel.new(tmr_config())
+    let ts = TimerService.new(mut k)
+    let t = ts.create_timer(mut k, "t", 5, false, 0, noop_cb)
+    let _ = k.set_tick_count(0xffff_fffc)
+    let _ = ts.start(mut k, t, 0)
+    // process start at tick fffffffc: expiry wraps to 1, goes to overflow list
+    let _ = k.set_tick_count(0xffff_fffc)
+    let _ = ts.process(mut k)
+    assert ts.is_timer_active(t) == PD_TRUE
+    assert ts.callbacks_invoked == 0
+    let _ = k.set_tick_count(1)
+    let _ = ts.process(mut k)
+    // first pass switches timer lists
+    assert ts.callbacks_invoked == 0
+    let _ = ts.process(mut k)
+    assert ts.callbacks_invoked == 1
+    assert ts.is_timer_active(t) == PD_FALSE
+}
+
+test "timer pend function call task and ISR" {
+    let k = Kernel.new(tmr_config())
+    let ts = TimerService.new(mut k)
+    assert ts.pend_function_call(mut k, noop_pend, 11, 22, 0) == PD_PASS
+    let _ = ts.process(mut k)
+    assert ts.pending_invocations == 1
+    assert ts.last_pending_p1 == 11 && ts.last_pending_p2 == 22
+    let (status, _woken) = ts.pend_function_call_from_isr(mut k, noop_pend, 33, 44)
+    assert status == PD_PASS
+    let _ = ts.process(mut k)
+    assert ts.pending_invocations == 2
+    assert ts.last_pending_p1 == 33 && ts.last_pending_p2 == 44
+}
+
+test "timer command queue full does not block and pended slots reuse" {
+    let k = Kernel.new(tmr_config())
+    let ts = TimerService.new(mut k)
+    let t = ts.create_timer(mut k, "t", 5, false, 0, noop_cb)
+    let _ = ts.start_daemon(mut k)
+    let _ = k.start_scheduler()
+    // Fill the 10-entry timer command queue without processing.
+    let i: u32 = 0
+    while i < 10 {
+        assert ts.pend_function_call(mut k, noop_pend, i, i + 1, 0) == PD_PASS
+        i += 1
+    }
+    let cont = k.current_task()
+    assert k.task_state(cont) == .Running
+    // 11th nonblocking command fails without blocking the caller; its pending
+    // slot is reused after the queue drains.
+    assert ts.pend_function_call(mut k, noop_pend, 99, 100, 5) == PD_FAIL
+    assert k.task_state(cont) == .Running
+    // A blocking attempt does place the current task on the command queue.
+    match ts.start_attempt(mut k, t, 5) {
+        .Blocked { .. } => {}
+        .Done(_) => { assert false }
+    }
+    k.switch_context(0)
+    assert k.task_state(cont) == .Blocked
+    // Drain all queued commands; blocked timer command was not queued.
+    let _ = ts.process(mut k)
+    assert ts.pending_invocations == 10
+    // Slot reuse succeeds after draining.
+    assert ts.pend_function_call(mut k, noop_pend, 5, 6, 0) == PD_PASS
+    let _ = ts.process(mut k)
+    assert ts.pending_invocations == 11
+    assert ts.last_pending_p1 == 5 && ts.last_pending_p2 == 6
+}
+
+test "timer daemon task creation and from ISR commands" {
+    let k = Kernel.new(tmr_config())
+    let ts = TimerService.new(mut k)
+    let t = ts.create_timer(mut k, "t", 2, false, 0, noop_cb)
+    assert ts.start_daemon(mut k) == PD_PASS
+    let daemon = ts.daemon_task_handle()
+    assert daemon != 0
+    assert k.task_name(daemon) == "Tmr Svc"
+    assert k.task_priority(daemon) == 1
+    assert ts.start_daemon(mut k) == PD_FAIL
+    let _ = k.start_scheduler()
+    let (st, _) = ts.start_from_isr(mut k, t)
+    assert st == PD_PASS
+    let _ = ts.process(mut k)
+    assert ts.is_timer_active(t) == PD_TRUE
+    let (st2, _) = ts.change_period_from_isr(mut k, t, 7)
+    assert st2 == PD_PASS
+    let _ = ts.process(mut k)
+    assert ts.get_period(t) == 7
+    let (st3, _) = ts.stop_from_isr(mut k, t)
+    assert st3 == PD_PASS
+    let _ = ts.process(mut k)
+    assert ts.is_timer_active(t) == PD_FALSE
+}
+
+test "timer remaining queue commands wait state" {
+    let k = Kernel.new(tmr_config())
+    let ts = TimerService.new(mut k)
+    let t = ts.create_timer(mut k, "t", 5, false, 0, noop_cb)
+    let (next, empty, indef) = ts.next_wait(mut k)
+    assert next == 0 && empty && indef
+    let _ = ts.start(mut k, t, 0)
+    let _ = ts.process(mut k)
+    let (next2, empty2, indef2) = ts.next_wait(mut k)
+    assert next2 == 5 && !empty2 && !indef2
+}

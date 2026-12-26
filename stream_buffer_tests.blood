@@ -1,0 +1,265 @@
+namespace purebloodedrtos
+
+priv fn sb_config() -> Config {
+    Config {
+        max_priorities: 25,
+        tick_rate_hz: 1000,
+        number_of_cores: 1,
+        max_task_name_len: 17,
+        notification_entries: 1,
+        use_preemption: true,
+        use_time_slicing: true,
+        idle_should_yield: true,
+    }
+}
+
+test "stream buffer send receive wraparound and spaces" {
+    let k = Kernel.new(sb_config())
+    let sb = StreamBuffer.new(4, 1)
+    // dynamic create reports space equal to requested size
+    assert sb.spaces_available() == 4
+    assert sb.bytes_available() == 0
+    assert sb.is_empty() && !sb.is_full()
+    assert sb.send_now(mut k, "ab") == 2
+    assert sb.bytes_available() == 2
+    assert sb.spaces_available() == 2
+    let first = sb.receive_now(mut k, 1)
+    assert first.len() == 1 && first[0] == 'a'
+    assert sb.send_now(mut k, "cdef") == 3
+    assert sb.bytes_available() == 4
+    let all = sb.receive_now(mut k, 10)
+    assert all.len() == 4
+    assert all[0] == 'b' && all[1] == 'c' && all[2] == 'd' && all[3] == 'e'
+    assert sb.send_now(mut k, "e") == 1
+    assert sb.receive_now(mut k, 10)[0] == 'e'
+    assert sb.bytes_available() == 0
+}
+
+test "stream buffer partial send and zero space" {
+    let k = Kernel.new(sb_config())
+    let sb = StreamBuffer.new(3, 1)
+    assert sb.spaces_available() == 3
+    assert sb.send_now(mut k, "abcdef") == 3
+    assert sb.spaces_available() == 0
+    assert sb.is_full()
+    assert sb.send_now(mut k, "z") == 0
+    let got = sb.receive_now(mut k, 10)
+    assert got.len() == 3 && got[0] == 'a' && got[2] == 'c'
+}
+
+test "stream buffer trigger level blocks receiver until reached" {
+    let k = Kernel.new(sb_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let sb = StreamBuffer.new(8, 4)
+    k.switch_context(0)
+    assert k.current_task() == a
+    let blocked = sb.receive_attempt(mut k, 10, 10, WaitContinuation { ticks_remaining: 0 })
+    let cont = match blocked {
+        .Blocked { cont } => cont,
+        .Done(_) => { assert false; WaitContinuation {} },
+    }
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked
+    let b = k.create_task("b", 128, 2, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == b
+    assert sb.send_now(mut k, "ab") == 2
+    assert k.task_state(a) == .Blocked
+    assert sb.send_now(mut k, "cd") == 2
+    assert k.task_state(a) == .Ready
+    k.switch_context(0)
+    assert k.current_task() == a
+    match sb.receive_attempt(mut k, 10, 10, cont) {
+        .Done(bytes) => {
+            assert bytes.len() == 4
+            assert bytes[0] == 'a' && bytes[3] == 'd'
+        }
+        .Blocked { .. } => { assert false }
+    }
+}
+
+test "stream buffer blocking send waits for space and retries" {
+    let k = Kernel.new(sb_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let sb = StreamBuffer.new(4, 1)
+    k.switch_context(0)
+    assert sb.send_now(mut k, "abcd") == 4
+    let blocked = sb.send_attempt(mut k, "ef", 10, WaitContinuation { ticks_remaining: 0 })
+    let cont = match blocked {
+        .Blocked { cont } => cont,
+        .Done(_) => { assert false; WaitContinuation {} },
+    }
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked
+    let b = k.create_task("b", 128, 2, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == b
+    let got = sb.receive_now(mut k, 2)
+    assert got.len() == 2
+    assert k.task_state(a) == .Ready
+    k.switch_context(0)
+    assert k.current_task() == a
+    match sb.send_attempt(mut k, "ef", 10, cont) {
+        .Done(n) => { assert n == 2 }
+        .Blocked { .. } => { assert false }
+    }
+    assert sb.bytes_available() == 4
+}
+
+test "stream buffer receive timeout returns available bytes under trigger" {
+    let k = Kernel.new(sb_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let sb = StreamBuffer.new(8, 4)
+    k.switch_context(0)
+    let blocked = sb.receive_attempt(mut k, 10, 3, WaitContinuation { ticks_remaining: 0 })
+    let cont = match blocked {
+        .Blocked { cont } => cont,
+        .Done(_) => { assert false; WaitContinuation {} },
+    }
+    k.switch_context(0)
+    let _ = sb.send_now(mut k, "xy")
+    assert k.task_state(a) == .Blocked
+    let i: u32 = 0
+    while i < 3 { let _ = k.tick_increment(); i += 1 }
+    assert k.task_state(a) == .Ready
+    k.switch_context(0)
+    match sb.receive_attempt(mut k, 10, 3, cont) {
+        .Done(bytes) => { assert bytes.len() == 2 && bytes[0] == 'x' }
+        .Blocked { .. } => { assert false }
+    }
+}
+
+test "stream buffer reset trigger ISR and completed hooks" {
+    let k = Kernel.new(sb_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let sb = StreamBuffer.new(8, 1)
+    assert sb.set_trigger_level(0) == PD_PASS
+    assert sb.trigger_level() == 1
+    assert sb.set_trigger_level(9) == PD_FAIL
+    assert sb.set_trigger_level(4) == PD_PASS
+    k.switch_context(0)
+    let _ = sb.receive_attempt(mut k, 10, 10, WaitContinuation { ticks_remaining: 0 })
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked
+    assert sb.reset() == PD_FAIL
+    let (n, woken) = sb.send_from_isr(mut k, "abcd")
+    assert n == 4 && woken
+    assert k.task_state(a) == .Ready
+    assert sb.reset() == PD_PASS
+    assert sb.bytes_available() == 0
+    assert sb.stream_buffer_type() == 0
+    sb.set_stream_buffer_number(9)
+    assert sb.stream_buffer_number() == 9
+}
+
+test "message buffer preserves boundaries and rejects small receive" {
+    let k = Kernel.new(sb_config())
+    let mb = MessageBuffer.new(20, 0)
+    assert mb.stream_buffer_type() == 1
+    assert mb.trigger_level() == 1
+    assert mb.spaces_available() == 20
+    assert mb.send_now(mut k, "hello") == 5
+    assert mb.bytes_available() == 9
+    assert mb.next_message_length_bytes() == 5
+    assert mb.receive_now(mut k, 3).len() == 0
+    assert mb.bytes_available() == 9
+    let first = mb.receive_now(mut k, 5)
+    assert first.len() == 5 && first[0] == 'h' && first[4] == 'o'
+    assert mb.bytes_available() == 0
+    assert mb.send_now(mut k, "abc") == 3
+    assert mb.send_now(mut k, "defg") == 4
+    assert mb.next_message_length_bytes() == 3
+    assert mb.receive_now(mut k, 10)[0] == 'a'
+    assert mb.next_message_length_bytes() == 4
+    assert mb.receive_now(mut k, 10).len() == 4
+    // too large message cannot fit and is rejected
+    assert mb.send_now(mut k, "012345678901234567890") == 0
+    assert mb.bytes_available() == 0
+}
+
+test "message buffer blocking receive and ISR send" {
+    let k = Kernel.new(sb_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let mb = MessageBuffer.new(20, 1)
+    k.switch_context(0)
+    let blocked = mb.receive_attempt(mut k, 20, 10, WaitContinuation { ticks_remaining: 0 })
+    let cont = match blocked {
+        .Blocked { cont } => cont,
+        .Done(_) => { assert false; WaitContinuation {} },
+    }
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked
+    let (n, woken) = mb.send_from_isr(mut k, "hi")
+    assert n == 2 && woken
+    assert k.task_state(a) == .Ready
+    k.switch_context(0)
+    match mb.receive_attempt(mut k, 20, 10, cont) {
+        .Done(bytes) => { assert bytes.len() == 2 && bytes[0] == 'h' && bytes[1] == 'i' }
+        .Blocked { .. } => { assert false }
+    }
+}
+
+test "stream ISR woken flag is call-local" {
+    let k = Kernel.new(sb_config())
+    let sb = StreamBuffer.new(8, 1)
+    k.missed_yield()
+    let (n, woken) = sb.send_from_isr(mut k, "ab")
+    assert n == 2 && !woken
+    let (got, woken2) = sb.receive_from_isr(mut k, 4)
+    assert got.len() == 2 && !woken2
+}
+
+test "stream completion from ISR uses call-local wake flag" {
+    let k = Kernel.new(sb_config())
+    let _ = k.start_scheduler()
+    let sb = StreamBuffer.new(8, 1)
+    let waiter = k.create_task("waiter", 128, 2, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == waiter
+    let _ = sb.receive_attempt(mut k, 10, 10, WaitContinuation { ticks_remaining: 0 })
+    k.switch_context(0)
+    let high = k.create_task("high", 128, 5, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == high
+    // Pending yield from unrelated work must not become this ISR's woken flag;
+    // waiter is lower priority than the running task.
+    k.missed_yield()
+    let (status, woken) = sb.send_completed_from_isr(mut k)
+    assert status == PD_PASS && !woken
+    assert k.task_state(waiter) == .Ready
+
+    // receive_completed_from_isr with a blocked sender below the running task.
+    let sb2 = StreamBuffer.new(1, 1)
+    assert sb2.send_now(mut k, "a") == 1
+    let sender = k.create_task("sender", 128, 1, 0, 0)
+    k.suspend_task(waiter)
+    k.suspend_task(high)
+    k.switch_context(0)
+    assert k.current_task() == sender
+    let _ = sb2.send_attempt(mut k, "b", 10, WaitContinuation { ticks_remaining: 0 })
+    k.switch_context(0)
+    assert k.task_state(sender) == .Blocked
+    k.resume_task(high)
+    k.switch_context(0)
+    assert k.current_task() == high
+    k.missed_yield()
+    let (status2, woken2) = sb2.receive_completed_from_isr(mut k)
+    assert status2 == PD_PASS && !woken2
+    assert k.task_state(sender) == .Ready
+}
+
+test "message buffer full state" {
+    let k = Kernel.new(sb_config())
+    let mb = MessageBuffer.new(8, 1)
+    // usable space 8; each message costs 4 + length
+    assert mb.send_now(mut k, "ab") == 2
+    assert mb.spaces_available() == 2
+    assert mb.is_full()
+    let got = mb.receive_now(mut k, 10)
+    assert got.len() == 2
+}

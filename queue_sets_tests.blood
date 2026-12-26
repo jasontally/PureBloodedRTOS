@@ -1,0 +1,135 @@
+namespace purebloodedrtos
+
+priv fn qs_config() -> Config {
+    Config {
+        max_priorities: 25,
+        tick_rate_hz: 1000,
+        number_of_cores: 1,
+        max_task_name_len: 17,
+        notification_entries: 1,
+        use_preemption: true,
+        use_time_slicing: true,
+        idle_should_yield: true,
+    }
+}
+
+test "queue set registers member sends in order" {
+    let k = Kernel.new(qs_config())
+    let set = QueueSet.new(mut k, 12)
+    let q0: Queue<u32> = Queue.new<u32>(mut k, 4)
+    let q1: Queue<u32> = Queue.new<u32>(mut k, 4)
+    let q2: Queue<u32> = Queue.new<u32>(mut k, 4)
+    assert q0.add_to_set(set) == PD_PASS
+    assert q1.add_to_set(set) == PD_PASS
+    assert q2.add_to_set(set) == PD_PASS
+    assert q0.add_to_set(set) == PD_FAIL
+    let i: u32 = 0
+    while i < 4 {
+        assert q0.try_send(mut k, i, .Back) == PD_PASS
+        assert q1.try_send(mut k, 10 + i, .Back) == PD_PASS
+        assert q2.try_send(mut k, 20 + i, .Back) == PD_PASS
+        i += 1
+    }
+    assert set.messages_waiting(k) == 12
+    // order is send order: q0,q1,q2 repeated
+    let member = set.select_from_set_now(mut k)
+    assert member == q0.id()
+    assert q0.try_receive(mut k) == .Some(0)
+    let m1 = set.select_from_set_now(mut k)
+    assert m1 == q1.id()
+    assert q1.try_receive(mut k) == .Some(10)
+    let m2 = set.select_from_set_now(mut k)
+    assert m2 == q2.id()
+    assert q2.try_receive(mut k) == .Some(20)
+    // remove from set fails while member has items
+    assert q0.remove_from_set(set) == PD_FAIL
+    // drain all remaining set entries
+    let count: u32 = 3
+    while count < 12 {
+        let id = set.select_from_set_now(mut k)
+        assert id != 0
+        count += 1
+    }
+    assert set.select_from_set_now(mut k) == 0
+    // empty queues can be removed and re-added
+    let _ = q0.receive_now_remaining(mut k)
+    let _ = q1.receive_now_remaining(mut k)
+    let _ = q2.receive_now_remaining(mut k)
+    assert q0.remove_from_set(set) == PD_PASS
+    assert q0.add_to_set(set) == PD_PASS
+}
+
+test "queue set rejects non-empty add and handles semaphores and overwrite" {
+    let k = Kernel.new(qs_config())
+    let set = QueueSet.new(mut k, 4)
+    let q: Queue<u32> = Queue.new<u32>(mut k, 1)
+    assert q.try_send(mut k, 1, .Back) == PD_PASS
+    assert q.add_to_set(set) == PD_FAIL
+    assert q.try_receive(mut k) == .Some(1)
+    assert q.add_to_set(set) == PD_PASS
+    assert q.try_send(mut k, 1, .Back) == PD_PASS
+    assert set.messages_waiting(k) == 1
+    // overwrite of non-empty queue does not add another set event
+    assert q.try_send(mut k, 2, .Overwrite) == PD_PASS
+    assert set.messages_waiting(k) == 1
+
+    let sem: Queue<()> = Queue.new_binary(mut k)
+    assert sem.add_to_set(set) == PD_PASS
+    assert sem.give(mut k) == PD_PASS
+    assert set.messages_waiting(k) == 2
+    let id1 = set.select_from_set_now(mut k)
+    let id2 = set.select_from_set_now(mut k)
+    assert id1 == q.id() && id2 == sem.id()
+}
+
+test "queue set select blocks and ISR select" {
+    let k = Kernel.new(qs_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let set = QueueSet.new(mut k, 4)
+    let q: Queue<u32> = Queue.new<u32>(mut k, 1)
+    assert q.add_to_set(set) == PD_PASS
+    k.switch_context(0)
+    let blocked = set.select_attempt(mut k, WaitContinuation { ticks_remaining: 10 })
+    let cont = match blocked {
+        .Blocked { cont } => cont,
+        .Done(_) => { assert false; WaitContinuation {} },
+    }
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked
+    let _b = k.create_task("b", 128, 2, 0, 0)
+    k.switch_context(0)
+    assert q.try_send(mut k, 5, .Back) == PD_PASS
+    assert k.task_state(a) == .Ready
+    k.switch_context(0)
+    match set.select_attempt(mut k, cont) {
+        .Done(id) => { assert id == q.id() }
+        .Blocked { .. } => { assert false }
+    }
+    // ISR select non-blocking
+    assert q.try_receive(mut k) == .Some(5)
+    let _ = q.try_send(mut k, 6, .Back)
+    assert set.select_from_set_from_isr(mut k) == q.id()
+    assert set.select_from_set_from_isr(mut k) == 0
+}
+
+test "queue set trace number and reset" {
+    let k = Kernel.new(qs_config())
+    let set = QueueSet.new(mut k, 2)
+    set.set_queue_number(mut k, 5)
+    assert set.queue_number(k) == 5
+    let q: Queue<u32> = Queue.new<u32>(mut k, 1)
+    assert q.add_to_set(set) == PD_PASS
+    assert q.try_send(mut k, 1, .Back) == PD_PASS
+    assert set.reset(mut k) == PD_PASS
+    assert set.messages_waiting(k) == 0
+    assert set.is_empty(k)
+}
+
+priv fn Queue.receive_now_remaining<T: Copy>(mut q: Queue<T>, mut k: Kernel) -> u32 {
+    let count: u32 = 0
+    while q.try_receive(mut k) is .Some(_) {
+        count += 1
+    }
+    count
+}

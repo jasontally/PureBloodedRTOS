@@ -1,0 +1,2022 @@
+namespace purebloodedrtos
+
+// Kernel list and scheduler core. This file contains no hardware access and no
+// context switching; ports/API runners drive blocking operations and switch
+// logical tasks.
+
+@derive(Copy, Eq)
+struct ListInfo {
+    head: u32,
+    tail: u32,
+    index: u32,
+    len: u32,
+}
+
+@derive(Copy, Eq)
+struct ListNode {
+    next: u32,
+    prev: u32,
+    owner: u32,
+    value: u32,
+    container: u32,
+    linked: bool,
+}
+
+struct TaskRecord {
+    name: str,
+    context: u32,
+    stack_depth: u32,
+    stack_start: u64,
+    stack_high: u64,
+    stack_high_water: u32,
+    priority: u32,
+    base_priority: u32,
+    core_id: i32,
+    state_node: u32,
+    event_node: u32,
+    notifications: Vec<NotifySlot>,
+    mutexes_held: u32,
+    critical_nesting: u32,
+    task_number: u32,
+    tcb_number: u32,
+    static_allocation: bool,
+    delay_aborted: bool,
+    allocated: bool,
+    run_time_counter: u64,
+    errno_value: i32,
+    tls: Vec<u64>,
+    tls_del_cbs: Vec<fn(u32, u64) -> ()>,
+    tls_has_del_cb: Vec<bool>,
+    task_tag_hook: fn(u32) -> i32,
+    has_task_tag: bool,
+    is_idle: bool,
+}
+
+pub struct Kernel {
+    pub config: Config,
+    // Node/list slabs. Handle 0 is absent; handle h is index h - 1.
+    nodes: Vec<ListNode>,
+    lists: Vec<ListInfo>,
+    tasks: Vec<TaskRecord>,
+
+    ready_lists: Vec<u32>,
+    delayed_list1: u32,
+    delayed_list2: u32,
+    delayed_swapped: bool,
+    pending_ready_lists: Vec<u32>,
+    suspended_list: u32,
+    termination_list: u32,
+
+    current_tasks: Vec<u32>,
+    active_core: u32,
+    scheduler_running: bool,
+    scheduler_suspended: Vec<u32>,
+    idle_task_handles: Vec<u32>,
+    tick_count: u32,
+    initial_tick_count: u32,
+    pended_ticks: u32,
+    num_overflows: i32,
+    task_number: u32,
+    next_task_unblock_time: u32,
+    yield_pending: Vec<bool>,
+    current_number_of_tasks: u32,
+    deleted_tasks_waiting_cleanup: u32,
+    scheduler_started_once: bool,
+    queue_id_counter: u32,
+    queue_sets: Vec<QueueSetState>,
+    tick_hook: fn() -> (),
+    has_tick_hook: bool,
+    idle_hook: fn() -> (),
+    has_idle_hook: bool,
+    unwinding_pended_ticks: bool,
+    pub tick_hook_calls: u32,
+    pub idle_hook_calls: u32,
+    pub tls_delete_calls: u32,
+    pub last_tls_deleted_index: u32,
+}
+
+priv fn noop_hook() {}
+
+pub fn Kernel.new(config: Config) -> Kernel {
+    let cores = config.number_of_cores
+    let nodes: Vec<ListNode> = []
+    let lists: Vec<ListInfo> = []
+
+    let ready_lists: Vec<u32> = []
+    for _i in 0..config.max_priorities {
+        ready_lists.push(0)
+    }
+    let pending_ready_lists: Vec<u32> = []
+    let scheduler_suspended: Vec<u32> = []
+    let current_tasks: Vec<u32> = []
+    let idle_task_handles: Vec<u32> = []
+    let yield_pending: Vec<bool> = []
+    for _c in 0..cores {
+        pending_ready_lists.push(0)
+        scheduler_suspended.push(0)
+        current_tasks.push(0)
+        idle_task_handles.push(0)
+        yield_pending.push(false)
+    }
+
+    let k = Kernel {
+        config: config,
+        nodes: nodes,
+        lists: lists,
+        tasks: [],
+        ready_lists: ready_lists,
+        delayed_list1: 0,
+        delayed_list2: 0,
+        delayed_swapped: false,
+        pending_ready_lists: pending_ready_lists,
+        suspended_list: 0,
+        termination_list: 0,
+        current_tasks: current_tasks,
+        active_core: 0,
+        scheduler_running: false,
+        scheduler_suspended: scheduler_suspended,
+        idle_task_handles: idle_task_handles,
+        tick_count: 0,
+        initial_tick_count: 0,
+        pended_ticks: 0,
+        num_overflows: 0,
+        task_number: 0,
+        next_task_unblock_time: PORT_MAX_DELAY,
+        yield_pending: yield_pending,
+        current_number_of_tasks: 0,
+        deleted_tasks_waiting_cleanup: 0,
+        scheduler_started_once: false,
+        queue_id_counter: 0,
+        queue_sets: [],
+        tick_hook: noop_hook,
+        has_tick_hook: false,
+        idle_hook: noop_hook,
+        has_idle_hook: false,
+        unwinding_pended_ticks: false,
+        tick_hook_calls: 0,
+        idle_hook_calls: 0,
+        tls_delete_calls: 0,
+        last_tls_deleted_index: 0,
+    }
+
+    // Allocate list headers once. FreeRTOS initialises them on the first task,
+    // but empty lists are equivalent before then.
+    let li: u32 = 0
+    while li < config.max_priorities {
+        let id = k.list_new()
+        k.ready_lists[li.to_u64()] = id
+        li += 1
+    }
+    k.delayed_list1 = k.list_new()
+    k.delayed_list2 = k.list_new()
+    k.suspended_list = k.list_new()
+    k.termination_list = k.list_new()
+    let ci: u32 = 0
+    while ci < cores {
+        k.pending_ready_lists[ci.to_u64()] = k.list_new()
+        ci += 1
+    }
+    k
+}
+
+// ---------------------------------------------------------------------------
+// Internal list primitives (index-based equivalents of list.c)
+// ---------------------------------------------------------------------------
+
+priv fn Kernel.alloc_node(mut k: Kernel, owner: u32) -> u32 {
+    k.nodes.push(ListNode {
+        next: 0,
+        prev: 0,
+        owner: owner,
+        value: 0,
+        container: 0,
+        linked: false,
+    })
+    k.nodes.len().to_u32()
+}
+
+pub fn Kernel.list_new(mut k: Kernel) -> u32 {
+    k.lists.push(ListInfo { head: 0, tail: 0, index: 0, len: 0 })
+    k.lists.len().to_u32()
+}
+
+priv fn Kernel.list_get_node(k: Kernel, node: u32) -> ListNode {
+    k.nodes[(node - 1).to_u64()]
+}
+
+priv fn Kernel.list_put_node(mut k: Kernel, node: u32, n: ListNode) {
+    k.nodes[(node - 1).to_u64()] = n
+}
+
+priv fn Kernel.list_get(mut k: Kernel, list: u32) -> ListInfo {
+    k.lists[(list - 1).to_u64()]
+}
+
+priv fn Kernel.list_put(mut k: Kernel, list: u32, l: ListInfo) {
+    k.lists[(list - 1).to_u64()] = l
+}
+
+pub fn Kernel.list_len(k: Kernel, list: u32) -> u32 {
+    if list == 0 { return 0 }
+    k.lists[(list - 1).to_u64()].len
+}
+
+pub fn Kernel.list_is_empty(k: Kernel, list: u32) -> bool {
+    k.list_len(list) == 0
+}
+
+pub fn Kernel.node_container(k: Kernel, node: u32) -> u32 {
+    if node == 0 { return 0 }
+    k.nodes[(node - 1).to_u64()].container
+}
+
+pub fn Kernel.node_owner(k: Kernel, node: u32) -> u32 {
+    k.nodes[(node - 1).to_u64()].owner
+}
+
+pub fn Kernel.node_value(k: Kernel, node: u32) -> u32 {
+    k.nodes[(node - 1).to_u64()].value
+}
+
+pub fn Kernel.node_set_value(mut k: Kernel, node: u32, value: u32) {
+    let idx = (node - 1).to_u64()
+    let n = k.nodes[idx]
+    n.value = value
+    k.nodes[idx] = n
+}
+
+pub fn Kernel.list_head(k: Kernel, list: u32) -> u32 {
+    if list == 0 { return 0 }
+    k.lists[(list - 1).to_u64()].head
+}
+
+pub fn Kernel.list_remove_node(mut k: Kernel, node: u32) -> u32 {
+    let n = k.list_get_node(node)
+    let list = n.container
+    if !n.linked || list == 0 { return 0 }
+    let l = k.list_get(list)
+    if n.prev == 0 { l.head = n.next } else {
+        let p = k.list_get_node(n.prev)
+        p.next = n.next
+        k.list_put_node(n.prev, p)
+    }
+    if n.next == 0 { l.tail = n.prev } else {
+        let q = k.list_get_node(n.next)
+        q.prev = n.prev
+        k.list_put_node(n.next, q)
+    }
+    if l.index == node { l.index = n.prev }
+    l.len -= 1
+    k.list_put(list, l)
+    n.next = 0
+    n.prev = 0
+    n.container = 0
+    n.linked = false
+    k.list_put_node(node, n)
+    l.len
+}
+
+fn Kernel.list_append_node(mut k: Kernel, list: u32, node: u32) {
+    let l = k.list_get(list)
+    let n = k.list_get_node(node)
+    n.prev = l.tail
+    n.next = 0
+    n.container = list
+    n.linked = true
+    if l.tail == 0 {
+        l.head = node
+        l.tail = node
+    } else {
+        let t = k.list_get_node(l.tail)
+        t.next = node
+        k.list_put_node(l.tail, t)
+        l.tail = node
+    }
+    l.len += 1
+    k.list_put(list, l)
+    k.list_put_node(node, n)
+}
+
+fn Kernel.list_insert_before(mut k: Kernel, list: u32, node: u32, anchor: u32) {
+    // Insert `node` immediately before `anchor`; anchor 0 means end marker.
+    if anchor == 0 {
+        k.list_append_node(list, node)
+        return
+    }
+    let l = k.list_get(list)
+    let a = k.list_get_node(anchor)
+    let prev = a.prev
+    let n = k.list_get_node(node)
+    n.prev = prev
+    n.next = anchor
+    n.container = list
+    n.linked = true
+    a.prev = node
+    if prev == 0 {
+        l.head = node
+    } else {
+        let p = k.list_get_node(prev)
+        p.next = node
+        k.list_put_node(prev, p)
+    }
+    l.len += 1
+    k.list_put(list, l)
+    k.list_put_node(anchor, a)
+    k.list_put_node(node, n)
+}
+
+pub fn Kernel.list_insert_end(mut k: Kernel, list: u32, node: u32) {
+    let l = k.list_get(list)
+    // vListInsertEnd inserts before pxIndex; if index is 0 (end marker) it
+    // appends at the tail.
+    k.list_insert_before(list, node, l.index)
+}
+
+pub fn Kernel.list_insert(mut k: Kernel, list: u32, node: u32) {
+    let nv = k.node_value(node)
+    if nv == PORT_MAX_DELAY {
+        k.list_append_node(list, node)
+        return
+    }
+    let l = k.list_get(list)
+    let cur = l.head
+    let before: u32 = 0
+    while cur != 0 {
+        let cn = k.list_get_node(cur)
+        if cn.value > nv {
+            before = cur
+            break
+        }
+        cur = cn.next
+    }
+    k.list_insert_before(list, node, before)
+}
+
+fn Kernel.list_next_owner_mut(mut k: Kernel, list: u32) -> u32 {
+    let l = k.list_get(list)
+    if l.len == 0 { return 0 }
+    let next = l.index
+    if next == 0 { next = l.head } else {
+        let n = k.list_get_node(next)
+        next = n.next
+        if next == 0 { next = l.head }
+    }
+    let n = k.list_get_node(next)
+    l.index = next
+    k.list_put(list, l)
+    n.owner
+}
+
+pub fn Kernel.list_next_owner(mut k: Kernel, list: u32) -> u32 {
+    k.list_next_owner_mut(list)
+}
+
+fn Kernel.list_reset_index(mut k: Kernel, list: u32) {
+    let l = k.list_get(list)
+    l.index = 0
+    k.list_put(list, l)
+}
+
+// ---------------------------------------------------------------------------
+// Task records and basic accessors
+// ---------------------------------------------------------------------------
+
+priv fn task_index(id: u32) -> u64 {
+    (id - 1).to_u64()
+}
+
+priv fn Kernel.task_exists(k: Kernel, id: u32) -> bool {
+    id > 0 && id.to_u64() <= k.tasks.len()
+}
+
+priv fn Kernel.resolve(k: Kernel, id: u32) -> u32 {
+    if id != 0 { return id }
+    k.current_task()
+}
+
+pub fn Kernel.current_task(k: Kernel) -> u32 {
+    k.current_tasks[k.active_core.to_u64()]
+}
+
+pub fn Kernel.current_task_on_core(k: Kernel, core: u32) -> u32 {
+    k.current_tasks[core.to_u64()]
+}
+
+pub fn Kernel.set_active_core(mut k: Kernel, core: u32) {
+    if core < k.config.number_of_cores {
+        k.active_core = core
+    }
+}
+
+pub fn Kernel.task_priority(k: Kernel, task: u32) -> u32 {
+    let id = k.resolve(task)
+    k.tasks[task_index(id)].priority
+}
+
+pub fn Kernel.task_base_priority(k: Kernel, task: u32) -> u32 {
+    let id = k.resolve(task)
+    k.tasks[task_index(id)].base_priority
+}
+
+pub fn Kernel.task_core_id(k: Kernel, task: u32) -> i32 {
+    let id = k.resolve(task)
+    k.tasks[task_index(id)].core_id
+}
+
+pub fn Kernel.task_name(k: Kernel, task: u32) -> str {
+    let id = k.resolve(task)
+    k.tasks[task_index(id)].name.clone()
+}
+
+pub fn Kernel.task_context(k: Kernel, task: u32) -> u32 {
+    k.tasks[task_index(task)].context
+}
+
+pub fn Kernel.task_is_allocated(k: Kernel, task: u32) -> bool {
+    k.task_exists(task) && k.tasks[task_index(task)].allocated
+}
+
+pub fn Kernel.number_of_tasks(k: Kernel) -> u32 {
+    k.current_number_of_tasks
+}
+
+pub fn Kernel.deleted_tasks_waiting_cleanup(k: Kernel) -> u32 {
+    k.deleted_tasks_waiting_cleanup
+}
+
+pub fn Kernel.task_handle_from_name(k: Kernel, name: str) -> u32 {
+    let i: u64 = 0
+    let n = k.tasks.len()
+    while i < n {
+        let t = k.tasks[i]
+        if t.allocated && t.name == name {
+            return (i + 1).to_u32()
+        }
+        i += 1
+    }
+    0
+}
+
+pub fn Kernel.idle_task_handle(k: Kernel, core: u32) -> u32 {
+    k.idle_task_handles[core.to_u64()]
+}
+
+pub fn Kernel.tick_count(k: Kernel) -> u32 {
+    k.tick_count
+}
+
+pub fn Kernel.set_tick_count(mut k: Kernel, ticks: u32) {
+    k.tick_count = ticks
+}
+
+pub fn Kernel.scheduler_state(k: Kernel) -> SchedulerState {
+    if !k.scheduler_running { return .NotStarted }
+    if k.scheduler_suspended[k.active_core.to_u64()] != 0 { return .Suspended }
+    .Running
+}
+
+pub fn Kernel.scheduler_running(k: Kernel) -> bool {
+    k.scheduler_running
+}
+
+pub fn Kernel.yield_pending_core(k: Kernel, core: u32) -> bool {
+    k.yield_pending[core.to_u64()]
+}
+
+pub fn Kernel.clear_yield_pending(mut k: Kernel, core: u32) {
+    k.yield_pending[core.to_u64()] = false
+}
+
+pub fn Kernel.take_yield_pending(mut k: Kernel, core: u32) -> bool {
+    let p = k.yield_pending[core.to_u64()]
+    k.yield_pending[core.to_u64()] = false
+    p
+}
+
+priv fn Kernel.task_affinity_compatible(k: Kernel, task: u32, core: u32) -> bool {
+    if k.config.number_of_cores <= 1 { return true }
+    let cid = k.tasks[task_index(task)].core_id
+    cid == TSK_NO_AFFINITY || cid == core.to_i32()
+}
+
+fn Kernel.task_can_be_scheduled(k: Kernel, task: u32) -> bool {
+    if k.config.number_of_cores <= 1 {
+        return k.scheduler_suspended[0] == 0
+    }
+    let cid = k.tasks[task_index(task)].core_id
+    if cid == TSK_NO_AFFINITY {
+        k.scheduler_suspended[0] == 0 || k.scheduler_suspended[1] == 0
+    } else {
+        k.scheduler_suspended[cid.to_u64()] == 0
+    }
+}
+
+priv fn Kernel.task_yield_required(mut k: Kernel, task: u32, prio: u32, equal: bool) -> bool {
+    if k.config.number_of_cores <= 1 {
+        let cur = k.current_tasks[0]
+        if cur == 0 { return false }
+        let curp = k.tasks[task_index(cur)].priority
+        let bump = if equal { 1 } else { 0 }
+        return prio + bump > curp
+    }
+    let cur_core = k.active_core
+    let other = 1 - cur_core
+    let adjusted = if equal { prio + 1 } else { prio }
+    let cur_t = k.current_tasks[cur_core.to_u64()]
+    let other_t = k.current_tasks[other.to_u64()]
+    let cur_p = if cur_t != 0 && k.task_is_allocated(cur_t) { k.tasks[task_index(cur_t)].priority } else { 0 }
+    if k.task_affinity_compatible(task, cur_core) && adjusted > cur_p &&
+        k.scheduler_suspended[cur_core.to_u64()] == 0 {
+        return true
+    }
+    let other_p = if other_t != 0 && k.task_is_allocated(other_t) { k.tasks[task_index(other_t)].priority } else { 0 }
+    if k.task_affinity_compatible(task, other) && adjusted > other_p &&
+        k.scheduler_suspended[other.to_u64()] == 0 {
+        k.yield_pending[other.to_u64()] = true
+        return false
+    }
+    false
+}
+
+fn Kernel.is_ready_list(k: Kernel, list: u32) -> bool {
+    let i: u64 = 0
+    let n = k.ready_lists.len()
+    while i < n {
+        if k.ready_lists[i] == list { return true }
+        i += 1
+    }
+    false
+}
+
+pub fn Kernel.task_state(k: Kernel, task: u32) -> TaskState {
+    let id = task
+    if !k.task_exists(id) || !k.tasks[task_index(id)].allocated {
+        return .Invalid
+    }
+    let t = k.tasks[task_index(id)]
+    let core: u32 = 0
+    while core < k.config.number_of_cores {
+        if k.current_tasks[core.to_u64()] == id {
+            return .Running
+        }
+        core += 1
+    }
+    let sl = k.node_container(t.state_node)
+    if sl == k.delayed_list1 || sl == k.delayed_list2 {
+        return .Blocked
+    }
+    if sl == k.suspended_list {
+        let el = k.node_container(t.event_node)
+        let ec = k.node_value(t.event_node)
+        if el != 0 || (ec & TASK_EVENT_LIST_ITEM_VALUE_IN_USE) != 0 {
+            return .Blocked
+        }
+        // Waiting notification can also live on the suspended list.
+        let i: u64 = 0
+        while i < t.notifications.len() {
+            if t.notifications[i].state == .WaitingNotification {
+                return .Blocked
+            }
+            i += 1
+        }
+        return .Suspended
+    }
+    if sl == k.termination_list || sl == 0 {
+        return .Deleted
+    }
+    .Ready
+}
+
+// ---------------------------------------------------------------------------
+// Task creation, scheduler start/stop
+// ---------------------------------------------------------------------------
+
+priv fn Kernel.truncate_task_name(k: Kernel, name: str) -> str {
+    let max = k.config.max_task_name_len
+    if max == 0 { return "" }
+    let limit = max - 1
+    if name.len() <= limit { return name.clone() }
+    let cut = name.floor_char_boundary(limit.to_u64())
+    name[0..cut].clone()
+}
+
+priv fn noop_task_tag(p: u32) -> i32 { let _ = p; 0 }
+priv fn noop_tls_del(index: u32, value: u64) { let _ = index; let _ = value; }
+
+priv fn Kernel.make_task_record(mut k: Kernel, name: str, stack_depth: u32,
+        priority: u32, core_id: i32, context: u32, is_static: bool,
+        is_idle: bool) -> u32 {
+    let maxp = k.config.max_priorities
+    let prio = priority
+    if prio >= maxp { prio = maxp - 1 }
+    let cid = core_id
+    if k.config.number_of_cores <= 1 {
+        cid = 0
+    } else if cid != TSK_NO_AFFINITY && (cid < 0 || cid.to_u32() >= k.config.number_of_cores) {
+        cid = 0
+    }
+
+    let slots: Vec<NotifySlot> = []
+    let ni: u32 = 0
+    while ni < k.config.notification_entries {
+        slots.push(NotifySlot { value: 0, state: .NotWaiting })
+        ni += 1
+    }
+    let tls: Vec<u64> = []
+    let tls_del_cbs: Vec<fn(u32, u64) -> ()> = []
+    let tls_has_del_cb: Vec<bool> = []
+
+    // Push a placeholder first so node ownership can reference the final id.
+    let id = k.tasks.len().to_u32() + 1
+    k.tasks.push(TaskRecord {
+        name: k.truncate_task_name(name),
+        context: context,
+        stack_depth: stack_depth,
+        stack_start: 0,
+        stack_high: 0,
+        stack_high_water: stack_depth,
+        priority: prio,
+        base_priority: prio,
+        core_id: cid,
+        state_node: 0,
+        event_node: 0,
+        notifications: slots,
+        mutexes_held: 0,
+        critical_nesting: 0,
+        task_number: 0,
+        tcb_number: 0,
+        static_allocation: is_static,
+        delay_aborted: false,
+        allocated: true,
+        run_time_counter: 0,
+        errno_value: 0,
+        tls: tls,
+        tls_del_cbs: tls_del_cbs,
+        tls_has_del_cb: tls_has_del_cb,
+        task_tag_hook: noop_task_tag,
+        has_task_tag: false,
+        is_idle: is_idle,
+    })
+    let ti = task_index(id)
+    let tix: u32 = 0
+    while tix < k.config.num_tls_pointers {
+        k.tasks[ti].tls.push(0u64)
+        k.tasks[ti].tls_del_cbs.push(noop_tls_del)
+        k.tasks[ti].tls_has_del_cb.push(false)
+        tix += 1
+    }
+
+    let snode = k.alloc_node(id)
+    let enode = k.alloc_node(id)
+    k.node_set_value(enode, maxp - prio)
+    k.tasks[ti].state_node = snode
+    k.tasks[ti].event_node = enode
+    k.current_number_of_tasks += 1
+    if k.current_number_of_tasks == 1 {
+        k.task_number = 0
+    }
+    k.task_number += 1
+    k.tasks[ti].task_number = k.task_number
+    k.tasks[ti].tcb_number = k.task_number
+    id
+}
+
+priv fn Kernel.add_task_to_ready_list(mut k: Kernel, id: u32) {
+    let t = k.tasks[task_index(id)]
+    let snode = t.state_node
+    let list = k.ready_lists[t.priority.to_u64()]
+    // Remove from any current list first (callers normally do, but this keeps
+    // the ready-list primitive total).
+    if k.node_container(snode) != 0 {
+        let _ = k.list_remove_node(snode)
+    }
+    k.list_insert_end(list, snode)
+}
+
+priv fn Kernel.add_current_task_to_ready(mut k: Kernel, id: u32) {
+    k.add_task_to_ready_list(id)
+}
+
+priv fn Kernel.remove_from_state_list(mut k: Kernel, id: u32) {
+    let snode = k.tasks[task_index(id)].state_node
+    if k.node_container(snode) != 0 {
+        let _ = k.list_remove_node(snode)
+    }
+}
+
+priv fn Kernel.remove_task_from_event_list(mut k: Kernel, id: u32) {
+    let enode = k.tasks[task_index(id)].event_node
+    if k.node_container(enode) != 0 {
+        let _ = k.list_remove_node(enode)
+    }
+}
+
+pub fn Kernel.create_task(mut k: Kernel, name: str, stack_depth: u32,
+        priority: u32, context: u32, core_id: i32) -> u32 {
+    k.create_task_internal(name, stack_depth, priority, context, core_id, false, false)
+}
+
+pub fn Kernel.create_task_static(mut k: Kernel, name: str, stack_depth: u32,
+        priority: u32, context: u32, core_id: i32) -> u32 {
+    k.create_task_internal(name, stack_depth, priority, context, core_id, true, false)
+}
+
+priv fn Kernel.create_task_internal(mut k: Kernel, name: str, stack_depth: u32,
+        priority: u32, context: u32, core_id: i32, is_static: bool,
+        is_idle: bool) -> u32 {
+    let id = k.make_task_record(name, stack_depth, priority, core_id, context, is_static, is_idle)
+
+    // prvAddNewTaskToReadyList: choose current task before inserting ready.
+    if k.current_tasks[0] == 0 && k.task_affinity_compatible(id, 0) {
+        k.current_tasks[0] = id
+    } else if k.config.number_of_cores > 1 && k.current_tasks[1] == 0 &&
+        k.task_affinity_compatible(id, 1) {
+        k.current_tasks[1] = id
+    } else if !k.scheduler_running {
+        if k.current_tasks[0] != 0 && k.task_affinity_compatible(id, 0) &&
+            k.tasks[task_index(k.current_tasks[0])].priority <= k.tasks[task_index(id)].priority {
+            k.current_tasks[0] = id
+        } else if k.config.number_of_cores > 1 && k.current_tasks[1] != 0 &&
+            k.task_affinity_compatible(id, 1) &&
+            k.tasks[task_index(k.current_tasks[1])].priority <= k.tasks[task_index(id)].priority {
+            k.current_tasks[1] = id
+        }
+    }
+
+    k.add_task_to_ready_list(id)
+
+    if k.scheduler_running {
+        let prio = k.tasks[task_index(id)].priority
+        if k.task_yield_required(id, prio, true) {
+            k.yield_pending[k.active_core.to_u64()] = true
+        }
+    }
+    id
+}
+
+pub fn Kernel.start_scheduler(mut k: Kernel) -> i32 {
+    if k.scheduler_started_once {
+        return PD_FAIL
+    }
+    k.scheduler_started_once = true
+    let cores = k.config.number_of_cores
+    let c: u32 = 0
+    while c < cores {
+        let nm = IDLE_TASK_NAME
+        if cores > 1 {
+            nm = k.idle_name(c)
+        }
+        let idle = k.create_task_internal(nm, k.config.min_stack_size, 0, 0, c.to_i32(), false, true)
+        k.idle_task_handles[c.to_u64()] = idle
+        c += 1
+    }
+    k.next_task_unblock_time = PORT_MAX_DELAY
+    k.tick_count = k.initial_tick_count
+    k.scheduler_running = true
+    PD_PASS
+}
+
+priv fn Kernel.idle_name(k: Kernel, core: u32) -> str {
+    if core == 0 { "IDLE0" } else { "IDLE1" }
+}
+
+pub fn Kernel.end_scheduler(mut k: Kernel) {
+    k.scheduler_running = false
+}
+
+// ---------------------------------------------------------------------------
+// Tick, delay lists, event lists, timeout
+// ---------------------------------------------------------------------------
+
+priv fn Kernel.delayed_list(k: Kernel) -> u32 {
+    if k.delayed_swapped { k.delayed_list2 } else { k.delayed_list1 }
+}
+
+priv fn Kernel.overflow_delayed_list(k: Kernel) -> u32 {
+    if k.delayed_swapped { k.delayed_list1 } else { k.delayed_list2 }
+}
+
+priv fn Kernel.switch_delayed_lists(mut k: Kernel) {
+    k.delayed_swapped = !k.delayed_swapped
+    k.num_overflows += 1
+}
+
+priv fn Kernel.reset_next_task_unblock_time(mut k: Kernel) {
+    let dl = k.delayed_list()
+    if k.list_is_empty(dl) {
+        k.next_task_unblock_time = PORT_MAX_DELAY
+    } else {
+        let head = k.list_head(dl)
+        k.next_task_unblock_time = k.node_value(head)
+    }
+}
+
+pub fn Kernel.set_timeout_state(k: Kernel) -> TimeoutState {
+    TimeoutState { overflows: k.num_overflows, time_on_entering: k.tick_count }
+}
+
+/// Returns true when the wait has timed out (or was aborted).
+pub fn Kernel.check_for_timeout(mut k: Kernel, state: TimeoutState, ticks_to_wait: u32) -> (bool, TimeoutState, u32) {
+    let cur_task = k.current_task()
+    if cur_task != 0 && k.tasks[task_index(cur_task)].delay_aborted {
+        k.tasks[task_index(cur_task)].delay_aborted = false
+        return (true, state, 0)
+    }
+    if k.config.number_of_cores > 1 && k.tasks[task_index(cur_task)].allocated {
+        // nothing extra
+    }
+    if ticks_to_wait == PORT_MAX_DELAY {
+        return (false, state, ticks_to_wait)
+    }
+    let now = k.tick_count
+    let elapsed = now.wrapping_sub(state.time_on_entering)
+    if k.num_overflows != state.overflows && now >= state.time_on_entering {
+        return (true, state, 0)
+    }
+    if elapsed < ticks_to_wait {
+        return (false, k.set_timeout_state(), ticks_to_wait - elapsed)
+    }
+    (true, state, 0)
+}
+
+/// Place the current task on an event list (priority ordered) and the delayed
+/// or suspended list, matching vTaskPlaceOnEventList.
+pub fn Kernel.place_current_on_event_list(mut k: Kernel, event_list: u32, ticks_to_wait: u32) {
+    let cur = k.current_task()
+    let enode = k.tasks[task_index(cur)].event_node
+    k.list_insert(event_list, enode)
+    k.add_current_to_delayed_list(ticks_to_wait, true)
+}
+
+pub fn Kernel.place_current_on_unordered_event_list(mut k: Kernel, event_list: u32,
+        item_value: u32, ticks_to_wait: u32) {
+    let cur = k.current_task()
+    let enode = k.tasks[task_index(cur)].event_node
+    k.node_set_value(enode, item_value)
+    k.list_insert_end(event_list, enode)
+    k.add_current_to_delayed_list(ticks_to_wait, true)
+}
+
+pub fn Kernel.place_current_on_event_list_restricted(mut k: Kernel, event_list: u32,
+        ticks_to_wait: u32, wait_indefinitely: bool) {
+    let cur = k.current_task()
+    let enode = k.tasks[task_index(cur)].event_node
+    k.list_insert_end(event_list, enode)
+    let wait = if wait_indefinitely { PORT_MAX_DELAY } else { ticks_to_wait }
+    k.add_current_to_delayed_list(wait, wait_indefinitely)
+}
+
+pub fn Kernel.add_current_to_delayed_list(mut k: Kernel, ticks_to_wait: u32,
+        can_block_indefinitely: bool) {
+    let cur = k.current_task()
+    if cur == 0 { return }
+    let snode = k.tasks[task_index(cur)].state_node
+    // SMP: if the current task was already externally deleted, do nothing.
+    if k.node_container(snode) == k.termination_list { return }
+    k.tasks[task_index(cur)].delay_aborted = false
+    if k.node_container(snode) == k.suspended_list {
+        // already blocked indefinitely
+    }
+    if k.node_container(snode) != 0 {
+        let _ = k.list_remove_node(snode)
+    }
+    if ticks_to_wait == PORT_MAX_DELAY && can_block_indefinitely {
+        k.list_insert_end(k.suspended_list, snode)
+    } else {
+        let now = k.tick_count
+        let wake = now.wrapping_add(ticks_to_wait)
+        k.node_set_value(snode, wake)
+        if wake < now {
+            let odl = k.overflow_delayed_list()
+            k.list_insert(odl, snode)
+        } else {
+            let dl = k.delayed_list()
+            k.list_insert(dl, snode)
+            if wake < k.next_task_unblock_time {
+                k.next_task_unblock_time = wake
+            }
+        }
+    }
+}
+
+pub fn Kernel.place_task_on_suspended_list(mut k: Kernel, id: u32) {
+    k.remove_from_state_list(id)
+    let snode = k.tasks[task_index(id)].state_node
+    k.list_insert_end(k.suspended_list, snode)
+}
+
+/// Remove the highest-priority waiter from an event list. Returns
+/// (task id, higher-priority-woken-for-active-core) or (0,false) if empty.
+pub fn Kernel.remove_from_event_list(mut k: Kernel, event_list: u32) -> (u32, bool) {
+    if k.list_is_empty(event_list) { return (0, false) }
+    let enode = k.list_head(event_list)
+    let tcb = k.node_owner(enode)
+    let _ = k.list_remove_node(enode)
+    if k.task_can_be_scheduled(tcb) {
+        let snode = k.tasks[task_index(tcb)].state_node
+        if k.node_container(snode) != 0 {
+            let _ = k.list_remove_node(snode)
+        }
+        k.add_task_to_ready_list(tcb)
+        if k.config.number_of_cores > 1 {
+            k.reset_next_task_unblock_time()
+        }
+    } else {
+        let core = if k.tasks[task_index(tcb)].core_id == TSK_NO_AFFINITY {
+            k.active_core
+        } else {
+            k.tasks[task_index(tcb)].core_id.to_u32()
+        }
+        k.list_insert_end(k.pending_ready_lists[core.to_u64()], enode)
+    }
+    let yield = k.task_yield_required(tcb, k.tasks[task_index(tcb)].priority, false)
+    if yield {
+        k.yield_pending[k.active_core.to_u64()] = true
+    }
+    (tcb, yield)
+}
+
+/// Remove a specific task's event item from an unordered event list, setting
+/// its item value to `value | TASK_EVENT_LIST_ITEM_VALUE_IN_USE`.
+pub fn Kernel.remove_task_from_unordered_event_list(mut k: Kernel, task: u32, value: u32) -> bool {
+    let enode = k.tasks[task_index(task)].event_node
+    let _ = k.list_remove_node(enode)
+    k.node_set_value(enode, value | TASK_EVENT_LIST_ITEM_VALUE_IN_USE)
+    if k.config.number_of_cores > 1 {
+        k.reset_next_task_unblock_time()
+    }
+    if !k.task_can_be_scheduled(task) && k.config.number_of_cores > 1 {
+        let core = if k.tasks[task_index(task)].core_id == TSK_NO_AFFINITY {
+            k.active_core
+        } else {
+            k.tasks[task_index(task)].core_id.to_u32()
+        }
+        k.list_insert_end(k.pending_ready_lists[core.to_u64()], enode)
+    } else {
+        let snode = k.tasks[task_index(task)].state_node
+        if k.node_container(snode) != 0 {
+            let _ = k.list_remove_node(snode)
+        }
+        k.add_task_to_ready_list(task)
+    }
+    let yield = k.task_yield_required(task, k.tasks[task_index(task)].priority, false)
+    if yield {
+        if k.config.number_of_cores > 1 {
+            k.yield_pending[k.active_core.to_u64()] = true
+        } else {
+            k.yield_pending[0] = true
+        }
+    }
+    yield
+}
+
+pub fn Kernel.tick_increment(mut k: Kernel) -> bool {
+    if k.config.number_of_cores > 1 && k.active_core != 0 {
+        return k.tick_increment_other_cores()
+    }
+    let switch_required = false
+    if k.scheduler_suspended[0] != 0 {
+        k.pended_ticks += 1
+        if k.has_tick_hook && !k.unwinding_pended_ticks {
+            k.tick_hook_calls += 1
+            let h = k.tick_hook
+            h()
+        }
+        return switch_required
+    }
+    let next_tick = k.tick_count.wrapping_add(1)
+    k.tick_count = next_tick
+    if next_tick == 0 {
+        k.switch_delayed_lists()
+    }
+    if next_tick >= k.next_task_unblock_time {
+        let dl = k.delayed_list()
+        loop {
+            if k.list_is_empty(dl) {
+                k.next_task_unblock_time = PORT_MAX_DELAY
+                break
+            }
+            let head = k.list_head(dl)
+            let item_value = k.node_value(head)
+            if next_tick < item_value {
+                k.next_task_unblock_time = item_value
+                break
+            }
+            let tcb = k.node_owner(head)
+            let _ = k.list_remove_node(head)
+            k.remove_from_event_list_node(tcb)
+            k.add_task_to_ready_list(tcb)
+            if k.config.use_preemption {
+                if k.config.number_of_cores > 1 {
+                    if k.task_affinity_compatible(tcb, 0) {
+                        let cur0 = k.current_tasks[0]
+                        if cur0 != 0 && k.tasks[task_index(tcb)].priority > k.tasks[task_index(cur0)].priority {
+                            switch_required = true
+                        } else if k.tasks[task_index(tcb)].core_id == TSK_NO_AFFINITY {
+                            let cur1 = k.current_tasks[1]
+                            if cur1 != 0 && k.tasks[task_index(tcb)].priority > k.tasks[task_index(cur1)].priority {
+                                k.yield_pending[1] = true
+                            }
+                        }
+                    } else {
+                        let cur1 = k.current_tasks[1]
+                        if cur1 != 0 && k.tasks[task_index(tcb)].priority > k.tasks[task_index(cur1)].priority {
+                            k.yield_pending[1] = true
+                        }
+                    }
+                } else {
+                    let cur = k.current_tasks[0]
+                    if cur != 0 && k.tasks[task_index(tcb)].priority > k.tasks[task_index(cur)].priority {
+                        switch_required = true
+                    }
+                }
+            }
+        }
+    }
+    if k.config.use_preemption && k.config.use_time_slicing {
+        let cur = k.current_tasks[0]
+        if cur != 0 && k.list_len(k.ready_lists[k.tasks[task_index(cur)].priority.to_u64()]) > 1 {
+            switch_required = true
+        }
+    }
+    if k.config.use_preemption && k.yield_pending[0] {
+        switch_required = true
+    }
+    if k.has_tick_hook && !k.unwinding_pended_ticks {
+        k.tick_hook_calls += 1
+        let h = k.tick_hook
+        h()
+    }
+    switch_required
+}
+
+pub fn Kernel.tick_increment_other_cores(mut k: Kernel) -> bool {
+    if k.config.number_of_cores <= 1 { return false }
+    if k.yield_pending[k.active_core.to_u64()] {
+        return true
+    }
+    false
+}
+
+priv fn Kernel.remove_from_event_list_node(mut k: Kernel, task: u32) {
+    let enode = k.tasks[task_index(task)].event_node
+    if k.node_container(enode) != 0 {
+        let _ = k.list_remove_node(enode)
+    }
+}
+
+/// Select the next task for a core, implementing vTaskSwitchContext and
+/// taskSELECT_HIGHEST_PRIORITY_TASK (including SMP selection and round robin).
+pub fn Kernel.switch_context(mut k: Kernel, core: u32) {
+    let ci = core.to_u64()
+    if k.scheduler_suspended[ci] != 0 {
+        k.yield_pending[ci] = true
+        return
+    }
+    k.yield_pending[ci] = false
+    if k.config.number_of_cores > 1 {
+        k.select_highest_priority_task_smp(core)
+        return
+    }
+    let priority = k.config.max_priorities - 1
+    loop {
+        let list = k.ready_lists[priority.to_u64()]
+        if !k.list_is_empty(list) { break }
+        if priority == 0 { break }
+        priority -= 1
+    }
+    let list = k.ready_lists[priority.to_u64()]
+    let owner = k.list_next_owner_mut(list)
+    if owner != 0 {
+        k.current_tasks[0] = owner
+    }
+}
+
+priv fn Kernel.select_highest_priority_task_smp(mut k: Kernel, core: u32) {
+    let cur_core = core
+    let other = 1 - core
+    let prio = k.config.max_priorities - 1
+    let scheduled: u32 = 0
+    while prio >= 0 && scheduled == 0 {
+        let list = k.ready_lists[prio.to_u64()]
+        if !k.list_is_empty(list) {
+            k.list_reset_index(list)
+            let cur = k.list_next_owner_mut(list)
+            let first_owner = cur
+            loop {
+                if cur == 0 { break }
+                if k.current_tasks[other.to_u64()] != cur &&
+                    k.task_affinity_compatible(cur, cur_core) {
+                    k.current_tasks[cur_core.to_u64()] = cur
+                    scheduled = cur
+                    // Move selected task to the back of its ready list.
+                    k.list_reset_index(list)
+                    let snode = k.tasks[task_index(cur)].state_node
+                    let _ = k.list_remove_node(snode)
+                    k.list_insert_end(list, snode)
+                    break
+                }
+                cur = k.list_next_owner_mut(list)
+                if cur == first_owner { break }
+            }
+        }
+        if prio == 0 { break }
+        prio -= 1
+    }
+    // Must always find an idle task in a consistent kernel; leave current if not.
+}
+
+// ---------------------------------------------------------------------------
+// Delay, suspend/resume, delete, priority, scheduler suspend
+// ---------------------------------------------------------------------------
+
+pub fn Kernel.delay(mut k: Kernel, ticks_to_delay: u32) {
+    if ticks_to_delay > 0 {
+        k.add_current_to_delayed_list(ticks_to_delay, false)
+    }
+    // vTaskDelay always requests a reschedule, even for zero ticks.
+    k.yield_pending[k.active_core.to_u64()] = true
+}
+
+pub fn Kernel.delay_until(mut k: Kernel, previous_wake_time: u32, increment: u32) -> (bool, u32) {
+    let const_tick = k.tick_count
+    let time_to_wake = previous_wake_time.wrapping_add(increment)
+    let should_delay = false
+    if const_tick < previous_wake_time {
+        if time_to_wake < previous_wake_time && time_to_wake > const_tick {
+            should_delay = true
+        }
+    } else {
+        if time_to_wake < previous_wake_time || time_to_wake > const_tick {
+            should_delay = true
+        }
+    }
+    if should_delay {
+        let wait = time_to_wake.wrapping_sub(const_tick)
+        k.add_current_to_delayed_list(wait, false)
+    }
+    k.yield_pending[k.active_core.to_u64()] = true
+    (should_delay, time_to_wake)
+}
+
+pub fn Kernel.suspend_task(mut k: Kernel, task: u32) {
+    let cur = k.current_task()
+    let id = if task == 0 { cur } else { task }
+    let snode = k.tasks[task_index(id)].state_node
+    let was_ready = k.is_ready_list(k.node_container(snode))
+    let _ = k.list_remove_node(snode)
+    k.remove_task_from_event_list(id)
+    k.list_insert_end(k.suspended_list, snode)
+    // If blocked waiting for notification, suspend cancels that wait.
+    let ti = task_index(id)
+    let ni: u64 = 0
+    while ni < k.tasks[ti].notifications.len() {
+        if k.tasks[ti].notifications[ni].state == .WaitingNotification {
+            k.tasks[ti].notifications[ni].state = .NotWaiting
+        }
+        ni += 1
+    }
+    if k.scheduler_running {
+        k.reset_next_task_unblock_time()
+    }
+    if k.task_is_current_on_any(id) {
+        if k.scheduler_running {
+            k.yield_pending[k.active_core.to_u64()] = true
+        } else {
+            let suspended_count = k.list_len(k.suspended_list)
+            if suspended_count == k.current_number_of_tasks {
+                k.current_tasks[k.active_core.to_u64()] = 0
+            } else {
+                k.switch_context(k.active_core)
+            }
+        }
+    }
+    let _ = was_ready
+}
+
+priv fn Kernel.task_is_current_on_any(k: Kernel, id: u32) -> bool {
+    let c: u32 = 0
+    while c < k.config.number_of_cores {
+        if k.current_tasks[c.to_u64()] == id { return true }
+        c += 1
+    }
+    false
+}
+
+priv fn Kernel.task_is_current_on(a: Kernel, id: u32, core: u32) -> bool {
+    a.current_tasks[core.to_u64()] == id
+}
+
+pub fn Kernel.task_is_suspended(k: Kernel, id: u32) -> bool {
+    let t = k.tasks[task_index(id)]
+    if k.node_container(t.state_node) != k.suspended_list { return false }
+    if k.node_container(t.event_node) != 0 { return false }
+    if k.config.number_of_cores > 1 {
+        let c: u32 = 0
+        while c < k.config.number_of_cores {
+            if k.node_container(t.event_node) == k.pending_ready_lists[c.to_u64()] {
+                return false
+            }
+            c += 1
+        }
+    } else {
+        if k.node_container(t.event_node) == k.pending_ready_lists[0] { return false }
+    }
+    true
+}
+
+pub fn Kernel.resume_task(mut k: Kernel, task: u32) {
+    if task == 0 { return }
+    if k.task_is_current_on_any(task) { return }
+    if k.task_is_suspended(task) {
+        let snode = k.tasks[task_index(task)].state_node
+        let _ = k.list_remove_node(snode)
+        k.add_task_to_ready_list(task)
+        let prio = k.tasks[task_index(task)].priority
+        if k.task_yield_required(task, prio, true) {
+            k.yield_pending[k.active_core.to_u64()] = true
+        }
+    }
+}
+
+pub fn Kernel.resume_from_isr(mut k: Kernel, task: u32) -> bool {
+    if task == 0 { return false }
+    if k.task_is_current_on_any(task) { return false }
+    let yield = false
+    if k.task_is_suspended(task) {
+        let prio = k.tasks[task_index(task)].priority
+        if k.task_can_be_scheduled(task) {
+            let snode = k.tasks[task_index(task)].state_node
+            let _ = k.list_remove_node(snode)
+            k.add_task_to_ready_list(task)
+            if k.task_yield_required(task, prio, true) {
+                yield = true
+                k.yield_pending[k.active_core.to_u64()] = true
+            }
+        } else {
+            let enode = k.tasks[task_index(task)].event_node
+            k.list_insert_end(k.pending_ready_lists[k.active_core.to_u64()], enode)
+        }
+    }
+    yield
+}
+
+pub fn Kernel.delete_task(mut k: Kernel, task: u32) {
+    let cur = k.current_task()
+    let id = if task == 0 { cur } else { task }
+    let snode = k.tasks[task_index(id)].state_node
+    let _ = k.list_remove_node(snode)
+    k.remove_task_from_event_list(id)
+    k.task_number += 1
+    let self_or_running = k.task_is_current_on_any(id)
+    if self_or_running {
+        k.list_insert_end(k.termination_list, snode)
+        k.deleted_tasks_waiting_cleanup += 1
+        let ac = k.active_core
+        if k.config.number_of_cores > 1 && !k.task_is_current_on(id, ac) {
+            let other = 1 - ac
+            k.yield_pending[other.to_u64()] = true
+        }
+        if k.scheduler_running && k.task_is_current_on(id, ac) {
+            k.yield_pending[ac.to_u64()] = true
+        }
+    } else {
+        k.current_number_of_tasks -= 1
+        k.tasks[task_index(id)].allocated = false
+        k.cleanup_task_resources(id)
+        k.reset_next_task_unblock_time()
+    }
+}
+
+/// Idle-task cleanup: remove and free all terminated tasks, returning their
+/// ids so the port can destroy their contexts/stacks.
+pub fn Kernel.reap_terminated(mut k: Kernel) -> Vec<u32> {
+    let out: Vec<u32> = []
+    while !k.list_is_empty(k.termination_list) {
+        let head = k.list_head(k.termination_list)
+        let id = k.node_owner(head)
+        let _ = k.list_remove_node(head)
+        let ti = task_index(id)
+        k.tasks[ti].allocated = false
+        k.cleanup_task_resources(id)
+        if k.deleted_tasks_waiting_cleanup > 0 {
+            k.deleted_tasks_waiting_cleanup -= 1
+        }
+        if k.current_number_of_tasks > 0 {
+            k.current_number_of_tasks -= 1
+        }
+        out.push(id)
+    }
+    out
+}
+
+pub fn Kernel.abort_delay(mut k: Kernel, task: u32) -> i32 {
+    if task == 0 || !k.task_exists(task) { return PD_FAIL }
+    if k.task_state(task) != .Blocked { return PD_FAIL }
+    let t = k.tasks[task_index(task)]
+    let snode = t.state_node
+    let enode = t.event_node
+    let _ = k.list_remove_node(snode)
+    if k.node_container(enode) != 0 {
+        let _ = k.list_remove_node(enode)
+        k.tasks[task_index(task)].delay_aborted = true
+    }
+    k.add_task_to_ready_list(task)
+    if k.config.use_preemption {
+        let prio = k.tasks[task_index(task)].priority
+        if k.task_yield_required(task, prio, false) {
+            k.yield_pending[k.active_core.to_u64()] = true
+        }
+    }
+    PD_PASS
+}
+
+pub fn Kernel.set_priority(mut k: Kernel, task: u32, new_priority: u32) {
+    let cur = k.current_task()
+    let id = if task == 0 { cur } else { task }
+    let p = new_priority
+    if p >= k.config.max_priorities { p = k.config.max_priorities - 1 }
+    let base = k.tasks[task_index(id)].base_priority
+    if base == p { return }
+    let yield_required = false
+    let running_here = k.task_is_current_on(id, k.active_core)
+    if p > base {
+        if !k.task_is_current_on_any(id) {
+            if k.task_yield_required(id, p, true) {
+                yield_required = true
+            }
+        }
+    } else if running_here {
+        yield_required = true
+    } else if k.config.number_of_cores > 1 && k.task_is_current_on_any(id) {
+        let other = 1 - k.active_core
+        if k.current_tasks[other.to_u64()] == id {
+            k.yield_pending[other.to_u64()] = true
+        }
+    }
+    let old_prio = k.tasks[task_index(id)].priority
+    if k.tasks[task_index(id)].base_priority == k.tasks[task_index(id)].priority {
+        k.tasks[task_index(id)].priority = p
+    }
+    k.tasks[task_index(id)].base_priority = p
+    let enode = k.tasks[task_index(id)].event_node
+    if (k.node_value(enode) & TASK_EVENT_LIST_ITEM_VALUE_IN_USE) == 0 {
+        k.node_set_value(enode, k.config.max_priorities - p)
+    }
+    let snode = k.tasks[task_index(id)].state_node
+    let ready_old = k.ready_lists[old_prio.to_u64()]
+    if k.node_container(snode) == ready_old {
+        let _ = k.list_remove_node(snode)
+        k.add_task_to_ready_list(id)
+    }
+    if yield_required {
+        k.yield_pending[k.active_core.to_u64()] = true
+    }
+}
+
+pub fn Kernel.suspend_all(mut k: Kernel) {
+    k.scheduler_suspended[k.active_core.to_u64()] += 1
+}
+
+pub fn Kernel.resume_all(mut k: Kernel) -> bool {
+    let ci = k.active_core.to_u64()
+    if k.scheduler_suspended[ci] > 0 {
+        k.scheduler_suspended[ci] -= 1
+    }
+    let already_yielded = false
+    if k.scheduler_suspended[ci] == 0 {
+        if k.current_number_of_tasks > 0 {
+            let pending = k.pending_ready_lists[ci]
+            let moved_any = false
+            while !k.list_is_empty(pending) {
+                let enode = k.list_head(pending)
+                let id = k.node_owner(enode)
+                let _ = k.list_remove_node(enode)
+                let snode = k.tasks[task_index(id)].state_node
+                if k.node_container(snode) != 0 {
+                    let _ = k.list_remove_node(snode)
+                }
+                k.add_task_to_ready_list(id)
+                moved_any = true
+                let prio = k.tasks[task_index(id)].priority
+                if k.task_yield_required(id, prio, true) {
+                    k.yield_pending[ci] = true
+                }
+            }
+            if moved_any {
+                k.reset_next_task_unblock_time()
+            }
+            if k.config.number_of_cores <= 1 || k.active_core == 0 {
+                let pended = k.pended_ticks
+                k.unwinding_pended_ticks = true
+                while pended > 0 {
+                    if k.tick_increment() {
+                        k.yield_pending[ci] = true
+                    }
+                    pended -= 1
+                }
+                k.unwinding_pended_ticks = false
+                k.pended_ticks = 0
+            }
+            if k.yield_pending[ci] {
+                if k.config.use_preemption {
+                    already_yielded = true
+                }
+                k.yield_pending[ci] = false
+            }
+        }
+    }
+    already_yielded
+}
+
+pub fn Kernel.step_tick(mut k: Kernel, ticks_to_jump: u32) {
+    // Matches vTaskStepTick in tasks.c: when the jump lands exactly on
+    // xNextTaskUnblockTime, leave one tick to be unwound from xPendedTicks by
+    // xTaskResumeAll so delayed tasks unblock at the right tick.
+    let jump = ticks_to_jump
+    if k.tick_count.wrapping_add(jump) == k.next_task_unblock_time {
+        k.pended_ticks += 1
+        jump -= 1
+    }
+    k.tick_count = k.tick_count.wrapping_add(jump)
+}
+
+pub fn Kernel.catch_up_ticks(mut k: Kernel, ticks: u32) -> bool {
+    k.suspend_all()
+    k.pended_ticks += ticks
+    k.resume_all()
+}
+
+// ---------------------------------------------------------------------------
+// Task notifications
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct NotifySetResult {
+    pub status: i32,
+    pub previous_value: u32,
+}
+
+priv fn Kernel.notification_index_valid(k: Kernel, index: u32) -> bool {
+    index < k.config.notification_entries
+}
+
+priv fn Kernel.notify_task_impl(mut k: Kernel, task: u32, index: u32,
+        value: u32, action: NotifyAction) -> (NotifySetResult, bool) {
+    if task == 0 || !k.task_exists(task) || !k.notification_index_valid(index) {
+        return (NotifySetResult { status: PD_FAIL, previous_value: 0 }, false)
+    }
+    let ti = task_index(task)
+    let previous = k.tasks[ti].notifications[index.to_u64()].value
+    let original_state = k.tasks[ti].notifications[index.to_u64()].state
+    k.tasks[ti].notifications[index.to_u64()].state = .Notified
+    let status = PD_PASS
+    match action {
+        .NoAction => {}
+        .SetBits => {
+            k.tasks[ti].notifications[index.to_u64()].value |= value
+        }
+        .Increment => {
+            let v = k.tasks[ti].notifications[index.to_u64()].value
+            k.tasks[ti].notifications[index.to_u64()].value = v.wrapping_add(1)
+        }
+        .SetValueWithOverwrite => {
+            k.tasks[ti].notifications[index.to_u64()].value = value
+        }
+        .SetValueWithoutOverwrite => {
+            if original_state != .Notified {
+                k.tasks[ti].notifications[index.to_u64()].value = value
+            } else {
+                status = PD_FAIL
+            }
+        }
+    }
+    let woke = false
+    if original_state == .WaitingNotification {
+        let snode = k.tasks[ti].state_node
+        if k.task_can_be_scheduled(task) {
+            if k.node_container(snode) != 0 {
+                let _ = k.list_remove_node(snode)
+            }
+            k.add_task_to_ready_list(task)
+            let prio = k.tasks[ti].priority
+            if k.task_yield_required(task, prio, false) {
+                woke = true
+                k.yield_pending[k.active_core.to_u64()] = true
+            }
+        } else {
+            let enode = k.tasks[ti].event_node
+            k.list_insert_end(k.pending_ready_lists[k.active_core.to_u64()], enode)
+        }
+    }
+    (NotifySetResult { status: status, previous_value: previous }, woke)
+}
+
+pub fn Kernel.notify_task(mut k: Kernel, task: u32, index: u32,
+        value: u32, action: NotifyAction) -> NotifySetResult {
+    let (res, _woke) = k.notify_task_impl(task, index, value, action)
+    res
+}
+
+pub fn Kernel.notify_task_from_isr(mut k: Kernel, task: u32, index: u32,
+        value: u32, action: NotifyAction) -> NotifyIsrResult {
+    let (res, woke) = k.notify_task_impl(task, index, value, action)
+    NotifyIsrResult { status: res.status, previous_value: res.previous_value, woken: woke }
+}
+
+pub fn Kernel.notify_give(mut k: Kernel, task: u32, index: u32) {
+    let _ = k.notify_task(task, index, 0, .Increment)
+}
+
+pub fn Kernel.notify_give_from_isr(mut k: Kernel, task: u32, index: u32) -> bool {
+    let (res, woke) = k.notify_task_impl(task, index, 0, .Increment)
+    let _ = res
+    woke
+}
+
+pub fn Kernel.notify_state_clear(mut k: Kernel, task: u32, index: u32) -> i32 {
+    let id = k.resolve(task)
+    if id == 0 || !k.notification_index_valid(index) { return PD_FAIL }
+    let ti = task_index(id)
+    if k.tasks[ti].notifications[index.to_u64()].state == .Notified {
+        k.tasks[ti].notifications[index.to_u64()].state = .NotWaiting
+        PD_PASS
+    } else {
+        PD_FAIL
+    }
+}
+
+pub fn Kernel.notify_value_clear(mut k: Kernel, task: u32, index: u32, bits: u32) -> u32 {
+    let id = k.resolve(task)
+    if id == 0 || !k.notification_index_valid(index) { return 0 }
+    let ti = task_index(id)
+    let prev = k.tasks[ti].notifications[index.to_u64()].value
+    k.tasks[ti].notifications[index.to_u64()].value &= ~bits
+    prev
+}
+
+@derive(Copy, Eq)
+pub enum NotifyWaitOutcome {
+    Done { notified: bool, value: u32 },
+    Blocked,
+}
+
+pub fn Kernel.notify_wait_attempt(mut k: Kernel, index: u32,
+        clear_on_entry: u32, clear_on_exit: u32, ticks_to_wait: u32) -> NotifyWaitOutcome {
+    if !k.notification_index_valid(index) {
+        return .Done { notified: false, value: 0 }
+    }
+    let cur = k.current_task()
+    let ti = task_index(cur)
+    if k.tasks[ti].notifications[index.to_u64()].state != .Notified {
+        k.tasks[ti].notifications[index.to_u64()].value &= ~clear_on_entry
+        k.tasks[ti].notifications[index.to_u64()].state = .WaitingNotification
+        if ticks_to_wait > 0 {
+            k.add_current_to_delayed_list(ticks_to_wait, true)
+            return .Blocked
+        }
+    }
+    let value = k.tasks[ti].notifications[index.to_u64()].value
+    let notified = k.tasks[ti].notifications[index.to_u64()].state == .Notified
+    if notified {
+        k.tasks[ti].notifications[index.to_u64()].value &= ~clear_on_exit
+    }
+    k.tasks[ti].notifications[index.to_u64()].state = .NotWaiting
+    .Done { notified: notified, value: value }
+}
+
+pub fn Kernel.notify_take_attempt(mut k: Kernel, index: u32,
+        clear_count_on_exit: bool, ticks_to_wait: u32) -> Option<NotifyWaitOutcome> {
+    if !k.notification_index_valid(index) { return .None }
+    let cur = k.current_task()
+    let ti = task_index(cur)
+    if k.tasks[ti].notifications[index.to_u64()].value == 0 {
+        k.tasks[ti].notifications[index.to_u64()].state = .WaitingNotification
+        if ticks_to_wait > 0 {
+            k.add_current_to_delayed_list(ticks_to_wait, true)
+            return .Some(.Blocked)
+        }
+        k.tasks[ti].notifications[index.to_u64()].state = .NotWaiting
+        return .Some(.Done { notified: false, value: 0 })
+    }
+    let value = k.tasks[ti].notifications[index.to_u64()].value
+    if clear_count_on_exit {
+        k.tasks[ti].notifications[index.to_u64()].value = 0
+    } else {
+        k.tasks[ti].notifications[index.to_u64()].value = value - 1
+    }
+    k.tasks[ti].notifications[index.to_u64()].state = .NotWaiting
+    .Some(.Done { notified: true, value: value })
+}
+
+// ---------------------------------------------------------------------------
+// Mutex priority inheritance helpers
+// ---------------------------------------------------------------------------
+
+pub fn Kernel.increment_mutexes_held(mut k: Kernel) -> u32 {
+    let cur = k.current_task()
+    if cur != 0 && k.task_exists(cur) {
+        let ti = task_index(cur)
+        k.tasks[ti].mutexes_held += 1
+    }
+    cur
+}
+
+pub fn Kernel.task_mutexes_held(k: Kernel, task: u32) -> u32 {
+    k.tasks[task_index(task)].mutexes_held
+}
+
+pub fn Kernel.priority_inherit(mut k: Kernel, holder: u32) -> bool {
+    if holder == 0 || !k.task_exists(holder) { return false }
+    let cur = k.current_task()
+    if cur == 0 { return false }
+    let cur_prio = k.tasks[task_index(cur)].priority
+    let holder_prio = k.tasks[task_index(holder)].priority
+    let holder_base = k.tasks[task_index(holder)].base_priority
+    if holder_prio < cur_prio {
+        let enode = k.tasks[task_index(holder)].event_node
+        if (k.node_value(enode) & TASK_EVENT_LIST_ITEM_VALUE_IN_USE) == 0 {
+            k.node_set_value(enode, k.config.max_priorities - cur_prio)
+        }
+        let snode = k.tasks[task_index(holder)].state_node
+        if k.is_ready_list(k.node_container(snode)) {
+            let _ = k.list_remove_node(snode)
+            k.tasks[task_index(holder)].priority = cur_prio
+            k.add_task_to_ready_list(holder)
+        } else {
+            k.tasks[task_index(holder)].priority = cur_prio
+        }
+        true
+    } else if holder_base < cur_prio {
+        true
+    } else {
+        false
+    }
+}
+
+pub fn Kernel.priority_disinherit(mut k: Kernel, holder: u32) -> bool {
+    if holder == 0 || !k.task_exists(holder) { return false }
+    let ti = task_index(holder)
+    if k.tasks[ti].mutexes_held > 0 {
+        k.tasks[ti].mutexes_held -= 1
+    }
+    if k.tasks[ti].priority != k.tasks[ti].base_priority && k.tasks[ti].mutexes_held == 0 {
+        let snode = k.tasks[ti].state_node
+        let was_ready = k.is_ready_list(k.node_container(snode))
+        if was_ready {
+            let _ = k.list_remove_node(snode)
+        }
+        let base = k.tasks[ti].base_priority
+        k.tasks[ti].priority = base
+        let enode = k.tasks[ti].event_node
+        k.node_set_value(enode, k.config.max_priorities - base)
+        if was_ready {
+            k.add_task_to_ready_list(holder)
+        }
+        true
+    } else {
+        false
+    }
+}
+
+pub fn Kernel.priority_disinherit_after_timeout(mut k: Kernel, holder: u32, highest_waiting_priority: u32) {
+    if holder == 0 || !k.task_exists(holder) { return }
+    let ti = task_index(holder)
+    let base = k.tasks[ti].base_priority
+    let new_prio = if base < highest_waiting_priority { highest_waiting_priority } else { base }
+    if k.tasks[ti].priority != new_prio && k.tasks[ti].mutexes_held == 1 {
+        let old_priority = k.tasks[ti].priority
+        k.tasks[ti].priority = new_prio
+        let enode = k.tasks[ti].event_node
+        if (k.node_value(enode) & TASK_EVENT_LIST_ITEM_VALUE_IN_USE) == 0 {
+            k.node_set_value(enode, k.config.max_priorities - new_prio)
+        }
+        let snode = k.tasks[ti].state_node
+        let old_list = k.ready_lists[old_priority.to_u64()]
+        if k.node_container(snode) == old_list {
+            let _ = k.list_remove_node(snode)
+            k.add_task_to_ready_list(holder)
+        }
+    }
+}
+
+pub fn Kernel.node_next(k: Kernel, node: u32) -> u32 {
+    if node == 0 { return 0 }
+    k.nodes[(node - 1).to_u64()].next
+}
+
+pub fn Kernel.task_reset_event_item_value(mut k: Kernel, task: u32) -> u32 {
+    let id = if task == 0 { k.current_task() } else { task }
+    let ti = task_index(id)
+    let enode = k.tasks[ti].event_node
+    let ret = k.node_value(enode)
+    let prio = k.tasks[ti].priority
+    k.node_set_value(enode, k.config.max_priorities - prio)
+    ret
+}
+
+pub fn Kernel.timer_node_new(mut k: Kernel, owner: u32) -> u32 {
+    k.alloc_node(owner)
+}
+
+pub fn Kernel.next_queue_id(mut k: Kernel) -> u32 {
+    k.queue_id_counter += 1
+    k.queue_id_counter
+}
+
+priv fn Kernel.cleanup_task_resources(mut k: Kernel, id: u32) {
+    let ti = task_index(id)
+    let count = k.tasks[ti].tls.len()
+    let i: u64 = 0
+    while i < count {
+        if k.tasks[ti].tls_has_del_cb[i] {
+            let cb = k.tasks[ti].tls_del_cbs[i]
+            let val = k.tasks[ti].tls[i]
+            k.tls_delete_calls += 1
+            k.last_tls_deleted_index = i.to_u32()
+            cb(i.to_u32(), val)
+        }
+        i += 1
+    }
+}
+
+pub fn Kernel.set_tick_hook(mut k: Kernel, hook: fn() -> ()) {
+    k.tick_hook = hook
+    k.has_tick_hook = true
+}
+
+pub fn Kernel.clear_tick_hook(mut k: Kernel) {
+    k.has_tick_hook = false
+    k.tick_hook = noop_hook
+}
+
+pub fn Kernel.set_idle_hook(mut k: Kernel, hook: fn() -> ()) {
+    k.idle_hook = hook
+    k.has_idle_hook = true
+}
+
+pub fn Kernel.clear_idle_hook(mut k: Kernel) {
+    k.has_idle_hook = false
+    k.idle_hook = noop_hook
+}
+
+pub fn Kernel.set_task_application_tag(mut k: Kernel, task: u32, hook: fn(u32) -> i32) {
+    let id = k.resolve(task)
+    let ti = task_index(id)
+    k.tasks[ti].task_tag_hook = hook
+    k.tasks[ti].has_task_tag = true
+}
+
+pub fn Kernel.get_task_application_tag(k: Kernel, task: u32) -> fn(u32) -> i32 {
+    let id = k.resolve(task)
+    k.tasks[task_index(id)].task_tag_hook
+}
+
+pub fn Kernel.clear_task_application_tag(mut k: Kernel, task: u32) {
+    let id = k.resolve(task)
+    let ti = task_index(id)
+    k.tasks[ti].has_task_tag = false
+    k.tasks[ti].task_tag_hook = noop_task_tag
+}
+
+pub fn Kernel.call_task_application_hook(k: Kernel, task: u32, param: u32) -> i32 {
+    let id = if task == 0 { k.current_task() } else { task }
+    let ti = task_index(id)
+    if !k.tasks[ti].has_task_tag { return PD_FAIL }
+    let f = k.tasks[ti].task_tag_hook
+    f(param)
+}
+
+pub fn Kernel.set_tls_pointer(mut k: Kernel, task: u32, index: u32, value: u64) {
+    let id = k.resolve(task)
+    let ti = task_index(id)
+    if index.to_u64() >= k.tasks[ti].tls.len() { return }
+    k.tasks[ti].tls[index.to_u64()] = value
+    k.tasks[ti].tls_has_del_cb[index.to_u64()] = false
+    k.tasks[ti].tls_del_cbs[index.to_u64()] = noop_tls_del
+}
+
+pub fn Kernel.get_tls_pointer(k: Kernel, task: u32, index: u32) -> u64 {
+    let id = k.resolve(task)
+    let ti = task_index(id)
+    if index.to_u64() >= k.tasks[ti].tls.len() { return 0 }
+    k.tasks[ti].tls[index.to_u64()]
+}
+
+pub fn Kernel.set_tls_pointer_and_del_callback(mut k: Kernel, task: u32, index: u32,
+        value: u64, callback: fn(u32, u64) -> ()) {
+    let id = k.resolve(task)
+    let ti = task_index(id)
+    if index.to_u64() >= k.tasks[ti].tls.len() { return }
+    k.tasks[ti].tls[index.to_u64()] = value
+    k.tasks[ti].tls_del_cbs[index.to_u64()] = callback
+    k.tasks[ti].tls_has_del_cb[index.to_u64()] = true
+}
+
+pub fn Kernel.task_set_stack_bounds(mut k: Kernel, task: u32, start: u64, high: u64, high_water: u32) {
+    let ti = task_index(task)
+    k.tasks[ti].stack_start = start
+    k.tasks[ti].stack_high = high
+    k.tasks[ti].stack_high_water = high_water
+}
+
+pub fn Kernel.task_stack_start(k: Kernel, task: u32) -> u64 {
+    let id = k.resolve(task)
+    k.tasks[task_index(id)].stack_start
+}
+
+pub fn Kernel.task_stack_high_address(k: Kernel, task: u32) -> u64 {
+    let id = k.resolve(task)
+    k.tasks[task_index(id)].stack_high
+}
+
+pub fn Kernel.task_stack_high_water_mark(k: Kernel, task: u32) -> u32 {
+    let id = k.resolve(task)
+    k.tasks[task_index(id)].stack_high_water
+}
+
+pub fn Kernel.task_set_number(mut k: Kernel, task: u32, number: u32) {
+    if task == 0 { return }
+    k.tasks[task_index(task)].task_number = number
+}
+
+pub fn Kernel.task_get_number(k: Kernel, task: u32) -> u32 {
+    if task == 0 { return 0 }
+    k.tasks[task_index(task)].task_number
+}
+
+pub fn Kernel.task_is_static(k: Kernel, task: u32) -> bool {
+    k.tasks[task_index(task)].static_allocation
+}
+
+pub fn Kernel.task_is_idle(k: Kernel, task: u32) -> bool {
+    k.tasks[task_index(task)].is_idle
+}
+
+pub fn Kernel.task_add_run_time(mut k: Kernel, task: u32, delta: u64) {
+    let ti = task_index(task)
+    k.tasks[ti].run_time_counter += delta
+}
+
+pub fn Kernel.task_get_info(k: Kernel, task: u32) -> TaskStatus {
+    let id = if task == 0 { k.current_task() } else { task }
+    let ti = task_index(id)
+    let tr = k.tasks[ti]
+    TaskStatus {
+        handle: id,
+        task_number: tr.task_number,
+        state: k.task_state(id),
+        priority: tr.priority,
+        base_priority: tr.base_priority,
+        core_id: tr.core_id,
+        stack_high_water_mark: tr.stack_high_water,
+        run_time_counter: tr.run_time_counter,
+        name: tr.name.clone(),
+    }
+}
+
+pub fn Kernel.task_get_system_state(k: Kernel) -> Vec<TaskStatus> {
+    let out: Vec<TaskStatus> = []
+    let i: u64 = 0
+    while i < k.tasks.len() {
+        let id = (i + 1).to_u32()
+        if k.tasks[i].allocated {
+            out.push(k.task_get_info(id))
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn Kernel.task_list(k: Kernel) -> str {
+    let s: str = "Name            State    Prio  Num\n"
+    let i: u64 = 0
+    while i < k.tasks.len() {
+        if k.tasks[i].allocated {
+            let t = k.tasks[i]
+            let st = match k.task_state((i + 1).to_u32()) {
+                .Running => "Running",
+                .Ready => "Ready",
+                .Blocked => "Blocked",
+                .Suspended => "Suspended",
+                .Deleted => "Deleted",
+                .Invalid => "Invalid",
+            }
+            s.push(t.name)
+            let namelen = t.name.len().to_u32()
+            let spaces: u32 = if namelen < 15 { 15 - namelen } else { 0 }
+            let si: u32 = 0
+            while si < spaces {
+                s.push(" ")
+                si += 1
+            }
+            s.push(st)
+            s.push(" ")
+            std.text.push_u64(mut s, t.priority.to_u64())
+            s.push(" ")
+            std.text.push_u64(mut s, t.task_number.to_u64())
+            s.push("\n")
+        }
+        i += 1
+    }
+    s
+}
+
+pub fn Kernel.missed_yield(mut k: Kernel) {
+    k.yield_pending[k.active_core.to_u64()] = true
+}
+
+pub fn Kernel.sleep_mode_status(k: Kernel) -> SleepStatus {
+    if k.deleted_tasks_waiting_cleanup > 0 { return .AbortSleep }
+    if k.pended_ticks > 0 { return .AbortSleep }
+    let c: u32 = 0
+    while c < k.config.number_of_cores {
+        if k.yield_pending[c.to_u64()] { return .AbortSleep }
+        if !k.list_is_empty(k.pending_ready_lists[c.to_u64()]) { return .AbortSleep }
+        c += 1
+    }
+    // If any task is ready at idle priority (other than idle tasks) do not sleep.
+    let idle_list = k.ready_lists[0]
+    if k.list_len(idle_list) > k.config.number_of_cores {
+        return .AbortSleep
+    }
+    .Sleep
+}
+
+/// One idle-task service pass: reap terminated tasks, call the idle hook, and
+/// request a yield when idle should yield to another equal-priority ready task.
+pub fn Kernel.idle_step(mut k: Kernel) -> Vec<u32> {
+    let reaped = k.reap_terminated()
+    if k.has_idle_hook {
+        k.idle_hook_calls += 1
+        let h = k.idle_hook
+        h()
+    }
+    if k.config.idle_should_yield {
+        let cur = k.current_task()
+        if cur != 0 && k.tasks[task_index(cur)].is_idle {
+            let prio = k.tasks[task_index(cur)].priority
+            if k.list_len(k.ready_lists[prio.to_u64()]) > 1 {
+                k.yield_pending[k.active_core.to_u64()] = true
+            }
+        }
+    }
+    reaped
+}
+
+pub fn Kernel.tick_count_from_isr(k: Kernel) -> u32 {
+    k.tick_count
+}
+
+pub fn Kernel.enter_critical(mut k: Kernel) {
+    let cur = k.current_task()
+    if cur != 0 {
+        k.tasks[task_index(cur)].critical_nesting += 1
+    }
+}
+
+pub fn Kernel.exit_critical(mut k: Kernel) {
+    let cur = k.current_task()
+    if cur != 0 && k.tasks[task_index(cur)].critical_nesting > 0 {
+        k.tasks[task_index(cur)].critical_nesting -= 1
+    }
+}
+
+pub fn Kernel.critical_nesting(k: Kernel, task: u32) -> u32 {
+    let id = k.resolve(task)
+    k.tasks[task_index(id)].critical_nesting
+}
+
+/// Finish a blocked `xTaskNotifyWait`-style wait after the port resumes the
+/// task (either notified or timed out). Resets the notification state.
+pub fn Kernel.notify_wait_finish(mut k: Kernel, index: u32, clear_on_exit: u32) -> NotifyWaitResult {
+    let cur = k.current_task()
+    if cur == 0 || !k.notification_index_valid(index) {
+        return NotifyWaitResult { notified: false, value: 0 }
+    }
+    let ti = task_index(cur)
+    let value = k.tasks[ti].notifications[index.to_u64()].value
+    let notified = k.tasks[ti].notifications[index.to_u64()].state == .Notified
+    if notified {
+        k.tasks[ti].notifications[index.to_u64()].value &= ~clear_on_exit
+    }
+    k.tasks[ti].notifications[index.to_u64()].state = .NotWaiting
+    NotifyWaitResult { notified: notified, value: value }
+}
+
+/// Finish a blocked `ulTaskNotifyTake`-style wait after resume.
+pub fn Kernel.notify_take_finish(mut k: Kernel, index: u32, clear_count_on_exit: bool) -> u32 {
+    let cur = k.current_task()
+    if cur == 0 || !k.notification_index_valid(index) { return 0 }
+    let ti = task_index(cur)
+    let value = k.tasks[ti].notifications[index.to_u64()].value
+    if value != 0 {
+        if clear_count_on_exit {
+            k.tasks[ti].notifications[index.to_u64()].value = 0
+        } else {
+            k.tasks[ti].notifications[index.to_u64()].value = value - 1
+        }
+    }
+    k.tasks[ti].notifications[index.to_u64()].state = .NotWaiting
+    value
+}

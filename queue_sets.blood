@@ -1,0 +1,152 @@
+namespace purebloodedrtos
+
+// Queue sets (queue.c queue-set support). A set is a queue of member queue ids
+// (handles). Member queues notify their set when they gain an item. The set's
+// capacity is the number of events it can hold.
+
+@derive(Copy, Eq)
+pub struct QueueSet {
+    id: u32,
+    queue_id: u32,
+}
+
+@derive(Copy, Eq)
+pub enum QueueSetSelectAttempt {
+    Done(u32),
+    Blocked { cont: WaitContinuation },
+}
+
+pub fn QueueSet.new(mut k: Kernel, length: u32) -> QueueSet {
+    assert length > 0
+    let list = k.list_new()
+    let qid = k.next_queue_id()
+    k.queue_sets.push(QueueSetState {
+        length: length,
+        items: std.VecDeque.new<u32>(),
+        wait_receive: list,
+        queue_number: 0,
+    })
+    QueueSet { id: k.queue_sets.len().to_u32(), queue_id: qid }
+}
+
+pub fn QueueSet.id(set: QueueSet) -> u32 {
+    set.id
+}
+
+pub fn QueueSet.queue_id(set: QueueSet) -> u32 {
+    set.queue_id
+}
+
+pub fn QueueSet.messages_waiting(set: QueueSet, k: Kernel) -> u32 {
+    k.queue_sets[(set.id - 1).to_u64()].items.len().to_u32()
+}
+
+pub fn QueueSet.spaces_available(set: QueueSet, k: Kernel) -> u32 {
+    let st = k.queue_sets[(set.id - 1).to_u64()]
+    if st.items.len() >= st.length.to_u64() { 0 } else { st.length - st.items.len().to_u32() }
+}
+
+pub fn QueueSet.is_empty(set: QueueSet, k: Kernel) -> bool {
+    k.queue_sets[(set.id - 1).to_u64()].items.is_empty()
+}
+
+pub fn QueueSet.is_full(set: QueueSet, k: Kernel) -> bool {
+    let st = k.queue_sets[(set.id - 1).to_u64()]
+    st.items.len() >= st.length.to_u64()
+}
+
+pub fn QueueSet.queue_number(set: QueueSet, k: Kernel) -> u32 {
+    k.queue_sets[(set.id - 1).to_u64()].queue_number
+}
+
+pub fn QueueSet.set_queue_number(set: QueueSet, mut k: Kernel, number: u32) {
+    k.queue_sets[(set.id - 1).to_u64()].queue_number = number
+}
+
+pub fn QueueSet.reset(set: QueueSet, mut k: Kernel) -> i32 {
+    let idx = (set.id - 1).to_u64()
+    k.queue_sets[idx].items.clear()
+    PD_PASS
+}
+
+// Add a queue or semaphore to a set: fails if already in a set or non-empty.
+pub fn Queue.add_to_set<T: Copy>(mut q: Queue<T>, set: QueueSet) -> i32 {
+    if q.member_set_id() != 0 { return PD_FAIL }
+    if q.messages_waiting() != 0 { return PD_FAIL }
+    q.assign_queue_set_id(set.id)
+    PD_PASS
+}
+
+pub fn Queue.remove_from_set<T: Copy>(mut q: Queue<T>, set: QueueSet) -> i32 {
+    if q.member_set_id() != set.id { return PD_FAIL }
+    if q.messages_waiting() != 0 { return PD_FAIL }
+    q.assign_queue_set_id(0)
+    PD_PASS
+}
+
+pub fn Kernel.queue_set_notify(mut k: Kernel, set_id: u32, member_id: u32) -> bool {
+    if set_id == 0 || set_id.to_u64() > k.queue_sets.len() { return false }
+    let idx = (set_id - 1).to_u64()
+    let st = k.queue_sets[idx]
+    if st.items.len() >= st.length.to_u64() {
+        return false
+    }
+    k.queue_sets[idx].items.push_back(member_id)
+    let wait_list = k.queue_sets[idx].wait_receive
+    if !k.list_is_empty(wait_list) {
+        let (_, yield_req) = k.remove_from_event_list(wait_list)
+        return yield_req
+    }
+    false
+}
+
+pub fn QueueSet.select_attempt(mut set: QueueSet, mut k: Kernel,
+        cont_in: WaitContinuation) -> QueueSetSelectAttempt {
+    let idx = (set.id - 1).to_u64()
+    if !k.queue_sets[idx].items.is_empty() {
+        let item = k.queue_sets[idx].items.pop_front()
+        let id = match item {
+            .Some(v) => v,
+            .None => return .Done(0),
+        }
+        return .Done(id)
+    }
+    if cont_in.ticks_remaining == 0 {
+        return .Done(0)
+    }
+    let cont = cont_in
+    if !cont.entry_time_set {
+        cont.timeout = k.set_timeout_state()
+        cont.entry_time_set = true
+    }
+    let (expired, new_timeout, remaining) = k.check_for_timeout(cont.timeout, cont.ticks_remaining)
+    cont.timeout = new_timeout
+    cont.ticks_remaining = remaining
+    if expired {
+        return .Done(0)
+    }
+    if !k.queue_sets[idx].items.is_empty() {
+        let item = k.queue_sets[idx].items.pop_front()
+        let id = match item { .Some(v) => v, .None => 0 }
+        return .Done(id)
+    }
+    let wait_list = k.queue_sets[idx].wait_receive
+    k.place_current_on_event_list(wait_list, cont.ticks_remaining)
+    .Blocked { cont: cont }
+}
+
+pub fn QueueSet.select_from_set_now(mut set: QueueSet, mut k: Kernel) -> u32 {
+    match set.select_attempt(mut k, WaitContinuation { ticks_remaining: 0 }) {
+        .Done(id) => id,
+        .Blocked { .. } => 0,
+    }
+}
+
+pub fn QueueSet.select_from_set_from_isr(mut set: QueueSet, mut k: Kernel) -> u32 {
+    let idx = (set.id - 1).to_u64()
+    if k.queue_sets[idx].items.is_empty() { return 0 }
+    match k.queue_sets[idx].items.pop_front() {
+        .Some(v) => v,
+        .None => 0,
+    }
+}

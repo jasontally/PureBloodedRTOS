@@ -1,0 +1,4 @@
+{
+  "allow": ["unwired_export", "bool_param_flag"],
+  "affine": ["purebloodedrtos.EventGroup"]
+}

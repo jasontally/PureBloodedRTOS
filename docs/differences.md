@@ -39,7 +39,10 @@ here relaxes the no-C/no-assembly/no-FFI rule.
    of `sizeof(T)` maps to `Queue<T>`; `Queue<()>`/semaphore types cover
    zero-size items. Raw untyped byte queues are not provided; use a byte array
    or byte element type. Queues still hold copies, not references, with the
-   same length/count/front/back/overwrite behavior.
+   same length/count/front/back/overwrite behavior. Queue sets use immutable
+   queue ids (`Queue.id()`) instead of handle pointers; select returns the
+   member queue id. Stream/message buffers return owned `Vec<u8>` bytes
+   instead of copying into caller output pointers.
 
 5. **Allocation failure traps instead of returning NULL/error code.**
    Blood's standard collections allocate with a trap on failure and have no
@@ -90,3 +93,43 @@ here relaxes the no-C/no-assembly/no-FFI rule.
     records/strings for safe ownership; buffered output is a thin formatter.
     Trace macros and kernel-aware-debugger memory layouts (TCB/list offsets)
     do not apply to Blood data structures.
+
+11. **Typed event-wait/read/write results and explicit attempt/finish steps.**
+    FreeRTOS blocking calls are single C functions that yield internally.
+    The pure kernel exposes `*_attempt` steps that return `Blocked` and a
+    continuation; after the port resumes the task, `*_finish` (event groups,
+    notifications) or a retry with the continuation (queues, stream buffers,
+    queue sets) completes the API semantics. Convenience `*_now`/`*_try`
+    methods cover zero-timeout and ISR/nonblocking paths. The port/API runner
+    is responsible for yielding when an attempt returns `Blocked`.
+
+12. **Timer callback observability and captureless callbacks.**
+    Timer callbacks are `fn(u32) -> ()` and pended callbacks are
+    `fn(u32, u32) -> ()`, so they cannot capture local test counters. The
+    TimerService records callback/invocation counters and last parameters for
+    tests and diagnostics (`callbacks_invoked`, `last_callback_timer`,
+    `pending_invocations`, `last_pending_p1/p2`). These do not change timer
+    behavior or the callback signature convention; production callbacks can
+    use the timer id (`pvTimerGetTimerID` equivalent) as in FreeRTOS. Timer
+    command convenience calls (`start`, `reset`, `stop`, `change_period`,
+    `delete_timer`, `pend_function_call` and their ISR variants) perform one
+    nonblocking queue send and ignore the wait argument on a full queue; the
+    `*_attempt` timer command methods (and `generic_command_attempt`) return a
+    blocking continuation for a full timer command queue, preserving
+    FreeRTOS's wait behavior. Pended-callback slots are reused after invocation
+    or failed send.
+
+13. **Task/queue/timer handles and system snapshots are values, not memory.**
+    `xTaskGetSystemState`/`vTaskGetInfo` return Blood `TaskStatus` records in a
+    `Vec` instead of filling caller arrays; `vTaskList` returns a `str`.
+    Static-buffer getters return availability/ids rather than raw C pointers,
+    and memory-caps creation APIs map to ordinary creation because Blood owns
+    allocation. Idle/timer task memory callbacks are not needed.
+
+14. **ESP-IDF SMP/dual-core spinlocks and compliance abort wrappers.**
+    Pure kernel state operations are atomic in the sequential model; the SMP
+    scheduler/per-core rules are modeled. Real hardware interrupt masking,
+    spinlock acquire/release timing, cross-core IPI delivery, and the
+    compliance wrappers that abort on ISR misuse await the compiler port
+    primitives in `gaps.md`; mutex give from a non-owner and recursive mutex
+    misuse trap as the reference configASSERT does.

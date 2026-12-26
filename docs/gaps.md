@@ -91,6 +91,11 @@ repo:
   Xtensa (current emulated-TLS path may be enough for single-threaded; a
   per-task runtime model would use THREADPTR).
 
+In the pure kernel, `Kernel.enter_critical`/`exit_critical` only track the
+nesting count; they do not mask interrupts, because Blood currently exposes no
+interrupt-mask primitive on this target. `std.sync` fences/atomics do not
+replace that mask around multi-field kernel updates or spinlock ownership.
+
 Until these exist, do not add C/assembly shims, do not claim an ESP32-S3
 runtime, and keep the pure kernel + deterministic host port complete and
 tested. Each primitive should land with its own Blood tests and port contract

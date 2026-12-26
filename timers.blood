@@ -1,0 +1,574 @@
+namespace purebloodedrtos
+
+// Software timers (timers.c). Timer callbacks are captureless Blood function
+// values of type `fn(timer: u32) -> ()`; pended callbacks are
+// `fn(param1: u32, param2: u32) -> ()`. The TimerService owns timer handles and
+// the command queue; the port/runner drives `process` (or the daemon task).
+
+pub const TMR_COMMAND_EXECUTE_CALLBACK_FROM_ISR: i32 = -2
+pub const TMR_COMMAND_EXECUTE_CALLBACK: i32 = -1
+pub const TMR_COMMAND_START_DONT_TRACE: i32 = 0
+pub const TMR_COMMAND_START: i32 = 1
+pub const TMR_COMMAND_RESET: i32 = 2
+pub const TMR_COMMAND_STOP: i32 = 3
+pub const TMR_COMMAND_CHANGE_PERIOD: i32 = 4
+pub const TMR_COMMAND_DELETE: i32 = 5
+pub const TMR_FIRST_FROM_ISR_COMMAND: i32 = 6
+pub const TMR_COMMAND_START_FROM_ISR: i32 = 6
+pub const TMR_COMMAND_RESET_FROM_ISR: i32 = 7
+pub const TMR_COMMAND_STOP_FROM_ISR: i32 = 8
+pub const TMR_COMMAND_CHANGE_PERIOD_FROM_ISR: i32 = 9
+
+const TMR_NO_DELAY: u32 = 0
+const TMR_MAX_TIME_BEFORE_OVERFLOW: u32 = 0xffff_ffff
+
+@derive(Copy, Eq)
+pub struct TimerCommand {
+    pub kind: i32,
+    pub timer: u32,
+    pub value: u32,
+}
+
+@derive(Copy, Eq)
+pub enum TimerCommandAttempt {
+    Done(i32),
+    Blocked { cont: WaitContinuation },
+}
+
+@derive(Copy)
+struct PendingCall {
+    func: fn(u32, u32) -> (),
+    p1: u32,
+    p2: u32,
+    used: bool,
+}
+
+struct TimerRecord {
+    name: str,
+    node: u32,
+    period: u32,
+    timer_id: u64,
+    callback: fn(u32) -> (),
+    active: bool,
+    auto_reload: bool,
+    static_allocation: bool,
+    deleted: bool,
+    timer_number: u32,
+}
+
+pub struct TimerService {
+    current_list: u32,
+    overflow_list: u32,
+    timers: Vec<TimerRecord>,
+    queue: Queue<TimerCommand>,
+    pending_calls: Vec<PendingCall>,
+    last_time: u32,
+    daemon_task: u32,
+    pub callbacks_invoked: u64,
+    pub last_callback_timer: u32,
+    pub pending_invocations: u32,
+    pub last_pending_p1: u32,
+    pub last_pending_p2: u32,
+}
+
+pub fn TimerService.new(mut k: Kernel) -> TimerService {
+    let cur = k.list_new()
+    let ovf = k.list_new()
+    let qlen = k.config.timer_queue_length
+    let q: Queue<TimerCommand> = Queue.new<TimerCommand>(mut k, qlen)
+    TimerService {
+        current_list: cur,
+        overflow_list: ovf,
+        timers: [],
+        queue: q,
+        pending_calls: [],
+        last_time: 0,
+        daemon_task: 0,
+        callbacks_invoked: 0,
+        last_callback_timer: 0,
+        pending_invocations: 0,
+        last_pending_p1: 0,
+        last_pending_p2: 0,
+    }
+}
+
+priv fn timer_index(id: u32) -> u64 {
+    (id - 1).to_u64()
+}
+
+priv fn TimerService.timer_valid(ts: TimerService, id: u32) -> bool {
+    id > 0 && id.to_u64() <= ts.timers.len() && !ts.timers[timer_index(id)].deleted
+}
+
+pub fn TimerService.create_timer(mut ts: TimerService, mut k: Kernel, name: str,
+        period: u32, auto_reload: bool, timer_id: u64,
+        callback: fn(u32) -> ()) -> u32 {
+    ts.make_timer(mut k, name, period, auto_reload, timer_id, callback, false)
+}
+
+pub fn TimerService.create_timer_static(mut ts: TimerService, mut k: Kernel, name: str,
+        period: u32, auto_reload: bool, timer_id: u64,
+        callback: fn(u32) -> ()) -> u32 {
+    ts.make_timer(mut k, name, period, auto_reload, timer_id, callback, true)
+}
+
+priv fn TimerService.make_timer(mut ts: TimerService, mut k: Kernel, name: str,
+        period: u32, auto_reload: bool, timer_id: u64,
+        callback: fn(u32) -> (), static_alloc: bool) -> u32 {
+    assert period > 0
+    let id = ts.timers.len().to_u32() + 1
+    let node = k.timer_node_new(id)
+    ts.timers.push(TimerRecord {
+        name: name.clone(),
+        node: node,
+        period: period,
+        timer_id: timer_id,
+        callback: callback,
+        active: false,
+        auto_reload: auto_reload,
+        static_allocation: static_alloc,
+        deleted: false,
+        timer_number: 0,
+    })
+    id
+}
+
+pub fn TimerService.start_daemon(mut ts: TimerService, mut k: Kernel) -> i32 {
+    if ts.daemon_task != 0 { return PD_FAIL }
+    let prio = k.config.timer_task_priority
+    let stack = k.config.timer_task_stack_depth
+    let id = k.create_task(TIMER_SERVICE_TASK_NAME, stack, prio, 0, TSK_NO_AFFINITY)
+    ts.daemon_task = id
+    PD_PASS
+}
+
+pub fn TimerService.daemon_task_handle(ts: TimerService) -> u32 {
+    ts.daemon_task
+}
+
+pub fn TimerService.is_timer_active(ts: TimerService, timer: u32) -> i32 {
+    assert ts.timer_valid(timer)
+    if ts.timers[timer_index(timer)].active { PD_TRUE } else { PD_FALSE }
+}
+
+pub fn TimerService.get_period(ts: TimerService, timer: u32) -> u32 {
+    assert ts.timer_valid(timer)
+    ts.timers[timer_index(timer)].period
+}
+
+pub fn TimerService.set_reload_mode(mut ts: TimerService, timer: u32, auto_reload: bool) {
+    assert ts.timer_valid(timer)
+    ts.timers[timer_index(timer)].auto_reload = auto_reload
+}
+
+pub fn TimerService.get_reload_mode(ts: TimerService, timer: u32) -> i32 {
+    assert ts.timer_valid(timer)
+    if ts.timers[timer_index(timer)].auto_reload { PD_TRUE } else { PD_FALSE }
+}
+
+pub fn TimerService.get_expiry_time(ts: TimerService, mut k: Kernel, timer: u32) -> u32 {
+    assert ts.timer_valid(timer)
+    let node = ts.timers[timer_index(timer)].node
+    k.node_value(node)
+}
+
+pub fn TimerService.get_name(ts: TimerService, timer: u32) -> str {
+    assert ts.timer_valid(timer)
+    ts.timers[timer_index(timer)].name.clone()
+}
+
+pub fn TimerService.get_timer_id(ts: TimerService, timer: u32) -> u64 {
+    assert ts.timer_valid(timer)
+    ts.timers[timer_index(timer)].timer_id
+}
+
+pub fn TimerService.set_timer_id(mut ts: TimerService, timer: u32, id: u64) {
+    assert ts.timer_valid(timer)
+    ts.timers[timer_index(timer)].timer_id = id
+}
+
+pub fn TimerService.get_timer_number(ts: TimerService, timer: u32) -> u32 {
+    assert ts.timer_valid(timer)
+    ts.timers[timer_index(timer)].timer_number
+}
+
+pub fn TimerService.set_timer_number(mut ts: TimerService, timer: u32, number: u32) {
+    assert ts.timer_valid(timer)
+    ts.timers[timer_index(timer)].timer_number = number
+}
+
+pub fn TimerService.get_static_buffer(ts: TimerService, timer: u32) -> i32 {
+    assert ts.timer_valid(timer)
+    if ts.timers[timer_index(timer)].static_allocation { PD_TRUE } else { PD_FALSE }
+}
+
+// Nonblocking command enqueue used by the convenience task API. Full blocking
+// on a full timer command queue is exposed through the *_attempt methods and
+// generic_command_attempt (matching xTimerGenericCommand's wait loop).
+priv fn TimerService.send_command(mut ts: TimerService, mut k: Kernel,
+        cmd: TimerCommand, ticks_to_wait: u32) -> (i32, bool) {
+    let _ = ticks_to_wait
+    let status = ts.queue.try_send(mut k, cmd, .Back)
+    (status, false)
+}
+
+pub fn TimerService.generic_command_attempt(mut ts: TimerService, mut k: Kernel,
+        cmd: TimerCommand, cont_in: WaitContinuation) -> TimerCommandAttempt {
+    if k.scheduler_state() == .NotStarted {
+        return .Done(ts.queue.try_send(mut k, cmd, .Back))
+    }
+    match ts.queue.send_attempt(mut k, cmd, .Back, cont_in) {
+        .Done(status) => .Done(status),
+        .Blocked { cont } => .Blocked { cont: cont },
+    }
+}
+
+pub fn TimerService.start_attempt(mut ts: TimerService, mut k: Kernel, timer: u32,
+        ticks_to_wait: u32) -> TimerCommandAttempt {
+    assert ts.timer_valid(timer)
+    let now = k.tick_count()
+    ts.generic_command_attempt(mut k, TimerCommand {
+        kind: TMR_COMMAND_START, timer: timer, value: now,
+    }, WaitContinuation { ticks_remaining: ticks_to_wait })
+}
+
+pub fn TimerService.reset_attempt(mut ts: TimerService, mut k: Kernel, timer: u32,
+        ticks_to_wait: u32) -> TimerCommandAttempt {
+    assert ts.timer_valid(timer)
+    let now = k.tick_count()
+    ts.generic_command_attempt(mut k, TimerCommand {
+        kind: TMR_COMMAND_RESET, timer: timer, value: now,
+    }, WaitContinuation { ticks_remaining: ticks_to_wait })
+}
+
+pub fn TimerService.stop_attempt(mut ts: TimerService, mut k: Kernel, timer: u32,
+        ticks_to_wait: u32) -> TimerCommandAttempt {
+    assert ts.timer_valid(timer)
+    ts.generic_command_attempt(mut k, TimerCommand {
+        kind: TMR_COMMAND_STOP, timer: timer, value: 0,
+    }, WaitContinuation { ticks_remaining: ticks_to_wait })
+}
+
+pub fn TimerService.change_period_attempt(mut ts: TimerService, mut k: Kernel, timer: u32,
+        new_period: u32, ticks_to_wait: u32) -> TimerCommandAttempt {
+    assert ts.timer_valid(timer)
+    assert new_period > 0
+    ts.generic_command_attempt(mut k, TimerCommand {
+        kind: TMR_COMMAND_CHANGE_PERIOD, timer: timer, value: new_period,
+    }, WaitContinuation { ticks_remaining: ticks_to_wait })
+}
+
+pub fn TimerService.delete_timer_attempt(mut ts: TimerService, mut k: Kernel, timer: u32,
+        ticks_to_wait: u32) -> TimerCommandAttempt {
+    assert ts.timer_valid(timer)
+    ts.generic_command_attempt(mut k, TimerCommand {
+        kind: TMR_COMMAND_DELETE, timer: timer, value: 0,
+    }, WaitContinuation { ticks_remaining: ticks_to_wait })
+}
+
+priv fn TimerService.send_command_isr(mut ts: TimerService, mut k: Kernel,
+        cmd: TimerCommand) -> (i32, bool) {
+    ts.queue.send_from_isr(mut k, cmd, .Back)
+}
+
+pub fn TimerService.start(mut ts: TimerService, mut k: Kernel, timer: u32, ticks_to_wait: u32) -> i32 {
+    assert ts.timer_valid(timer)
+    let now = k.tick_count()
+    let (status, _) = ts.send_command(mut k, TimerCommand { kind: TMR_COMMAND_START, timer: timer, value: now }, ticks_to_wait)
+    status
+}
+
+pub fn TimerService.reset(mut ts: TimerService, mut k: Kernel, timer: u32, ticks_to_wait: u32) -> i32 {
+    assert ts.timer_valid(timer)
+    let now = k.tick_count()
+    let (status, _) = ts.send_command(mut k, TimerCommand { kind: TMR_COMMAND_RESET, timer: timer, value: now }, ticks_to_wait)
+    status
+}
+
+pub fn TimerService.stop(mut ts: TimerService, mut k: Kernel, timer: u32, ticks_to_wait: u32) -> i32 {
+    assert ts.timer_valid(timer)
+    let (status, _) = ts.send_command(mut k, TimerCommand { kind: TMR_COMMAND_STOP, timer: timer, value: 0 }, ticks_to_wait)
+    status
+}
+
+pub fn TimerService.change_period(mut ts: TimerService, mut k: Kernel, timer: u32,
+        new_period: u32, ticks_to_wait: u32) -> i32 {
+    assert ts.timer_valid(timer)
+    assert new_period > 0
+    let (status, _) = ts.send_command(mut k, TimerCommand {
+        kind: TMR_COMMAND_CHANGE_PERIOD,
+        timer: timer,
+        value: new_period,
+    }, ticks_to_wait)
+    status
+}
+
+pub fn TimerService.delete_timer(mut ts: TimerService, mut k: Kernel, timer: u32, ticks_to_wait: u32) -> i32 {
+    assert ts.timer_valid(timer)
+    let (status, _) = ts.send_command(mut k, TimerCommand { kind: TMR_COMMAND_DELETE, timer: timer, value: 0 }, ticks_to_wait)
+    status
+}
+
+pub fn TimerService.start_from_isr(mut ts: TimerService, mut k: Kernel, timer: u32) -> (i32, bool) {
+    assert ts.timer_valid(timer)
+    let now = k.tick_count()
+    ts.send_command_isr(mut k, TimerCommand { kind: TMR_COMMAND_START_FROM_ISR, timer: timer, value: now })
+}
+
+pub fn TimerService.reset_from_isr(mut ts: TimerService, mut k: Kernel, timer: u32) -> (i32, bool) {
+    assert ts.timer_valid(timer)
+    let now = k.tick_count()
+    ts.send_command_isr(mut k, TimerCommand { kind: TMR_COMMAND_RESET_FROM_ISR, timer: timer, value: now })
+}
+
+pub fn TimerService.stop_from_isr(mut ts: TimerService, mut k: Kernel, timer: u32) -> (i32, bool) {
+    assert ts.timer_valid(timer)
+    ts.send_command_isr(mut k, TimerCommand { kind: TMR_COMMAND_STOP_FROM_ISR, timer: timer, value: 0 })
+}
+
+pub fn TimerService.change_period_from_isr(mut ts: TimerService, mut k: Kernel,
+        timer: u32, new_period: u32) -> (i32, bool) {
+    assert ts.timer_valid(timer)
+    assert new_period > 0
+    ts.send_command_isr(mut k, TimerCommand {
+        kind: TMR_COMMAND_CHANGE_PERIOD_FROM_ISR,
+        timer: timer,
+        value: new_period,
+    })
+}
+
+priv fn TimerService.alloc_pending_slot(mut ts: TimerService,
+        callback: fn(u32, u32) -> (), p1: u32, p2: u32) -> u32 {
+    let i: u64 = 0
+    while i < ts.pending_calls.len() {
+        if !ts.pending_calls[i].used {
+            ts.pending_calls[i] = PendingCall { func: callback, p1: p1, p2: p2, used: true }
+            return i.to_u32()
+        }
+        i += 1
+    }
+    ts.pending_calls.push(PendingCall { func: callback, p1: p1, p2: p2, used: true })
+    ts.pending_calls.len().to_u32() - 1
+}
+
+priv fn TimerService.free_pending_slot(mut ts: TimerService, index: u32) {
+    if index.to_u64() < ts.pending_calls.len() {
+        ts.pending_calls[index.to_u64()].used = false
+    }
+}
+
+pub fn TimerService.pend_function_call(mut ts: TimerService, mut k: Kernel,
+        callback: fn(u32, u32) -> (), p1: u32, p2: u32, ticks_to_wait: u32) -> i32 {
+    let idx = ts.alloc_pending_slot(callback, p1, p2)
+    let (status, _) = ts.send_command(mut k, TimerCommand {
+        kind: TMR_COMMAND_EXECUTE_CALLBACK,
+        timer: 0,
+        value: idx,
+    }, ticks_to_wait)
+    if status != PD_PASS {
+        ts.free_pending_slot(idx)
+    }
+    status
+}
+
+pub fn TimerService.pend_function_call_from_isr(mut ts: TimerService, mut k: Kernel,
+        callback: fn(u32, u32) -> (), p1: u32, p2: u32) -> (i32, bool) {
+    let idx = ts.alloc_pending_slot(callback, p1, p2)
+    let (status, woken) = ts.send_command_isr(mut k, TimerCommand {
+        kind: TMR_COMMAND_EXECUTE_CALLBACK_FROM_ISR,
+        timer: 0,
+        value: idx,
+    })
+    if status != PD_PASS {
+        ts.free_pending_slot(idx)
+    }
+    (status, woken)
+}
+
+// ---------------------------------------------------------------------------
+// Daemon processing
+// ---------------------------------------------------------------------------
+
+priv fn TimerService.invoke_callback(mut ts: TimerService, timer: u32) {
+    let ti = timer_index(timer)
+    let cb = ts.timers[ti].callback
+    ts.callbacks_invoked += 1
+    ts.last_callback_timer = timer
+    cb(timer)
+}
+
+priv fn TimerService.sample_time_now(mut ts: TimerService, mut k: Kernel) -> (u32, bool) {
+    let now = k.tick_count()
+    let switched = false
+    if now < ts.last_time {
+        ts.switch_timer_lists(mut k)
+        switched = true
+    }
+    ts.last_time = now
+    (now, switched)
+}
+
+priv fn TimerService.get_next_expire_time(ts: TimerService, mut k: Kernel) -> (u32, bool) {
+    if k.list_is_empty(ts.current_list) {
+        (0, true)
+    } else {
+        (k.node_value(k.list_head(ts.current_list)), false)
+    }
+}
+
+priv fn TimerService.insert_timer_in_active_list(mut ts: TimerService, mut k: Kernel,
+        timer: u32, next_expiry: u32, time_now: u32, command_time: u32) -> bool {
+    let ti = timer_index(timer)
+    let node = ts.timers[ti].node
+    let period = ts.timers[ti].period
+    k.node_set_value(node, next_expiry)
+    if k.node_container(node) != 0 {
+        let _ = k.list_remove_node(node)
+    }
+    if next_expiry <= time_now {
+        if time_now.wrapping_sub(command_time) >= period {
+            true
+        } else {
+            k.list_insert(ts.overflow_list, node)
+            false
+        }
+    } else if time_now < command_time && next_expiry >= command_time {
+        true
+    } else {
+        k.list_insert(ts.current_list, node)
+        false
+    }
+}
+
+// Matches prvReloadTimer: every missed reload calls the callback inside the
+// loop; the calling process_expired_timer/known-expiry path calls it once more
+// for the expiry being processed.
+priv fn TimerService.reload_timer(mut ts: TimerService, mut k: Kernel,
+        timer: u32, expired_time: u32, time_now: u32) {
+    let expired = expired_time
+    loop {
+        let period = ts.timers[timer_index(timer)].period
+        let next_expiry = expired.wrapping_add(period)
+        if !ts.insert_timer_in_active_list(mut k, timer, next_expiry, time_now, expired) {
+            break
+        }
+        expired = expired.wrapping_add(period)
+        ts.invoke_callback(timer)
+    }
+}
+
+priv fn TimerService.process_expired_timer(mut ts: TimerService, mut k: Kernel,
+        next_expire_time: u32, time_now: u32) {
+    let head = k.list_head(ts.current_list)
+    let timer = k.node_owner(head)
+    let _ = k.list_remove_node(head)
+    let ti = timer_index(timer)
+    if ts.timers[ti].auto_reload {
+        ts.reload_timer(mut k, timer, next_expire_time, time_now)
+    } else {
+        ts.timers[ti].active = false
+    }
+    ts.invoke_callback(timer)
+}
+
+priv fn TimerService.switch_timer_lists(mut ts: TimerService, mut k: Kernel) {
+    while !k.list_is_empty(ts.current_list) {
+        let next = k.node_value(k.list_head(ts.current_list))
+        ts.process_expired_timer(mut k, next, TMR_MAX_TIME_BEFORE_OVERFLOW)
+    }
+    let tmp = ts.current_list
+    ts.current_list = ts.overflow_list
+    ts.overflow_list = tmp
+}
+
+priv fn TimerService.process_received_commands(mut ts: TimerService, mut k: Kernel) -> u32 {
+    let count: u32 = 0
+    loop {
+        let item = ts.queue.try_receive(mut k)
+        let cmd = match item {
+            .Some(c) => c,
+            .None => break,
+        }
+        count += 1
+        if cmd.kind < 0 {
+            let idx = cmd.value.to_u64()
+            assert idx < ts.pending_calls.len()
+            assert ts.pending_calls[idx].used
+            let call = ts.pending_calls[idx]
+            ts.pending_calls[idx].used = false
+            ts.pending_invocations += 1
+            ts.last_pending_p1 = call.p1
+            ts.last_pending_p2 = call.p2
+            let f = call.func
+            f(call.p1, call.p2)
+            continue
+        }
+        let timer = cmd.timer
+        if timer == 0 || timer.to_u64() > ts.timers.len() {
+            continue
+        }
+        let ti = timer_index(timer)
+        let node = ts.timers[ti].node
+        if k.node_container(node) != 0 {
+            let _ = k.list_remove_node(node)
+        }
+        let (time_now, _switched) = ts.sample_time_now(mut k)
+        if cmd.kind == TMR_COMMAND_START || cmd.kind == TMR_COMMAND_START_FROM_ISR ||
+            cmd.kind == TMR_COMMAND_RESET || cmd.kind == TMR_COMMAND_RESET_FROM_ISR {
+            ts.timers[ti].active = true
+            let period = ts.timers[ti].period
+            let next_expiry = cmd.value.wrapping_add(period)
+            if ts.insert_timer_in_active_list(mut k, timer, next_expiry, time_now, cmd.value) {
+                if ts.timers[ti].auto_reload {
+                    ts.reload_timer(mut k, timer, next_expiry, time_now)
+                } else {
+                    ts.timers[ti].active = false
+                }
+                ts.invoke_callback(timer)
+            }
+        } else if cmd.kind == TMR_COMMAND_STOP || cmd.kind == TMR_COMMAND_STOP_FROM_ISR {
+            ts.timers[ti].active = false
+        } else if cmd.kind == TMR_COMMAND_CHANGE_PERIOD ||
+            cmd.kind == TMR_COMMAND_CHANGE_PERIOD_FROM_ISR {
+            assert cmd.value > 0
+            ts.timers[ti].active = true
+            ts.timers[ti].period = cmd.value
+            let next_expiry = time_now.wrapping_add(cmd.value)
+            let _ = ts.insert_timer_in_active_list(mut k, timer, next_expiry, time_now, time_now)
+        } else if cmd.kind == TMR_COMMAND_DELETE {
+            ts.timers[ti].active = false
+            ts.timers[ti].deleted = true
+        }
+    }
+    count
+}
+
+/// One daemon-loop pass: process due timers and all queued commands. Returns
+/// true when any timer expired or command was processed.
+pub fn TimerService.process(mut ts: TimerService, mut k: Kernel) -> bool {
+    let (next_expire, list_empty) = ts.get_next_expire_time(mut k)
+    let (time_now, switched) = ts.sample_time_now(mut k)
+    let did_work = false
+    if !switched {
+        if !list_empty && next_expire <= time_now {
+            ts.process_expired_timer(mut k, next_expire, time_now)
+            did_work = true
+        }
+    }
+    let commands = ts.process_received_commands(mut k)
+    if commands > 0 { did_work = true }
+    did_work
+}
+
+/// Query used by the daemon runner: `(next_expire, list_was_empty,
+/// wait_indefinitely)` where wait_indefinitely means both timer lists are
+/// empty.
+pub fn TimerService.next_wait(ts: TimerService, mut k: Kernel) -> (u32, bool, bool) {
+    let (next, was_empty) = ts.get_next_expire_time(mut k)
+    let overflow_empty = k.list_is_empty(ts.overflow_list)
+    (next, was_empty, was_empty && overflow_empty)
+}
+
+pub fn TimerService.process_expired_now(mut ts: TimerService, mut k: Kernel) {
+    let _ = ts.process(mut k)
+}
