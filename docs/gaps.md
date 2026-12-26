@@ -61,11 +61,14 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
    `0x3FC88000..0x3FCF0000` (`0x403...` data traps `EXCCAUSE=3`); fixed in
    esp32s3 `900fa30` (`.iram1.vectors`/`.text` IRAM, `.rodata`/`.data`/`.bss`/
    stack DRAM, stack top `0x3FCDB700`).
-3. **Release/merge of `std.port`/`std.target`**: the installed 0.0.23 compiler
-   and sealed std store do not expose `std.port`/`@section`. `package.blood`
-   keeps `unloaded: ["port/"]` so the host finish gate stays green; remove it
-   when the target branch lands in the released compiler/std. The port's
-   `.to_u64()` on a `u64` was fixed when the target compiler checked it.
+3. **Release/merge of `std.port`/`std.target`**: `package.blood` now loads
+   `port/` unconditionally so app packages (WorldFlip) can consume the RTOS
+   and port with the target-branch compiler/store; the installed release
+   0.0.23 compiler lacks `std.port`/`@section` until the target branch merges.
+   Target-branch `check`, `lint`, and `test` (78 passed) pass with `port/`
+   loaded; `spawn`/`start`/blocking port APIs are in namespace
+   `purebloodedrtos`. The port's `.to_u64()` on a `u64` was fixed when the
+   target compiler checked it.
 4. **SMP verification**: the port implements per-core startup
    (`start`/`start_secondary`), a cross-core spinlock, cross-core yield kicks,
    and core-1 tick observation. Core0 tick/delay/queue timeout/blocked

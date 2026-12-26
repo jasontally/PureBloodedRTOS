@@ -160,18 +160,20 @@ issue a blocking timer command that waits on the daemon itself.
 
 ## Build and verification
 
-Host release compiler (`~/.blood/bin/blood`, 0.0.23) does not have
-`std.port`/`@section`, so `package.blood` keeps `unloaded: ["port/"]`; remove
-that entry when building with a compiler that provides the target contract.
-
-Target-branch check/lint (from a copy with `port/` loaded):
+Building/integrating the port requires the target-branch compiler and sealed
+std store (release `~/.blood/bin/blood` 0.0.23 lacks `std.port`/`@section`).
+`package.blood` now loads `port/` unconditionally; do not use the release
+compiler for this package.
 
 ```sh
 BLOOD_STD_STORE=/tmp/stdstore-pureblooded /tmp/blood-dev check .
 BLOOD_STD_STORE=/tmp/stdstore-pureblooded /tmp/blood-dev lint .
+BLOOD_STD_STORE=/tmp/stdstore-pureblooded /tmp/blood-dev test .
 ```
 
-Both pass: `ok: check`, `ok: 0 lint findings`.
+All pass: `ok: check`, `0 lint findings`, 78 tests. A consumer/app package
+uses `purebloodedrtos` in `deps` and calls the API in namespace
+`purebloodedrtos` (no `port` sub-namespace).
 
 Target build with target 0d5f9685:
 
@@ -264,9 +266,9 @@ divide/mod helpers (`__udivdi3`/`__umoddi3`/`__divdi3`/`__moddi3`).
     (`rtos_probe2_capture.bin`, `third_boot_backup.bin`,
     `worldflip_restore_capture2.bin`). All runs restored bootloader/partition
     region + `world_flip.bin` at 0x10000 and verified WorldFlip booted.
-- Compiler/std merge: once `std.port`/`std.target` are in the released
-  compiler/std store, remove `unloaded: ["port/"]` from `package.blood` and
-  run the target build/finish gate.
+- Compiler/std merge: `port/` is now loaded unconditionally in
+  `package.blood`; the target-branch compiler/store is required until
+  `std.port`/`std.target`/`@section` reach the released compiler.
 - Shared app state: multi-slot roots let app/platform pieces pin their own
   state roots; `RtosState` is found by type with `find_root<RtosState>()`.
 - SMP: dual-core logic is implemented (per-core bootstrap/`start_secondary`,
