@@ -174,12 +174,15 @@ divide/mod helpers (`__udivdi3`/`__umoddi3`/`__divdi3`/`__moddi3`).
 ## Pending / coordination
 
 - Target build check/lint/ELF/staticlib now pass on target 0d5f9685.
-- Hardware/SMP execution: target ISR/tick/cross-core runtime dispatch is
-  fail-closed pending vector dispatch. First hardware boot attempt under a
-  coordinator lease (wrapped ELF at flash 0x0, entry 0x4037002c, all four IRAM
-  segments loaded by ROM) entered the image but produced no console output and
-  looped through TG0WDT_SYS_RST resets; stopped per guidance and restored
-  bootloader + WorldFlip (verified WorldFlip boots).
+- Hardware/SMP execution: target vector/runtime dispatch landed (Xtensa IRAM
+  vectors, ISR save/restore, tick CCOMPARE auto-rearm, cross-core IRQ0,
+  deferred switch, syscall context switch) and split I/D linker fixed data
+  alias. **Verified on device** in `rtos_probe2`: console output, `init`,
+  `spawn` two tasks, context switch from bootstrap, task A yield -> task B,
+  repeated task-context output, with bootloader/WorldFlip restored after.
+  Still to verify on device: tick-driven `delay`/blocking wakeups, timer
+  daemon callbacks, and dual-core SMP tick/cross-core yield.
+- Earlier (pre-fix) hardware attempts for the record:
   - Result limitation: this only proves ROM loaded/entered the image; it did
     not distinguish early startup failure from console output loss.
   - Likely console-loss causes in the probe (not yet verified on hardware):
@@ -204,11 +207,24 @@ divide/mod helpers (`__udivdi3`/`__umoddi3`/`__divdi3`/`__moddi3`).
     custom and default linker scripts contained no `.rodata` section; string
     literal pointers resolved past `.text` into `.bss`/unloaded RAM. Reported
     to target (affects string-based probes in port/esp32s3).
+  - Third run after split I/D linker + target vector/runtime update:
+    `console_probe.bin` at 0x0 printed continuous `CONSOLE PROBE ALIVE`;
+    `rtos_probe2.bin` at 0x0 printed `RTOS PROBE START`, `INIT PASS`,
+    `IRQ_REGISTER TRUE`, `SPAWN PASS`, `TASK_A`, `TASK_B`,
+    `CONTEXT_SWITCH PASS`, and repeated `RTOS PROBE PASS` with no reset loop.
+    This verifies target root init, task context creation for two tasks/idle,
+    bootstrap context switch, task A yield to task B through the target
+    syscall-based context switch, task entry wrapper/delete-safe exit, and
+    USB-Serial-JTAG output from task context. Tick-driven blocking/delay,
+    cross-core SMP, and timer callbacks were not exercised by this probe.
+    Bootloader/partition region and `world_flip.bin` at 0x10000 were restored
+    and WorldFlip verified booting.
   - Logs: `/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/rtos-hwprobe/`
-    (first run), `rtos-consoleprobe/`, `rtos-rawconsole/`, `rtos-rawconsole2/`,
-    `rtos-hwprobe2/` (second run, backup, restored WorldFlip capture). All
-    runs restored bootloader/partition region + `world_flip.bin` at 0x10000
-    and verified WorldFlip booted.
+    (first run), `rtos-consoleprobe/` (`console_capture2.bin`),
+    `rtos-rawconsole/`, `rtos-rawconsole2/`, `rtos-hwprobe2/`
+    (`rtos_probe2_capture.bin`, `third_boot_backup.bin`,
+    `worldflip_restore_capture2.bin`). All runs restored bootloader/partition
+    region + `world_flip.bin` at 0x10000 and verified WorldFlip booted.
 - Compiler/std merge: once `std.port`/`std.target` are in the released
   compiler/std store, remove `unloaded: ["port/"]` from `package.blood` and
   run the target build/finish gate.
