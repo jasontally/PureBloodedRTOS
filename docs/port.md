@@ -214,7 +214,11 @@ divide/mod helpers (`__udivdi3`/`__umoddi3`/`__divdi3`/`__moddi3`).
   invoked the deferred callback outside the spinlock, incrementing a pinned
   root counter), then `RTOS PROBE5 PASS` (18,984x) with no reset loop.
   Still to verify on device: dual-core SMP tick IRQ15/cross-core IPI with
-  core1 startup (`std.port.start_core1` pending target).
+  core1 startup (`std.port.start_core1` pending target). If the target does
+  not expose core1 startup before finalization, RTOS ships with documented
+  core0-only hardware verification: SMP scheduling rules remain host-tested,
+  the port's `start_secondary`/core1 paths remain built against the contract
+  but are not hardware-verified.
 - Earlier (pre-fix) hardware attempts for the record: wrapped ELF at 0x0 was
   loaded by ROM (segments loaded, entry 0x4037002c) but produced no probe
   output and looped through TG0WDT resets.
