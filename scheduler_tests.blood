@@ -245,6 +245,25 @@ test "notification wait blocks and timeout wakes it" {
     assert !res.notified && res.value == 0
 }
 
+test "notification wait clear on entry and exit masks" {
+    let k = Kernel.new(test_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let b = k.create_task("b", 128, 2, 0, 0)
+    k.switch_context(0)
+    let _ = k.notify_task(a, 0, 0x0f, .SetValueWithOverwrite)
+    let res = k.notify_wait_attempt(0, 0x03, 0x0c, 0)
+    match res {
+        .Done { notified, value } => {
+            assert notified && value == 0x0f
+        }
+        .Blocked => { assert false }
+    }
+    let r2 = k.notify_value_clear(0, 0, 0xffff_ffff)
+    assert r2 == 0x03
+    let _ = b
+}
+
 test "notification wait finish after notification and take finish" {
     let k = Kernel.new(test_config())
     let _ = k.start_scheduler()

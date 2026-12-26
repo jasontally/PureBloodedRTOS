@@ -231,6 +231,23 @@ test "step tick boundary defers unblock to resume all" {
     assert k.current_task() == t
 }
 
+test "tick hook runs while suspended and catch up ticks" {
+    let k = Kernel.new(tu_config())
+    let _ = k.start_scheduler()
+    k.set_tick_hook(hook_noop)
+    k.suspend_all()
+    let _ = k.tick_increment()
+    let _ = k.tick_increment()
+    assert k.tick_hook_calls == 2
+    let _ = k.resume_all()
+    // pended ticks do not call the tick hook a second time
+    assert k.tick_hook_calls == 2
+    assert k.tick_count() == 2
+    let y = k.catch_up_ticks(3)
+    assert k.tick_count() == 5
+    let _ = y
+}
+
 test "task list formatting contains names" {
     let k = Kernel.new(tu_config())
     let _ = k.start_scheduler()

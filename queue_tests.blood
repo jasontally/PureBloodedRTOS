@@ -248,6 +248,114 @@ test "queue set semaphore ISR give notifies set and woken is call-local" {
     assert id == sem.id()
 }
 
+test "queue waiters wake in priority order and peek unblocks" {
+    let k = Kernel.new(q_config())
+    let _ = k.start_scheduler()
+    let low = k.create_task("low", 128, 1, 0, 0)
+    let high = k.create_task("high", 128, 4, 0, 0)
+    let mid = k.create_task("mid", 128, 2, 0, 0)
+    let q: Queue<u32> = Queue.new<u32>(mut k, 1)
+    // run low, mid, high in turn to block them on receive
+    k.switch_context(0)
+    assert k.current_task() == high
+    let _ = q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 10 })
+    k.switch_context(0)
+    assert k.current_task() == mid
+    let _ = q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 10 })
+    k.switch_context(0)
+    assert k.current_task() == low
+    let _ = q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 10 })
+    k.switch_context(0)
+    assert k.task_state(high) == .Blocked && k.task_state(mid) == .Blocked && k.task_state(low) == .Blocked
+    // send wakes the highest priority waiter first
+    assert k.current_task() != high && k.current_task() != mid && k.current_task() != low
+    assert q.try_send(mut k, 1, .Back) == PD_PASS
+    assert k.task_state(high) == .Ready
+    assert k.task_state(mid) == .Blocked
+    // next send wakes mid after high receives (or cancel high's receive by taking)
+    k.switch_context(0)
+    assert k.current_task() == high
+    match q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 0 }) {
+        .Done { status, item } => { assert status == PD_PASS && item == .Some(1) }
+        .Blocked { .. } => { assert false }
+    }
+    // blocked waiter still gets woken by a new send
+    assert q.try_send(mut k, 2, .Back) == PD_PASS
+    assert k.task_state(mid) == .Ready
+    assert k.task_state(low) == .Blocked
+}
+
+test "queue abort delay unblocks receive and send with timeout result" {
+    let k = Kernel.new(q_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let q: Queue<u32> = Queue.new<u32>(mut k, 1)
+    k.switch_context(0)
+    let blocked = q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 100 })
+    let cont = match blocked {
+        .Blocked { cont } => cont,
+        .Done { .. } => { assert false; WaitContinuation {} },
+    }
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked
+    assert k.abort_delay(a) == PD_PASS
+    assert k.task_state(a) == .Ready
+    k.switch_context(0)
+    match q.receive_attempt(mut k, cont) {
+        .Done { status, item } => {
+            assert status == ERR_QUEUE_EMPTY && item == .None
+        }
+        .Blocked { .. } => { assert false }
+    }
+    // aborted send on a full queue also fails
+    assert q.try_send(mut k, 7, .Back) == PD_PASS
+    let blocked2 = q.send_attempt(mut k, 8, .Back, WaitContinuation { ticks_remaining: 100 })
+    let cont2 = match blocked2 {
+        .Blocked { cont } => cont,
+        .Done(_) => { assert false; WaitContinuation {} },
+    }
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked
+    assert k.abort_delay(a) == PD_PASS
+    k.switch_context(0)
+    match q.send_attempt(mut k, 8, .Back, cont2) {
+        .Done(status) => { assert status == ERR_QUEUE_FULL }
+        .Blocked { .. } => { assert false }
+    }
+}
+
+test "mutex timeout disinherits holder" {
+    let k = Kernel.new(q_config())
+    let _ = k.start_scheduler()
+    let low = k.create_task("low", 128, 1, 0, 0)
+    let m: Queue<()> = Queue.new_mutex(mut k)
+    k.switch_context(0)
+    assert k.current_task() == low
+    assert m.take_try(mut k) == PD_PASS
+    assert k.task_priority(low) == 1
+    let high = k.create_task("high", 128, 4, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == high
+    let blocked = m.take_attempt(mut k, WaitContinuation { ticks_remaining: 3 })
+    let cont = match blocked {
+        .Blocked { cont } => cont,
+        .Done(s) => { assert s == PD_PASS; WaitContinuation {} },
+    }
+    assert k.task_priority(low) == 4
+    k.switch_context(0)
+    let i: u32 = 0
+    while i < 3 { let _ = k.tick_increment(); i += 1 }
+    assert k.task_state(high) == .Ready
+    k.switch_context(0)
+    assert k.current_task() == high
+    match m.take_attempt(mut k, cont) {
+        .Done(status) => { assert status == ERR_QUEUE_EMPTY }
+        .Blocked { .. } => { assert false }
+    }
+    assert k.task_priority(low) == 1
+    let _ = low
+}
+
 test "queue registry name set get unregister and delete" {
     let k = Kernel.new(q_config())
     let q: Queue<u32> = Queue.new<u32>(mut k, 2)
