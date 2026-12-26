@@ -153,9 +153,12 @@ divide/mod helpers (`__udivdi3`/`__umoddi3`/`__divdi3`/`__moddi3`).
 
 - Target build check/lint/ELF/staticlib now pass on target 0d5f9685.
 - Hardware/SMP execution: target ISR/tick/cross-core runtime dispatch is
-  fail-closed pending vector dispatch and untested on the board. Hardware
-  lease requested for task context switch, core-0 tick/IRQ, and core-1 SMP
-  tick/cross-core verification when the boot/flash path is available.
+  fail-closed pending vector dispatch. First hardware boot attempt under a
+  coordinator lease (wrapped ELF at flash 0x0, entry 0x4037002c, all four IRAM
+  segments loaded by ROM) entered the image but produced no console output and
+  looped through TG0WDT_SYS_RST resets; stopped per guidance and restored
+  bootloader + WorldFlip (verified WorldFlip boots). Bare-metal startup/probe
+  boot needs investigation before retrying hardware/SMP verification.
 - Compiler/std merge: once `std.port`/`std.target` are in the released
   compiler/std store, remove `unloaded: ["port/"]` from `package.blood` and
   run the target build/finish gate.
