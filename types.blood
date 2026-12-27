@@ -93,7 +93,7 @@ pub struct Config {
     pub idle_should_yield: bool = true,
     pub enable_timers: bool = true,
     pub enable_task_notifications: bool = true,
-    pub min_stack_size: u32 = 256,
+    pub min_stack_size: u32 = 384,
     pub max_timers: u32 = 32,
     pub timer_queue_length: u32 = 10,
     pub timer_task_priority: u32 = 1,

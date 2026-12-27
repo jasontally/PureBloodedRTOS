@@ -85,7 +85,7 @@ in `/Users/jtally/blood/blood-target/docs/pureblooded-target.md` on branch
    bytes (min 1024) for `std.port.context_create`. Target final runtime
    `4591fcde` (compiler/store 02:16) shrinks reserves for WorldFlip: heap
    32 KiB, ISR stacks 8 KiB total, core1 stack 8 KiB, emutls 4 KiB; budget
-   `sum(depth_words)*4 + metadata <= 32 KiB` (probe6 uses 18,432 stack bytes).
+   `sum(depth_words)*4 + metadata <= 32 KiB` (probe6 uses 19,456 stack bytes with 384-word idle tasks).
 
 ## Design constraints kept
 

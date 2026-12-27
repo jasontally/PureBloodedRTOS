@@ -67,9 +67,11 @@ final runtime (branch `pureblooded-target` `4591fcde`, compiler/store 02:16)
 reduced reserves for WorldFlip memory fit: heap 64 KiB → **32 KiB**, ISR
 stacks 8 KiB total (4 KiB/core), core1 stack 8 KiB, emutls 4 KiB. Budget every
 task set as `sum(depth_words) * 4 + metadata <= 32 KiB`; probe6 (core0+core1)
-uses two 2048-word tasks plus two 256-word idle tasks = 18,432 stack bytes,
-leaving ~14 KiB for metadata/objects. Probe5c's 25,600 stack bytes is close to
-the 32 KiB ceiling and should be trimmed if more tasks/objects are added. The
+uses two 2048-word tasks plus two 384-word idle tasks = 19,456 stack bytes,
+leaving ~12 KiB for metadata/objects. The 384-word idle stack is 1536 bytes,
+matching ESP-IDF `CONFIG_FREERTOS_IDLE_TASK_STACKSIZE=1536`. Probe5c's 25,600
+stack bytes is close to the 32 KiB ceiling and should be trimmed if more
+tasks/objects are added. The
 final default linker uses the full IRAM/DRAM layout and a 32 KiB main stack
 with `__stack_top = 0x3FCF0000` (earlier esp32s3 `900fa30` linker used
 `0x3FCDB700` with 64 KiB stack); the port does not hardcode the stack top.
@@ -150,6 +152,10 @@ issue a blocking timer command that waits on the daemon itself.
 
 ### Interrupt handlers
 
+- `*_from_isr` wrappers mask local interrupts before taking the kernel lock
+  and restore them before returning. They are still intended for ISR context;
+  masking prevents a same-core tick ISR from deadlocking if a task calls one
+  incorrectly.
 - `tick_isr` (IRAM section): takes the lock, sets the active core, calls
   `Kernel.tick_increment` (kernel internally treats core 1 as tick observer),
   kicks the other core if needed, selects the next task when a switch is

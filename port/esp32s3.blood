@@ -822,6 +822,7 @@ pub fn resume_task(task: u32) -> () {
 }
 
 pub fn resume_from_isr(task: u32) -> bool {
+    let irq = std.port.interrupt_save()
     port_lock()
     let (woken, next) = borrow_rtos(|mut st| -> (bool, Option<std.port.ContextId>) {
         let core = std.port.core_id()
@@ -840,6 +841,7 @@ pub fn resume_from_isr(task: u32) -> bool {
         .Some(ctx) => std.port.context_request_switch_from_isr(ctx),
         .None => {}
     }
+    std.port.interrupt_restore(irq)
     woken
 }
 
@@ -1097,6 +1099,7 @@ pub fn queue_give_recursive(mut q: Queue<()>) -> i32 {
 }
 
 pub fn queue_send_from_isr<T: Copy + std.Storable>(mut q: Queue<T>, item: T, position: SendPosition) -> (i32, bool) {
+    let irq = std.port.interrupt_save()
     port_lock()
     let (status, woken, next) = borrow_rtos(|mut st| -> (i32, bool, Option<std.port.ContextId>) {
         let core = std.port.core_id()
@@ -1115,10 +1118,12 @@ pub fn queue_send_from_isr<T: Copy + std.Storable>(mut q: Queue<T>, item: T, pos
         .Some(ctx) => std.port.context_request_switch_from_isr(ctx),
         .None => {}
     }
+    std.port.interrupt_restore(irq)
     (status, woken)
 }
 
 pub fn queue_receive_from_isr<T: Copy + std.Storable>(mut q: Queue<T>) -> (i32, Option<T>, bool) {
+    let irq = std.port.interrupt_save()
     port_lock()
     let (status, item, woken, next) = borrow_rtos(|mut st| -> (i32, Option<T>, bool, Option<std.port.ContextId>) {
         let core = std.port.core_id()
@@ -1137,10 +1142,12 @@ pub fn queue_receive_from_isr<T: Copy + std.Storable>(mut q: Queue<T>) -> (i32, 
         .Some(ctx) => std.port.context_request_switch_from_isr(ctx),
         .None => {}
     }
+    std.port.interrupt_restore(irq)
     (status, item, woken)
 }
 
 pub fn queue_give_from_isr(mut q: Queue<()>) -> (i32, bool) {
+    let irq = std.port.interrupt_save()
     port_lock()
     let (status, woken, next) = borrow_rtos(|mut st| -> (i32, bool, Option<std.port.ContextId>) {
         let core = std.port.core_id()
@@ -1159,6 +1166,7 @@ pub fn queue_give_from_isr(mut q: Queue<()>) -> (i32, bool) {
         .Some(ctx) => std.port.context_request_switch_from_isr(ctx),
         .None => {}
     }
+    std.port.interrupt_restore(irq)
     (status, woken)
 }
 
@@ -1278,6 +1286,7 @@ pub fn event_sync(mut g: EventGroup, bits_to_set: u32, bits_to_wait_for: u32, ti
 }
 
 pub fn event_set_bits_from_isr(mut g: EventGroup, bits: u32) -> (i32, bool) {
+    let irq = std.port.interrupt_save()
     port_lock()
     let (status, woken, next) = borrow_rtos(|mut st| -> (i32, bool, Option<std.port.ContextId>) {
         let core = std.port.core_id()
@@ -1296,6 +1305,7 @@ pub fn event_set_bits_from_isr(mut g: EventGroup, bits: u32) -> (i32, bool) {
         .Some(ctx) => std.port.context_request_switch_from_isr(ctx),
         .None => {}
     }
+    std.port.interrupt_restore(irq)
     (status, woken)
 }
 
@@ -1378,6 +1388,7 @@ pub fn stream_receive(mut sb: StreamBuffer, max_bytes: u32, ticks: u32) -> Vec<u
 }
 
 pub fn stream_send_from_isr(mut sb: StreamBuffer, data: [u8]) -> (u32, bool) {
+    let irq = std.port.interrupt_save()
     port_lock()
     let (n, woken, next) = borrow_rtos(|mut st| -> (u32, bool, Option<std.port.ContextId>) {
         let core = std.port.core_id()
@@ -1396,10 +1407,12 @@ pub fn stream_send_from_isr(mut sb: StreamBuffer, data: [u8]) -> (u32, bool) {
         .Some(ctx) => std.port.context_request_switch_from_isr(ctx),
         .None => {}
     }
+    std.port.interrupt_restore(irq)
     (n, woken)
 }
 
 pub fn stream_receive_from_isr(mut sb: StreamBuffer, max_bytes: u32) -> (Vec<u8>, bool) {
+    let irq = std.port.interrupt_save()
     port_lock()
     let (bytes, woken, next) = borrow_rtos(|mut st| -> (Vec<u8>, bool, Option<std.port.ContextId>) {
         let core = std.port.core_id()
@@ -1418,6 +1431,7 @@ pub fn stream_receive_from_isr(mut sb: StreamBuffer, max_bytes: u32) -> (Vec<u8>
         .Some(ctx) => std.port.context_request_switch_from_isr(ctx),
         .None => {}
     }
+    std.port.interrupt_restore(irq)
     (bytes, woken)
 }
 
@@ -1453,6 +1467,7 @@ pub fn notify_task(task: u32, index: u32, value: u32, action: NotifyAction) -> N
 }
 
 pub fn notify_task_from_isr(task: u32, index: u32, value: u32, action: NotifyAction) -> NotifyIsrResult {
+    let irq = std.port.interrupt_save()
     port_lock()
     let (result, next) = borrow_rtos(|mut st| -> (NotifyIsrResult, Option<std.port.ContextId>) {
         let core = std.port.core_id()
@@ -1471,6 +1486,7 @@ pub fn notify_task_from_isr(task: u32, index: u32, value: u32, action: NotifyAct
         .Some(ctx) => std.port.context_request_switch_from_isr(ctx),
         .None => {}
     }
+    std.port.interrupt_restore(irq)
     result
 }
 
