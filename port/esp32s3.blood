@@ -147,7 +147,11 @@ pub fn with_rtos_setup<R: ?Discard>(f: |mut RtosState| -> R from {}) -> R {
 }
 
 pub fn is_started() -> bool {
-    locked(|st| -> bool { st.started })
+    // Safe before init/set_root: report false instead of trapping on a missing root.
+    match std.port.find_root<RtosState>() {
+        .Some(_) => locked(|st| -> bool { st.started }),
+        .None => false,
+    }
 }
 
 pub fn tick_hz() -> u32 {
