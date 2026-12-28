@@ -163,7 +163,9 @@ issue a blocking timer command that waits on the daemon itself.
 
 Building or integrating the port needs a Blood compiler with the `esp32s3`
 target and the `std.hw`, `std.target`, `std.port`, and `@section` primitives;
-the released 0.0.23 compiler lacks them. Build the compiler from the target
+no released compiler has them yet. They are published on the public fork
+[jasontally/blood](https://github.com/jasontally/blood), branch
+`pureblooded-target` (based on Blood v0.0.26). Build the compiler from that
 branch and seal its std store with `blood build --std-store DIR`, then run with
 that compiler and `BLOOD_STD_STORE=DIR`. `package.blood` loads `port/`
 unconditionally; do not use the release compiler for this package.

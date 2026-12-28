@@ -37,14 +37,17 @@ their negative impact.
 
 3. **No C runtime, newlib reentrancy, or FFI integration.** (Security,
    correctness, and portability.) ESP-IDF FreeRTOS embeds newlib `_reent`
-   blocks, C runtime TLS, and printf/malloc integration. This stack has no C
-   runtime or FFI at all: there is no foreign interface to expose, no shared
-   C TLS state to corrupt, and no C/assembly shim in the kernel or port.
-   Blood's own TLS and context metadata belong to the port and Blood runtime.
-   The `configUSE_NEWLIB_REENTRANT`, C runtime TLS block, and newlib reent
-   tests are not applicable; the Blood equivalent is port task context/TLS
-   (and compiler-provided per-task state where needed). Cost: C-runtime
-   integration APIs are absent by design.
+   blocks, C runtime TLS, and printf/malloc integration. This stack is
+   zero-FFI at every layer: there is no C runtime or foreign interface to
+   expose, no shared C TLS state to corrupt, and no C/assembly shim in the
+   kernel or port. Applications reach fixed platform memory only through the
+   capability-checked `runtime.Memory` / `std.mem.OwnedMemory` API over a
+   root-owned `std.mem.MemoryMap` (no `ffi: Ffi` manifest entry, no `std.Unsafe`
+   or `std.ffi.ForeignBuf`). Blood's own TLS and context metadata belong to the
+   port and Blood runtime. The `configUSE_NEWLIB_REENTRANT`, C runtime TLS
+   block, and newlib reent tests are not applicable; the Blood equivalent is
+   port task context/TLS (and compiler-provided per-task state where needed).
+   Cost: C-runtime integration APIs are absent by design.
 
 4. **Kernel core is passive; ports perform context switches in pure Blood.**
    (Correctness, testability, and portability.) FreeRTOS APIs call port
