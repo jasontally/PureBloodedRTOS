@@ -15,6 +15,14 @@ namespace purebloodedrtos
 //   switch; each kernel mutation is a short borrow while the lock is held.
 
 @derive(Copy, Eq)
+pub struct PerfMetrics {
+    pub lock_contentions: u32,
+    pub lock_spin_iters: u64,
+    pub tick_lock_cycles_last: u32,
+    pub tick_lock_cycles_max: u32,
+}
+
+@derive(Copy, Eq)
 priv struct Zombie {
     core: u32,
     task: u32,
@@ -32,6 +40,10 @@ pub struct RtosState {
     timer_task: u32,
     zombies: Vec<Zombie>,
     lock: std.sync.Atomic<u32>,
+    lock_contentions: u32,
+    lock_spin_iters: u64,
+    tick_lock_cycles_last: u32,
+    tick_lock_cycles_max: u32,
 }
 
 priv fn context_slot_for(id: u32) -> u64 {
@@ -89,6 +101,10 @@ pub fn init(config: Config) -> () {
         timer_task: 0,
         zombies: zombies,
         lock: std.sync.Atomic.new<u32>(0u32),
+        lock_contentions: 0u32,
+        lock_spin_iters: 0u64,
+        tick_lock_cycles_last: 0u32,
+        tick_lock_cycles_max: 0u32,
     }
     let _ = std.port.set_root<RtosState>(move state)
 }
@@ -116,8 +132,18 @@ priv fn port_lock() {
     // Critical sections mask local interrupts and never block or allocate while
     // holding the lock, so any spin is bounded by the other core's section; a
     // single core never contends and lock re-entry is forbidden.
+    let spins: u64 = 0u64
     while true {
-        if try_lock_once() { return }
+        if try_lock_once() {
+            if spins > 0u64 {
+                borrow_rtos(|mut st| {
+                    st.lock_contentions = st.lock_contentions.wrapping_add(1u32)
+                    st.lock_spin_iters = st.lock_spin_iters.wrapping_add(spins)
+                })
+            }
+            return
+        }
+        spins += 1u64
     }
 }
 
@@ -156,6 +182,29 @@ pub fn is_started() -> bool {
 
 pub fn tick_hz() -> u32 {
     locked(|st| -> u32 { st.tick_hz })
+}
+
+/// Snapshot of port spinlock contention and tick ISR lock-dispatch cycle cost.
+/// Counters wrap; subtract two snapshots for a delta. Tick cycle values include
+/// waiting for the lock from tick ISR entry through the kernel update.
+pub fn perf_metrics() -> PerfMetrics {
+    locked(|st| -> PerfMetrics {
+        PerfMetrics {
+            lock_contentions: st.lock_contentions,
+            lock_spin_iters: st.lock_spin_iters,
+            tick_lock_cycles_last: st.tick_lock_cycles_last,
+            tick_lock_cycles_max: st.tick_lock_cycles_max,
+        }
+    })
+}
+
+pub fn reset_perf_metrics() {
+    locked(|mut st| {
+        st.lock_contentions = 0u32
+        st.lock_spin_iters = 0u64
+        st.tick_lock_cycles_last = 0u32
+        st.tick_lock_cycles_max = 0u32
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -488,18 +537,22 @@ priv fn timer_task_entry(_arg: u32) {
 
 @section(".iram1.text")
 priv fn tick_isr() {
+    let tick_start = std.port.cycle_count()
     port_lock()
     let (sw, hook, next) = borrow_rtos(|mut st| -> (bool, Option<fn() -> ()>, Option<std.port.ContextId>) {
         let core = std.port.core_id()
         st.kernel.set_active_core(core)
         let (sw, hook) = st.kernel.tick_increment_deferred()
         kick_other_core_locked(st, core)
-        if hook.is_none() && (sw || st.kernel.yield_pending_core(core)) {
-            let n = select_next_locked(mut st, core)
-            (sw, hook, n)
+        let next: Option<std.port.ContextId> = if hook.is_none() && (sw || st.kernel.yield_pending_core(core)) {
+            select_next_locked(mut st, core)
         } else {
-            (sw, hook, Option.None)
+            Option.None
         }
+        let elapsed = std.port.cycle_count().wrapping_sub(tick_start)
+        st.tick_lock_cycles_last = elapsed
+        if elapsed > st.tick_lock_cycles_max { st.tick_lock_cycles_max = elapsed }
+        (sw, hook, next)
     })
     port_unlock()
     match hook {
