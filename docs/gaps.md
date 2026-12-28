@@ -40,7 +40,7 @@ target compiler.
 1. **Release/upstream:** no released compiler has `std.port`, `std.target`,
    `@section`, and the `esp32s3` target yet. They are published on the public
    fork [jasontally/blood](https://github.com/jasontally/blood), branch
-   `pureblooded-target` (based on Blood v0.0.25). `package.blood` loads
+   `pureblooded-target` (based on Blood v0.0.26). `package.blood` loads
    `port/` unconditionally, so device builds need a compiler built from that
    branch and its sealed std store until those primitives reach a release.
 2. **ESP32-C6 (RISC-V):** support and testing is in progress. No ESP32-C6
