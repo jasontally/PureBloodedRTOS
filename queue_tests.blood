@@ -153,10 +153,9 @@ test "mutex priority inheritance and disinherit" {
     assert k.current_task() == med
     k.set_priority(low, 1)
     k.switch_context(0)
-    // low is lower priority so med stays; drop med priority temporarily to run low
+    // low is lower priority so med stays current; suspend med so low can run
+    // and take the mutex.
     k.set_priority(med, 1)
-    k.switch_context(0)
-    // same priority round robin; select low by suspending med then resuming
     k.suspend_task(med)
     k.switch_context(0)
     assert k.current_task() == low
@@ -267,22 +266,38 @@ test "queue waiters wake in priority order and peek unblocks" {
     let _ = q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 10 })
     k.switch_context(0)
     assert k.task_state(high) == .Blocked && k.task_state(mid) == .Blocked && k.task_state(low) == .Blocked
-    // send wakes the highest priority waiter first
-    assert k.current_task() != high && k.current_task() != mid && k.current_task() != low
+    // send wakes the highest priority waiter first; the idle task is current
+    assert k.current_task() == k.idle_task_handle(0)
     assert q.try_send(mut k, 1, .Back) == PD_PASS
     assert k.task_state(high) == .Ready
     assert k.task_state(mid) == .Blocked
-    // next send wakes mid after high receives (or cancel high's receive by taking)
+    assert k.task_state(low) == .Blocked
+    // high consumes the item, then the next send wakes mid, not low
     k.switch_context(0)
     assert k.current_task() == high
     match q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 0 }) {
         .Done { status, item } => { assert status == PD_PASS && item == .Some(1) }
         .Blocked { .. } => { assert false }
     }
-    // blocked waiter still gets woken by a new send
     assert q.try_send(mut k, 2, .Back) == PD_PASS
     assert k.task_state(mid) == .Ready
     assert k.task_state(low) == .Blocked
+    k.suspend_task(high)
+    k.switch_context(0)
+    assert k.current_task() == mid
+    match q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 0 }) {
+        .Done { status, item } => { assert status == PD_PASS && item == .Some(2) }
+        .Blocked { .. } => { assert false }
+    }
+    assert q.try_send(mut k, 3, .Back) == PD_PASS
+    assert k.task_state(low) == .Ready
+    k.suspend_task(mid)
+    k.switch_context(0)
+    assert k.current_task() == low
+    match q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 0 }) {
+        .Done { status, item } => { assert status == PD_PASS && item == .Some(3) }
+        .Blocked { .. } => { assert false }
+    }
 }
 
 test "queue abort delay unblocks receive and send with timeout result" {
@@ -353,10 +368,9 @@ test "mutex timeout disinherits holder" {
         .Blocked { .. } => { assert false }
     }
     assert k.task_priority(low) == 1
-    let _ = low
 }
 
-test "queue registry name set get unregister and delete" {
+test "queue registry name set get unregister" {
     let k = Kernel.new(q_config())
     let q: Queue<u32> = Queue.new<u32>(mut k, 2)
     assert q.registry_name() == ""
@@ -364,10 +378,6 @@ test "queue registry name set get unregister and delete" {
     assert q.registry_name() == "my-queue"
     q.registry_unregister()
     assert q.registry_name() == ""
-    q.registry_add("temp")
-    q.delete(mut k)
-    assert q.registry_name() == ""
-    assert q.messages_waiting() == 0
 }
 
 test "queue reset wakes waiting sender" {
@@ -383,4 +393,85 @@ test "queue reset wakes waiting sender" {
     assert q.reset(mut k, false) == PD_PASS
     assert k.task_state(a) == .Ready
     assert q.messages_waiting() == 0
+}
+
+test "isr send and semaphore give report full with no wake" {
+    let k = Kernel.new(q_config())
+    let q: Queue<u32> = Queue.new<u32>(mut k, 1)
+    assert q.try_send(mut k, 1, .Back) == PD_PASS
+    let (st, woken) = q.send_from_isr(mut k, 2, .Back)
+    assert st == ERR_QUEUE_FULL && !woken
+    assert q.messages_waiting() == 1
+    let sem: Queue<()> = Queue.new_binary(mut k)
+    let (st1, w1) = sem.give_from_isr(mut k)
+    assert st1 == PD_PASS && !w1
+    let (st2, w2) = sem.give_from_isr(mut k)
+    assert st2 == ERR_QUEUE_FULL && !w2
+}
+
+test "queue max delay wait stays blocked across ticks" {
+    let k = Kernel.new(q_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let q: Queue<u32> = Queue.new<u32>(mut k, 1)
+    k.switch_context(0)
+    match q.receive_attempt(mut k, WaitContinuation { ticks_remaining: PORT_MAX_DELAY }) {
+        .Blocked => {}
+        .Done { .. } => { assert false }
+    }
+    k.switch_context(0)
+    assert k.task_state(a) == .Blocked
+    let i: u32 = 0
+    while i < 20u32 { let _ = k.tick_increment(); i += 1 }
+    assert k.task_state(a) == .Blocked
+    assert q.try_send(mut k, 9, .Back) == PD_PASS
+    assert k.task_state(a) == .Ready
+    k.switch_context(0)
+    match q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 1 }) {
+        .Done { status, item } => { assert status == PD_PASS && item == .Some(9) }
+        .Blocked { .. } => { assert false }
+    }
+}
+
+test "queue timeout rechecks item arriving at expiry" {
+    let k = Kernel.new(q_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 3, 0, 0)
+    let q: Queue<u32> = Queue.new<u32>(mut k, 1)
+    k.switch_context(0)
+    let blocked = q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 2 })
+    let cont = match blocked {
+        .Blocked { cont } => cont,
+        .Done { .. } => { assert false; WaitContinuation {} },
+    }
+    k.switch_context(0)
+    let i: u32 = 0
+    while i < 2u32 { let _ = k.tick_increment(); i += 1 }
+    // Item arrives after the timeout tick but before the task retries.
+    assert q.try_send(mut k, 42, .Back) == PD_PASS
+    k.switch_context(0)
+    assert k.current_task() == a
+    match q.receive_attempt(mut k, cont) {
+        .Done { status, item } => { assert status == PD_PASS && item == .Some(42) }
+        .Blocked { .. } => { assert false }
+    }
+}
+
+test "plain give on recursive mutex clears recursion count" {
+    let k = Kernel.new(q_config())
+    let _ = k.start_scheduler()
+    let a = k.create_task("a", 128, 2, 0, 0)
+    let m: Queue<()> = Queue.new_recursive_mutex(mut k)
+    k.switch_context(0)
+    assert k.current_task() == a
+    assert m.take_recursive_try(mut k) == PD_PASS
+    assert m.take_recursive_try(mut k) == PD_PASS
+    assert m.recursive_count() == 2
+    assert m.give(mut k) == PD_PASS
+    assert m.mutex_holder() == 0
+    assert m.recursive_count() == 0
+    assert m.take_recursive_try(mut k) == PD_PASS
+    assert m.recursive_count() == 1
+    assert m.give_recursive(mut k) == PD_PASS
+    assert m.mutex_holder() == 0
 }

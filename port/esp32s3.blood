@@ -27,6 +27,7 @@ pub struct RtosState {
     contexts: Vec<Option<std.port.ContextId>>,
     entries: Vec<Option<fn(u32) -> ()>>,
     started: bool,
+    secondary_started: u32,
     tick_hz: u32,
     timer_task: u32,
     zombies: Vec<Zombie>,
@@ -83,6 +84,7 @@ pub fn init(config: Config) -> () {
         contexts: contexts,
         entries: entries,
         started: false,
+        secondary_started: 0,
         tick_hz: 1000,
         timer_task: 0,
         zombies: zombies,
@@ -111,6 +113,9 @@ priv fn try_lock_once() -> bool {
 }
 
 priv fn port_lock() {
+    // Critical sections mask local interrupts and never block or allocate while
+    // holding the lock, so any spin is bounded by the other core's section; a
+    // single core never contends and lock re-entry is forbidden.
     while true {
         if try_lock_once() { return }
     }
@@ -363,16 +368,21 @@ priv fn user_task_entry(param: u32) {
             (.None, true)
         }
     })
+    if !allocated {
+        abandon_deleted_task()
+        halt()
+        return
+    }
     match entry {
         .Some(f) => {
             f(param)
             delete_task(0)
         }
-        .None => {}
+        .None => { delete_task(0) }
     }
-    if !allocated {
-        abandon_deleted_task()
-    }
+    // The context was allocated but never had an entry (or its entry returned
+    // after delete_task); delete/abandon it so it cannot spin at halt.
+    abandon_deleted_task()
     halt()
 }
 
@@ -467,8 +477,9 @@ priv fn timer_task_entry(_arg: u32) {
 // ---------------------------------------------------------------------------
 // Interrupt handlers (IRAM-resident)
 // std.port owns the ESP32-S3 IRQ map: tick core0 = IRQ 6, tick core1 = IRQ 15,
-// cross-core software interrupt = IRQ 0 (runtime a6a2410). No IRQ numbers are
-// hardcoded here; tick_timer_start/register_crosscore_handler wire them.
+// cross-core software interrupt = IRQ 0 (see runtime interrupt docs). No IRQ
+// numbers are hardcoded here; tick_timer_start/register_crosscore_handler
+// wire them.
 // ---------------------------------------------------------------------------
 
 @section(".iram1.text")
@@ -489,7 +500,8 @@ priv fn tick_isr() {
     port_unlock()
     match hook {
         .Some(h) => {
-            // Tick hook runs outside the kernel lock, like other user callbacks.
+            // Tick hook runs outside the kernel lock in ISR context; hooks must
+            // be ISR-safe (no blocking/context switch and no kernel re-entry).
             h()
             port_lock()
             let next_after = borrow_rtos(|mut st| -> Option<std.port.ContextId> {
@@ -565,7 +577,7 @@ pub fn start(hz: u32) -> () {
     }
     let core = std.port.core_id()
     std.port.register_crosscore_handler(crosscore_isr)
-    let _ = std.port.tick_timer_start(core, hz, tick_isr)
+    assert std.port.tick_timer_start(core, hz, tick_isr)
     let next = borrow_rtos(|mut st| -> Option<std.port.ContextId> {
         st.kernel.set_active_core(core)
         select_initial_locked(mut st, core)
@@ -583,18 +595,28 @@ pub fn start(hz: u32) -> () {
 // switches this core's bootstrap context to the kernel's task for it.
 pub fn start_secondary() -> bool {
     let core = std.port.core_id()
-    if core == 0 { return false }
+    if core == 0 || core >= 2u32 { return false }
     let irq = std.port.interrupt_save()
     port_lock()
-    let ready = borrow_rtos(|st| -> bool { st.started })
+    let (ready, hz, mask) = borrow_rtos(|mut st| -> (bool, u32, u32) {
+        if !st.started { return (false, 0u32, 0u32) }
+        let m = 1u32 << core
+        if (st.secondary_started & m) != 0u32 { return (false, 0u32, m) }
+        st.secondary_started |= m
+        (true, st.tick_hz, m)
+    })
     if !ready {
         port_unlock()
         std.port.interrupt_restore(irq)
         return false
     }
-    let hz = borrow_rtos(|st| -> u32 { st.tick_hz })
+    if !std.port.tick_timer_start(core, hz, tick_isr) {
+        borrow_rtos(|mut st| { st.secondary_started &= ~mask })
+        port_unlock()
+        std.port.interrupt_restore(irq)
+        return false
+    }
     std.port.register_crosscore_handler(crosscore_isr)
-    let _ = std.port.tick_timer_start(core, hz, tick_isr)
     let next = borrow_rtos(|mut st| -> Option<std.port.ContextId> {
         st.kernel.set_active_core(core)
         select_initial_locked(mut st, core)
@@ -617,6 +639,9 @@ pub fn spawn(name: str, stack_depth: u32, priority: u32, param: u32,
         let core = std.port.core_id()
         st.kernel.set_active_core(core)
         let id = st.kernel.create_task(name, stack_depth, priority, param, core_id)
+        if id == 0u32 {
+            return (0u32, Option.None)
+        }
         ensure_context_slots(mut st, id)
         let slot = context_slot_for(id)
         st.entries[slot] = .Some(entry)
@@ -1411,13 +1436,13 @@ pub fn stream_send_from_isr(mut sb: StreamBuffer, data: [u8]) -> (u32, bool) {
     (n, woken)
 }
 
-pub fn stream_receive_from_isr(mut sb: StreamBuffer, max_bytes: u32) -> (Vec<u8>, bool) {
+pub fn stream_receive_from_isr(mut sb: StreamBuffer, mut out: [u8]) -> (u32, bool) {
     let irq = std.port.interrupt_save()
     port_lock()
-    let (bytes, woken, next) = borrow_rtos(|mut st| -> (Vec<u8>, bool, Option<std.port.ContextId>) {
+    let (bytes, woken, next) = borrow_rtos(|mut st| -> (u32, bool, Option<std.port.ContextId>) {
         let core = std.port.core_id()
         st.kernel.set_active_core(core)
-        let (bytes, woken) = sb.receive_from_isr(mut st.kernel, max_bytes)
+        let (bytes, woken) = sb.receive_from_isr(mut st.kernel, mut out)
         kick_other_core_locked(st, core)
         let next: Option<std.port.ContextId> = if woken && st.kernel.yield_pending_core(core) {
             select_next_locked(mut st, core)
@@ -1580,7 +1605,8 @@ pub fn timer_create(name: str, period: u32, auto_reload: bool, timer_id: u64,
     })
 }
 
-priv fn timer_command_blocking(kind: i32, timer: u32, value: u32, ticks: u32) -> i32 {
+priv fn timer_command_blocking(kind: i32, timer: u32, value: u32, ticks: u32,
+        use_tick: bool) -> i32 {
     let cont = WaitContinuation { ticks_remaining: ticks }
     loop {
         let irq = std.port.interrupt_save()
@@ -1588,10 +1614,11 @@ priv fn timer_command_blocking(kind: i32, timer: u32, value: u32, ticks: u32) ->
         let outcome = borrow_rtos(|mut st| -> (TimerCommandAttempt, Option<std.port.ContextId>) {
             let core = std.port.core_id()
             st.kernel.set_active_core(core)
+            let cmd_value = if use_tick { st.kernel.tick_count() } else { value }
             let r = st.timers.generic_command_attempt(mut st.kernel, TimerCommand {
                 kind: kind,
                 timer: timer,
-                value: value,
+                value: cmd_value,
             }, cont)
             kick_other_core_locked(st, core)
             let next: Option<std.port.ContextId> = match r {
@@ -1622,25 +1649,23 @@ priv fn timer_command_blocking(kind: i32, timer: u32, value: u32, ticks: u32) ->
 }
 
 pub fn timer_start(timer: u32, ticks: u32) -> i32 {
-    let now = locked(|st| -> u32 { st.kernel.tick_count() })
-    timer_command_blocking(TMR_COMMAND_START, timer, now, ticks)
+    timer_command_blocking(TMR_COMMAND_START, timer, 0, ticks, true)
 }
 
 pub fn timer_reset(timer: u32, ticks: u32) -> i32 {
-    let now = locked(|st| -> u32 { st.kernel.tick_count() })
-    timer_command_blocking(TMR_COMMAND_RESET, timer, now, ticks)
+    timer_command_blocking(TMR_COMMAND_RESET, timer, 0, ticks, true)
 }
 
 pub fn timer_stop(timer: u32, ticks: u32) -> i32 {
-    timer_command_blocking(TMR_COMMAND_STOP, timer, 0, ticks)
+    timer_command_blocking(TMR_COMMAND_STOP, timer, 0, ticks, false)
 }
 
 pub fn timer_change_period(timer: u32, new_period: u32, ticks: u32) -> i32 {
-    timer_command_blocking(TMR_COMMAND_CHANGE_PERIOD, timer, new_period, ticks)
+    timer_command_blocking(TMR_COMMAND_CHANGE_PERIOD, timer, new_period, ticks, false)
 }
 
 pub fn timer_delete(timer: u32, ticks: u32) -> i32 {
-    timer_command_blocking(TMR_COMMAND_DELETE, timer, 0, ticks)
+    timer_command_blocking(TMR_COMMAND_DELETE, timer, 0, ticks, false)
 }
 
 pub fn timer_is_active(timer: u32) -> i32 {

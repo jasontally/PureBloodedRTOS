@@ -42,9 +42,11 @@ here relaxes the no-C/no-assembly/no-FFI rule.
    zero-size items. Raw untyped byte queues are not provided; use a byte array
    or byte element type. Queues still hold copies, not references, with the
    same length/count/front/back/overwrite behavior. Queue sets use immutable
-   queue ids (`Queue.id()`) instead of handle pointers; select returns the
-   member queue id. Stream/message buffers return owned `Vec<u8>` bytes
-   instead of copying into caller output pointers.
+   queue ids (`Queue.id`) instead of handle pointers; select returns the
+   member queue id. Task-context stream/message receive calls return owned
+   `Vec<u8>` bytes instead of copying into caller output pointers; the ISR
+   receive call writes into a caller-supplied `mut [u8]` buffer with no
+   allocation in interrupt context, matching the reference output-buffer API.
 
 5. **Allocation failure traps instead of returning NULL/error code.**
    Blood's standard collections allocate with a trap on failure and have no
@@ -113,15 +115,19 @@ here relaxes the no-C/no-assembly/no-FFI rule.
     TimerService records callback/invocation counters and last parameters for
     tests and diagnostics (`callbacks_invoked`, `last_callback_timer`,
     `pending_invocations`, `last_pending_p1/p2`). These do not change timer
-    behavior or the callback signature convention; production callbacks can
-    use the timer id (`pvTimerGetTimerID` equivalent) as in FreeRTOS. Timer
+    behavior or the callback signature convention; timer callbacks receive the
+    `u32` timer handle (the separate `u64` timer id is read with
+    `get_timer_id`, matching `pvTimerGetTimerID`). Timer
     command convenience calls (`start`, `reset`, `stop`, `change_period`,
-    `delete_timer`, `pend_function_call` and their ISR variants) perform one
-    nonblocking queue send and ignore the wait argument on a full queue; the
-    `*_attempt` timer command methods (and `generic_command_attempt`) return a
-    blocking continuation for a full timer command queue, preserving
-    FreeRTOS's wait behavior. Pended-callback slots are reused after invocation
-    or failed send.
+    `delete_timer`, `pend_function_call`) are nonblocking and require
+    `ticks_to_wait == 0`; a nonzero wait traps instead of being silently
+    ignored. The `*_attempt` timer command methods (and
+    `generic_command_attempt`) return a blocking continuation for a full timer
+    command queue, preserving FreeRTOS's wait behavior, and the ESP32-S3 port
+    `timer_start`/`reset`/`stop`/`change_period`/`delete` wrappers drive that
+    continuation to completion. Pended-callback slots are preallocated to the
+    timer queue capacity and reused after invocation or failed send, so the ISR
+    path never grows a vector.
 
 13. **Task/queue/timer handles and system snapshots are values, not memory.**
     `xTaskGetSystemState`/`vTaskGetInfo` return Blood `TaskStatus` records in a
@@ -136,8 +142,9 @@ here relaxes the no-C/no-assembly/no-FFI rule.
     interrupts with `std.port.interrupt_save` and serializes root access with
     one `std.sync.Atomic<u32>` spinlock in `RtosState`, releasing it before
     context switches and ISR exit. Cross-core IPI delivery and hardware spin
-    timing await target dispatch verification. Mutex give from a non-owner and
-    recursive mutex misuse trap as the reference configASSERT does.
+    timing await target dispatch verification. A held mutex give from a
+    non-owner traps in Blood (the reference generic send does not assert holder
+    identity; recursive give returns failure for a non-holder).
 
 15. **Event-group set/clear from ISR apply immediately instead of through the
     timer daemon.**
@@ -149,3 +156,29 @@ here relaxes the no-C/no-assembly/no-FFI rule.
     event-group critical section and reports the call-local woken flag. The
     resulting bit values, wait wakeups, and timeout/clear semantics match; only
     the deferral to the daemon task differs and no timer service is required.
+
+16. **Task application tag and invalid timer handles.**
+    Blood function values are not nullable, so `Kernel.get_task_application_tag`
+    returns the no-op hook when a task has no application tag instead of
+    FreeRTOS's NULL; `call_task_application_hook` reports `PD_FAIL` when unset.
+    A deleted timer handle is invalid, and timer getters trap on invalid handles
+    (matching the stable-handle rule in item 2); deletion is verified by
+    stopping callbacks and timer id ordering rather than probing the dead handle.
+    The daemon ignores any queued START/RESET/CHANGE_PERIOD command for a timer
+    already marked deleted, and daemon wait reports WorkReady when the timer
+    command queue is non-empty.
+
+17. **Queue set notification when the set is full is dropped.**
+    A member queue send still stores its item when its queue set has no event
+    space; the set notification returns false and is not queued. FreeRTOS's
+    configASSERT requires the set to have space in this path. Blood tracks the
+    drop as a false return so the member send remains usable; consumers should
+    size the set for the maximum concurrent ready members.
+
+18. **Mutex give from ISR and SMP sleep status.**
+    `Queue.give_from_isr` on a held mutex/recursive mutex traps (the reference
+    configASSERTs only when a holder exists); `Queue.send_from_isr` rejects
+    mutex types because ISR context cannot disinherit a holder. On SMP,
+    `sleep_mode_status` excludes all per-core idle tasks, whereas the reference
+    subtracts a constant 1 even on SMP; `exit_critical` traps on an unbalanced
+    exit instead of silently ignoring it.

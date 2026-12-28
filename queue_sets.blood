@@ -122,7 +122,7 @@ pub fn QueueSet.select_attempt(mut set: QueueSet, mut k: Kernel,
     let (expired, new_timeout, remaining) = k.check_for_timeout(cont.timeout, cont.ticks_remaining)
     cont.timeout = new_timeout
     cont.ticks_remaining = remaining
-    if expired {
+    if expired && k.queue_sets[idx].items.is_empty() {
         return .Done(0)
     }
     if !k.queue_sets[idx].items.is_empty() {

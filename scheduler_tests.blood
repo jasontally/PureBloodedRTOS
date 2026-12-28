@@ -50,7 +50,6 @@ test "start scheduler creates idle task and switch chooses priority" {
     k.switch_context(0)
     assert k.task_state(high) == .Blocked
     assert k.current_task() == low
-    let _ = low
 }
 
 test "time slicing round robin rotates equal priority tasks" {
@@ -67,21 +66,20 @@ test "time slicing round robin rotates equal priority tasks" {
     assert k.current_task() == b
     k.switch_context(0)
     assert k.current_task() == a
-    let _ = a
 }
 
 test "delay blocks task and tick unblocks at wake tick" {
     let k = Kernel.new(test_config())
-    let a = k.start_scheduler()
-    let _ = a
-    let hi = k.idle_task_handle(0)
+    let status = k.start_scheduler()
+    assert status == PD_PASS
+    let idle = k.idle_task_handle(0)
     let t = k.create_task("t", 128, 3, 0, 0)
     k.switch_context(0)
     assert k.current_task() == t
     k.delay(5)
     k.switch_context(0)
     assert k.task_state(t) == .Blocked
-    assert k.current_task() == hi
+    assert k.current_task() == idle
     let i: u32 = 0
     while i < 4 {
         let sw = k.tick_increment()
@@ -98,9 +96,9 @@ test "delay blocks task and tick unblocks at wake tick" {
     assert k.current_task() == t
 }
 
-test "delay until and timeout wrap arithmetic" {
+test "delay until and timeout arithmetic" {
     let k = Kernel.new(test_config())
-    let _ = k.start_scheduler()
+    assert k.start_scheduler() == PD_PASS
     let t = k.create_task("t", 128, 2, 0, 0)
     k.switch_context(0)
     let (should, wake) = k.delay_until(0, 3)
@@ -112,10 +110,11 @@ test "delay until and timeout wrap arithmetic" {
     assert k.task_state(t) == .Ready
     k.switch_context(0)
     let ts = k.set_timeout_state()
-    let (timed_out, _, left) = k.check_for_timeout(ts, 10)
+    let (timed_out, next_ts, left) = k.check_for_timeout(ts, 10)
     assert !timed_out && left == 10
     let _ = k.tick_increment()
-    let (timed_out2, _, left2) = k.check_for_timeout(ts, left)
+    // The second check uses the refreshed timeout state and remaining wait.
+    let (timed_out2, _, left2) = k.check_for_timeout(next_ts, left)
     assert !timed_out2 && left2 == 9
 }
 
@@ -133,7 +132,13 @@ test "suspend resume and suspend self" {
     assert k.task_state(t) == .Ready
     k.switch_context(0)
     assert k.current_task() == t
-    let _ = k.resume_from_isr(t)
+    // Resuming the already-running task reports no yield.
+    assert !k.resume_from_isr(t)
+    let high = k.create_task("high", 128, 5, 0, 0)
+    k.suspend_task(high)
+    // Resuming a suspended higher-priority task from ISR requests a yield.
+    assert k.resume_from_isr(high)
+    assert k.task_state(high) == .Ready
 }
 
 test "delete self waits for idle cleanup and delete external frees" {
@@ -199,7 +204,7 @@ test "notifications set bits overwrite increment and wait" {
     assert r.status == PD_PASS && r.previous_value == 0
     let r2 = k.notify_task(b, 0, 2, .SetBits)
     assert r2.previous_value == 5
-    assert k.task_state(b) == .Ready || k.task_state(b) == .Ready
+    assert k.task_state(b) == .Ready
     k.switch_context(0)
     assert k.current_task() == a
     k.delete_task(a)
@@ -245,30 +250,34 @@ test "notification wait blocks and timeout wakes it" {
     assert !res.notified && res.value == 0
 }
 
-test "notification wait clear on entry and exit masks" {
+test "notification wait applies entry and exit masks" {
     let k = Kernel.new(test_config())
     let _ = k.start_scheduler()
     let a = k.create_task("a", 128, 3, 0, 0)
-    let b = k.create_task("b", 128, 2, 0, 0)
     k.switch_context(0)
+    // Pending notification: entry clear is skipped, exit clear removes 0x0c.
     let _ = k.notify_task(a, 0, 0x0f, .SetValueWithOverwrite)
-    let res = k.notify_wait_attempt(0, 0x03, 0x0c, 0)
-    match res {
+    match k.notify_wait_attempt(0, 0x03, 0x0c, 0) {
         .Done { notified, value } => {
             assert notified && value == 0x0f
         }
         .Blocked => { assert false }
     }
-    let r2 = k.notify_value_clear(0, 0, 0xffff_ffff)
-    assert r2 == 0x03
-    let _ = b
+    assert k.notify_value_clear(0, 0, 0) == 0x03
+    // No pending notification: entry clear removes 0x01 before returning.
+    match k.notify_wait_attempt(0, 0x01, 0, 0) {
+        .Done { notified, value } => {
+            assert !notified && value == 0x02
+        }
+        .Blocked => { assert false }
+    }
+    assert k.notify_value_clear(0, 0, 0) == 0x02
 }
 
 test "notification wait finish after notification and take finish" {
     let k = Kernel.new(test_config())
     let _ = k.start_scheduler()
     let a = k.create_task("a", 128, 3, 0, 0)
-    let b = k.create_task("b", 128, 2, 0, 0)
     k.switch_context(0)
     match k.notify_wait_attempt(0, 0, 0, 100) {
         .Blocked => {}
@@ -286,10 +295,9 @@ test "notification wait finish after notification and take finish" {
     assert k.notify_take_finish(1, false) == 2
     assert k.notify_take_finish(1, true) == 1
     assert k.notify_take_finish(1, true) == 0
-    let _ = b
 }
 
-test "mutation compiles" {
+test "create task returns first task id" {
     let k = Kernel.new(test_config())
     let a = k.create_task("a", 128, 1, 0, 0)
     assert a == 1
@@ -319,10 +327,12 @@ test "deferred tick and idle hooks return callbacks" {
         .Some(h) => h(),
         .None => { assert false }
     }
+    // Counters are incremented by the kernel because a captureless hook cannot
+    // mutate local test state; returning the hook proves the caller runs it.
     assert k.tick_hook_calls == 1
 }
 
-test "task ids are monotonic and never reused after reap" {
+test "task ids are monotonic after idle cleanup" {
     let k = Kernel.new(test_config())
     let _ = k.start_scheduler()
     let a = k.create_task("a", 128, 3, 0, 0)
@@ -330,10 +340,73 @@ test "task ids are monotonic and never reused after reap" {
     k.switch_context(0)
     // Delete the non-current task directly; its id becomes not allocated.
     k.delete_task(a)
-    let _ = k.idle_step()
+    let reaped = k.idle_step()
+    assert reaped.len() == 1
     assert !k.task_is_allocated(a)
     let c = k.create_task("c", 128, 3, 0, 0)
     assert c > b && c != a
     assert k.task_is_allocated(c)
-    let _ = b
+    assert b != c
+}
+
+test "timeout wraps across u32 max without premature expiry" {
+    let k = Kernel.new(test_config())
+    let _ = k.start_scheduler()
+    let _ = k.set_tick_count(0xffff_fffe)
+    let ts = k.set_timeout_state()
+    let _ = k.tick_increment()
+    assert k.tick_count() == 0xffff_ffff
+    let (expired1, _, left1) = k.check_for_timeout(ts, 5)
+    assert !expired1 && left1 == 4
+    let _ = k.tick_increment()
+    assert k.tick_count() == 0
+    let (expired2, _, left2) = k.check_for_timeout(ts, left1)
+    assert !expired2 && left2 == 2
+    k.set_tick_count(3)
+    let (expired3, _, left3) = k.check_for_timeout(ts, left2)
+    assert expired3 && left3 == 0
+}
+
+test "smp scheduler suspend is per active core" {
+    let k = Kernel.new(Config {
+        number_of_cores: 2,
+        max_priorities: 25,
+        tick_rate_hz: 1000,
+        max_task_name_len: 17,
+        notification_entries: 1,
+        use_preemption: true,
+        use_time_slicing: true,
+        idle_should_yield: true,
+    })
+    assert k.start_scheduler() == PD_PASS
+    assert k.idle_task_handle(0) != 0 && k.idle_task_handle(1) != 0
+    k.set_active_core(0)
+    k.suspend_all()
+    assert k.scheduler_state() == .Suspended
+    k.set_active_core(1)
+    assert k.scheduler_state() == .Running
+    // Suspending core 1 does not re-suspend core 0 after it resumes.
+    k.suspend_all()
+    k.set_active_core(0)
+    assert k.scheduler_state() == .Suspended
+    let _ = k.resume_all()
+    assert k.scheduler_state() == .Running
+    k.set_active_core(1)
+    let _ = k.resume_all()
+    assert k.scheduler_state() == .Running
+}
+
+test "priority inheritance raises and restores holder priority" {
+    let k = Kernel.new(test_config())
+    let _ = k.start_scheduler()
+    let low = k.create_task("low", 128, 1, 0, 0)
+    let high = k.create_task("high", 128, 4, 0, 0)
+    k.switch_context(0)
+    assert k.current_task() == high
+    assert k.priority_inherit(low)
+    assert k.task_priority(low) == 4
+    assert k.priority_disinherit(low)
+    assert k.task_priority(low) == 1
+    // No inheritance when holder is already at least as high as current.
+    assert !k.priority_inherit(high)
 }

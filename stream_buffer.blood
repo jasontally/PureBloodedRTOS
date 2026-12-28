@@ -213,25 +213,29 @@ priv fn StreamBuffer.write_u32_prefix(mut sb: StreamBuffer, value: u32, start_he
     sb.write_bytes(bytes, start_head)
 }
 
-priv fn StreamBuffer.read_bytes(sb: StreamBuffer, count: u32) -> Vec<u8> {
+priv fn StreamBuffer.wrapped_index(sb: StreamBuffer, start: u32, offset: u32) -> u32 {
+    let idx = start + offset
+    if idx >= sb.length { idx - sb.length } else { idx }
+}
+
+priv fn StreamBuffer.read_bytes_from(sb: StreamBuffer, start: u32, count: u32) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity<u8>(count.to_u64())
-    let t = sb.tail
-    let first = sb_min(sb.length - t, count)
     let i: u32 = 0
-    while i < first {
-        out.push(sb.storage[(t + i).to_u64()])
+    while i < count {
+        out.push(sb.storage[sb.wrapped_index(start, i).to_u64()])
         i += 1
     }
-    if count > first {
-        let rest = count - first
-        let j: u32 = 0
-        while j < rest {
-            out.push(sb.storage[j.to_u64()])
-            j += 1
-        }
-    }
-    let _ = t
     out
+}
+
+priv fn StreamBuffer.read_bytes_into(sb: StreamBuffer, start: u32, count: u32,
+        mut out: [u8], at: u64) {
+    assert out.len() >= at + count.to_u64()
+    let i: u32 = 0
+    while i < count {
+        out[at + i.to_u64()] = sb.storage[sb.wrapped_index(start, i).to_u64()]
+        i += 1
+    }
 }
 
 priv fn StreamBuffer.advance_tail(mut sb: StreamBuffer, count: u32) -> u32 {
@@ -243,8 +247,35 @@ priv fn StreamBuffer.advance_tail(mut sb: StreamBuffer, count: u32) -> u32 {
 }
 
 priv fn StreamBuffer.read_prefix(sb: StreamBuffer) -> u32 {
-    let b: Vec<u8> = sb.read_bytes(MESSAGE_LENGTH_BYTES)
-    b[0u64].to_u32() | (b[1u64].to_u32() << 8) | (b[2u64].to_u32() << 16) | (b[3u64].to_u32() << 24)
+    let b0 = sb.storage[sb.wrapped_index(sb.tail, 0u32).to_u64()].to_u32()
+    let b1 = sb.storage[sb.wrapped_index(sb.tail, 1u32).to_u64()].to_u32()
+    let b2 = sb.storage[sb.wrapped_index(sb.tail, 2u32).to_u64()].to_u32()
+    let b3 = sb.storage[sb.wrapped_index(sb.tail, 3u32).to_u64()].to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+// Decide how much to read, validate a message length, and advance the tail.
+// Returns (payload start in storage, payload byte count). Count 0 means no
+// payload was read; a zero-length message still consumes its 4-byte prefix.
+// For a too-large or incomplete message count is 0 and the tail is unchanged.
+priv fn StreamBuffer.begin_read(mut sb: StreamBuffer, available: u32,
+        max_bytes: u32) -> (u32, u32) {
+    let prefix = if sb.is_message_buffer { MESSAGE_LENGTH_BYTES } else { 0u32 }
+    if available <= prefix { return (0u32, 0u32) }
+    let start = sb.tail
+    if sb.is_message_buffer {
+        let msg_len = sb.read_prefix()
+        if msg_len > max_bytes || available < MESSAGE_LENGTH_BYTES + msg_len {
+            return (0u32, 0u32)
+        }
+        let payload_start = sb.wrapped_index(start, MESSAGE_LENGTH_BYTES)
+        sb.advance_tail(MESSAGE_LENGTH_BYTES + msg_len)
+        (payload_start, msg_len)
+    } else {
+        let count = sb_min(available, max_bytes)
+        sb.advance_tail(count)
+        (start, count)
+    }
 }
 
 priv fn StreamBuffer.write_message(mut sb: StreamBuffer, data: [u8], space: u32, required_space: u32) -> u32 {
@@ -398,23 +429,9 @@ pub fn StreamBuffer.receive_attempt(mut sb: StreamBuffer, mut k: Kernel, max_byt
     available = sb.bytes_available()
     let received: Vec<u8> = []
     if available > prefix {
-        if sb.is_message_buffer {
-            let msg_len = sb.read_prefix()
-            if msg_len <= max_bytes && available >= MESSAGE_LENGTH_BYTES + msg_len {
-                let saved_tail = sb.tail
-                // Temporarily skip the 4-byte prefix to read the payload, then
-                // commit the whole prefix+payload advance.
-                let t_after_prefix = saved_tail + MESSAGE_LENGTH_BYTES
-                if t_after_prefix >= sb.length { t_after_prefix -= sb.length }
-                sb.tail = t_after_prefix
-                received = sb.read_bytes(msg_len)
-                sb.tail = saved_tail
-                sb.advance_tail(MESSAGE_LENGTH_BYTES + msg_len)
-            }
-        } else {
-            let count = sb_min(available, max_bytes)
-            received = sb.read_bytes(count)
-            sb.advance_tail(count)
+        let (start, count) = sb.begin_read(available, max_bytes)
+        if count > 0 {
+            received = sb.read_bytes_from(start, count)
         }
     }
     if received.len() > 0 {
@@ -444,50 +461,38 @@ pub fn StreamBuffer.send_from_isr(mut sb: StreamBuffer, mut k: Kernel, data: [u8
     if sb.is_message_buffer {
         assert data_len <= 0xffff_fffb
         required_space += MESSAGE_LENGTH_BYTES
+    } else if required_space > max_space {
+        // Stream writes use min(data_len, space); cap like send_attempt so the
+        // required_space argument is explicit and bounded.
+        required_space = max_space
     }
     let space = sb.spaces_available()
     let sent = sb.write_message(data, space, required_space)
     let woken = false
     if sent > 0 && sb.bytes_available() >= sb.trigger_level {
-        if sb.task_waiting_receive != 0 {
-            let target = sb.task_waiting_receive
-            sb.task_waiting_receive = 0
-            let res = k.notify_task_from_isr(target, 0, 0, .NoAction)
-            woken = res.woken
-        }
+        let (_, w) = sb.send_completed_from_isr(mut k)
+        woken = w
     }
-    let _ = max_space
     (sent, woken)
 }
 
-pub fn StreamBuffer.receive_from_isr(mut sb: StreamBuffer, mut k: Kernel, max_bytes: u32) -> (Vec<u8>, bool) {
-    let prefix = if sb.is_message_buffer { MESSAGE_LENGTH_BYTES } else { 0 }
+pub fn StreamBuffer.receive_from_isr(mut sb: StreamBuffer, mut k: Kernel,
+        mut out: [u8]) -> (u32, bool) {
+    let max_bytes = out.len().to_u32()
     let available = sb.bytes_available()
-    let received: Vec<u8> = []
+    let prefix = if sb.is_message_buffer { MESSAGE_LENGTH_BYTES } else { 0u32 }
+    let received: u32 = 0
     if available > prefix {
-        if sb.is_message_buffer {
-            let msg_len = sb.read_prefix()
-            if msg_len <= max_bytes && available >= MESSAGE_LENGTH_BYTES + msg_len {
-                let saved_tail = sb.tail
-                let t_after = saved_tail + MESSAGE_LENGTH_BYTES
-                if t_after >= sb.length { t_after -= sb.length }
-                sb.tail = t_after
-                received = sb.read_bytes(msg_len)
-                sb.tail = saved_tail
-                sb.advance_tail(MESSAGE_LENGTH_BYTES + msg_len)
-            }
-        } else {
-            let count = sb_min(available, max_bytes)
-            received = sb.read_bytes(count)
-            sb.advance_tail(count)
+        let (start, count) = sb.begin_read(available, max_bytes)
+        if count > 0 {
+            sb.read_bytes_into(start, count, mut out, 0u64)
+            received = count
         }
     }
     let woken = false
-    if received.len() > 0 && sb.task_waiting_send != 0 {
-        let target = sb.task_waiting_send
-        sb.task_waiting_send = 0
-        let res = k.notify_task_from_isr(target, 0, 0, .NoAction)
-        woken = res.woken
+    if received > 0 {
+        let (_, w) = sb.receive_completed_from_isr(mut k)
+        woken = w
     }
     (received, woken)
 }
@@ -495,12 +500,7 @@ pub fn StreamBuffer.receive_from_isr(mut sb: StreamBuffer, mut k: Kernel, max_by
 pub fn StreamBuffer.next_message_length_bytes(sb: StreamBuffer) -> u32 {
     if !sb.is_message_buffer { return 0 }
     let available = sb.bytes_available()
-    if available > MESSAGE_LENGTH_BYTES {
-        let b: Vec<u8> = sb.read_bytes(MESSAGE_LENGTH_BYTES)
-        b[0u64].to_u32() | (b[1u64].to_u32() << 8) | (b[2u64].to_u32() << 16) | (b[3u64].to_u32() << 24)
-    } else {
-        0
-    }
+    if available > MESSAGE_LENGTH_BYTES { sb.read_prefix() } else { 0 }
 }
 
 pub fn StreamBuffer.send_completed_from_isr(mut sb: StreamBuffer, mut k: Kernel) -> (i32, bool) {

@@ -100,13 +100,20 @@ test "timer stop reset change period" {
     assert ts.callbacks_invoked == 0
 }
 
-test "timer command processing when scheduler not started and delete" {
+test "timer delete stops expiry and callbacks" {
     let k = Kernel.new(tmr_config())
     let ts = TimerService.new(mut k)
     let t = ts.create_timer(mut k, "t", 4, false, 0, noop_cb)
     let _ = ts.start(mut k, t, 0)
     assert ts.delete_timer(mut k, t, 0) == PD_PASS
     let _ = ts.process(mut k)
+    let _ = k.set_tick_count(100)
+    let _ = ts.process(mut k)
+    assert ts.callbacks_invoked == 0
+    // A deleted timer handle is invalid and traps on access (documented
+    // difference), so verify deletion by creating the next timer id.
+    let t2 = ts.create_timer(mut k, "t2", 4, false, 0, noop_cb)
+    assert t2 == t + 1
 }
 
 test "timer expired before start command processed invokes callback" {
@@ -117,7 +124,7 @@ test "timer expired before start command processed invokes callback" {
     // since command (10) >= period (4), so it expires immediately.
     let _ = ts.start(mut k, t, 0)
     let _ = k.set_tick_count(10)
-    // Set last_time high enough that sample_time_now does not see an overflow.
+    // last_time is still 0, so sample_time_now sees 10 >= 0 and no overflow.
     let _ = ts.process(mut k)
     assert ts.callbacks_invoked == 1
     assert ts.last_callback_timer == t
@@ -130,7 +137,8 @@ test "timer list overflow switches and expires wrapped timer" {
     let t = ts.create_timer(mut k, "t", 5, false, 0, noop_cb)
     let _ = k.set_tick_count(0xffff_fffc)
     let _ = ts.start(mut k, t, 0)
-    // process start at tick fffffffc: expiry wraps to 1, goes to overflow list
+    // start and process both at tick fffffffc: expiry wraps to 1 and goes to
+    // the overflow list.
     let _ = k.set_tick_count(0xffff_fffc)
     let _ = ts.process(mut k)
     assert ts.is_timer_active(t) == PD_TRUE
@@ -172,18 +180,21 @@ test "timer command queue full does not block and pended slots reuse" {
     }
     let cont = k.current_task()
     assert k.task_state(cont) == .Running
-    // 11th nonblocking command fails without blocking the caller; its pending
-    // slot is reused after the queue drains.
-    assert ts.pend_function_call(mut k, noop_pend, 99, 100, 5) == PD_FAIL
+    // Nonblocking timer command hits the full queue and returns failure
+    // without blocking the caller; the 11th pended call also fails because the
+    // preallocated pending slots equal the queue capacity.
+    assert ts.start(mut k, t, 0) == PD_FAIL
+    assert ts.pend_function_call(mut k, noop_pend, 99, 100, 0) == PD_FAIL
     assert k.task_state(cont) == .Running
-    // A blocking attempt does place the current task on the command queue.
+    // A blocking attempt places the current task on the queue wait list; the
+    // command is not enqueued until space exists.
     match ts.start_attempt(mut k, t, 5) {
         .Blocked { .. } => {}
         .Done(_) => { assert false }
     }
     k.switch_context(0)
     assert k.task_state(cont) == .Blocked
-    // Drain all queued commands; blocked timer command was not queued.
+    // Drain all queued commands; the blocked timer command was not queued.
     let _ = ts.process(mut k)
     assert ts.pending_invocations == 10
     // Slot reuse succeeds after draining.
@@ -212,6 +223,12 @@ test "timer daemon task creation and from ISR commands" {
     assert st2 == PD_PASS
     let _ = ts.process(mut k)
     assert ts.get_period(t) == 7
+    assert ts.get_expiry_time(mut k, t) == 7
+    let _ = k.set_tick_count(3)
+    let (st_r, _) = ts.reset_from_isr(mut k, t)
+    assert st_r == PD_PASS
+    let _ = ts.process(mut k)
+    assert ts.get_expiry_time(mut k, t) == 10
     let (st3, _) = ts.stop_from_isr(mut k, t)
     assert st3 == PD_PASS
     let _ = ts.process(mut k)
@@ -227,11 +244,12 @@ test "timer daemon wait wakes on command and on timer expiry" {
     let daemon = ts.daemon_task_handle()
     // Run the daemon task and let it wait with empty queue and empty timers.
     k.switch_context(0)
-    if k.current_task() != daemon {
-        while k.current_task() != daemon {
-            k.switch_context(0)
-        }
+    let spins: u32 = 0
+    while k.current_task() != daemon && spins < 16u32 {
+        k.switch_context(0)
+        spins += 1
     }
+    assert spins < 16u32
     assert k.current_task() == daemon
     match ts.daemon_wait_attempt(mut k) {
         .Blocked => {}
@@ -309,4 +327,21 @@ test "deferred timer and pended callbacks run on take_deferred" {
     }
     assert ts.pending_invocations == 1
     assert ts.deferred_count() == 0
+}
+
+test "restarting an active timer resets expiry from new command tick" {
+    let k = Kernel.new(tmr_config())
+    let ts = TimerService.new(mut k)
+    let t = ts.create_timer(mut k, "t", 5, false, 0, noop_cb)
+    let _ = ts.start(mut k, t, 0)
+    let _ = ts.process(mut k)
+    assert ts.get_expiry_time(mut k, t) == 5
+    let _ = k.set_tick_count(2)
+    assert ts.start(mut k, t, 0) == PD_PASS
+    let _ = ts.process(mut k)
+    assert ts.get_expiry_time(mut k, t) == 7
+    let _ = k.set_tick_count(7)
+    let _ = ts.process(mut k)
+    assert ts.callbacks_invoked == 1
+    assert ts.is_timer_active(t) == PD_FALSE
 }

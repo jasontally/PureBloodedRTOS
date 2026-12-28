@@ -22,7 +22,6 @@ pub const TASK_ID_NONE: u32 = 0
 pub const LIST_ID_NONE: u32 = 0
 pub const NODE_ID_NONE: u32 = 0
 
-pub const TASK_RESERVED_NAME_LENGTH: u32 = 3
 pub const IDLE_TASK_NAME: str = "IDLE"
 pub const TIMER_SERVICE_TASK_NAME: str = "Tmr Svc"
 
@@ -85,14 +84,17 @@ pub struct TimeoutState {
 pub struct Config {
     pub max_priorities: u32 = 25,
     pub tick_rate_hz: u32 = 1000,
-    pub number_of_cores: u32 = 1,
-    pub max_task_name_len: u32 = 17,
+    pub number_of_cores: u32 = 2,
+    // Matches ESP-IDF configMAX_TASK_NAME_LEN=16 (15 stored chars + NUL).
+    pub max_task_name_len: u32 = 16,
     pub notification_entries: u32 = 1,
     pub use_preemption: bool = true,
     pub use_time_slicing: bool = true,
     pub idle_should_yield: bool = true,
     pub enable_timers: bool = true,
     pub enable_task_notifications: bool = true,
+    // min_stack_size and num_tls_pointers are project defaults; ESP-IDF sets
+    // its idle stack and TLS pointer count through sdkconfig.
     pub min_stack_size: u32 = 384,
     pub max_timers: u32 = 32,
     pub timer_queue_length: u32 = 10,
@@ -101,11 +103,15 @@ pub struct Config {
     pub num_tls_pointers: u32 = 0,
 }
 
+// tick_rate_hz must be non-zero (Config default 1000); a zero rate traps on
+// division. The final u32 conversion wraps like FreeRTOS TickType arithmetic.
 pub fn pd_ms_to_ticks(config: Config, ms: u32) -> u32 {
+    assert config.tick_rate_hz > 0u32
     (ms.to_u64() * config.tick_rate_hz.to_u64() / 1000u64).to_u32()
 }
 
 pub fn pd_ticks_to_ms(config: Config, ticks: u32) -> u32 {
+    assert config.tick_rate_hz > 0u32
     (ticks.to_u64() * 1000u64 / config.tick_rate_hz.to_u64()).to_u32()
 }
 
@@ -125,8 +131,8 @@ pub struct QueueSetState {
 @derive(Copy, Eq)
 pub enum SleepStatus {
     AbortSleep,
-    ReturnToSleep,
-    Sleep,
+    StandardSleep,
+    NoTasksWaitingTimeout,
 }
 
 pub struct TaskStatus {
@@ -136,6 +142,7 @@ pub struct TaskStatus {
     pub priority: u32,
     pub base_priority: u32,
     pub core_id: i32,
+    pub stack_base: u64,
     pub stack_high_water_mark: u32,
     pub run_time_counter: u64,
     pub name: str,

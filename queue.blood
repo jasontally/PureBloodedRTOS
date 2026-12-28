@@ -216,12 +216,6 @@ pub fn Queue.registry_unregister<T: Copy>(mut q: Queue<T>) {
     q.registry_name = ""
 }
 
-pub fn Queue.delete<T: Copy>(mut q: Queue<T>, mut k: Kernel) {
-    q.items.clear()
-    q.registry_name = ""
-    let _ = k
-}
-
 // Resets a queue: empty, waiting lists preserved, and wakes one waiting sender
 // when resetting an existing queue (FreeRTOS xQueueGenericReset xNewQueue false).
 pub fn Queue.reset<T: Copy>(mut q: Queue<T>, mut k: Kernel, new_queue: bool) -> i32 {
@@ -255,9 +249,11 @@ priv fn Queue.copy_in<T: Copy>(mut q: Queue<T>, mut k: Kernel, item: T, position
             assert q.mutex_holder == cur
             yield_from_disinherit = k.priority_disinherit(q.mutex_holder)
             q.mutex_holder = 0
+            // A plain give releases the recursive mutex completely; clear any
+            // stale recursion count so the next taker starts at one.
+            q.recursive_count = 0
         }
     }
-    let was_empty = q.items.is_empty()
     match position {
         .Overwrite => {
             assert q.length == 1
@@ -273,7 +269,7 @@ priv fn Queue.copy_in<T: Copy>(mut q: Queue<T>, mut k: Kernel, item: T, position
             q.items.push_back(item.clone())
         }
     }
-    if yield_from_disinherit && !was_empty {
+    if yield_from_disinherit {
         k.yield_pending[k.active_core.to_u64()] = true
     }
     PD_PASS
@@ -287,19 +283,14 @@ pub fn Queue.send_attempt<T: Copy>(mut q: Queue<T>, mut k: Kernel, item: T,
         let before = q.messages_waiting()
         let _ = q.copy_in(mut k, item, position)
         // Queue sets are notified when a member gains an item (not on pure overwrite).
-        if q.queue_set_number != 0 &&
-            !(position == .Overwrite && before != 0) {
+        if q.queue_set_number != 0 && !(position == .Overwrite && before != 0) {
             let _ = k.queue_set_notify(q.queue_set_number, q.queue_id)
-        } else if !q.is_empty() || position == .Overwrite {
+        } else {
             q.wake_receiver(mut k)
         }
         return QueueSendAttempt.Done(PD_PASS)
     }
-    if !cont_in.entry_time_set && cont_in.ticks_remaining == 0 {
-        return .Done(ERR_QUEUE_FULL)
-    }
-    if cont_in.ticks_remaining == 0 && cont_in.entry_time_set {
-        // Timeout already exhausted on entry.
+    if cont_in.ticks_remaining == 0 {
         return .Done(ERR_QUEUE_FULL)
     }
     let cont = cont_in
@@ -310,13 +301,14 @@ pub fn Queue.send_attempt<T: Copy>(mut q: Queue<T>, mut k: Kernel, item: T,
     let (expired, new_timeout, remaining) = k.check_for_timeout(cont.timeout, cont.ticks_remaining)
     cont.timeout = new_timeout
     cont.ticks_remaining = remaining
-    if expired {
+    if expired && q.is_full() {
         return .Done(ERR_QUEUE_FULL)
     }
-    // Re-check room (a concurrent ISR could have made room in real FreeRTOS).
+    // Re-check room (a concurrent ISR or unlock could have made room).
     if !q.is_full() {
+        let before = q.messages_waiting()
         let _ = q.copy_in(mut k, item, position)
-        if q.queue_set_number != 0 {
+        if q.queue_set_number != 0 && !(position == .Overwrite && before != 0) {
             let _ = k.queue_set_notify(q.queue_set_number, q.queue_id)
         } else {
             q.wake_receiver(mut k)
@@ -330,12 +322,10 @@ pub fn Queue.send_attempt<T: Copy>(mut q: Queue<T>, mut k: Kernel, item: T,
 pub fn Queue.receive_attempt<T: Copy>(mut q: Queue<T>, mut k: Kernel,
         cont_in: WaitContinuation) -> QueueReceiveAttempt<T> {
     if !q.items.is_empty() {
-        let item = q.items.pop_front()
-        q.wake_sender(mut k)
-        let value = match item {
-            .Some(v) => v,
-            .None => return .Done { status: ERR_QUEUE_EMPTY, item: .None },
+        let .Some(value) = q.items.pop_front() else {
+            return .Done { status: ERR_QUEUE_EMPTY, item: .None }
         }
+        q.wake_sender(mut k)
         return .Done { status: PD_PASS, item: .Some(value) }
     }
     if cont_in.ticks_remaining == 0 {
@@ -349,16 +339,14 @@ pub fn Queue.receive_attempt<T: Copy>(mut q: Queue<T>, mut k: Kernel,
     let (expired, new_timeout, remaining) = k.check_for_timeout(cont.timeout, cont.ticks_remaining)
     cont.timeout = new_timeout
     cont.ticks_remaining = remaining
-    if expired {
+    if expired && q.items.is_empty() {
         return .Done { status: ERR_QUEUE_EMPTY, item: .None }
     }
     if !q.items.is_empty() {
-        let item = q.items.pop_front()
-        q.wake_sender(mut k)
-        let value = match item {
-            .Some(v) => v,
-            .None => return .Done { status: ERR_QUEUE_EMPTY, item: .None },
+        let .Some(value) = q.items.pop_front() else {
+            return .Done { status: ERR_QUEUE_EMPTY, item: .None }
         }
+        q.wake_sender(mut k)
         return .Done { status: PD_PASS, item: .Some(value) }
     }
     k.place_current_on_event_list(q.wait_receive, cont.ticks_remaining)
@@ -368,15 +356,11 @@ pub fn Queue.receive_attempt<T: Copy>(mut q: Queue<T>, mut k: Kernel,
 pub fn Queue.peek_attempt<T: Copy>(mut q: Queue<T>, mut k: Kernel,
         cont_in: WaitContinuation) -> QueueReceiveAttempt<T> {
     if !q.items.is_empty() {
-        let popped = q.items.pop_front()
-        let item = match popped {
-            .Some(v) => {
-                q.items.push_front(v.clone())
-                v
-            }
-            .None => return .Done { status: ERR_QUEUE_EMPTY, item: .None },
+        let .Some(value) = q.items.pop_front() else {
+            return .Done { status: ERR_QUEUE_EMPTY, item: .None }
         }
-        return .Done { status: PD_PASS, item: .Some(item) }
+        q.items.push_front(value.clone())
+        return .Done { status: PD_PASS, item: .Some(value) }
     }
     if cont_in.ticks_remaining == 0 {
         return .Done { status: ERR_QUEUE_EMPTY, item: .None }
@@ -389,19 +373,15 @@ pub fn Queue.peek_attempt<T: Copy>(mut q: Queue<T>, mut k: Kernel,
     let (expired, new_timeout, remaining) = k.check_for_timeout(cont.timeout, cont.ticks_remaining)
     cont.timeout = new_timeout
     cont.ticks_remaining = remaining
-    if expired {
+    if expired && q.items.is_empty() {
         return .Done { status: ERR_QUEUE_EMPTY, item: .None }
     }
     if !q.items.is_empty() {
-        let popped = q.items.pop_front()
-        let item = match popped {
-            .Some(v) => {
-                q.items.push_front(v.clone())
-                v
-            }
-            .None => return .Done { status: ERR_QUEUE_EMPTY, item: .None },
+        let .Some(value) = q.items.pop_front() else {
+            return .Done { status: ERR_QUEUE_EMPTY, item: .None }
         }
-        return .Done { status: PD_PASS, item: .Some(item) }
+        q.items.push_front(value.clone())
+        return .Done { status: PD_PASS, item: .Some(value) }
     }
     k.place_current_on_event_list(q.wait_receive, cont.ticks_remaining)
     .Blocked { cont: cont }
@@ -433,6 +413,9 @@ pub fn Queue.try_peek<T: Copy>(mut q: Queue<T>, mut k: Kernel) -> Option<T> {
 // ISR variants: never block, return (queue result, higher-priority task woken).
 pub fn Queue.send_from_isr<T: Copy>(mut q: Queue<T>, mut k: Kernel, item: T,
         position: SendPosition) -> (i32, bool) {
+    // Mutex give from an ISR is invalid (FreeRTOS configASSERT); only task
+    // context may disinherit the holder.
+    assert q.qtype != .Mutex && q.qtype != .RecursiveMutex
     if position == .Overwrite { assert q.length == 1 }
     if q.is_full() && position != .Overwrite {
         return (ERR_QUEUE_FULL, false)
@@ -450,9 +433,9 @@ pub fn Queue.send_from_isr<T: Copy>(mut q: Queue<T>, mut k: Kernel, item: T,
 }
 
 pub fn Queue.receive_from_isr<T: Copy>(mut q: Queue<T>, mut k: Kernel) -> (i32, Option<T>, bool) {
-    if q.items.is_empty() { return (ERR_QUEUE_EMPTY, .None, false) }
-    let item = q.items.pop_front()
-    let val = match item { .Some(v) => v, .None => return (ERR_QUEUE_EMPTY, .None, false) }
+    let .Some(val) = q.items.pop_front() else {
+        return (ERR_QUEUE_EMPTY, .None, false)
+    }
     let woken = false
     if !k.list_is_empty(q.wait_send) {
         let (_, w) = k.remove_from_event_list(q.wait_send)
@@ -462,16 +445,11 @@ pub fn Queue.receive_from_isr<T: Copy>(mut q: Queue<T>, mut k: Kernel) -> (i32, 
 }
 
 pub fn Queue.peek_from_isr<T: Copy>(mut q: Queue<T>, mut k: Kernel) -> (i32, Option<T>, bool) {
-    if q.items.is_empty() { return (ERR_QUEUE_EMPTY, .None, false) }
-    let popped = q.items.pop_front()
-    let item = match popped {
-        .Some(v) => {
-            q.items.push_front(v.clone())
-            v
-        }
-        .None => return (ERR_QUEUE_EMPTY, .None, false),
+    let .Some(val) = q.items.pop_front() else {
+        return (ERR_QUEUE_EMPTY, .None, false)
     }
-    (PD_PASS, .Some(item), false)
+    q.items.push_front(val.clone())
+    (PD_PASS, .Some(val), false)
 }
 
 pub fn Queue.messages_waiting_from_isr<T: Copy>(q: Queue<T>) -> u32 {
@@ -496,6 +474,7 @@ pub fn Queue.take_attempt(mut q: Queue<()>, mut k: Kernel,
         let _ = q.items.pop_front()
         if q.qtype == .Mutex || q.qtype == .RecursiveMutex {
             q.mutex_holder = k.increment_mutexes_held()
+            q.recursive_count = 0
         }
         q.wake_sender(mut k)
         return .Done(PD_PASS)
@@ -511,7 +490,7 @@ pub fn Queue.take_attempt(mut q: Queue<()>, mut k: Kernel,
     let (expired, new_timeout, remaining) = k.check_for_timeout(cont.timeout, cont.ticks_remaining)
     cont.timeout = new_timeout
     cont.ticks_remaining = remaining
-    if expired {
+    if expired && q.items.is_empty() {
         if cont.inherited {
             let highest = k.queue_highest_waiting_priority(q.wait_receive)
             k.priority_disinherit_after_timeout(q.mutex_holder, highest)
@@ -522,6 +501,7 @@ pub fn Queue.take_attempt(mut q: Queue<()>, mut k: Kernel,
         let _ = q.items.pop_front()
         if q.qtype == .Mutex || q.qtype == .RecursiveMutex {
             q.mutex_holder = k.increment_mutexes_held()
+            q.recursive_count = 0
         }
         q.wake_sender(mut k)
         return .Done(PD_PASS)
@@ -570,11 +550,11 @@ pub fn Queue.take_recursive_try(mut q: Queue<()>, mut k: Kernel) -> i32 {
 }
 
 pub fn Queue.give(mut q: Queue<()>, mut k: Kernel) -> i32 {
-    if q.qtype == .RecursiveMutex {
-        // Plain give on a recursive mutex is not the recursive API; FreeRTOS
-        // generic send would still disinherit the holder.
-        assert q.mutex_holder == k.current_task()
-    } else if q.qtype == .Mutex && q.mutex_holder != 0 {
+    // A held mutex can only be given by its holder. An unheld mutex/recursive
+    // mutex has its token, so the full check below returns ERR_QUEUE_FULL just
+    // like the reference instead of trapping on holder 0. A held mutex is
+    // never full, so checking full first is equivalent to the reference order.
+    if (q.qtype == .Mutex || q.qtype == .RecursiveMutex) && q.mutex_holder != 0 {
         assert q.mutex_holder == k.current_task()
     }
     if q.is_full() { return ERR_QUEUE_FULL }
@@ -609,8 +589,9 @@ pub fn Queue.give_recursive(mut q: Queue<()>, mut k: Kernel) -> i32 {
 
 pub fn Queue.give_from_isr(mut q: Queue<()>, mut k: Kernel) -> (i32, bool) {
     if q.is_full() { return (ERR_QUEUE_FULL, false) }
-    if q.qtype == .Mutex || q.qtype == .RecursiveMutex {
-        // Mutexes cannot be given from an ISR; FreeRTOS asserts.
+    if (q.qtype == .Mutex || q.qtype == .RecursiveMutex) && q.mutex_holder != 0 {
+        // A held mutex cannot be given from an ISR (reference configASSERTs
+        // only when a holder exists).
         assert false
     }
     q.items.push_back(())
@@ -623,15 +604,3 @@ pub fn Queue.give_from_isr(mut q: Queue<()>, mut k: Kernel) -> (i32, bool) {
     }
     (PD_PASS, woken)
 }
-
-// Kernel helper for disinherit-after-timeout: highest priority waiting on a
-// queue's receive list, or idle priority when empty.
-pub fn Kernel.queue_highest_waiting_priority(k: Kernel, list: u32) -> u32 {
-    if k.list_is_empty(list) {
-        return TSK_IDLE_PRIORITY
-    }
-    let head = k.list_head(list)
-    let v = k.node_value(head)
-    if v > k.config.max_priorities { 0 } else { k.config.max_priorities - v }
-}
-

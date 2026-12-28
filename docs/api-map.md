@@ -1,9 +1,9 @@
 # FreeRTOS API to Blood mapping
 
-Blood has no numeric type aliases: `BaseType` is `i32`, `UBaseType`/`TickType`/
-`EventBits`/handles are `u32` (except `TimerId`/`TimerService` handles which
-are `u32` and timer ids are `u64`), and `0` means absent/NULL where FreeRTOS
-uses NULL or a null handle. Task APIs that accept NULL for the current task
+Blood has no numeric type aliases: `BaseType` is `i32`,
+`UBaseType`/`TickType`/`EventBits`/handles are `u32` (timer handles are
+`u32`; timer IDs are `u64`), and `0` means absent/NULL where FreeRTOS uses
+NULL or a null handle. Task APIs that accept NULL for the current task
 accept `0`; resume/delete may pass `0` only where FreeRTOS allows the current
 task. Blocking calls expose an `*_attempt` step returning `Blocked` plus a
 continuation; the port switches and retries/finishes. `*_try`/`*_now` are
@@ -78,6 +78,7 @@ zero-timeout/nonblocking helpers.
 | `xQueueTakeMutexRecursive` / GiveMutexRecursive | `Queue.take_recursive_attempt`/`take_recursive_try`, `give_recursive` |
 | `xQueueGetMutexHolder` / FromISR | `Queue.mutex_holder` |
 | `xQueueCreateSet` | `QueueSet.new(k, length)` |
+| queue set member id / membership | `Queue.id`, `Queue.member_set_id`, `Queue.assign_queue_set_id` |
 | `xQueueAddToSet` / `xQueueRemoveFromSet` | `Queue.add_to_set` / `Queue.remove_from_set` |
 | `xQueueSelectFromSet` / FromISR | `QueueSet.select_attempt`/`select_from_set_now`, `select_from_set_from_isr` |
 | queue set notify | `Kernel.queue_set_notify` (called by member sends/gives) |
@@ -103,7 +104,7 @@ zero-timeout/nonblocking helpers.
 | `xMessageBufferCreate` / static | `MessageBuffer.new(capacity, trigger)` / `new_static` |
 | `xStreamBufferSend` | `StreamBuffer.send_attempt(data, ticks, cont)` / `send_now` |
 | `xStreamBufferReceive` | `StreamBuffer.receive_attempt(max_bytes, ticks, cont)` / `receive_now` |
-| `xStreamBufferSendFromISR` / ReceiveFromISR | `StreamBuffer.send_from_isr` / `receive_from_isr` |
+| `xStreamBufferSendFromISR` / ReceiveFromISR | `StreamBuffer.send_from_isr` / `receive_from_isr(sb, k, mut out)` (ISR receive writes caller slice, no allocation) |
 | `xStreamBufferBytesAvailable` / SpacesAvailable | `bytes_available` / `spaces_available` |
 | `xStreamBufferIsEmpty` / IsFull | `is_empty` / `is_full` |
 | `xStreamBufferSetTriggerLevel` | `set_trigger_level` / `trigger_level` |
@@ -119,7 +120,7 @@ zero-timeout/nonblocking helpers.
 |---|---|
 | `xTimerCreate` / static | `TimerService.create_timer` / `create_timer_static` |
 | `xTimerCreateTimerTask` | `TimerService.start_daemon` (called around scheduler start) |
-| `xTimerStart` / `xTimerReset` / `xTimerStop` / `xTimerChangePeriod` / `xTimerDelete` | `TimerService.start` / `reset` / `stop` / `change_period` / `delete_timer` (+ `*_attempt` blocking-continuation variants and `generic_command_attempt`) |
+| `xTimerStart` / `xTimerReset` / `xTimerStop` / `xTimerChangePeriod` / `xTimerDelete` | `TimerService.start` / `reset` / `stop` / `change_period` / `delete_timer` (nonblocking, `ticks_to_wait` must be 0; blocking port wrappers `timer_*` use `*_attempt`/`generic_command_attempt`) |
 | `xTimer*FromISR` | `start_from_isr` / `reset_from_isr` / `stop_from_isr` / `change_period_from_isr` |
 | `xTimerPendFunctionCall` / FromISR | `pend_function_call` / `pend_function_call_from_isr` |
 | `xTimerIsTimerActive` | `is_timer_active` |

@@ -142,7 +142,10 @@ test "stream buffer reset trigger ISR and completed hooks" {
     assert sb.set_trigger_level(9) == PD_FAIL
     assert sb.set_trigger_level(4) == PD_PASS
     k.switch_context(0)
-    let _ = sb.receive_attempt(mut k, 10, 10, WaitContinuation { ticks_remaining: 0 })
+    match sb.receive_attempt(mut k, 10, 10, WaitContinuation { ticks_remaining: 0 }) {
+        .Blocked => {}
+        .Done(_) => { assert false }
+    }
     k.switch_context(0)
     assert k.task_state(a) == .Blocked
     assert sb.reset() == PD_FAIL
@@ -210,8 +213,10 @@ test "stream ISR woken flag is call-local" {
     k.missed_yield()
     let (n, woken) = sb.send_from_isr(mut k, "ab")
     assert n == 2 && !woken
-    let (got, woken2) = sb.receive_from_isr(mut k, 4)
-    assert got.len() == 2 && !woken2
+    let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    let (got, woken2) = sb.receive_from_isr(mut k, mut out)
+    assert got == 2 && !woken2
+    assert out[0] == 'a' && out[1] == 'b' && out[2] == 0
 }
 
 test "stream completion from ISR uses call-local wake flag" {
@@ -221,7 +226,10 @@ test "stream completion from ISR uses call-local wake flag" {
     let waiter = k.create_task("waiter", 128, 2, 0, 0)
     k.switch_context(0)
     assert k.current_task() == waiter
-    let _ = sb.receive_attempt(mut k, 10, 10, WaitContinuation { ticks_remaining: 0 })
+    match sb.receive_attempt(mut k, 10, 10, WaitContinuation { ticks_remaining: 0 }) {
+        .Blocked => {}
+        .Done(_) => { assert false }
+    }
     k.switch_context(0)
     let high = k.create_task("high", 128, 5, 0, 0)
     k.switch_context(0)
@@ -241,7 +249,10 @@ test "stream completion from ISR uses call-local wake flag" {
     k.suspend_task(high)
     k.switch_context(0)
     assert k.current_task() == sender
-    let _ = sb2.send_attempt(mut k, "b", 10, WaitContinuation { ticks_remaining: 0 })
+    match sb2.send_attempt(mut k, "b", 10, WaitContinuation { ticks_remaining: 0 }) {
+        .Blocked => {}
+        .Done(_) => { assert false }
+    }
     k.switch_context(0)
     assert k.task_state(sender) == .Blocked
     k.resume_task(high)
@@ -262,4 +273,54 @@ test "message buffer full state" {
     assert mb.is_full()
     let got = mb.receive_now(mut k, 10)
     assert got.len() == 2
+}
+
+test "message buffer exact space accepts message and rejects one byte more" {
+    let k = Kernel.new(sb_config())
+    let mb = MessageBuffer.new(8, 1)
+    // usable space 8; 4-byte message costs 4-byte prefix + 4 payload = 8
+    assert mb.send_now(mut k, "abcd") == 4
+    assert mb.bytes_available() == 8
+    assert mb.spaces_available() == 0
+    let got = mb.receive_now(mut k, 8)
+    assert got.len() == 4 && got[0] == 'a' && got[3] == 'd'
+    // one byte more needs 9 bytes and must be rejected without consuming space
+    assert mb.send_now(mut k, "abcde") == 0
+    assert mb.bytes_available() == 0
+    assert mb.spaces_available() == 8
+    // exact space still accepts after the rejection
+    assert mb.send_now(mut k, "wxyz") == 4
+    assert mb.receive_now(mut k, 8).len() == 4
+}
+
+test "message buffer ISR receive writes into caller buffer" {
+    let k = Kernel.new(sb_config())
+    let mb = MessageBuffer.new(20, 1)
+    assert mb.send_now(mut k, "hi") == 2
+    let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    let (n, woken) = mb.receive_from_isr(mut k, mut out)
+    assert n == 2 && !woken
+    assert out[0] == 'h' && out[1] == 'i' && out[2] == 0
+    assert mb.is_empty()
+    // undersized caller buffer leaves the message in place
+    assert mb.send_now(mut k, "toolong") == 7
+    let small: [u8; 2] = [0u8, 0u8]
+    let (n2, woken2) = mb.receive_from_isr(mut k, mut small)
+    assert n2 == 0 && !woken2 && small[0] == 0
+    assert mb.next_message_length_bytes() == 7
+}
+
+test "stream buffer multi-wrap ring preserves order" {
+    let k = Kernel.new(sb_config())
+    let sb = StreamBuffer.new(4, 1)
+    let w: u32 = 0
+    while w < 5 {
+        assert sb.send_now(mut k, "ab") == 2
+        assert sb.send_now(mut k, "cd") == 2
+        let got = sb.receive_now(mut k, 4)
+        assert got.len() == 4
+        assert got[0] == 'a' && got[1] == 'b' && got[2] == 'c' && got[3] == 'd'
+        w += 1
+    }
+    assert sb.is_empty()
 }

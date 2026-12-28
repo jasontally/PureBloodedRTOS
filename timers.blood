@@ -43,14 +43,14 @@ pub enum TimerCallback {
 }
 
 @derive(Copy)
-struct PendingCall {
+priv struct PendingCall {
     func: fn(u32, u32) -> (),
     p1: u32,
     p2: u32,
     used: bool,
 }
 
-struct TimerRecord {
+priv struct TimerRecord {
     name: str,
     node: u32,
     period: u32,
@@ -80,17 +80,28 @@ pub struct TimerService {
     pub last_pending_p2: u32,
 }
 
+priv fn noop_pending_callback(_p1: u32, _p2: u32) {}
+
 pub fn TimerService.new(mut k: Kernel) -> TimerService {
     let cur = k.list_new()
     let ovf = k.list_new()
     let qlen = k.config.timer_queue_length
+    assert qlen > 0u32
     let q: Queue<TimerCommand> = Queue.new<TimerCommand>(mut k, qlen)
+    // Pended callback slots are preallocated to the timer queue capacity so
+    // the ISR path never grows a Vec; at most qlen commands can be queued.
+    let pending: Vec<PendingCall> = []
+    let pi: u32 = 0
+    while pi < qlen {
+        pending.push(PendingCall { func: noop_pending_callback, p1: 0, p2: 0, used: false })
+        pi += 1
+    }
     TimerService {
         current_list: cur,
         overflow_list: ovf,
         timers: [],
         queue: q,
-        pending_calls: [],
+        pending_calls: pending,
         defer_callbacks: false,
         deferred: std.VecDeque.new<TimerCallback>(),
         last_time: 0,
@@ -213,12 +224,13 @@ pub fn TimerService.get_static_buffer(ts: TimerService, timer: u32) -> i32 {
     if ts.timers[timer_index(timer)].static_allocation { PD_TRUE } else { PD_FALSE }
 }
 
-// Nonblocking command enqueue used by the convenience task API. Full blocking
-// on a full timer command queue is exposed through the *_attempt methods and
-// generic_command_attempt (matching xTimerGenericCommand's wait loop).
+// Nonblocking command enqueue used by the synchronous convenience API.
+// ticks_to_wait must be 0; a nonzero wait traps instead of being silently
+// ignored. Blocking callers use generic_command_attempt/*_attempt (the port
+// timer_* wrappers do so, matching xTimerGenericCommand's wait loop).
 priv fn TimerService.send_command(mut ts: TimerService, mut k: Kernel,
         cmd: TimerCommand, ticks_to_wait: u32) -> (i32, bool) {
-    let _ = ticks_to_wait
+    assert ticks_to_wait == 0u32
     let status = ts.queue.try_send(mut k, cmd, .Back)
     (status, false)
 }
@@ -348,18 +360,18 @@ pub fn TimerService.change_period_from_isr(mut ts: TimerService, mut k: Kernel,
     })
 }
 
+// Caller holds the kernel/port lock (task and ISR paths are serialized).
 priv fn TimerService.alloc_pending_slot(mut ts: TimerService,
-        callback: fn(u32, u32) -> (), p1: u32, p2: u32) -> u32 {
+        callback: fn(u32, u32) -> (), p1: u32, p2: u32) -> Option<u32> {
     let i: u64 = 0
     while i < ts.pending_calls.len() {
         if !ts.pending_calls[i].used {
             ts.pending_calls[i] = PendingCall { func: callback, p1: p1, p2: p2, used: true }
-            return i.to_u32()
+            return .Some(i.to_u32())
         }
         i += 1
     }
-    ts.pending_calls.push(PendingCall { func: callback, p1: p1, p2: p2, used: true })
-    ts.pending_calls.len().to_u32() - 1
+    .None
 }
 
 priv fn TimerService.free_pending_slot(mut ts: TimerService, index: u32) {
@@ -370,7 +382,10 @@ priv fn TimerService.free_pending_slot(mut ts: TimerService, index: u32) {
 
 pub fn TimerService.pend_function_call(mut ts: TimerService, mut k: Kernel,
         callback: fn(u32, u32) -> (), p1: u32, p2: u32, ticks_to_wait: u32) -> i32 {
-    let idx = ts.alloc_pending_slot(callback, p1, p2)
+    let idx = match ts.alloc_pending_slot(callback, p1, p2) {
+        .Some(i) => i,
+        .None => return PD_FAIL,
+    }
     let (status, _) = ts.send_command(mut k, TimerCommand {
         kind: TMR_COMMAND_EXECUTE_CALLBACK,
         timer: 0,
@@ -384,7 +399,10 @@ pub fn TimerService.pend_function_call(mut ts: TimerService, mut k: Kernel,
 
 pub fn TimerService.pend_function_call_from_isr(mut ts: TimerService, mut k: Kernel,
         callback: fn(u32, u32) -> (), p1: u32, p2: u32) -> (i32, bool) {
-    let idx = ts.alloc_pending_slot(callback, p1, p2)
+    let idx = match ts.alloc_pending_slot(callback, p1, p2) {
+        .Some(i) => i,
+        .None => return (PD_FAIL, false),
+    }
     let (status, woken) = ts.send_command_isr(mut k, TimerCommand {
         kind: TMR_COMMAND_EXECUTE_CALLBACK_FROM_ISR,
         timer: 0,
@@ -438,7 +456,7 @@ priv fn TimerService.insert_timer_in_active_list(mut ts: TimerService, mut k: Ke
     let period = ts.timers[ti].period
     k.node_set_value(node, next_expiry)
     if k.node_container(node) != 0 {
-        let _ = k.list_remove_node(node)
+        k.list_remove_node(node)
     }
     if next_expiry <= time_now {
         if time_now.wrapping_sub(command_time) >= period {
@@ -476,7 +494,7 @@ priv fn TimerService.process_expired_timer(mut ts: TimerService, mut k: Kernel,
         next_expire_time: u32, time_now: u32) {
     let head = k.list_head(ts.current_list)
     let timer = k.node_owner(head)
-    let _ = k.list_remove_node(head)
+    k.list_remove_node(head)
     let ti = timer_index(timer)
     if ts.timers[ti].auto_reload {
         ts.reload_timer(mut k, timer, next_expire_time, time_now)
@@ -531,9 +549,12 @@ priv fn TimerService.process_received_commands(mut ts: TimerService, mut k: Kern
             continue
         }
         let ti = timer_index(timer)
+        if ts.timers[ti].deleted && cmd.kind != TMR_COMMAND_DELETE {
+            continue
+        }
         let node = ts.timers[ti].node
         if k.node_container(node) != 0 {
-            let _ = k.list_remove_node(node)
+            k.list_remove_node(node)
         }
         let (time_now, _switched) = ts.sample_time_now(mut k)
         if cmd.kind == TMR_COMMAND_START || cmd.kind == TMR_COMMAND_START_FROM_ISR ||
@@ -630,7 +651,6 @@ pub fn TimerService.take_deferred(mut ts: TimerService) -> Option<TimerCallback>
     }
 }
 
-
 @derive(Copy, Eq)
 pub enum TimerDaemonWait {
     WorkReady,
@@ -659,7 +679,6 @@ pub fn TimerService.daemon_wait_attempt(mut ts: TimerService, mut k: Kernel) -> 
         // Current timer list empty: block until rollover/overflow list event
         // unless the overflow list is also empty, in which case block forever.
         wait_indefinitely = k.list_is_empty(ts.overflow_list)
-        wait_ticks = next_expire.wrapping_sub(time_now)
     }
     if wait_indefinitely {
         k.place_current_on_event_list(ts.queue.receive_wait_list(), PORT_MAX_DELAY)

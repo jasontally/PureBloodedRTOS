@@ -51,10 +51,10 @@ test "queue set registers member sends in order" {
         count += 1
     }
     assert set.select_from_set_now(mut k) == 0
-    // empty queues can be removed and re-added
-    let _ = q0.receive_now_remaining(mut k)
-    let _ = q1.receive_now_remaining(mut k)
-    let _ = q2.receive_now_remaining(mut k)
+    // empty queues can be removed and re-added (each still held 3 items)
+    assert q0.receive_now_remaining(mut k) == 3
+    assert q1.receive_now_remaining(mut k) == 3
+    assert q2.receive_now_remaining(mut k) == 3
     assert q0.remove_from_set(set) == PD_PASS
     assert q0.add_to_set(set) == PD_PASS
 }
@@ -108,7 +108,7 @@ test "queue set select blocks and ISR select" {
     }
     // ISR select non-blocking
     assert q.try_receive(mut k) == .Some(5)
-    let _ = q.try_send(mut k, 6, .Back)
+    assert q.try_send(mut k, 6, .Back) == PD_PASS
     assert set.select_from_set_from_isr(mut k) == q.id()
     assert set.select_from_set_from_isr(mut k) == 0
 }
@@ -124,6 +124,24 @@ test "queue set trace number and reset" {
     assert set.reset(mut k) == PD_PASS
     assert set.messages_waiting(k) == 0
     assert set.is_empty(k)
+    // Resetting the set does not remove the item from the member queue.
+    assert q.messages_waiting() == 1
+    assert q.try_receive(mut k) == .Some(1)
+}
+
+test "queue set notify fails when set is full but member send succeeds" {
+    let k = Kernel.new(qs_config())
+    let set = QueueSet.new(mut k, 1)
+    let q: Queue<u32> = Queue.new<u32>(mut k, 4)
+    assert q.add_to_set(set) == PD_PASS
+    assert q.try_send(mut k, 1, .Back) == PD_PASS
+    assert set.messages_waiting(k) == 1
+    assert set.is_full(k)
+    // Set is full: member still stores the item, set event is dropped.
+    assert q.try_send(mut k, 2, .Back) == PD_PASS
+    assert q.messages_waiting() == 2
+    assert set.messages_waiting(k) == 1
+    assert set.select_from_set_now(mut k) == q.id()
 }
 
 priv fn Queue.receive_now_remaining<T: Copy>(mut q: Queue<T>, mut k: Kernel) -> u32 {

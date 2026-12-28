@@ -38,6 +38,8 @@ test "task stack metadata numbers static tags and info" {
     assert k.task_stack_high_water_mark(a) == 77
     k.task_set_number(a, 9)
     assert k.task_get_number(a) == 9
+    // task_get_number explicitly treats handle 0 as absent and returns 0;
+    // other task helpers resolve handle 0 to the current task when one exists.
     assert k.task_get_number(0) == 0
     // application task tag hook
     assert k.call_task_application_hook(a, 0) == PD_FAIL
@@ -63,6 +65,7 @@ test "task stack metadata numbers static tags and info" {
 test "task TLS pointers and deletion callbacks" {
     let k = Kernel.new(tu_config())
     let a = k.create_task("a", 128, 2, 0, 0)
+    // Handle 0 resolves to the current task (a is current before scheduler start).
     k.set_tls_pointer(0, 0, 1234)
     assert k.get_tls_pointer(0, 0) == 1234
     assert k.get_tls_pointer(a, 0) == 1234
@@ -98,12 +101,12 @@ test "hooks idle step and sleep status" {
     let reaped = k.idle_step()
     assert reaped.len() == 1
     assert k.idle_hook_calls == 1
-    assert k.sleep_mode_status() == .Sleep
+    assert k.sleep_mode_status() == .NoTasksWaitingTimeout
     k.suspend_all()
     let _ = k.tick_increment()
     assert k.sleep_mode_status() == .AbortSleep
     let _ = k.resume_all()
-    assert k.sleep_mode_status() == .Sleep
+    assert k.sleep_mode_status() == .NoTasksWaitingTimeout
 }
 
 test "critical nesting missed yield scheduler end" {
@@ -157,7 +160,7 @@ test "smp affinity per-core current and tick on core zero" {
     k.set_active_core(1)
     k.switch_context(1)
     assert k.current_task_on_core(1) == c
-    let _ = a
+    assert k.task_state(a) == .Running
 }
 
 test "smp equal priority unpinned tasks rotate on a core" {
@@ -196,12 +199,18 @@ test "priority disinherit does not ready a blocked holder" {
     let high = k.create_task("high", 128, 4, 0, 0)
     k.switch_context(0)
     assert k.current_task() == high
-    let _ = m.take_attempt(mut k, WaitContinuation { ticks_remaining: 10 })
+    match m.take_attempt(mut k, WaitContinuation { ticks_remaining: 10 }) {
+        .Blocked { .. } => {}
+        .Done(_) => { assert false }
+    }
     assert k.task_priority(low) == 4
     k.switch_context(0)
     assert k.current_task() == low
     // low blocks while still holding the mutex at inherited priority
-    let _ = blocked_q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 10 })
+    match blocked_q.receive_attempt(mut k, WaitContinuation { ticks_remaining: 10 }) {
+        .Blocked { .. } => {}
+        .Done { .. } => { assert false }
+    }
     k.switch_context(0)
     assert k.task_state(low) == .Blocked
     assert k.task_priority(low) == 4
@@ -210,7 +219,7 @@ test "priority disinherit does not ready a blocked holder" {
     assert r
     assert k.task_priority(low) == 1
     assert k.task_state(low) == .Blocked
-    let _ = high
+    assert k.task_priority(high) == 4
 }
 
 test "step tick boundary defers unblock to resume all" {
@@ -225,7 +234,7 @@ test "step tick boundary defers unblock to resume all" {
     k.step_tick(5)
     assert k.tick_count() == 4
     assert k.task_state(t) == .Blocked
-    let _ = k.resume_all()
+    assert k.resume_all()
     assert k.tick_count() == 5
     k.switch_context(0)
     assert k.current_task() == t
@@ -245,7 +254,7 @@ test "tick hook runs while suspended and catch up ticks" {
     assert k.tick_count() == 2
     let y = k.catch_up_ticks(3)
     assert k.tick_count() == 5
-    let _ = y
+    assert !y
 }
 
 test "run time stats and per-core aliases" {
@@ -276,8 +285,8 @@ test "task list formatting contains names" {
     let text = k.task_list()
     assert text.contains("worker")
     assert text.contains("IDLE")
-    let _ = t
-    let _ = k.tick_count_from_isr()
+    assert k.task_is_allocated(t)
+    assert k.tick_count_from_isr() == 0
 }
 
 test "deferred tls delete callback queues until taken" {
@@ -304,5 +313,5 @@ test "deferred tls delete callback queues until taken" {
         .Some(_) => { assert false }
         .None => {}
     }
-    let _ = a
+    assert k.current_task() == a
 }
