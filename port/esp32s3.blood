@@ -198,6 +198,45 @@ pub fn perf_metrics() -> PerfMetrics {
     })
 }
 
+/// Scans the std.port 0xA5 stack watermarks for every live task context and
+/// stores base/top/high-water words in the kernel TaskRecord. Runs under the
+/// port lock so a context cannot be destroyed while its stack is scanned;
+/// a missing unused value falls back to 0 (conservatively fully used).
+pub fn refresh_stack_high_water() {
+    locked(|mut st| {
+        let i: u64 = 0u64
+        while i < st.contexts.len() {
+            match st.contexts[i] {
+                .Some(ctx) => {
+                    match std.port.context_stack_bounds(ctx) {
+                        .Some((base, size)) => {
+                            let unused = match std.port.context_stack_unused_bytes(ctx) {
+                                .Some(b) => b,
+                                .None => 0u32,
+                            }
+                            st.kernel.task_set_stack_bounds((i + 1u64).to_u32(),
+                                base.to_u64(), (base + size).to_u64(), unused / 4u32)
+                        },
+                        .None => (),
+                    }
+                },
+                .None => (),
+            }
+            i += 1u64
+        }
+    })
+}
+
+/// Last refreshed high-water mark in StackType words for a task name (0 when
+/// absent or never refreshed; call refresh_stack_high_water first).
+pub fn stack_high_water_words(name: str) -> u32 {
+    locked(|st| {
+        let id = st.kernel.task_handle_from_name(name)
+        if id == 0u32 { return 0u32 }
+        st.kernel.task_stack_high_water_mark(id)
+    })
+}
+
 pub fn reset_perf_metrics() {
     locked(|mut st| {
         st.lock_contentions = 0u32
