@@ -89,9 +89,16 @@ group names the reference behavior and the ESP-IDF/upstream tests it covers.
 
 ## port / hardware
 
-- deterministic host port only until compiler primitives exist; ESP32-S3 port
-  tests listed in the inventory are blocked on `gaps.md`. No fake hardware
-  pass is recorded.
+- deterministic host port tests exercise scheduling, blocking attempts and
+  continuations, queues, event groups, stream/message buffers, notifications,
+  timers, and SMP scheduling rules.
+- ESP32-S3 port (Xtensa LX7): hardware verification covers startup, task
+  spawn, context switch and yield, tick-driven delay/queue timeout/blocked
+  notification wake, timer callback dispatch outside the spinlock, self-IPI
+  and cross-core IRQ delivery, and concurrent dual-core SMP scheduling. See
+  [port.md](port.md) and [gaps.md](gaps.md) for the recorded probes.
+- Coverage caveat: tested on ESP32-S3 (Xtensa LX7) only. ESP32-C6 (RISC-V)
+  port and testing is in progress. No other board or architecture is claimed.
 
 ## Gate
 

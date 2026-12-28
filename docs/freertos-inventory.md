@@ -1,9 +1,9 @@
 # FreeRTOS reference inventory
 
 Reference: ESP-IDF FreeRTOS-Kernel V10.5.1 (ESP-IDF SMP modified),
-`~/esp/esp-idf/components/freertos/FreeRTOS-Kernel` and
-`~/esp/esp-idf/components/freertos`. This is a behavior inventory, not copied
-source.
+[FreeRTOS-Kernel](https://github.com/espressif/esp-idf/tree/master/components/freertos/FreeRTOS-Kernel)
+and [components/freertos](https://github.com/espressif/esp-idf/tree/master/components/freertos).
+This is a behavior inventory, not copied source.
 
 ## Files and sizes (lines)
 

@@ -8,8 +8,8 @@ non-Blood source in this repository. Behavior follows the reference kernel
 unless a Blood rule forces a difference; every such difference is listed in
 [differences.md](differences.md).
 
-The reference is `~/esp/esp-idf/components/freertos/FreeRTOS-Kernel` plus the
-ESP-IDF wrapper in `~/esp/esp-idf/components/freertos`.
+The reference is ESP-IDF's [FreeRTOS-Kernel](https://github.com/espressif/esp-idf/tree/master/components/freertos/FreeRTOS-Kernel)
+plus the ESP-IDF wrapper in [components/freertos](https://github.com/espressif/esp-idf/tree/master/components/freertos).
 
 ## Layers
 
@@ -33,10 +33,12 @@ ESP-IDF wrapper in `~/esp/esp-idf/components/freertos`.
    - `sim`: deterministic host port used by `blood test`. It runs explicit
      task scripts/actions and switches logical tasks; no OS threads and no
      timing dependence.
-   - `esp32s3`: Xtensa LX7 / ESP32-S3 port. The register/timer/MMIO side is
-     pure Blood (`std.hw` MMIO exists), but interrupt entry/exit and register
-     context switch need Blood compiler support; see [gaps.md](gaps.md).
-     No C or assembly shim will be added.
+   - `esp32s3`: Xtensa LX7 / ESP32-S3 port (`port/esp32s3.blood`). The port
+     and its register/timer/MMIO, interrupt, and context-switch support are
+     pure Blood and use `std.hw`, `std.target`, `std.port`, and `@section`
+     from the Blood compiler target. There is no C, assembly, or FFI shim.
+     Verified on ESP32-S3 hardware; ESP32-C6 (RISC-V) support and testing is
+     in progress; see [gaps.md](gaps.md) and [port.md](port.md).
 
 ## Kernel ownership model
 
@@ -172,14 +174,13 @@ The reference port uses Xtensa windowed ABI registers, separate interrupt
 stacks per core, CPSA (FPU/coprocessor) save areas, TLS/THREADPTR areas,
 interrupt stack frames, `_frxt_int_enter/_frxt_int_exit`, `vPortYield`,
 `_frxt_dispatch`, `vPortYieldFromInt`, CCOUNT/SYSTIMER tick setup, cross-core
-interrupt yield, and spinlock/critical-section nesting. Pure Blood currently
-has `std.hw` MMIO reads/writes/fences and atomics/fences, but no way to
-enumerate/interrupt vectors, read/write special registers, save/restore
-registers, switch stacks, or return from an interrupt. Those are compiler/
-stdlib primitives, not kernel logic; [gaps.md](gaps.md) gives the exact
-contract needed. Until they exist, the port is specified and its pure-Blood
-state machine is tested on the deterministic host port; no untested hardware
-claim is made.
+interrupt yield, and spinlock/critical-section nesting. The pure-Blood port
+uses Blood compiler/std primitives for interrupt save/restore, special
+registers, context create/switch, vectors, and ISA/tick/cross-core dispatch;
+no C, assembly, or FFI shim is used. It is verified on ESP32-S3 (Xtensa LX7)
+hardware; ESP32-C6 (RISC-V) support and testing is in progress. See
+[port.md](port.md) for the design and verification summary and
+[gaps.md](gaps.md) for remaining gaps.
 
 ## Testing
 
