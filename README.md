@@ -1,8 +1,6 @@
-# PureBloodedRTOS
+[![PureBloodedRTOS — The kernel, in Blood.](assets/og.svg)](https://github.com/jasontally/PureBloodedRTOS)
 
-<p align="center">
-  <img src="assets/logo.svg" width="180" alt="PureBloodedRTOS animated logo">
-</p>
+# PureBloodedRTOS
 
 A clean-room, pure-Blood re-implementation of the FreeRTOS kernel behavior.
 
@@ -93,25 +91,7 @@ projects:
 | PureBloodedBSP | [jasontally/PureBloodedBSP](https://github.com/jasontally/PureBloodedBSP) | Generic board services, reusable device components, and the Waveshare ESP32-S3-Touch-LCD-1.85C board package |
 | blood-esp32-demo | [jasontally/blood-esp32-demo](https://github.com/jasontally/blood-esp32-demo) | Complete application example and game using the full PureBlooded stack on ESP32-S3 |
 
-How they fit together:
-
-```text
-application (blood-esp32-demo)
-  -> PureBloodedBSP board/services
-  -> PureBloodedPlatform drivers + runtime + boot + soc
-  -> PureBloodedESP32S3 live layers
-  -> PureBloodedRTOS kernel + ESP32-S3 port
-  -> Blood compiler target (`esp32s3`) + std primitives
-```
-
-An application depends on the RTOS, platform packages, live layers, and its
-board package. It provides the live layers at its root, creates kernel
-objects/tasks through `purebloodedrtos`, and provides `std` service adapters
-such as `runtime.Clock.Runtime` and `runtime.Stdio.FromConsole`. The platform
-packages do not depend on the RTOS kernel; drivers expose Blood service
-interfaces so an RTOS layer, a bare/test layer, or a board fake can be
-provided by the integrator. See each project's README and interface docs for
-its exact packages and wiring.
+PureBloodedRTOS is an optional kernel layer above the compiler port primitives. ESP32-S3 applications such as `blood-esp32-demo` depend on it; `PureBloodedDeviceVerify` and `PureBloodedAdaptiveDemo` on ESP32-C6 do not. Platform packages never depend on the RTOS kernel. See [How the stack fits](#how-the-stack-fits) for the full layer map and dependency rules.
 
 ## Build and test
 
@@ -152,3 +132,43 @@ Then run the same commands with that compiler and
 - Blood language and compiler:
   [anomalyco/blood](https://github.com/anomalyco/blood) and the
   [Blood skill](https://github.com/anomalyco/blood/blob/dev/skills/blood/SKILL.md)
+
+## How the stack fits
+
+![PureBlooded stack layers](assets/stack.svg)
+
+Top = applications, bottom = silicon. "Depends on" points downward; peers share a row. Full detail: [docs/stack.md](docs/stack.md) in PureBloodedPlatform.
+
+```text
+L6 APPLICATIONS
+  blood-esp32-demo (ESP32-S3, RTOS)   PureBloodedDeviceVerify (ESP32-C6, no kernel)   PureBloodedAdaptiveDemo (ESP32-C6, no kernel)
+
+L5 BOARD SUPPORT + KERNEL (peers; BSP and RTOS do not depend on each other)
+  PureBloodedBSP: bsp -> Platform drivers; components tca9554/cst816/st77916/es8311;
+                  boards waveshare_esp32s3_touch_lcd_1_85c + waveshare_esp32c6_touch_amoled_1_8
+  PureBloodedRTOS: kernel + host sim port + ESP32-S3 port; ESP32-C6 port in progress;
+                   no Platform package deps; used by ESP32-S3 apps only
+
+L4 PLATFORM DRIVERS + LIVE INTEGRATION LAYERS
+  drivers (depends on soc + runtime)
+  PureBloodedESP32S3 live layers (depends on soc + runtime + boot)
+  PureBloodedESP32C6 live layers (depends on soc + runtime + boot + drivers)
+
+L3 PLATFORM CORE
+  runtime (depends on soc)                  boot (depends on soc)
+
+L2 PLATFORM ROOT
+  soc (no package dependencies)
+
+L1 SILICON
+  ESP32-S3 (dual-core Xtensa LX7, round 360x360 LCD)   ESP32-C6 (single-core RISC-V RV32IMAC, 368x448 AMOLED)
+
+BUILD FOUNDATION
+  Blood compiler fork: pureblooded-target (esp32s3) · riscv-port (riscv32imac/riscv32imafc)
+  std.hw · std.target · std.port · @section
+```
+
+- Applications depend on their board package, matching live layers, Platform packages, and (only `blood-esp32-demo` today) PureBloodedRTOS. `PureBloodedDeviceVerify` and `PureBloodedAdaptiveDemo` do not depend on the kernel.
+- `bsp` depends only on Platform `drivers`; the C6 board package composes the `esp32c6` live layer directly, while the S3 board package's live layers are provided by the app at its root.
+- PureBloodedPlatform never depends on PureBloodedRTOS. `soc` is the root; `runtime` and `boot` depend on `soc`; `drivers` adds `runtime`; live layers add `boot` (and `drivers` on C6).
+- The build foundation is the Blood compiler fork: `pureblooded-target` adds the `esp32s3` target; `riscv-port` adds `riscv32imac`/`riscv32imafc`.
