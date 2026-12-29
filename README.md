@@ -1,5 +1,9 @@
 # PureBloodedRTOS
 
+<p align="center">
+  <img src="assets/logo.svg" width="180" alt="PureBloodedRTOS animated logo">
+</p>
+
 A clean-room, pure-Blood re-implementation of the FreeRTOS kernel behavior.
 
 ## Goal
