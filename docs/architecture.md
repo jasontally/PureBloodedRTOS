@@ -34,11 +34,14 @@ plus the ESP-IDF wrapper in [components/freertos](https://github.com/espressif/e
      task scripts/actions and switches logical tasks; no OS threads and no
      timing dependence.
    - `esp32s3`: Xtensa LX7 / ESP32-S3 port (`port/esp32s3.blood`). The port
-     and its register/timer/MMIO, interrupt, and context-switch support are
-     pure Blood and use `std.hw`, `std.target`, `std.port`, and `@section`
-     from the Blood compiler target. There is no C, assembly, or FFI shim.
-     Verified on ESP32-S3 hardware; ESP32-C6 (RISC-V) support and testing is
-     in progress; see [gaps.md](gaps.md) and [port.md](port.md).
+     implementation is shared across targets in `port/common.blood` and uses
+     `std.port`/`@section`; `port/esp32s3.blood` only supplies target facts
+     (dual-core support, stack word size). Register/timer/MMIO, interrupt, and
+     context-switch support live behind `std.port` in the compiler runtime,
+     pure Blood with no C, assembly, or FFI shim. Verified on ESP32-S3
+     hardware; ESP32-C6 (RISC-V) needs `std.port` compiler runtime support and
+     a target description, then reuses `port/common.blood`; see
+     [gaps.md](gaps.md) and [port.md](port.md).
 
 ## Kernel ownership model
 

@@ -1,7 +1,11 @@
-# ESP32-S3 port (`port/esp32s3.blood`)
+# RTOS port: shared layer + target descriptions (`port/common.blood`, `port/esp32s3.blood`)
 
-Status: implemented against the pure-Blood target interface (`std.target`,
-`std.port`, `@section(".iram1.text")`). `blood check` and `blood lint` pass
+Status: the port implementation is shared across targets in
+`port/common.blood`, written against the pure-Blood target interface
+(`std.target`, `std.port`, `@section(".iram1.text")`). `port/esp32s3.blood`
+is the ESP32-S3 target description (`PORT_DUAL_CORE = true`,
+`PORT_STACK_WORD_BYTES = 4`); a new target adds its own description file and
+kernel/port fixes, not a copy of the port. `blood check` and `blood lint` pass
 with `port/` loaded, and `blood build --target esp32s3` builds both ELF and
 `--emit staticlib` port probes. Verified on ESP32-S3 (Xtensa LX7) hardware,
 including dual-core SMP; ESP32-C6 (RISC-V) support and testing is in progress.
