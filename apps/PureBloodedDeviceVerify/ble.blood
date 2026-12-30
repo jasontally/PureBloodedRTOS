@@ -37,3 +37,116 @@ test "BLE ADV_IND PDU bytes match the C6 hardware MAC buffer format" {
     let short: [u8; 8] = [0u8; 8]
     assert !ble_adv_pdu(mut short[0..8u64])
 }
+
+/// Parsed legacy BLE advertising PDU (ADV_IND/ADV_DIRECT_IND/ADV_NONCONN_IND/
+/// SCAN_RSP/ADV_SCAN_IND types 0,1,2,4,6) with AdvA and first flags/local-name
+/// AD fields.
+@derive(Copy, Eq, Show)
+pub struct BleAdvView {
+    pub pdu_type: u8,
+    pub tx_add: bool,
+    pub length: u8,
+    pub addr: [u8; 6],
+    pub has_flags: bool,
+    pub flags: u8,
+    pub name_len: u8,
+    pub name: [u8; 31],
+}
+
+pub fn empty_adv_view() -> BleAdvView {
+    BleAdvView {
+        pdu_type: 0u8, tx_add: false, length: 0u8, addr: [0u8; 6],
+        has_flags: false, flags: 0u8, name_len: 0u8, name: [0u8; 31],
+    }
+}
+
+/// Result of one hardware RX scan window sweep over primary advertising
+/// channels 37/38/39.
+@derive(Eq, Show)
+pub struct BleScanHit {
+    pub found: bool,
+    pub view: BleAdvView,
+    pub windows: u32,
+    pub channel: u32,
+    pub good: u32,
+    pub bad: u32,
+    pub timeout: u32,
+    pub other: u32,
+    pub noend: u32,
+}
+
+/// Parses a received BLE advertising PDU buffer (2-byte header+length, then
+/// payload). Supports pdu_type 0,1,2,4,6: payload starts with 6-byte AdvA (plus
+/// 6-byte TargetA for ADV_DIRECT_IND) followed by length-prefixed AD fields.
+/// Rejects truncated PDUs, invalid PDU types, malformed AD lengths, and
+/// missing AdvA. Name is the first complete (0x09) or shortened (0x08) local
+/// name AD field, truncated to 31 bytes; flags is the first 0x01 field.
+pub fn parse_ble_adv(data: [u8]) -> Option<BleAdvView> {
+    if data.len() < 2u64 { return .None }
+    let hdr: u8 = data[0u64]
+    let ptype: u8 = hdr & 0x0Fu8
+    if ptype > 6u8 || ptype == 3u8 || ptype == 5u8 { return .None }
+    let plen: u8 = data[1u64]
+    let total: u64 = 2u64 + plen.to_u64()
+    if total > data.len() { return .None }
+    let adva_off: u64 = if ptype == 1u8 { 14u64 } else { 8u64 }
+    if plen.to_u64() < 6u64 { return .None }
+    let out = empty_adv_view()
+    out.pdu_type = ptype
+    out.tx_add = (hdr & 0x40u8) != 0u8
+    out.length = plen
+    let i: u64 = 0u64
+    while i < 6u64 {
+        out.addr[i] = data[2u64 + i]
+        i += 1u64
+    }
+    if ptype == 1u8 && plen.to_u64() < 12u64 { return .None }
+    let p: u64 = adva_off
+    while p < total {
+        let alen: u64 = data[p].to_u64()
+        if alen == 0u64 { break }
+        if p + 1u64 + alen > total { return .None }
+        let typ: u8 = data[p + 1u64]
+        if typ == 0x01u8 && alen >= 1u64 && !out.has_flags {
+            out.has_flags = true
+            out.flags = data[p + 2u64]
+        } else if (typ == 0x08u8 || typ == 0x09u8) && alen >= 1u64 && out.name_len == 0u8 {
+            let n0: u64 = alen - 1u64
+            let n: u64 = if n0 > 31u64 { 31u64 } else { n0 }
+            let k: u64 = 0u64
+            while k < n {
+                out.name[k] = data[p + 2u64 + k]
+                k += 1u64
+            }
+            out.name_len = n.to_u8()
+        }
+        p += 1u64 + alen
+    }
+    .Some(out)
+}
+
+test "BLE advertising PDU parser extracts address, flags, and local name" {
+    let pkt: [u8; 25] = [0u8; 25]
+    assert ble_adv_pdu(mut pkt[0..25u64])
+    let v = parse_ble_adv(pkt[0..25u64]) ?? return
+    assert v.pdu_type == 0u8 && !v.tx_add && v.length == 23u8
+    assert v.addr[0] == 0xC6u8 && v.addr[5] == 0x06u8
+    assert v.has_flags && v.flags == 0x06u8
+    assert v.name_len == 12u8
+    assert v.name[0] == 'P' && v.name[11] == '6'
+    // ADV_NONCONN_IND with a four-byte name "HOST" and random address.
+    let full: [u8; 14] = [0x42u8, 12u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8,
+        4u8, 0x09u8, 'H', 'O', 'S', 'T']
+    let hv = parse_ble_adv(full[0..14u64]) ?? return
+    assert hv.pdu_type == 2u8 && hv.tx_add && hv.name_len == 4u8
+    assert hv.name[0] == 'H' && hv.name[3] == 'T'
+    // ADV_SCAN_IND (type 6) is a valid legacy advertising PDU.
+    let sc: [u8; 10] = [0x06u8, 8u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 0u8, 0u8]
+    let sv = parse_ble_adv(sc[0..10u64]) ?? return
+    assert sv.pdu_type == 6u8 && sv.addr[5] == 6u8 && sv.name_len == 0u8
+    // Truncated PDU and malformed AD length are rejected.
+    assert parse_ble_adv(full[0..13u64]) is .None
+    let bad: [u8; 10] = [0x00u8, 8u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 9u8, 0x09u8]
+    assert parse_ble_adv(bad[0..10u64]) is .None
+    assert parse_ble_adv(bad[0..1u64]) is .None
+}

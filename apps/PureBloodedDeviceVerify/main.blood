@@ -66,9 +66,7 @@ priv fn full_phy_init() -> bool needs { soc.Mmio } {
     }
 }
 
-priv fn ble_mac_tx_adv() -> bool needs { soc.Mmio } {
-    let pdu: [u8; 25] = [0u8; 25]
-    if !ble_adv_pdu(mut pdu[0..25u64]) { return false }
+priv fn ble_radio_prepare() -> bool needs { soc.Mmio } {
     let _ = esp32c6.c6_systimer_init()
     esp32c6.c6_modem_phy_enable()
     esp32c6.c6_bt_modem_clock_enable()
@@ -76,9 +74,80 @@ priv fn ble_mac_tx_adv() -> bool needs { soc.Mmio } {
     esp32c6.c6_bt_reset_mac()
     esp32c6.c6_btbb_enable_four_writes()
     if !esp32c6.c6_rfpll_set_freq(0xF962u32, 1u32, 0i32, 1u32, ble_delay_us, 100u64) { return false }
-    if !esp32c6.c6_ble_radio_init(BLE_TX_BUF_ADDR, BLE_RX_BUF_ADDR, 0x0Du32) { return false }
+    esp32c6.c6_ble_radio_init(BLE_TX_BUF_ADDR, BLE_RX_BUF_ADDR, 0x0Du32)
+}
+
+priv fn ble_mac_tx_adv() -> bool needs { soc.Mmio } {
+    let pdu: [u8; 25] = [0u8; 25]
+    if !ble_adv_pdu(mut pdu[0..25u64]) { return false }
+    if !ble_radio_prepare() { return false }
     if !esp32c6.c6_ble_write_buffer(BLE_TX_BUF_ADDR, pdu) { return false }
     esp32c6.c6_ble_tx_one(37u32, 200_000u64)
+}
+
+priv fn put_ascii(bytes: [u8], len: u64) needs { soc.Mmio } {
+    let i: u64 = 0u64
+    while i < len {
+        let b: u8 = bytes[i]
+        let ch: u8 = if b >= 0x20u8 && b < 0x7Fu8 { b } else { '?' }
+        let spins: u32 = 0u32
+        while !esp32c6.usb_serial_jtag_try_write_byte(ch) && spins < 100_000u32 { spins += 1u32 }
+        i += 1u64
+    }
+}
+
+/// Passive BLE scan over primary advertising channels 37/38/39 using the
+/// C6 BLE MAC RX path. Returns the first CRC-good parsed advertising PDU and
+/// the number of RX windows tried. Pairing/connection/SMP is not implemented
+/// yet; this proves receive and discovery over air only.
+priv fn ble_scan_pdu() -> BleScanHit needs { soc.Mmio } {
+    let hit = BleScanHit { found: false, view: empty_adv_view(), windows: 0u32, channel: 0u32,
+        good: 0u32, bad: 0u32, timeout: 0u32, other: 0u32, noend: 0u32 }
+    if !ble_radio_prepare() { return hit }
+    let max_windows: u32 = 300u32
+    while hit.windows < max_windows && !hit.found {
+        // Dwell 100 windows per channel; each window waits the full hardware
+        // receive window (~21 ms) so a slow advertiser cannot fall between hops.
+        let ch: u32 = 37u32 + ((hit.windows / 100u32) % 3u32)
+        let status = esp32c6.c6_ble_rx_one(ch, 1_000_000u64)
+        hit.windows += 1u32
+        if status is .Good { hit.good += 1u32 }
+        else if status is .BadCrc { hit.bad += 1u32 }
+        else if status is .WindowTimeout { hit.timeout += 1u32 }
+        else if status is .NoEnd { hit.noend += 1u32 }
+        else { hit.other += 1u32 }
+        if status is .Good {
+            let plen: u64 = esp32c6.c6_ble_read_buffer_byte(BLE_RX_BUF_ADDR, 1u64).to_u64()
+            let n0: u64 = 2u64 + plen
+            let n: u64 = if n0 > 260u64 { 260u64 } else { n0 }
+            let buf: [u8; 260] = [0u8; 260]
+            let i: u64 = 0u64
+            while i < n {
+                buf[i] = esp32c6.c6_ble_read_buffer_byte(BLE_RX_BUF_ADDR, i)
+                i += 1u64
+            }
+            match parse_ble_adv(buf[0..n]) {
+                .Some(v) => {
+                    hit.found = true
+                    hit.view = v
+                    hit.channel = ch
+                }
+                .None => {
+                    if hit.good == 1u32 {
+                        put("ble rx parse-fail raw=")
+                        let r: u64 = 0u64
+                        while r < 14u64 && r < n {
+                            put_u64(buf[r].to_u64())
+                            if r + 1u64 < 14u64 && r + 1u64 < n { put(":") }
+                            r += 1u64
+                        }
+                        put("\r\n")
+                    }
+                }
+            }
+        }
+    }
+    hit
 }
 
 priv fn copy_dma_rows(buf: [u8], bytes: u64) needs { soc.Mmio } {
@@ -342,9 +411,45 @@ priv fn dispatch(s: State, l: VerifyLayout) -> State needs { bsp.Audio, bsp.Moti
             put("\r\n")
         }
         .BlePair => {
-            out = apply_ble_pair(out, false, 0u32)
-            put("ble pair ok=0 backend=missing pairs="); put_u64(out.ble_pairs.to_u64())
-            put("\r\n")
+            let hit = ble_scan_pdu()
+            if hit.found {
+                put("ble scan found=1 backend=mac-rx ch="); put_u64(hit.channel.to_u64())
+                put(" windows="); put_u64(hit.windows.to_u64())
+                put(" type="); put_u64(hit.view.pdu_type.to_u64())
+                put(" addr=")
+                let ai: u64 = 0u64
+                while ai < 6u64 {
+                    put_u64(hit.view.addr[ai].to_u64())
+                    if ai + 1u64 < 6u64 { put(":") }
+                    ai += 1u64
+                }
+                put(" name="); put_ascii(hit.view.name, hit.view.name_len.to_u64())
+                put(" name_len="); put_u64(hit.view.name_len.to_u64())
+                put(" raw=")
+                let ri: u64 = 0u64
+                let rlen: u64 = 2u64 + hit.view.length.to_u64()
+                let raw: [u8; 260] = [0u8; 260]
+                while ri < rlen && ri < 260u64 {
+                    raw[ri] = esp32c6.c6_ble_read_buffer_byte(BLE_RX_BUF_ADDR, ri)
+                    if ri < 16u64 {
+                        put_u64(raw[ri].to_u64())
+                        if ri + 1u64 < 16u64 && ri + 1u64 < rlen { put(":") }
+                    }
+                    ri += 1u64
+                }
+                put(" ok=1 backend=scan-only pairs="); put_u64(out.ble_pairs.to_u64())
+                put("\r\n")
+            } else {
+                out = apply_ble_pair(out, false, 0u32)
+                put("ble pair ok=0 backend=scan-only windows="); put_u64(hit.windows.to_u64())
+                put(" good="); put_u64(hit.good.to_u64())
+                put(" bad="); put_u64(hit.bad.to_u64())
+                put(" timeout="); put_u64(hit.timeout.to_u64())
+                put(" other="); put_u64(hit.other.to_u64())
+                put(" noend="); put_u64(hit.noend.to_u64())
+                put(" pairs="); put_u64(out.ble_pairs.to_u64())
+                put("\r\n")
+            }
         }
         .MotionOpen => {
             out = open_motion(out)

@@ -1,0 +1,23 @@
+DeviceVerify BLE hardware RX scan (passive legacy advertising) evidence
+Image: /tmp/deviceverify.bin at 0x100000 on /dev/cu.usbmodem3101
+SHA256: e54f2751558b150cc1c6169a465cac7c56e09334912108915398b9b53ee85e0b
+60 s reboot gate: port remained present
+Boot capture: ble adv pdu=1 len=25 mac=1 ok=1 backend=mac-adv (TX still works)
+UART PAIR tap (same shim/state as panel), scan loop 300 windows, 100 per channel:
+run A: ble scan found=1 backend=mac-rx ch=37 windows=1 type=2
+  addr=28:84:34:47:63:58 name= name_len=0
+  raw=66:37:28:84:34:47:63:58:30:255:6:0:1:9:32:34
+  ok=1 backend=scan-only pairs=0 (status good=1 timeout=299)
+run B: ble scan found=1 backend=mac-rx ch=37 windows=1 type=0
+  addr=121:227:70:53:195:77 name= name_len=0
+  raw=96:25:121:227:70:53:195:77:2:1:26:2:10:8:12:255
+  ok=1 backend=scan-only pairs=0
+run C (host advertising attempt, no test peer captured):
+  ble pair ok=0 backend=scan-only windows=300 good=0 bad=1 timeout=299
+  other=0 noend=0 pairs=0
+No panic/WDT/backtrace in scans. Received CRCs were good; raw buffer is the
+C6 MAC RX buffer (2-byte header+length then payload), parsed by parse_ble_adv.
+Ceiling: no BLE connection, LL control, GATT, or SMP pairing yet; PAIR reports
+scan-only and never sets Paired. Test host CoreBluetooth peripheral was not
+reliably visible as an advertising peer from this Mac; received packets were
+actual nearby legacy advertising PDUs, not a named test peer.
