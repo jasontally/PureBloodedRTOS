@@ -29,7 +29,7 @@ Component READMEs live beside their packages.
 
 ![PureBloodedRTOS package dependencies](assets/stack.svg)
 
-The graph above is generated from the workspace `package.blood` manifests: 19 packages, 55 build dependencies and 1 test-only dependency. Arrows point at the dependency. The full map is in [docs/stack.md](docs/stack.md).
+The stack above is ordered from applications to silicon using the workspace `package.blood` dependencies: 19 packages, 55 build dependencies and 1 test-only dependency. The exact direct-edge list is in [docs/stack.md](docs/stack.md).
 
 ```text
 APPS

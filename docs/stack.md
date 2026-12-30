@@ -1,10 +1,10 @@
 # PureBloodedRTOS package dependencies
 
-Source of truth: the `package.blood` manifests in this workspace. The diagram is in [assets/stack.svg](../assets/stack.svg).
+Source of truth: the `package.blood` manifests in this workspace. The layered diagram in [assets/stack.svg](../assets/stack.svg) orders the packages from applications to silicon using those dependencies. Exact direct dependencies are listed below.
 
 ![PureBloodedRTOS package dependencies](../assets/stack.svg)
 
-19 packages, 56 direct dependencies: 55 build dependencies and 1 test-only dependency. Arrows point at the dependency.
+19 packages, 56 direct dependencies: 55 build dependencies and 1 test-only dependency.
 
 ## Workspace layout
 
