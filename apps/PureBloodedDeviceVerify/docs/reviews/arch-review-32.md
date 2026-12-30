@@ -13,8 +13,9 @@ could mention timeout 10..3200 next to interval. Verified CONNECT_IND offsets
 (type5, len34, InitA/AdvA, LE AA/CRCInit, window/interval/latency/timeout,
 chmap, hop/sca), SMP Pairing Request/Response fields and Confirm/Random copy.
 
-Hardware verification pending: build `/tmp/deviceverify.bin` sha256
-4dccb17f8574682d6f7c49cee5c0262547f964af53de0c6afab11a375759e62a was not
-flashed because the device vanished from USB (`/dev/cu.usbmodem3101` missing,
-esptool failed to connect). No boot `ble_ll=1` hardware evidence yet.
+Hardware evidence apps/PureBloodedDeviceVerify/docs/reviews/c6-ble-ll-evidence.txt:
+after USB reconnect, image sha256
+4dccb17f8574682d6f7c49cee5c0262547f964af53de0c6afab11a375759e62a was flashed
+at 0x100000; 60 s port gate passed; 15 s capture bytes=2424 shows ble_ll=1,
+ble_mac_tx=1, mp3=1, and all prior boot checks; no panic/WDT/backtrace.
 Check/lint 0; DeviceVerify 16 tests passed; root tests passed.
