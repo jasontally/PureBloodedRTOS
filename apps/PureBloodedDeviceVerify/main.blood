@@ -632,6 +632,8 @@ priv fn verify_task(_arg: u32) {
         put("dhcp="); put(if dhcp_ok { "1" } else { "0" }); put("\r\n")
         let slaac_ok = net.slaac_self_test()
         put("slaac="); put(if slaac_ok { "1" } else { "0" }); put("\r\n")
+        let dhcp6_ok = net.dhcp6_self_test()
+        put("dhcp6="); put(if dhcp6_ok { "1" } else { "0" }); put("\r\n")
         // Canonical owners: esp32c6.C6_PHY_BT_FILTER_REG (0x600A0900) and
         // esp32c6.C6_PHY_RFRX_SAT_CTRL_REG (0x600A705C) in rf.blood.
         let rf_bt = soc.reg_read32(0x600A_0900u64)
