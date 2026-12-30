@@ -1,0 +1,19 @@
+DeviceVerify full PHY bring-up hardware evidence (ESP32-C6 on /dev/cu.usbmodem3101)
+Image: /tmp/deviceverify.bin at flash 0x100000
+SHA256: 06a13d79ad0b65987fb746fe8f5258f053e8fe43f01cc7d04e9d51a6bde09796
+ELF: /tmp/deviceverify.elf (riscv32imac, blood-dev-new10, chips/esp32c6/linker/esp32c6.ld)
+60 s reboot gate: /dev/cu.usbmodem3101 remained present for all 60 s after flash
+15 s serial capture summary (bytes 2328, panic 0, WDT 0, backtrace 0):
+=== DEVICE VERIFY ===
+screen=368x448
+mic runs=1 peak=86 nonzero=1009 sumsq=1332456 ok=1
+touch_sim runs=1 hits=2 ok=1
+sim_mic peak=86 nonzero=1009 ok=1
+sim_touch hits=2 ok=1
+silent=1
+flac_sweep=1
+rf_bt=33555460 rf_sat=4118284288
+lp_core=1 lp_counter=1337655194
+phy_init=1 status=1 flags=26269352 cal0=89 cal1=1
+bt_bb_init=1 bb2008=234881024 bb2018=370157578
+ble_mac_tx=1

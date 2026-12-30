@@ -1,7 +1,7 @@
 namespace purebloodeddeviceverify
 
 // Display DMA window owner: esp32c6.C6_DISPLAY_DMA_BASE in gdma.blood (reserved
-// by PureBloodedESP32C6/linker/esp32c6.ld). Descriptor buffer first, then rows.
+// by chips/esp32c6/linker/esp32c6.ld). Descriptor buffer first, then rows.
 priv const DISPLAY_DMA_DESC_ADDR: u64 = esp32c6.C6_DISPLAY_DMA_BASE
 priv const DISPLAY_DMA_ROW_ADDR: u64 = esp32c6.C6_DISPLAY_DMA_BASE + 0x100u64
 priv const DISPLAY_BATCH_ROWS: u32 = 16u32
@@ -35,6 +35,33 @@ priv fn ble_delay_us(us: u32) {
             first = false
         } else if lo.wrapping_sub(start) >= us * 16u32 {
             waited = true
+        }
+    }
+}
+
+/// Full libphy PHY bring-up: zero calibration data with mode 1 falls through
+/// to the full calibration + backup path on first boot. mac8 is a placeholder
+/// matching the BLE public address until efuse MAC read is ported; the
+/// checksum is only valid for this boot's local buffer. xtal 40 MHz matches the
+/// C6 board's XTAL clock source.
+priv fn full_phy_init() -> bool needs { soc.Mmio } {
+    let _ = esp32c6.c6_systimer_init()
+    let cal: [u8; 440] = [0u8; 440]
+    let mac8: [u8; 8] = [0xC6u8, 0u8, 0u8, 0u8, 0u8, 0x06u8, 0u8, 0u8]
+    let r = esp32c6.c6_phy_register_chipv7_phy(move esp32c6.phy_param_default(), .None, cal, 1u32, 40u32, mac8, ble_delay_us, 100_000u64)
+    match r {
+        .Some(res) => {
+            let flags = esp32c6.c6_phy_param_get32(res.state, 0xA4u64)
+            put("phy_init=1 status="); put_u64(res.status.to_u64())
+            put(" flags="); put_u64(flags.to_u64())
+            put(" cal0="); put_u64(res.cal_data[0u64].to_u64())
+            put(" cal1="); put_u64(res.cal_data[1u64].to_u64())
+            put("\r\n")
+            true
+        }
+        .None => {
+            put("phy_init=0\r\n")
+            false
         }
     }
 }
@@ -599,9 +626,11 @@ priv fn verify_task(_arg: u32) {
         let (lp_ok, _lp_c1, lp_c2) = lp_core_check()
         put("lp_core="); put(if lp_ok { "1" } else { "0" })
         put(" lp_counter="); put_u64(lp_c2.to_u64()); put("\r\n")
-        // Modem/PHY power+clock enable, then BT baseband v2 init; readbacks
-        // prove the PHY/BB writes are no longer masked.
+        // Modem/PHY power+clock enable, full libphy PHY bring-up, then BT
+        // baseband v2 init; readbacks prove the PHY/BB writes are no longer
+        // masked.
         esp32c6.c6_modem_phy_enable()
+        let _phy_ok = full_phy_init()
         esp32c6.c6_bt_bb_v2_init()
         let bb2008 = soc.reg_read32(0x600A_2008u64)
         let bb2018 = soc.reg_read32(0x600A_2018u64)
