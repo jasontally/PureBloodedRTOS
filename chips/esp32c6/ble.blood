@@ -481,3 +481,78 @@ test "BLE connection timing matches gen2 widening and entry rules" {
     assert c6_ble_conn_anchor_us(1_000_040i64) == 1_000_000i64
     assert c6_ble_widening_us(999_000i64, 1_000_000i64, 0u8) == 300i64
 }
+
+@derive(Copy, Eq, Show)
+pub struct BleConnState {
+    pub entry_us: i64,
+    pub anchor_us: i64,
+    pub interval: u16,
+    pub latency: u16,
+    pub timeout: u16,
+    pub sca: u8,
+    pub hop: u8,
+    pub chmap: [u8; 5],
+    pub unmapped: u8,
+    pub counter: u16,
+    pub synced: bool,
+}
+
+/// Initializes connection-event scheduling from CONNECT_IND LLData fields:
+/// first entry = end + 1250*(1+win_offset), anchor = CONNECT_IND end,
+/// counter 0, unmapped channel 0 (CSA1 state before first event). Scope is
+/// event timing/channels only: `latency` and `timeout` are stored for a later
+/// link supervision layer (no latency skip or timeout enforcement here), and
+/// `hop` is masked to 5 bits without spec range validation.
+pub fn c6_ble_conn_state_init(connind_end_us: i64, win_offset: u16, interval: u16, latency: u16, timeout: u16, sca: u8, hop: u8, chmap: [u8; 5]) -> BleConnState {
+    BleConnState {
+        entry_us: c6_ble_conn_first_entry_us(connind_end_us, win_offset),
+        anchor_us: connind_end_us,
+        interval: interval, latency: latency, timeout: timeout,
+        sca: sca & 7u8, hop: hop & 0x1Fu8, chmap: chmap,
+        unmapped: 0u8, counter: 0u16, synced: false,
+    }
+}
+
+/// Plans the next connection event: returns (data channel, receiver open
+/// time in microseconds, next CSA1 unmapped state).
+pub fn c6_ble_conn_event_plan(st: BleConnState) -> (u8, i64, u8) {
+    let (unmapped_next, channel) = c6_ble_csa1(st.unmapped, st.hop, st.chmap)
+    let open_us: i64 = c6_ble_conn_open_us(st.entry_us, st.anchor_us, st.sca)
+    (channel, open_us, unmapped_next)
+}
+
+/// Completes one event: on a heard central packet re-anchor to its packet
+/// start (Address event - 40 us) and mark synced; advance the entry by
+/// 1250*interval; increment counter and apply CSA1 unmapped state. Connection
+/// updates are applied by a later caller using c6_ble_conn_next_entry_us.
+pub fn c6_ble_conn_event_done(st: BleConnState, new_unmapped: u8, heard: bool, addr_event_us: i64) -> BleConnState {
+    let out = st
+    out.unmapped = new_unmapped
+    let anchor_now: i64 = if heard { c6_ble_conn_anchor_us(addr_event_us) } else { st.anchor_us }
+    if heard { out.anchor_us = anchor_now; out.synced = true }
+    out.entry_us = c6_ble_conn_next_entry_us(st.entry_us, heard, anchor_now, st.interval, false, 0u16)
+    out.counter = st.counter.wrapping_add(1u16)
+    out
+}
+
+test "BLE connection state plans and advances CSA1 events" {
+    let all: [u8; 5] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x1Fu8]
+    let st0 = c6_ble_conn_state_init(1_000_000i64, 2u16, 24u16, 0u16, 400u16, 3u8, 7u8, all)
+    assert st0.entry_us == 1_003_750i64 && st0.anchor_us == 1_000_000i64
+    assert st0.counter == 0u16 && !st0.synced && st0.unmapped == 0u8
+    let (ch0, open0, u0) = c6_ble_conn_event_plan(st0)
+    assert ch0 == 7u8 && u0 == 7u8 && open0 == 1_003_448i64
+    // Heard packet with Address event at 1_000_540 -> anchor 1_000_500.
+    let st1 = c6_ble_conn_event_done(st0, u0, true, 1_000_540i64)
+    assert st1.anchor_us == 1_000_500i64 && st1.entry_us == 1_030_500i64
+    assert st1.counter == 1u16 && st1.synced
+    let (ch1, open1, u1) = c6_ble_conn_event_plan(st1)
+    assert ch1 == 14u8 && u1 == 14u8
+    assert open1 == 1_030_500i64 - 318i64
+    // Missed event keeps anchor and advances from previous entry.
+    let st2 = c6_ble_conn_event_done(st1, u1, false, 0i64)
+    assert st2.entry_us == 1_060_500i64 && st2.anchor_us == 1_000_500i64
+    assert st2.counter == 2u16
+    let (ch2, _open2, u2) = c6_ble_conn_event_plan(st2)
+    assert ch2 == 21u8 && u2 == 21u8
+}
