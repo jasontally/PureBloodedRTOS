@@ -1,0 +1,289 @@
+=== libphy phy_init.o .text.register_chipv7_phy (full) ===
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_init.o:     file format elf32-littleriscv
+Disassembly of section .text.register_chipv7_phy:
+00000000 <register_chipv7_phy>:
+   0:	716d                	addi	sp,sp,-272
+   2:	11212023          	sw	s2,256(sp)
+   6:	ddd2                	sw	s4,248(sp)
+   8:	dbd6                	sw	s5,244(sp)
+   a:	8a2a                	mv	s4,a0
+   c:	892e                	mv	s2,a1
+   e:	8ab2                	mv	s5,a2
+  10:	4581                	li	a1,0
+  12:	08000613          	li	a2,128
+  16:	1888                	addi	a0,sp,112
+  18:	10112623          	sw	ra,268(sp)
+  1c:	10812423          	sw	s0,264(sp)
+  20:	d9da                	sw	s6,240(sp)
+  22:	10912223          	sw	s1,260(sp)
+  26:	dfce                	sw	s3,252(sp)
+  28:	00000097          	auipc	ra,0x0
+			28: R_RISCV_CALL	memset
+			28: R_RISCV_RELAX	*ABS*
+  2c:	000080e7          	jalr	ra # 28 <register_chipv7_phy+0x28>
+  30:	47a9                	li	a5,10
+  32:	06f10823          	sb	a5,112(sp)
+  36:	6795                	lui	a5,0x5
+  38:	45478793          	addi	a5,a5,1108 # 5454 <.L92+0x50c8>
+  3c:	06f11923          	sh	a5,114(sp)
+  40:	4c5057b7          	lui	a5,0x4c505
+  44:	05078793          	addi	a5,a5,80 # 4c505050 <.L92+0x4c504cc4>
+  48:	dabe                	sw	a5,116(sp)
+  4a:	3c3c4737          	lui	a4,0x3c3c4
+  4e:	484c57b7          	lui	a5,0x484c5
+  52:	c4c78793          	addi	a5,a5,-948 # 484c4c4c <.L92+0x484c48c0>
+  56:	c4470713          	addi	a4,a4,-956 # 3c3c3c44 <.L92+0x3c3c38b8>
+  5a:	dcbe                	sw	a5,120(sp)
+  5c:	deba                	sw	a4,124(sp)
+  5e:	c13e                	sw	a5,128(sp)
+  60:	00000097          	auipc	ra,0x0
+			60: R_RISCV_CALL	phy_get_romfunc_addr
+			60: R_RISCV_RELAX	*ABS*
+  64:	000080e7          	jalr	ra # 60 <register_chipv7_phy+0x60>
+  68:	600aa7b7          	lui	a5,0x600aa
+  6c:	8147ab03          	lw	s6,-2028(a5) # 600a9814 <.L92+0x600a9488>
+  70:	8147a703          	lw	a4,-2028(a5)
+  74:	4505                	li	a0,1
+  76:	00000437          	lui	s0,0x0
+			76: R_RISCV_HI20	.LANCHOR1
+			76: R_RISCV_RELAX	*ABS*
+  7a:	40476713          	ori	a4,a4,1028
+  7e:	80e7aa23          	sw	a4,-2028(a5)
+  82:	81c7a703          	lw	a4,-2020(a5)
+  86:	9b75                	andi	a4,a4,-3
+  88:	80e7ae23          	sw	a4,-2020(a5)
+  8c:	00000097          	auipc	ra,0x0
+			8c: R_RISCV_CALL	force_txrx_off
+			8c: R_RISCV_RELAX	*ABS*
+  90:	000080e7          	jalr	ra # 8c <register_chipv7_phy+0x8c>
+  94:	00000097          	auipc	ra,0x0
+			94: R_RISCV_CALL	freq_module_resetn
+			94: R_RISCV_RELAX	*ABS*
+  98:	000080e7          	jalr	ra # 94 <register_chipv7_phy+0x94>
+  9c:	00000097          	auipc	ra,0x0
+			9c: R_RISCV_CALL	phy_dis_hw_set_freq_reg
+			9c: R_RISCV_RELAX	*ABS*
+  a0:	000080e7          	jalr	ra # 9c <register_chipv7_phy+0x9c>
+  a4:	00000097          	auipc	ra,0x0
+			a4: R_RISCV_CALL	i2c_master_reset
+			a4: R_RISCV_RELAX	*ABS*
+  a8:	000080e7          	jalr	ra # a4 <register_chipv7_phy+0xa4>
+  ac:	00040793          	mv	a5,s0
+			ac: R_RISCV_LO12_I	.LANCHOR1
+			ac: R_RISCV_RELAX	*ABS*
+  b0:	04e7c783          	lbu	a5,78(a5)
+  b4:	00040413          	mv	s0,s0
+			b4: R_RISCV_LO12_I	.LANCHOR1
+			b4: R_RISCV_RELAX	*ABS*
+  b8:	c791                	beqz	a5,c4 <.L115>
+			b8: R_RISCV_RVC_BRANCH	.L115
+  ba:	1888                	addi	a0,sp,112
+  bc:	00000097          	auipc	ra,0x0
+			bc: R_RISCV_CALL	phy_set_23dbm
+			bc: R_RISCV_RELAX	*ABS*
+  c0:	000080e7          	jalr	ra # bc <register_chipv7_phy+0xbc>
+000000c4 <.L115>:
+  c4:	02544783          	lbu	a5,37(s0) # 25 <register_chipv7_phy+0x25>
+  c8:	eb89                	bnez	a5,da <.L116>
+			c8: R_RISCV_RVC_BRANCH	.L116
+  ca:	8552                	mv	a0,s4
+  cc:	000a1363          	bnez	s4,d2 <.L136>
+			cc: R_RISCV_BRANCH	.L136
+  d0:	1888                	addi	a0,sp,112
+000000d2 <.L136>:
+  d2:	00000097          	auipc	ra,0x0
+			d2: R_RISCV_CALL	register_chipv7_phy_init_param
+			d2: R_RISCV_RELAX	*ABS*
+  d6:	000080e7          	jalr	ra # d2 <.L136>
+000000da <.L116>:
+  da:	00000097          	auipc	ra,0x0
+			da: R_RISCV_CALL	phy_get_xtal_freq
+			da: R_RISCV_RELAX	*ABS*
+  de:	000080e7          	jalr	ra # da <.L116>
+  e2:	00000097          	auipc	ra,0x0
+			e2: R_RISCV_CALL	phy_get_rf_cal_version
+			e2: R_RISCV_RELAX	*ABS*
+  e6:	000080e7          	jalr	ra # e2 <.L116+0x8>
+  ea:	02544783          	lbu	a5,37(s0)
+  ee:	86aa                	mv	a3,a0
+  f0:	4481                	li	s1,0
+  f2:	eb9d                	bnez	a5,128 <.L118>
+			f2: R_RISCV_RVC_BRANCH	.L118
+  f4:	8652                	mv	a2,s4
+  f6:	85ca                	mv	a1,s2
+  f8:	4505                	li	a0,1
+  fa:	00000097          	auipc	ra,0x0
+			fa: R_RISCV_CALL	phy_rfcal_data_check
+			fa: R_RISCV_RELAX	*ABS*
+  fe:	000080e7          	jalr	ra # fa <.L116+0x20>
+ 102:	4785                	li	a5,1
+ 104:	84aa                	mv	s1,a0
+ 106:	10fa9363          	bne	s5,a5,20c <.L119>
+			106: R_RISCV_BRANCH	.L119
+ 10a:	10051c63          	bnez	a0,222 <.L126>
+			10a: R_RISCV_BRANCH	.L126
+ 10e:	854a                	mv	a0,s2
+ 110:	00000097          	auipc	ra,0x0
+			110: R_RISCV_CALL	rf_cal_data_recovery
+			110: R_RISCV_RELAX	*ABS*
+ 114:	000080e7          	jalr	ra # 110 <.L116+0x36>
+ 118:	0a442783          	lw	a5,164(s0)
+ 11c:	7741                	lui	a4,0xffff0
+ 11e:	d5f70713          	addi	a4,a4,-673 # fffefd5f <.L92+0xfffef9d3>
+ 122:	8ff9                	and	a5,a5,a4
+ 124:	0af42223          	sw	a5,164(s0)
+00000128 <.L118>:
+ 128:	0a442983          	lw	s3,164(s0)
+ 12c:	00000097          	auipc	ra,0x0
+			12c: R_RISCV_CALL	rf_init
+			12c: R_RISCV_RELAX	*ABS*
+ 130:	000080e7          	jalr	ra # 12c <.L118+0x4>
+ 134:	00000097          	auipc	ra,0x0
+			134: R_RISCV_CALL	bb_init
+			134: R_RISCV_RELAX	*ABS*
+ 138:	000080e7          	jalr	ra # 134 <.L118+0xc>
+ 13c:	0149d593          	srli	a1,s3,0x14
+ 140:	0059d513          	srli	a0,s3,0x5
+ 144:	0015c593          	xori	a1,a1,1
+ 148:	00154513          	xori	a0,a0,1
+ 14c:	8985                	andi	a1,a1,1
+ 14e:	8905                	andi	a0,a0,1
+ 150:	00000097          	auipc	ra,0x0
+			150: R_RISCV_CALL	get_temp_init_new
+			150: R_RISCV_RELAX	*ABS*
+ 154:	000080e7          	jalr	ra # 150 <.L118+0x28>
+ 158:	02544783          	lbu	a5,37(s0)
+ 15c:	ef9d                	bnez	a5,19a <.L122>
+			15c: R_RISCV_RVC_BRANCH	.L122
+ 15e:	4785                	li	a5,1
+ 160:	02fa8d63          	beq	s5,a5,19a <.L122>
+			160: R_RISCV_BRANCH	.L122
+ 164:	e891                	bnez	s1,178 <.L123>
+			164: R_RISCV_RVC_BRANCH	.L123
+ 166:	4605                	li	a2,1
+ 168:	002c                	addi	a1,sp,8
+ 16a:	854a                	mv	a0,s2
+ 16c:	00000097          	auipc	ra,0x0
+			16c: R_RISCV_CALL	phy_rfcal_data_check_value
+			16c: R_RISCV_RELAX	*ABS*
+ 170:	000080e7          	jalr	ra # 16c <.L118+0x44>
+ 174:	00a034b3          	snez	s1,a0
+00000178 <.L123>:
+ 178:	854a                	mv	a0,s2
+ 17a:	00000097          	auipc	ra,0x0
+			17a: R_RISCV_CALL	rf_cal_data_backup
+			17a: R_RISCV_RELAX	*ABS*
+ 17e:	000080e7          	jalr	ra # 17a <.L123+0x2>
+ 182:	00000097          	auipc	ra,0x0
+			182: R_RISCV_CALL	phy_get_rf_cal_version
+			182: R_RISCV_RELAX	*ABS*
+ 186:	000080e7          	jalr	ra # 182 <.L123+0xa>
+ 18a:	86aa                	mv	a3,a0
+ 18c:	8652                	mv	a2,s4
+ 18e:	85ca                	mv	a1,s2
+ 190:	4501                	li	a0,0
+ 192:	00000097          	auipc	ra,0x0
+			192: R_RISCV_CALL	phy_rfcal_data_check
+			192: R_RISCV_RELAX	*ABS*
+ 196:	000080e7          	jalr	ra # 192 <.L123+0x1a>
+0000019a <.L122>:
+ 19a:	02544783          	lbu	a5,37(s0)
+ 19e:	eb89                	bnez	a5,1b0 <.L124>
+			19e: R_RISCV_RVC_BRANCH	.L124
+ 1a0:	0a144783          	lbu	a5,161(s0)
+ 1a4:	c791                	beqz	a5,1b0 <.L124>
+			1a4: R_RISCV_RVC_BRANCH	.L124
+ 1a6:	4501                	li	a0,0
+ 1a8:	00000097          	auipc	ra,0x0
+			1a8: R_RISCV_CALL	chip_v7_set_chan_offset
+			1a8: R_RISCV_RELAX	*ABS*
+ 1ac:	000080e7          	jalr	ra # 1a8 <.L122+0xe>
+000001b0 <.L124>:
+ 1b0:	4501                	li	a0,0
+ 1b2:	00000097          	auipc	ra,0x0
+			1b2: R_RISCV_CALL	phy_bbpll_cal
+			1b2: R_RISCV_RELAX	*ABS*
+ 1b6:	000080e7          	jalr	ra # 1b2 <.L124+0x2>
+ 1ba:	000007b7          	lui	a5,0x0
+			1ba: R_RISCV_HI20	.LANCHOR0
+			1ba: R_RISCV_RELAX	*ABS*
+ 1be:	0007a783          	lw	a5,0(a5) # 0 <register_chipv7_phy>
+			1be: R_RISCV_LO12_I	.LANCHOR0
+			1be: R_RISCV_RELAX	*ABS*
+ 1c2:	4601                	li	a2,0
+ 1c4:	4585                	li	a1,1
+ 1c6:	4bbc                	lw	a5,80(a5)
+ 1c8:	06300513          	li	a0,99
+ 1cc:	9782                	jalr	a5
+ 1ce:	4785                	li	a5,1
+ 1d0:	02f402a3          	sb	a5,37(s0)
+ 1d4:	00000097          	auipc	ra,0x0
+			1d4: R_RISCV_CALL	phy_en_hw_set_freq
+			1d4: R_RISCV_RELAX	*ABS*
+ 1d8:	000080e7          	jalr	ra # 1d4 <.L124+0x24>
+ 1dc:	4501                	li	a0,0
+ 1de:	00000097          	auipc	ra,0x0
+			1de: R_RISCV_CALL	force_txrx_off
+			1de: R_RISCV_RELAX	*ABS*
+ 1e2:	000080e7          	jalr	ra # 1de <.L124+0x2e>
+ 1e6:	10c12083          	lw	ra,268(sp)
+ 1ea:	10812403          	lw	s0,264(sp)
+ 1ee:	600aa7b7          	lui	a5,0x600aa
+ 1f2:	8167aa23          	sw	s6,-2028(a5) # 600a9814 <.L92+0x600a9488>
+ 1f6:	8526                	mv	a0,s1
+ 1f8:	10012903          	lw	s2,256(sp)
+ 1fc:	10412483          	lw	s1,260(sp)
+ 200:	59fe                	lw	s3,252(sp)
+ 202:	5a6e                	lw	s4,248(sp)
+ 204:	5ade                	lw	s5,244(sp)
+ 206:	5b4e                	lw	s6,240(sp)
+ 208:	6151                	addi	sp,sp,272
+ 20a:	8082                	ret
+0000020c <.L119>:
+ 20c:	e901                	bnez	a0,21c <.L120>
+			20c: R_RISCV_RVC_BRANCH	.L120
+ 20e:	4601                	li	a2,0
+ 210:	002c                	addi	a1,sp,8
+ 212:	854a                	mv	a0,s2
+ 214:	00000097          	auipc	ra,0x0
+			214: R_RISCV_CALL	phy_rfcal_data_check_value
+			214: R_RISCV_RELAX	*ABS*
+ 218:	000080e7          	jalr	ra # 214 <.L119+0x8>
+0000021c <.L120>:
+ 21c:	0a042223          	sw	zero,164(s0)
+ 220:	b721                	j	128 <.L118>
+			220: R_RISCV_RVC_JUMP	.L118
+00000222 <.L126>:
+ 222:	4a89                	li	s5,2
+ 224:	bfe5                	j	21c <.L120>
+			224: R_RISCV_RVC_JUMP	.L120
+=== ROM phy_en_hw_set_freq 0x40003ca6 ===
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+Disassembly of section .text:
+40003ca6 <phy_en_hw_set_freq>:
+40003ca6:	600a06b7          	lui	a3,0x600a0
+40003caa:	0c06a783          	lw	a5,192(a3) # 600a00c0 <SYSTIMER+0x960c0>
+40003cae:	fc000737          	lui	a4,0xfc000
+40003cb2:	177d                	addi	a4,a4,-1 # fbffffff <LP_WDT+0x9bf4e3ff>
+40003cb4:	8ff9                	and	a5,a5,a4
+40003cb6:	0cf6a023          	sw	a5,192(a3)
+40003cba:	8082                	ret
+=== mapping notes ===
+1. phy_get_romfunc_addr at 0x60 only installs g_phyFuns table (no phy_param writes); reviewed direct wrappers omit it.
+2. phy_set_23dbm called with local sp+112 init buffer; wrapper explicit param_4e returns buf2/buf3/param_6 applied to local buffer[2..3] and state byte +6 when ran.
+3. register_chipv7_phy_init_param maps src[0]->+50, src[2..19]->+52..+63, src[24]->+66, src[25..38]->+70..+7D, src[39..52]->+7E..+8B, src[53..66]->+8C..+99, src[67..75]->+67..+6F; local default init data bytes from disasm stores at sp+112..+133 (0=0A, 2..3=54, 4..7=50 50 50 4C, 8..11=4C 4C 4C 48, 12..15=44 3C 3C 3C, 16..19=4C 4C 4C 48).
+4. phy_get_xtal_freq reads rtc_clk_xtal_freq_get; Blood takes xtal_mhz explicit; wrapper writes param_51 (+0x51) and 0x60096130 low byte.
+5. phy_get_rf_cal_version returns 345 (reviewed wrapper).
+6. phy_rfcal_data_check(flag,buf,unused a2,version): wrapper takes explicit mac8 from esp_phy_efuse_get_mac; writes first 12 bytes and checksum at 436..439.
+7. phy_rfcal_data_check_value vendor(a0=src,a1=buf102,a2=mode): Blood wrapper args (mode,src,buf,phy_param); mode0 runs rf_cal_data_recovery(src,phy_param) then fills buf102; mode1 compares.
+8. rf_cal_data_recovery copies src+176..419 to phy_param+0xA4..+0x197 (244B) and src+38..41 to +0x1A..+0x1D.
+9. rf_cal_data_backup copies 106 state words (bytes 0..423 as little-endian u32) into cal_data[12..435].
+10. g_phyFuns slot80 call (0x63,1,0) maps to c6_phy_i2c_read_reg(0x63,1); vendor discards result.
+11. rf_init state offsets: p_4a=4A, p_e8/e9/ea/ed/ee/ef/f0=E8/E9/EA/ED/EE/EF/F0, p_196=196, p_51=51, p_19b=19B, flags_a4=A4; wrapper returns updated fields.
+12. get_temp_init_new args a1=((flags>>20)&1)^1, a0=((flags>>5)&1)^1, inputs +0x12E,+0x48,+0x130; wrapper returns updated +0,+4,+0x48,+0x12E,+0x130.
+13. chip_v7_set_chan_offset(0): params a1=+A1,a2=i8 +A2, chan=u16 +11C, band +51; wrapper returns offset persisted to +20.
+14. phy_en_hw_set_freq is old ROM clear mask FBFFFFFF (bit26); libphy _new clears E7FFFFFF (bits27/28); both distinct.
+15. g_phyFuns slot80 call (a0=0x63,a1=1,a2=0): follows the same mapping already used by reviewed phy_init.blood c6_phy_wait_i2c_sdm_stable for the identical ROM call: c6_phy_i2c_read_reg(block=0x63, reg=1, max_polls). The third Blood argument is the bounded busy-wait bound (Blood hardening), not vendor a2.
+16. Strict failure handling: register_chipv7_phy returns None when any reviewed bounded wrapper fails (i2c_master_reset, rfcal checks/recovery/backup, rf_init, bb_init, temp init, channel offset, chip_v7_set_chan). Vendor ROM ignores most return values and continues; this fail-closed deviation is documented in the function doc comment (lines 79-80).
+17. phy_get_xtal_freq wrapper mapping (reviewed phy_register_xtal.blood): xtal_mhz 32 -> param_51=2, 26 -> 1, other -> 0; writes param_51 (+0x51) and 0x60096130 low byte. Test uses 26 expecting p51=1.
+18. Remaining test/mock values (FREQ_BUSY=0x100, PWDET_STATUS=0x07000000, SAR=100, I2C conf2=4, I2C read block0x62 reg7=0xFF, other reads 5, IQ EST values, TXDC_CTRL bit22) are the same ready/plausible values used by prior reviewed wrapper mocks (phy_bb_init, phy_txdc_cal, phy_tsens_temp, phy_rfpll tests) to let bounded waits complete on host.

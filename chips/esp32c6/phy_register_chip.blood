@@ -1,0 +1,369 @@
+/// Pure-Blood ESP32-C6 `register_chipv7_phy` orchestration from libphy.a
+/// phy_init.o. Threads explicit `PhyParam`, optional init data, calibration
+/// data buffer, and efuse MAC bytes instead of vendor globals.
+namespace esp32c6
+
+pub const C6_PHY_REG_9814: u64 = 0x600A_9814u64
+pub const C6_PHY_CAL_DATA_LEN: u64 = 440u64
+
+@derive(Eq)
+pub struct RegisterPhyResult {
+    pub state: PhyParam,
+    pub cal_data: [u8; 440],
+    pub status: u32,
+}
+
+/// Local default init data built at register_chipv7_phy entry (memset 128
+/// bytes at sp+112, then byte stores): bytes 0=0x0A, 2..3=0x54 0x54,
+/// 4..7=0x50 0x50 0x50 0x4C, 8..11=0x4C 0x4C 0x4C 0x48,
+/// 12..15=0x44 0x3C 0x3C 0x3C, 16..19=0x4C 0x4C 0x4C 0x48; rest zero.
+/// Only the first 76 bytes are passed to register_chipv7_phy_init_param.
+priv fn reg_default_init_data() -> [u8; 76] {
+    let d: [u8; 76] = [0u8; 76]
+    d[0u64] = 0x0Au8
+    d[2u64] = 0x54u8
+    d[3u64] = 0x54u8
+    d[4u64] = 0x50u8
+    d[5u64] = 0x50u8
+    d[6u64] = 0x50u8
+    d[7u64] = 0x4Cu8
+    d[8u64] = 0x4Cu8
+    d[9u64] = 0x4Cu8
+    d[10u64] = 0x4Cu8
+    d[11u64] = 0x48u8
+    d[12u64] = 0x44u8
+    d[13u64] = 0x3Cu8
+    d[14u64] = 0x3Cu8
+    d[15u64] = 0x3Cu8
+    d[16u64] = 0x4Cu8
+    d[17u64] = 0x4Cu8
+    d[18u64] = 0x4Cu8
+    d[19u64] = 0x48u8
+    d
+}
+
+priv fn reg_copy_param_bytes(mut st: PhyParam, src: [u8; 424]) {
+    for i in 0..424u64 { c6_phy_param_set8(mut st, i, src[i]) }
+}
+
+priv fn reg_apply_rf_init(mut st: PhyParam, rf: PhyRfInitState) {
+    c6_phy_param_set8(mut st, 0x4Au64, rf.p_4a)
+    c6_phy_param_set8(mut st, 0xE8u64, rf.p_e8)
+    c6_phy_param_set8(mut st, 0xE9u64, rf.p_e9)
+    c6_phy_param_set8(mut st, 0xEAu64, rf.p_ea)
+    c6_phy_param_set8(mut st, 0xEDu64, rf.p_ed)
+    c6_phy_param_set8(mut st, 0xEEu64, rf.p_ee)
+    c6_phy_param_set8(mut st, 0xEFu64, rf.p_ef)
+    c6_phy_param_set8(mut st, 0xF0u64, rf.p_f0)
+    c6_phy_param_set8(mut st, 0x196u64, rf.p_196)
+    c6_phy_param_set8(mut st, 0x51u64, rf.p_51)
+    c6_phy_param_set8(mut st, 0x19Bu64, rf.p_19b)
+    c6_phy_param_set32(mut st, 0xA4u64, rf.flags_a4)
+}
+
+priv fn reg_param_words(p: PhyParam) -> [u32; 106] {
+    let w: [u32; 106] = [0u32; 106]
+    for i in 0..106u64 { w[i] = c6_phy_param_get32(p, i * 4u64) }
+    w
+}
+
+/// `register_chipv7_phy(init_data, cal_data, calibration_mode)` from
+/// phy_init.o. `init_data` None uses the local default 76-byte buffer (the
+/// vendor local 128-byte buffer); Some uses caller data. `cal_in` is the
+/// caller's 440-byte calibration blob (vendor mutates it in place; returned
+/// updated). `mode` is vendor a2; `xtal_mhz` is the result of
+/// `rtc_clk_xtal_freq_get` (not in libphy), and `mac8` is the 8-byte efuse MAC
+/// data read by external `esp_phy_efuse_get_mac`. `phy_get_romfunc_addr` is
+/// omitted: it only installs the g_phyFuns table; Blood calls direct reviewed
+/// wrappers instead. The g_phyFuns slot 80 call `(0x63,1,0)` maps to
+/// `c6_phy_i2c_read_reg(0x63,1)` whose result vendor discards. Returns None if
+/// any bounded wrapper fails (ROM ignores return values).
+pub fn c6_phy_register_chipv7_phy(
+        move st_in: PhyParam,
+        init_data: Option<[u8; 76]>,
+        cal_in: [u8; 440],
+        mode_in: u32,
+        xtal_mhz: u32,
+        mac8: [u8; 8],
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<RegisterPhyResult> needs { soc.Mmio } {
+    let st: PhyParam = st_in
+    let cal_buf: [u8; 440] = cal_in
+    let local_init: [u8; 76] = reg_default_init_data()
+    let saved9814 = soc.reg_read32(C6_PHY_REG_9814)
+    soc.reg_write32(C6_PHY_REG_9814, saved9814 | 0x404u32)
+    let r981c = soc.reg_read32(C6_PHY_MODEM_SYSCON_CLK_CONF1_REG)
+    soc.reg_write32(C6_PHY_MODEM_SYSCON_CLK_CONF1_REG, r981c & 0xFFFF_FFFDu32)
+    c6_phy_force_txrx_off(true, delay_us)
+    c6_rom_freq_module_resetn()
+    c6_phy_dis_hw_set_freq_reg(delay_us)
+    if !c6_phy_i2c_master_reset(max_polls) { return .None }
+    if c6_phy_param_get8(st, 0x4Eu64) != 0u8 {
+        let p23 = c6_phy_set_23dbm(c6_phy_param_get8(st, 0x4Eu64))
+        if p23.ran {
+            local_init[2u64] = p23.buf2
+            local_init[3u64] = p23.buf3
+            c6_phy_param_set8(mut st, 0x06u64, p23.param_6)
+        }
+    }
+    if c6_phy_param_get8(st, 0x25u64) == 0u8 {
+        let src: [u8; 76] = match init_data {
+            .Some(d) => d,
+            .None => local_init,
+        }
+        let cps = c6_rom_register_chipv7_phy_init_param(src)
+        c6_phy_param_set8(mut st, 0x50u64, cps.p50)
+        for i in 0..18u64 { c6_phy_param_set8(mut st, 0x52u64 + i, cps.p52_63[i]) }
+        c6_phy_param_set8(mut st, 0x66u64, cps.p66)
+        for i in 0..9u64 { c6_phy_param_set8(mut st, 0x67u64 + i, cps.p67_6f[i]) }
+        for i in 0..14u64 {
+            c6_phy_param_set8(mut st, 0x70u64 + i, cps.p70_7d[i])
+            c6_phy_param_set8(mut st, 0x7Eu64 + i, cps.p7e_8b[i])
+            c6_phy_param_set8(mut st, 0x8Cu64 + i, cps.p8c_99[i])
+        }
+    }
+    let xr = c6_phy_get_xtal_freq(xtal_mhz)
+    c6_phy_param_set8(mut st, 0x51u64, xr.param_51)
+    let version = c6_phy_get_rf_cal_version()
+    let status: u32 = 0u32
+    let mode: u32 = mode_in
+    if c6_phy_param_get8(st, 0x25u64) == 0u8 {
+        let c0 = match c6_rom_phy_rfcal_data_check(1u32, mut cal_buf, version, mac8) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        status = c0
+        if mode == 1u32 {
+            if c0 != 0u32 {
+                mode = 2u32
+                c6_phy_param_set32(mut st, 0xA4u64, 0u32)
+            } else {
+                let pp: [u8; 424] = st.bytes
+                if !c6_rom_rf_cal_data_recovery(cal_buf, mut pp) { return .None }
+                reg_copy_param_bytes(mut st, pp)
+                c6_phy_param_set32(mut st, 0xA4u64, c6_phy_param_get32(st, 0xA4u64) & 0xFFFE_FD5Fu32)
+            }
+        } else {
+            if c0 == 0u32 {
+                let pp: [u8; 424] = st.bytes
+                let sbuf: [u8; 102] = [0u8; 102]
+                match c6_rom_phy_rfcal_data_check_value(0u32, cal_buf, mut sbuf, mut pp) {
+                    .Some(_) => { reg_copy_param_bytes(mut st, pp) },
+                    .None => return .None,
+                }
+            }
+            c6_phy_param_set32(mut st, 0xA4u64, 0u32)
+        }
+    }
+    let s3 = c6_phy_param_get32(st, 0xA4u64)
+    let rf_in = PhyRfInitState {
+        p_4a: c6_phy_param_get8(st, 0x4Au64),
+        p_e8: c6_phy_param_get8(st, 0xE8u64),
+        p_e9: c6_phy_param_get8(st, 0xE9u64),
+        p_ea: c6_phy_param_get8(st, 0xEAu64),
+        p_ed: c6_phy_param_get8(st, 0xEDu64),
+        p_ee: c6_phy_param_get8(st, 0xEEu64),
+        p_ef: c6_phy_param_get8(st, 0xEFu64),
+        p_f0: c6_phy_param_get8(st, 0xF0u64),
+        p_196: c6_phy_param_get8(st, 0x196u64),
+        p_51: c6_phy_param_get8(st, 0x51u64),
+        p_19b: c6_phy_param_get8(st, 0x19Bu64),
+        flags_a4: s3,
+    }
+    let rf_out = match c6_phy_rf_init(rf_in, delay_us, max_polls) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    reg_apply_rf_init(mut st, rf_out)
+    let st_bb = match c6_phy_bb_init(move st, delay_us, max_polls) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let ta1: u32 = ((s3 >> 20u32) & 1u32) ^ 1u32
+    let ta0: u32 = ((s3 >> 5u32) & 1u32) ^ 1u32
+    let ti = match c6_rom_get_temp_init_new(ta0, ta1, c6_phy_param_get16(st_bb, 0x12Eu64), c6_phy_param_get16(st_bb, 0x48u64), c6_phy_param_get16(st_bb, 0x130u64), max_polls) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    c6_phy_param_set16(mut st_bb, 0x00u64, ti.param_0)
+    c6_phy_param_set16(mut st_bb, 0x04u64, ti.param_4)
+    c6_phy_param_set16(mut st_bb, 0x12Eu64, ti.param_12e)
+    c6_phy_param_set16(mut st_bb, 0x48u64, ti.param_48)
+    c6_phy_param_set16(mut st_bb, 0x130u64, ti.param_130)
+    if c6_phy_param_get8(st_bb, 0x25u64) == 0u8 && mode != 1u32 {
+        if status == 0u32 {
+            let pp: [u8; 424] = st_bb.bytes
+            let sbuf: [u8; 102] = [0u8; 102]
+            match c6_rom_phy_rfcal_data_check_value(1u32, cal_buf, mut sbuf, mut pp) {
+                .Some(v) => {
+                    reg_copy_param_bytes(mut st_bb, pp)
+                    status = if v != 0u32 { 1u32 } else { 0u32 }
+                },
+                .None => return .None,
+            }
+        }
+        let words: [u32; 106] = reg_param_words(st_bb)
+        let _ = c6_rom_rf_cal_data_backup(mut cal_buf, mut words)
+        let version2 = c6_phy_get_rf_cal_version()
+        match c6_rom_phy_rfcal_data_check(0u32, mut cal_buf, version2, mac8) {
+            .Some(_) => {},
+            .None => return .None,
+        }
+    }
+    if c6_phy_param_get8(st_bb, 0x25u64) == 0u8 && c6_phy_param_get8(st_bb, 0xA1u64) != 0u8 {
+        let off = match c6_rom_chip_v7_set_chan_offset(0u32, c6_phy_param_get8(st_bb, 0xA1u64), c6_phy_param_get8(st_bb, 0xA2u64).to_i8(), c6_phy_param_get16(st_bb, 0x11Cu64), c6_phy_param_get8(st_bb, 0x51u64), delay_us, max_polls) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        c6_phy_param_set16(mut st_bb, 0x20u64, off.offset.to_u16())
+    }
+    c6_phy_bbpll_cal(false)
+    // Vendor g_phyFuns slot80 call passes (a0=0x63, a1=1, a2=0). This maps
+    // like reviewed phy_init.blood c6_phy_wait_i2c_sdm_stable to
+    // c6_phy_i2c_read_reg(block=0x63, reg=1, max_polls); the third Blood arg
+    // is the bounded busy-wait bound, not vendor a2.
+    let _ = c6_phy_i2c_read_reg(0x63u32, 1u32, max_polls)
+    c6_phy_param_set8(mut st_bb, 0x25u64, 1u8)
+    c6_rom_phy_en_hw_set_freq()
+    c6_phy_force_txrx_off(false, delay_us)
+    soc.reg_write32(C6_PHY_REG_9814, saved9814)
+    .Some(RegisterPhyResult { state: st_bb, cal_data: cal_buf, status: status })
+}
+
+@derive(Copy)
+priv struct RegPhyMockState {
+    freq_ctrl: u32,
+    sar: u32,
+    i2c_cmd: u32,
+    clk1: u32,
+    r9814: u32,
+    writes: u32,
+    dbg: u32,
+}
+
+priv service RegPhyMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer RegPhyMockMmio: soc.Mmio, RegPhyMock {
+    let state: std.sync.Shared<std.sync.Mutex<RegPhyMockState>> =
+        std.sync.Shared.new_mutex<RegPhyMockState>(RegPhyMockState {
+            freq_ctrl: 0xFFFF_FFFFu32, sar: 0u32, i2c_cmd: 0u32, clk1: 2u32,
+            r9814: 0x1234_5678u32, writes: 0u32, dbg: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RegPhyMockState, u32>(state, |mut s: RegPhyMockState| -> u32 {
+            if addr == C6_PHY_REG_9814 { return s.r9814 }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { return s.clk1 }
+            if addr == C6_PHY_APB_SARADC_CTRL_REG { return s.sar }
+            if addr == C6_PHY_FREQ_CTRL_REG { return s.freq_ctrl }
+            if addr == C6_PHY_FREQ_BUSY_REG { return 0x100u32 }
+            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0700_0000u32 }
+            if addr >= C6_PHY_SAR_DOUT_BASE_REG && addr < C6_PHY_SAR_DOUT_BASE_REG + 32u64 { return 100u32 }
+            if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
+            if addr == C6_PHY_I2C_CTRL_REG { return 0u32 }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                if (s.i2c_cmd & 0x0100_0000u32) != 0u32 { return 0u32 }
+                let block = s.i2c_cmd & 0xFFu32
+                let reg = (s.i2c_cmd >> 8u32) & 0xFFu32
+                if block == 0x62u32 && reg == 7u32 { return 0x0000_00FFu32 << 16u32 }
+                return 0x0000_0005u32 << 16u32
+            }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { return 0xFFFF_FFFFu32 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG { return 0x0001_0000u32 }
+            if addr == C6_PHY_IQ_EST_0_REG { return 2048u32 }
+            if addr == C6_PHY_IQ_EST_1_REG { return 1536u32 }
+            if addr == C6_PHY_IQ_EST_2_REG { return 160u32 }
+            if addr == C6_PHY_TXDC_CTRL_REG { return 0x0040_0000u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RegPhyMockState, ()>(state, |mut s: RegPhyMockState| {
+            s.writes += 1u32
+            if addr == C6_PHY_REG_9814 { s.r9814 = value }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { s.clk1 = value }
+            if addr == C6_PHY_APB_SARADC_CTRL_REG { s.sar = value }
+            if addr == C6_PHY_FREQ_CTRL_REG { s.freq_ctrl = value }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 { s.i2c_cmd = value }
+            if addr == 0x600A_0FF0u64 { s.dbg = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RegPhyMockState, ()>(state, |mut s: RegPhyMockState| {
+            s.freq_ctrl = 0xFFFF_FFFFu32; s.sar = 0u32; s.i2c_cmd = 0u32; s.clk1 = 2u32
+            s.r9814 = 0x1234_5678u32; s.writes = 0u32; s.dbg = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<RegPhyMockState, u32>(state, |mut s: RegPhyMockState| -> u32 {
+            if kind == 0u32 { return s.freq_ctrl }
+            if kind == 1u32 { return s.sar }
+            if kind == 2u32 { return s.writes }
+            if kind == 3u32 { return s.clk1 }
+            if kind == 4u32 { return s.r9814 }
+            s.dbg
+        })
+    }
+}
+
+priv fn reg_no_delay(_us: u32) {}
+
+test "C6 register_chipv7_phy runs calibration orchestration with fake Mmio" {
+    provide { RegPhyMockMmio } {
+        RegPhyMock.reset()
+        let st0 = phy_param_default()
+        let mac: [u8; 8] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+        let zeros: [u8; 440] = [0u8; 440]
+        let r = c6_phy_register_chipv7_phy(move st0, .None, zeros, 0u32, 26u32, mac, reg_no_delay, 4u64)
+        match r {
+            .Some(res) => {
+                let st = res.state
+                assert c6_phy_param_get8(st, 0x25u64) == 1u8
+                assert c6_phy_param_get8(st, 0x50u64) == 0x0Au8
+                assert c6_phy_param_get8(st, 0x52u64) == 0x54u8
+                assert c6_phy_param_get8(st, 0x53u64) == 0x54u8
+                assert c6_phy_param_get8(st, 0x51u64) == 1u8
+                let fl = c6_phy_param_get32(st, 0xA4u64)
+                assert (fl & 8u32) != 0u32
+                assert (fl & 0x20u32) != 0u32
+                assert (fl & 0x0080_0000u32) != 0u32
+                assert res.cal_data[0u64] == 0x59u8
+                assert res.cal_data[1u64] == 0x01u8
+                assert res.cal_data[4u64] == 1u8
+                assert res.cal_data[11u64] == 8u8
+            }
+            .None => assert false,
+        }
+        assert (RegPhyMock.get(0u32) & 0x1C00_0000u32) == 0u32
+        assert RegPhyMock.get(4u32) == 0x1234_5678u32
+        assert RegPhyMock.get(2u32) > 0u32
+    }
+}
+
+test "C6 register_chipv7_phy mode 1 recovers backed-up calibration data" {
+    provide { RegPhyMockMmio } {
+        RegPhyMock.reset()
+        let mac: [u8; 8] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+        let zeros: [u8; 440] = [0u8; 440]
+        let first = c6_phy_register_chipv7_phy(move phy_param_default(), .None, zeros, 0u32, 26u32, mac, reg_no_delay, 4u64)
+        let cal_saved: [u8; 440] = match first {
+            .Some(v) => v.cal_data,
+            .None => [0u8; 440],
+        }
+        assert cal_saved[0u64] == 0x59u8
+        RegPhyMock.reset()
+        let r = c6_phy_register_chipv7_phy(move phy_param_default(), .None, cal_saved, 1u32, 26u32, mac, reg_no_delay, 4u64)
+        match r {
+            .Some(v) => {
+                assert v.status == 0u32
+                assert c6_phy_param_get8(v.state, 0x25u64) == 1u8
+                assert v.cal_data[0u64] == 0x59u8
+                assert v.cal_data[4u64] == 1u8
+            }
+            .None => assert false,
+        }
+    }
+}

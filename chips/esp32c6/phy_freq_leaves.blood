@@ -26,6 +26,14 @@ pub fn c6_phy_en_hw_set_freq_new() needs { soc.Mmio } {
     soc.reg_write32(C6_PHY_FREQ_CTRL_REG, a & 0xE7FF_FFFFu32)
 }
 
+/// `phy_en_hw_set_freq()` from C6 ROM (0x40003ca6): clear mask 0xFBFFFFFF
+/// (clears bit 26, 0x04000000) in 0x600A00C0. Distinct from libphy
+/// `phy_en_hw_set_freq_new`.
+pub fn c6_rom_phy_en_hw_set_freq() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_FREQ_CTRL_REG)
+    soc.reg_write32(C6_PHY_FREQ_CTRL_REG, a & 0xFBFF_FFFFu32)
+}
+
 @derive(Copy)
 priv struct FreqLeafMockState {
     ctrl: u32,
@@ -92,5 +100,10 @@ test "C6 freq_module_resetn, dis_hw_set_freq_reg, en_hw_set_freq_new" {
         FreqLeafMock.reset()
         c6_phy_dis_hw_set_freq_reg(freqleaf_no_delay)
         assert FreqLeafMock.get(0u32) == 0x0400_0000u32
+        FreqLeafMock.reset()
+        FreqLeafMock.set(0xFFFF_FFFFu32)
+        c6_rom_phy_en_hw_set_freq()
+        assert FreqLeafMock.get(0u32) == 0xFBFF_FFFFu32
+        assert FreqLeafMock.get(1u32) == 1u32
     }
 }
