@@ -766,6 +766,8 @@ priv fn verify_task(_arg: u32) {
         put(" bb2018="); put_u64(bb2018.to_u64()); put("\r\n")
         let ble_mac_ok = ble_mac_tx_adv()
         put("ble_mac_tx="); put(if ble_mac_ok { "1" } else { "0" }); put("\r\n")
+        let ble_ll_ok = ble_ll_self_test()
+        put("ble_ll="); put(if ble_ll_ok { "1" } else { "0" }); put("\r\n")
 
         let tracker = bsp.TouchTracker.new(w.to_i32() - 1i32, h.to_i32() - 1i32)
         let touch_err_logged = false
