@@ -1,0 +1,31 @@
+# Architecture review 137: C6 connectable advertising chain listen
+
+Fresh Claude Haiku 5.5 (`opencode-go/claude-haiku-5-5#low`) reviewed new
+`c6_ble_adv_listen`, `c6_ble_adva_matches`, `c6_ble_set_adv_gap`,
+`c6_ble_radio_stop`, chain constants, and the DeviceVerify `ble_try_connectable`
+connectable ADV_IND loop. Source references: esp-open-radio gen2.c adv_channel
+(MIT) and docs/chips/esp32c6.md Table 4-5/Table 6-4.
+
+Review history: initial CHANGES REQUESTED on clear order and missing stop on
+TX timeout; fixed. Re-review CHANGES REQUESTED on an unsupported extra
+post-SCAN_RSP RX window (no AdvA check, restart race, no spec basis, ignored
+TX result); removed. Final simplification removed scan-response arming
+entirely (no chain 0x07, no rsp buffer), so no automatic reply can be sent to
+any received packet and no response TX race exists; SCAN_REQ is observed and
+reported but not answered (documented ceiling). Fresh re-review verdict
+APPROVE WITH NOTES: chain 0x0B TX then auto RX via Disabled bit; all timeout
+paths bounded and stop radio; AdvA RX bytes 8..13 vs TX bytes 2..7; type5
+len34 AdvA match -> ConnectInd; no false ConnectInd; app signature matches.
+Low notes recorded: stale comment on c6_ble_set_adv_gap mentioning scan
+response; no MMIO-free unit test for AdvA compare; CRC_GOOD clear timing and
+choosing chain bit3 RX start are hardware-verified only.
+
+Hardware history: image d636ba03... flashed, 60 s gate passed; Mac
+CoreBluetooth central discovered PUREBLOOD-C6 (`found name=PUREBLOOD-C6
+rssi=-34`) during the adv-listen loop and C6 captured/answered a real SCAN_REQ
+(`scans=1`, `connect_req=0`). Final simplified image
+41404215809ebd13ce3a368828df4a351432447bae14c6792adb6c8fa67752de was built
+but its flash failed (`Failed to connect to ESP32-C6: No serial data received`
+despite /dev/cu.usbmodem3101 present), so final-image hardware evidence is
+pending a board replug/repower. Pairing/CONNECT_IND capture is still not
+implemented.

@@ -43,6 +43,7 @@ pub const C6_BT_MAC_RX_BUF_LO: u64 = C6_BT_MAC_BASE + 0x834u64
 pub const C6_BT_MAC_BUF_HI: u64 = C6_BT_MAC_BASE + 0x844u64
 pub const C6_BT_MAC_RX_WINDOW: u64 = C6_BT_MAC_BASE + 0x854u64
 pub const C6_BT_MAC_RX_STATUS: u64 = C6_BT_MAC_BASE + 0x860u64
+pub const C6_BT_MAC_GAP: u64 = C6_BT_MAC_BASE + 0x650u64
 
 // BTBB enable/reset registers (Table 3-3).
 pub const C6_BT_BB_CTRL_008: u64 = C6_BT_BB_BASE + 0x008u64
@@ -56,6 +57,15 @@ pub const C6_BLE_CRC_INIT: u32 = 0x0055_5555u32
 pub const C6_BLE_PKT_FMT2: u32 = 0x0203_00FFu32
 pub const C6_BLE_RX_WINDOW: u32 = 21000u32
 pub const C6_BLE_MAX_PDU_BYTES: u64 = 255u64
+pub const C6_BT_CHAIN_ONE: u32 = 1u32
+pub const C6_BT_CHAIN_LAST: u32 = 3u32
+pub const C6_BT_CHAIN_THEN_TX: u32 = 7u32
+pub const C6_BT_CHAIN_THEN_RX: u32 = 11u32
+pub const C6_BLE_ADV_GAP_US: u32 = 142u32
+pub const C6_BLE_CONNECT_IND_TYPE: u8 = 5u8
+pub const C6_BLE_CONNECT_IND_LEN: u8 = 34u8
+pub const C6_BLE_SCAN_REQ_TYPE: u8 = 3u8
+pub const C6_BLE_SCAN_REQ_LEN: u8 = 12u8
 
 /// BLE channel (0..39) frequency offset above 2402 MHz (Table 4-8).
 pub fn c6_ble_chan_freq_offset(chan: u32) -> Option<u32> {
@@ -265,4 +275,105 @@ test "BTBB +0x8C8 clear keeps low 16 bits (Table 3-3)" {
     assert c6_btbb_ctrl_8c8_value(0xFFFF_FFFFu32) == 0x0000_FFFFu32
     assert c6_btbb_ctrl_8c8_value(0x1234_5678u32) == 0x0000_5678u32
     assert c6_btbb_ctrl_8c8_value(0u32) == 0u32
+}
+
+@derive(Eq, Copy, Show)
+pub enum BleAdvListen {
+    ConnectInd,
+    ScanReq,
+    OtherPacket,
+    BadCrc,
+    NoPacket,
+    TxFailed,
+}
+
+/// Sets the BTMAC answer gap (0x650 low 10 bits) used when a scan response
+/// follows a received SCAN_REQ. C6 measured value is 142 (E267).
+pub fn c6_ble_set_adv_gap(gap: u32) needs { soc.Mmio } {
+    let old: u32 = soc.reg_read32(C6_BT_MAC_GAP)
+    soc.reg_write32(C6_BT_MAC_GAP, (old & ~0x3FFu32) | (gap & 0x3FFu32))
+    soc.reg_fence()
+}
+
+priv fn c6_ble_radio_stop(max_polls: u64) needs { soc.Mmio } {
+    soc.reg_write32(C6_BT_MAC_CHAIN, C6_BT_CHAIN_ONE)
+    soc.reg_write32(C6_BT_MAC_CMD_DISABLE, 1u32)
+    let _ = c6_ble_wait_event(C6_BT_MAC_EVT_DISABLED, max_polls)
+    soc.reg_fence()
+}
+
+/// Compares the received payload AdvA (RX bytes 8..13) with the transmitted
+/// AdvA (TX bytes 2..7) in the C6 MAC packet buffers.
+priv fn c6_ble_adva_matches(rx_addr: u64, tx_addr: u64) -> bool needs { soc.Mmio } {
+    let i: u64 = 0u64
+    while i < 6u64 {
+        if c6_ble_read_buffer_byte(rx_addr, 8u64 + i) != c6_ble_read_buffer_byte(tx_addr, 2u64 + i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// One connectable advertising channel event from esp-open-radio gen2.c:
+/// transmit the ADV_IND at `tx_addr` (chain 0x0B = TX then auto RX after the
+/// Disabled event) and classify the received response. The scan response is
+/// intentionally not armed (no chain 0x07), so any received packet can never
+/// trigger an automatic reply; SCAN_REQ is reported as observed but not
+/// answered (active-scan response is a later stage). Returns ConnectInd for a
+/// CRC-good CONNECT_IND (type5 len34) whose AdvA matches ours, keeping the RX
+/// buffer for the caller; ScanReq for a CRC-good SCAN_REQ addressed to us.
+pub fn c6_ble_adv_listen(chan: u32, tx_addr: u64, rx_addr: u64, tx_polls: u64, rx_polls: u64) -> BleAdvListen needs { soc.Mmio } {
+    let .Some(off) = c6_ble_chan_freq_offset(chan) else { return .TxFailed }
+    let .Some(white) = c6_ble_whiten_init(chan) else { return .TxFailed }
+    soc.reg_write32(C6_BT_MAC_TX_FREQ, off)
+    soc.reg_write32(C6_BT_MAC_WHITEN_INIT, white)
+    soc.reg_write32(C6_BT_MAC_TX_BUF_LO, c6_ble_buffer_lo(tx_addr))
+    soc.reg_write32(C6_BT_MAC_EVT_ADDRESS, 0u32)
+    soc.reg_write32(C6_BT_MAC_EVT_END, 0u32)
+    soc.reg_write32(C6_BT_MAC_EVT_DISABLED, 0u32)
+    soc.reg_write32(C6_BT_MAC_EVT_CRC_GOOD, 0u32)
+    soc.reg_write32(C6_BT_MAC_EVT_ILLEGAL, 0u32)
+    soc.reg_write32(C6_BT_MAC_CHAIN, C6_BT_CHAIN_THEN_RX)
+    soc.reg_write32(C6_BT_MAC_CMD_START_TX, 1u32)
+    if !c6_ble_wait_event(C6_BT_MAC_EVT_END, tx_polls) {
+        c6_ble_radio_stop(tx_polls)
+        return .TxFailed
+    }
+    soc.reg_write32(C6_BT_MAC_EVT_ADDRESS, 0u32)
+    soc.reg_write32(C6_BT_MAC_EVT_END, 0u32)
+    if !c6_ble_wait_event(C6_BT_MAC_EVT_DISABLED, rx_polls) {
+        c6_ble_radio_stop(rx_polls)
+        return .TxFailed
+    }
+    // Chain bit3 (Disabled to receive) auto-starts the RX window. Do not arm
+    // chain 0x07, so no automatic response is sent to any received packet.
+    let got_addr: bool = c6_ble_wait_event(C6_BT_MAC_EVT_ADDRESS, rx_polls)
+    let got_end: bool = got_addr && c6_ble_wait_event(C6_BT_MAC_EVT_END, rx_polls)
+    if !got_end {
+        c6_ble_radio_stop(rx_polls)
+        return .NoPacket
+    }
+    let good: bool = soc.reg_read32(C6_BT_MAC_EVT_CRC_GOOD) != 0u32
+    if !good {
+        c6_ble_radio_stop(rx_polls)
+        return .BadCrc
+    }
+    let ptype: u8 = c6_ble_read_buffer_byte(rx_addr, 0u64) & 0x0Fu8
+    let plen: u8 = c6_ble_read_buffer_byte(rx_addr, 1u64)
+    let match_addr: bool = c6_ble_adva_matches(rx_addr, tx_addr)
+    let is_scan: bool = ptype == C6_BLE_SCAN_REQ_TYPE && plen == C6_BLE_SCAN_REQ_LEN && match_addr
+    let is_conn: bool = ptype == C6_BLE_CONNECT_IND_TYPE && plen == C6_BLE_CONNECT_IND_LEN && match_addr
+    c6_ble_radio_stop(rx_polls)
+    if is_conn { return .ConnectInd }
+    if is_scan { return .ScanReq }
+    .OtherPacket
+}
+
+test "BLE connectable advertising constants match the gen2 measured sequence" {
+    assert C6_BT_CHAIN_ONE == 1u32 && C6_BT_CHAIN_LAST == 3u32
+    assert C6_BT_CHAIN_THEN_TX == 7u32 && C6_BT_CHAIN_THEN_RX == 11u32
+    assert C6_BLE_ADV_GAP_US == 142u32 && C6_BLE_CONNECT_IND_TYPE == 5u8
+    assert C6_BLE_CONNECT_IND_LEN == 34u8
+    assert C6_BLE_SCAN_REQ_TYPE == 3u8 && C6_BLE_SCAN_REQ_LEN == 12u8
 }
