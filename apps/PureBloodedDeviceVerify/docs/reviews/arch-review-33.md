@@ -10,6 +10,9 @@ hop/sca, and never sets Paired (pairs stays 0; PAIR logs ok=0 connect_req=N).
 Verdict APPROVE WITH NOTES, no blocker/high/medium; final simplification
 removed SCAN_RSP arming and the rsp buffer.
 
-Hardware: d636 image central discovery + SCAN_REQ capture as recorded in
-arch-review-137; final 414042 image flash blocked by board not entering
-download mode. Check/lint 0; DeviceVerify 16 tests; root 405 passed.
+Hardware: final 414042 image flashed after board replug, 60 s gate passed,
+boot capture bytes=2424 shows ble_ll=1/ble_mac_tx=1 and all prior checks;
+Mac central discovered PUREBLOOD-C6 during the adv-listen loop and the device
+logged events=200 scans=0 other=1 connect_req=0 (no CONNECT_IND). Evidence in
+docs/reviews/c6-ble-adv-evidence.txt. Check/lint 0; DeviceVerify 16 tests; root
+405 passed.

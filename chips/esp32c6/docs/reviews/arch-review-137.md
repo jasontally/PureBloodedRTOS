@@ -24,8 +24,9 @@ Hardware history: image d636ba03... flashed, 60 s gate passed; Mac
 CoreBluetooth central discovered PUREBLOOD-C6 (`found name=PUREBLOOD-C6
 rssi=-34`) during the adv-listen loop and C6 captured/answered a real SCAN_REQ
 (`scans=1`, `connect_req=0`). Final simplified image
-41404215809ebd13ce3a368828df4a351432447bae14c6792adb6c8fa67752de was built
-but its flash failed (`Failed to connect to ESP32-C6: No serial data received`
-despite /dev/cu.usbmodem3101 present), so final-image hardware evidence is
-pending a board replug/repower. Pairing/CONNECT_IND capture is still not
-implemented.
+41404215809ebd13ce3a368828df4a351432447bae14c6792adb6c8fa67752de was flashed
+after board replug; 60 s port gate passed; boot capture bytes=2424 shows
+ble_mac_tx=1 ble_ll=1 and all prior checks, no panic/WDT/backtrace; Mac central
+discovered PUREBLOOD-C6 (rssi=-20) during the connectable loop with events=200,
+scans=0/other=1, connect_req=0. CONNECT_IND capture, connection scheduling,
+GATT, and SMP pairing remain unimplemented; PAIR never sets Paired.

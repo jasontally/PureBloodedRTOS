@@ -1,0 +1,21 @@
+DeviceVerify connectable advertising / adv-listen hardware evidence
+Image: /tmp/deviceverify.bin at 0x100000 on /dev/cu.usbmodem3101
+SHA256: 41404215809ebd13ce3a368828df4a351432447bae14c6792adb6c8fa67752de
+60 s reboot gate: port remained present
+15 s boot capture (bytes=2424, panic=0, WDT=0, backtrace=0):
+silent=1 flac_sweep=1
+loopback=1 netlink=1 ipv6=1 lowpan=1 tcp=1 dhcp=1 slaac=1 dhcp6=1 mp3=1
+lp_core=1
+phy_init=1 status=1 flags=26269352 cal0=89 cal1=1
+bt_bb_init=1 bb2008=234881024 bb2018=370157578
+ble_mac_tx=1
+ble_ll=1
+Mac CoreBluetooth central during PAIR connectable loop:
+central: found name=PUREBLOOD-C6 rssi=-20 state=0; connect_called
+device: ble connind found=0 backend=adv-listen events=200 scans=0 txfail=0
+        none=599 other=1 bad=0
+        ble pair ok=0 backend=adv-listen connect_req=0 pairs=0
+Previous image d636ba03 captured a real SCAN_REQ (scans=1) and answered it;
+this final image removes scan-response arming, so SCAN_REQ is observed only.
+Ceiling: CONNECT_IND was not captured (connect_req=0); LL connection
+scheduling, GATT, and SMP pairing are not implemented; PAIR never sets Paired.
