@@ -1,0 +1,21 @@
+ESP32-C6 adaptive demo build and hardware run evidence
+Image: /tmp/adaptivedemo.bin at flash 0x100000 on /dev/cu.usbmodem3101
+SHA256: 5180b73bd0522255d0bbfeee0a11a0b4e205bd193df4717084159c57f1230181
+ELF: /tmp/adaptivedemo.elf (riscv32imac, blood-dev-new10, chips/esp32c6/linker/esp32c6.ld)
+Source uses shared blooddemocore Ichor Skimmer / Crimson Synth core scaled by
+fit_for() to 368x448 panel and touch mapped back to 360x360 core space; starts
+silent with st[blooddemocore.P_VOL_LEVEL] = 0 (main.blood:219).
+60 s reboot gate: /dev/cu.usbmodem3101 remained present for all 60 s after flash.
+15 s serial capture summary (bytes 2322, panic 0, WDT 0, backtrace 0):
+=== ICHOR SKIMMER / CRIMSON SYNTH (ESP32-C6) ===
+fit=368 off=0,40
+detail=2
+frame=0 ms=120 hash=58200
+frame=1 ms=107 hash=58200
+frame=10 ms=107 hash=872
+...
+frame=120 ms=123 hash=1811
+Restored final DeviceVerify image afterwards: sha256
+06a13d79ad0b65987fb746fe8f5258f053e8fe43f01cc7d04e9d51a6bde09796; 60 s gate
+passed; serial shows phy_init=1 status=1 flags=26269352 cal0=89 cal1=1,
+bt_bb_init=1, ble_mac_tx=1, silent=1, flac_sweep=1, no panic/WDT/backtrace.
