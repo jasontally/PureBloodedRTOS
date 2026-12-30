@@ -91,10 +91,10 @@ projects:
 | Project | Repository | Provides |
 | --- | --- | --- |
 | PureBloodedRTOS | [jasontally/PureBloodedRTOS](https://github.com/jasontally/PureBloodedRTOS) | Pure-Blood kernel (tasks, scheduler, queues, timers, synchronization) and ESP32-S3 port |
-| PureBloodedPlatform | [jasontally/PureBloodedPlatform](https://github.com/jasontally/PureBloodedPlatform) | `soc` (registers/memory map), `runtime` (startup, console, time, heap, panic, interrupts), `drivers`, and `boot` |
-| PureBloodedESP32S3 | [jasontally/PureBloodedESP32S3](https://github.com/jasontally/PureBloodedESP32S3) | Live ESP32-S3 layers for `soc.Mmio`, `runtime.Cpu`/`Time`/`Console`, interrupts, `boot.Flash`, and `boot.BootTarget` |
-| PureBloodedBSP | [jasontally/PureBloodedBSP](https://github.com/jasontally/PureBloodedBSP) | Generic board services, reusable device components, and the Waveshare ESP32-S3-Touch-LCD-1.85C board package |
-| blood-esp32-demo | [jasontally/blood-esp32-demo](https://github.com/jasontally/blood-esp32-demo) | Complete application example and game using the full PureBlooded stack on ESP32-S3 |
+| PureBloodedPlatform | [jasontally/PureBloodedPlatform](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform) | `soc` (registers/memory map), `runtime` (startup, console, time, heap, panic, interrupts), `drivers`, and `boot` |
+| PureBloodedESP32S3 | [jasontally/PureBloodedESP32S3](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32s3) | Live ESP32-S3 layers for `soc.Mmio`, `runtime.Cpu`/`Time`/`Console`, interrupts, `boot.Flash`, and `boot.BootTarget` |
+| PureBloodedBSP | [jasontally/PureBloodedBSP](https://github.com/jasontally/PureBloodedRTOS/tree/main/bsp) | Generic board services, reusable device components, and the Waveshare ESP32-S3-Touch-LCD-1.85C board package |
+| blood-esp32-demo | [jasontally/blood-esp32-demo](https://github.com/jasontally/PureBloodedRTOS/tree/main/apps/blood-esp32-demo) | Complete application example and game using the full PureBlooded stack on ESP32-S3 |
 
 PureBloodedRTOS is an optional kernel layer above the compiler port primitives. ESP32-S3 applications such as `blood-esp32-demo` depend on it; `PureBloodedDeviceVerify` and `PureBloodedAdaptiveDemo` on ESP32-C6 do not. Platform packages never depend on the RTOS kernel. See [Stack layers](../README.md#stack-layers) in the root README for the layer map and dependency rules.
 

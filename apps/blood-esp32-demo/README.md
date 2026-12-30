@@ -1,4 +1,4 @@
-[![blood-esp32-demo — Crimson Eclipse demo for the round 360 board](assets/og.svg)](https://github.com/jasontally/blood-esp32-demo)
+[![blood-esp32-demo — Crimson Eclipse demo for the round 360 board](assets/og.svg)](https://github.com/jasontally/PureBloodedRTOS/tree/main/apps/blood-esp32-demo)
 
 # Blood — ESP32-S3 demo
 
@@ -9,9 +9,9 @@ The visuals, fluid simulation, UI/game state machines, device protocols, startup
 RTOS tasks, and audio DSP are written in [Blood](https://github.com/anomalyco/blood)
 on the PureBlooded stack:
 [PureBloodedRTOS](https://github.com/jasontally/PureBloodedRTOS),
-[PureBloodedPlatform](https://github.com/jasontally/PureBloodedPlatform),
-[PureBloodedBSP](https://github.com/jasontally/PureBloodedBSP), and
-[PureBloodedESP32S3](https://github.com/jasontally/PureBloodedESP32S3).
+[PureBloodedPlatform](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform),
+[PureBloodedBSP](https://github.com/jasontally/PureBloodedRTOS/tree/main/bsp), and
+[PureBloodedESP32S3](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32s3).
 The firmware is **zero-FFI**: no C, assembly, ESP-IDF, or FFI code remains, and
 the package has no `ffi: Ffi {}` entry, no `std.Unsafe`, and no
 `std.ffi.ForeignBuf` slices. Fixed framebuffer, PSRAM, and DMA memory is opened
@@ -182,9 +182,9 @@ This demo builds on and takes inspiration from these projects:
   `@section`), and the blood-lang.org visual identity/fonts (Anton 700,
   OpenMono Kinky 400) used for the on-device branding.
 - [PureBloodedRTOS](https://github.com/jasontally/PureBloodedRTOS),
-  [PureBloodedPlatform](https://github.com/jasontally/PureBloodedPlatform),
-  [PureBloodedESP32S3](https://github.com/jasontally/PureBloodedESP32S3), and
-  [PureBloodedBSP](https://github.com/jasontally/PureBloodedBSP) — the
+  [PureBloodedPlatform](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform),
+  [PureBloodedESP32S3](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32s3), and
+  [PureBloodedBSP](https://github.com/jasontally/PureBloodedRTOS/tree/main/bsp) — the
   pure-Blood RTOS, platform, live layers, board package, and `runtime.Memory`
   capability model the firmware runs on.
 - [Waveshare ESP32-S3-Touch-LCD-1.85C](https://github.com/waveshareteam/ESP32-S3-Touch-LCD-1.85C)

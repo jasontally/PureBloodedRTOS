@@ -626,6 +626,8 @@ priv fn verify_task(_arg: u32) {
         put("ipv6="); put(if ipv6_ok { "1" } else { "0" }); put("\r\n")
         let lowpan_ok = net.lowpan_self_test()
         put("lowpan="); put(if lowpan_ok { "1" } else { "0" }); put("\r\n")
+        let tcp_ok = net.tcp_self_test()
+        put("tcp="); put(if tcp_ok { "1" } else { "0" }); put("\r\n")
         // Canonical owners: esp32c6.C6_PHY_BT_FILTER_REG (0x600A0900) and
         // esp32c6.C6_PHY_RFRX_SAT_CTRL_REG (0x600A705C) in rf.blood.
         let rf_bt = soc.reg_read32(0x600A_0900u64)

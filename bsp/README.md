@@ -1,11 +1,11 @@
-[![PureBloodedBSP — Board services, components, board packages](assets/og.svg)](https://github.com/jasontally/PureBloodedBSP)
+[![PureBloodedBSP — Board services, components, board packages](assets/og.svg)](https://github.com/jasontally/PureBloodedRTOS/tree/main/bsp)
 
 # PureBloodedBSP
 
 Generic, reusable board support packages in pure Blood. This repository is
 independent of any game or application. Applications depend on the board
 package they use; board protocols depend only on platform driver service
-interfaces from [PureBloodedPlatform](https://github.com/jasontally/PureBloodedPlatform).
+interfaces from [PureBloodedPlatform](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform).
 
 ## Platform status
 
@@ -36,13 +36,13 @@ Driver service fakes let the board and component logic run in host tests.
 | Project | Repository | Role |
 | --- | --- | --- |
 | PureBloodedRTOS | [jasontally/PureBloodedRTOS](https://github.com/jasontally/PureBloodedRTOS) | Kernel and ESP32-S3 / ESP32-C6 ports |
-| PureBloodedPlatform | [jasontally/PureBloodedPlatform](https://github.com/jasontally/PureBloodedPlatform) | `soc`, `runtime`, `drivers`, `boot` contracts and ESP32-S3 driver layers |
-| PureBloodedESP32S3 | [jasontally/PureBloodedESP32S3](https://github.com/jasontally/PureBloodedESP32S3) | Live ESP32-S3 layers for `soc.Mmio`, CPU, time, console, interrupts, flash, and boot |
-| PureBloodedESP32C6 | [jasontally/PureBloodedESP32C6](https://github.com/jasontally/PureBloodedESP32C6) | Live ESP32-C6 (RISC-V) layers: MMIO, console, GPIO/I2C/SPI, CO5300 AMOLED, CST820 touch, AXP2101 PMIC, I2S |
+| PureBloodedPlatform | [jasontally/PureBloodedPlatform](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform) | `soc`, `runtime`, `drivers`, `boot` contracts and ESP32-S3 driver layers |
+| PureBloodedESP32S3 | [jasontally/PureBloodedESP32S3](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32s3) | Live ESP32-S3 layers for `soc.Mmio`, CPU, time, console, interrupts, flash, and boot |
+| PureBloodedESP32C6 | [jasontally/PureBloodedESP32C6](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32c6) | Live ESP32-C6 (RISC-V) layers: MMIO, console, GPIO/I2C/SPI, CO5300 AMOLED, CST820 touch, AXP2101 PMIC, I2S |
 | PureBloodedBSP | this repository | Generic board services, components, and board packages |
-| blood-esp32-demo | [jasontally/blood-esp32-demo](https://github.com/jasontally/blood-esp32-demo) | Complete application example using the round ESP32-S3 board package |
-| PureBloodedAdaptiveDemo | [jasontally/PureBloodedAdaptiveDemo](https://github.com/jasontally/PureBloodedAdaptiveDemo) | Device-agnostic demo core that fits both the round 360x360 and tall 368x448 panels |
-| PureBloodedDeviceVerify | [jasontally/PureBloodedDeviceVerify](https://github.com/jasontally/PureBloodedDeviceVerify) | Cross-device hardware verification image for the board family |
+| blood-esp32-demo | [jasontally/blood-esp32-demo](https://github.com/jasontally/PureBloodedRTOS/tree/main/apps/blood-esp32-demo) | Complete application example using the round ESP32-S3 board package |
+| PureBloodedAdaptiveDemo | [jasontally/PureBloodedAdaptiveDemo](https://github.com/jasontally/PureBloodedRTOS/tree/main/apps/PureBloodedAdaptiveDemo) | Device-agnostic demo core that fits both the round 360x360 and tall 368x448 panels |
+| PureBloodedDeviceVerify | [jasontally/PureBloodedDeviceVerify](https://github.com/jasontally/PureBloodedRTOS/tree/main/apps/PureBloodedDeviceVerify) | Cross-device hardware verification image for the board family |
 
 An application depends on a board package (for example
 `waveshare_esp32s3_touch_lcd_1_85c` by Git repo + revision + path) and
@@ -65,7 +65,7 @@ blood test
 
 Host tests use fake driver layers and need no hardware. Device integration
 with the pure-Blood platform/RTOS needs the target compiler described in
-[PureBloodedPlatform](https://github.com/jasontally/PureBloodedPlatform):
+[PureBloodedPlatform](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform):
 branch `pureblooded-target` for ESP32-S3 and branch `riscv-port` for ESP32-C6.
 
 ## Stack layers

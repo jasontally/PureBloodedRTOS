@@ -1,4 +1,4 @@
-[![PureBloodedPlatform — soc, runtime, drivers and boot](assets/og.svg)](https://github.com/jasontally/PureBloodedPlatform)
+[![PureBloodedPlatform — soc, runtime, drivers and boot](assets/og.svg)](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform)
 
 # PureBloodedPlatform
 
@@ -13,7 +13,7 @@ repository path/revision (tag the release for stability).
 
 - **Tested:** ESP32-S3 (dual-core Xtensa LX7), on the Waveshare
   ESP32-S3-Touch-LCD-1.85C board, with the live layers from
-  [PureBloodedESP32S3](https://github.com/jasontally/PureBloodedESP32S3).
+  [PureBloodedESP32S3](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32s3).
 - **In progress:** ESP32-C6 (single-core 32-bit RISC-V, RV32IMAC). Do not
   assume ESP32-C6 or other ESP32 variants are verified yet.
 - The packages are host-testable with fake `soc.Mmio` and service layers.
@@ -41,9 +41,9 @@ entry or `std.Unsafe` in applications.
 | --- | --- | --- |
 | PureBloodedRTOS | [jasontally/PureBloodedRTOS](https://github.com/jasontally/PureBloodedRTOS) | Kernel and ESP32-S3 / ESP32-C6 ports (tasks, scheduler, queues, timers, synchronization) |
 | PureBloodedPlatform | this repository | `soc`, `runtime`, `drivers`, `boot` |
-| PureBloodedESP32S3 | [jasontally/PureBloodedESP32S3](https://github.com/jasontally/PureBloodedESP32S3) | Live ESP32-S3 layers over `soc`/`runtime`/`boot` services |
-| PureBloodedBSP | [jasontally/PureBloodedBSP](https://github.com/jasontally/PureBloodedBSP) | Generic board services, reusable device components, and the Waveshare board package |
-| blood-esp32-demo | [jasontally/blood-esp32-demo](https://github.com/jasontally/blood-esp32-demo) | Complete application example using the full stack |
+| PureBloodedESP32S3 | [jasontally/PureBloodedESP32S3](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32s3) | Live ESP32-S3 layers over `soc`/`runtime`/`boot` services |
+| PureBloodedBSP | [jasontally/PureBloodedBSP](https://github.com/jasontally/PureBloodedRTOS/tree/main/bsp) | Generic board services, reusable device components, and the Waveshare board package |
+| blood-esp32-demo | [jasontally/blood-esp32-demo](https://github.com/jasontally/PureBloodedRTOS/tree/main/apps/blood-esp32-demo) | Complete application example using the full stack |
 
 How to use them together: an application depends on a board package from
 PureBloodedBSP (which depends on these `drivers` interfaces), the platform

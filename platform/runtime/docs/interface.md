@@ -208,7 +208,7 @@ PLL frequency, pre-divider, cache enables, and mapped PSRAM page/byte counts.
 The installed stable compiler lacks `std.hw`, `std.target`, and `std.port`, so
 this package does not embed a live hardware layer while it must pass stable
 `blood check`. The live layers are owned by the separate
-[PureBloodedESP32S3](https://github.com/jasontally/PureBloodedESP32S3) package
+[PureBloodedESP32S3](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32s3) package
 (namespace `esp32s3`), not by runtime:
 
 1. **`soc.Mmio`** (`fn read32(u64) -> u32`, `fn write32(u64, u32)`, `fn fence()`):

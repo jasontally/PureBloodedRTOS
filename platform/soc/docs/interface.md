@@ -19,7 +19,7 @@ The package has two layers of contract:
 The released compiler 0.0.26 has no `std.hw` and refuses `@intrinsic` outside
 `std`/`compiler`. Therefore `soc` does not embed a live device layer. The
 `esp32s3` integration package in
-[PureBloodedESP32S3](https://github.com/jasontally/PureBloodedESP32S3) supplies
+[PureBloodedESP32S3](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32s3) supplies
 the live `soc.Mmio` layer using the target's volatile load/store and barrier
 primitives (the compiler from [jasontally/blood](https://github.com/jasontally/blood)
 branch `pureblooded-target`, based on Blood v0.0.26, exposes

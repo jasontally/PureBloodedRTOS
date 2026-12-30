@@ -1,4 +1,4 @@
-[![PureBloodedESP32S3 — ESP32-S3 live integration](assets/og.svg)](https://github.com/jasontally/PureBloodedESP32S3)
+[![PureBloodedESP32S3 — ESP32-S3 live integration](assets/og.svg)](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32s3)
 
 # PureBloodedESP32S3
 
@@ -36,9 +36,9 @@ Then build with `/path/to/blood-dev` and `BLOOD_STD_STORE=/path/to/stdstore`.
 See [docs/interface.md](docs/interface.md) for the complete live-layer
 contract, `provide` examples, interrupt wiring, startup/boot entry, linker
 layouts, and hardware-verification notes. Stable contracts live in
-[PureBloodedPlatform](https://github.com/jasontally/PureBloodedPlatform)
+[PureBloodedPlatform](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform)
 (`soc`, `runtime`, `boot`); board packages live in
-[PureBloodedBSP](https://github.com/jasontally/PureBloodedBSP); the kernel and
+[PureBloodedBSP](https://github.com/jasontally/PureBloodedRTOS/tree/main/bsp); the kernel and
 port live in [PureBloodedRTOS](https://github.com/jasontally/PureBloodedRTOS).
 
 ## How it fits the stack

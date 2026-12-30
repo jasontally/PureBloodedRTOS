@@ -1,4 +1,4 @@
-[![PureBloodedESP32C6 — ESP32-C6 live integration](assets/og.svg)](https://github.com/jasontally/PureBloodedESP32C6)
+[![PureBloodedESP32C6 — ESP32-C6 live integration](assets/og.svg)](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32c6)
 
 # PureBloodedESP32C6
 

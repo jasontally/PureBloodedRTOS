@@ -1,4 +1,4 @@
-[![PureBloodedDeviceVerify — Hardware checks for the board family](assets/og.svg)](https://github.com/jasontally/PureBloodedDeviceVerify)
+[![PureBloodedDeviceVerify — Hardware checks for the board family](assets/og.svg)](https://github.com/jasontally/PureBloodedRTOS/tree/main/apps/PureBloodedDeviceVerify)
 
 # PureBloodedDeviceVerify
 

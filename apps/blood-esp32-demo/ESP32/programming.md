@@ -290,5 +290,5 @@ or rendering the whole screen when only a small widget changed.
   ESP-IDF config and measure changes with the serial profile.
 - Current references: [jasontally/blood](https://github.com/jasontally/blood)
   branch `pureblooded-target`, the demo firmware in
-  [blood-esp32-demo](https://github.com/jasontally/blood-esp32-demo), and the
+  [blood-esp32-demo](https://github.com/jasontally/PureBloodedRTOS/tree/main/apps/blood-esp32-demo), and the
   PureBlooded platform/RTOS/BSP repositories listed in its README.

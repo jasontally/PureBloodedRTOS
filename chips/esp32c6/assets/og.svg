@@ -132,7 +132,7 @@
   <!-- name, role, repo url -->
   <text x="224" y="108" font-family="OpenMono" font-weight="700" font-size="38" fill="#f2ebde" letter-spacing="-0.5">PureBloodedESP32C6</text>
   <text x="224" y="142" font-family="OpenMono" font-weight="400" font-size="16" fill="#b7ada0">ESP32-C6 live integration</text>
-  <text x="1136" y="68" text-anchor="end" font-family="OpenMono" font-weight="700" font-size="13.5" fill="#e9e1d4" opacity="0.86">github.com/jasontally/PureBloodedESP32C6</text>
+  <text x="1136" y="68" text-anchor="end" font-family="OpenMono" font-weight="700" font-size="13.5" fill="#e9e1d4" opacity="0.86">github.com/jasontally/PureBloodedRTOS</text>
 
   <!-- plain two-line description -->
   <text x="64" y="216" font-family="OpenMono" font-weight="400" font-size="21" fill="#e9e1d4">ESP32-C6 hardware bindings in RISC-V: AMOLED, touch,</text>

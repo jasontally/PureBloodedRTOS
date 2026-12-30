@@ -1,4 +1,4 @@
-[![PureBloodedAdaptiveDemo — One layout core for multiple panels](assets/og.svg)](https://github.com/jasontally/PureBloodedAdaptiveDemo)
+[![PureBloodedAdaptiveDemo — One layout core for multiple panels](assets/og.svg)](https://github.com/jasontally/PureBloodedRTOS/tree/main/apps/PureBloodedAdaptiveDemo)
 
 # PureBloodedAdaptiveDemo
 
