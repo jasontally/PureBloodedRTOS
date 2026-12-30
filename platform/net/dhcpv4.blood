@@ -1,0 +1,315 @@
+/// Pure-Blood DHCPv4 (RFC 2131) BOOTP message codec and client state machine.
+namespace net
+
+pub const DHCP_HEADER_LEN: u64 = 236u64
+pub const DHCP_COOKIE: u32 = 0x6382_5363u32
+pub const DHCP_MIN_LEN: u64 = 240u64
+
+pub const DHCP_MSG_DISCOVER: u8 = 1u8
+pub const DHCP_MSG_OFFER: u8 = 2u8
+pub const DHCP_MSG_REQUEST: u8 = 3u8
+pub const DHCP_MSG_ACK: u8 = 5u8
+pub const DHCP_MSG_NAK: u8 = 6u8
+
+pub const DHCP_OPT_SUBNET: u8 = 1u8
+pub const DHCP_OPT_ROUTER: u8 = 3u8
+pub const DHCP_OPT_DNS: u8 = 6u8
+pub const DHCP_OPT_REQUESTED_IP: u8 = 50u8
+pub const DHCP_OPT_LEASE_TIME: u8 = 51u8
+pub const DHCP_OPT_MSG_TYPE: u8 = 53u8
+pub const DHCP_OPT_SERVER_ID: u8 = 54u8
+pub const DHCP_OPT_PARAM_LIST: u8 = 55u8
+pub const DHCP_OPT_END: u8 = 255u8
+
+@derive(Eq, Show)
+pub struct DhcpView {
+    pub op: u8,
+    pub xid: u32,
+    pub flags: u16,
+    pub ciaddr: u32,
+    pub yiaddr: u32,
+    /// BOOTP siaddr field (bytes 20..23). Server option 54 is in server_id.
+    pub server_ip: u32,
+    pub chaddr: [u8; 6],
+    pub msg_type: u8,
+    pub has_requested_ip: bool,
+    pub requested_ip: u32,
+    pub has_server_id: bool,
+    pub server_id: u32,
+    pub has_params: bool,
+    pub params: [u8; 8],
+    pub param_len: u8,
+    pub has_lease: bool,
+    pub lease_secs: u32,
+    pub has_subnet: bool,
+    pub subnet_mask: u32,
+    pub has_router: bool,
+    pub router: u32,
+    pub has_dns: bool,
+    pub dns: u32,
+}
+
+/// Parses a DHCPv4 message (BOOTP 236 bytes + magic cookie + TLVs). Requires
+/// op 1/2, htype 1, hlen 6, valid magic cookie, and well-formed options with
+/// a message-type option. Rejects truncated headers/options and unknown
+/// required malformed TLVs.
+pub fn parse_dhcp(data: [u8]) -> Option<DhcpView> {
+    if data.len() < DHCP_MIN_LEN { return .None }
+    let op = data[0u64]
+    if op != 1u8 && op != 2u8 { return .None }
+    if data[1u64] != 1u8 || data[2u64] != 6u8 { return .None }
+    if read_be32(data, 236u64) != DHCP_COOKIE { return .None }
+    let chaddr: [u8; 6] = [0u8; 6]
+    for i in 0..6u64 { chaddr[i] = data[28u64 + i] }
+    let msg_type: u8 = 0u8
+    let has_requested_ip: bool = false
+    let requested_ip: u32 = 0u32
+    let has_server_id: bool = false
+    let server_id: u32 = 0u32
+    let has_params: bool = false
+    let params: [u8; 8] = [0u8; 8]
+    let param_len: u8 = 0u8
+    let has_lease: bool = false
+    let lease_secs: u32 = 0u32
+    let has_subnet: bool = false
+    let subnet_mask: u32 = 0u32
+    let has_router: bool = false
+    let router: u32 = 0u32
+    let has_dns: bool = false
+    let dns: u32 = 0u32
+    let i: u64 = 240u64
+    let saw_end: bool = false
+    while i < data.len() {
+        let code = data[i]
+        if code == 0u8 { i += 1u64; continue }
+        if code == DHCP_OPT_END { saw_end = true; break }
+        if i + 1u64 >= data.len() { return .None }
+        let olen: u64 = data[i + 1u64].to_u64()
+        if i + 2u64 + olen > data.len() { return .None }
+        let val_off: u64 = i + 2u64
+        if code == DHCP_OPT_MSG_TYPE {
+            if olen != 1u64 { return .None }
+            msg_type = data[val_off]
+        } else if code == DHCP_OPT_REQUESTED_IP {
+            if olen != 4u64 { return .None }
+            has_requested_ip = true
+            requested_ip = read_be32(data, val_off)
+        } else if code == DHCP_OPT_SERVER_ID {
+            if olen != 4u64 { return .None }
+            has_server_id = true
+            server_id = read_be32(data, val_off)
+        } else if code == DHCP_OPT_PARAM_LIST {
+            has_params = true
+            let n: u64 = if olen > 8u64 { 8u64 } else { olen }
+            for k in 0..n { params[k] = data[val_off + k] }
+            param_len = n.to_u8()
+        } else if code == DHCP_OPT_LEASE_TIME {
+            if olen != 4u64 { return .None }
+            has_lease = true
+            lease_secs = read_be32(data, val_off)
+        } else if code == DHCP_OPT_SUBNET {
+            if olen != 4u64 { return .None }
+            has_subnet = true
+            subnet_mask = read_be32(data, val_off)
+        } else if code == DHCP_OPT_ROUTER {
+            if olen != 4u64 { return .None }
+            has_router = true
+            router = read_be32(data, val_off)
+        } else if code == DHCP_OPT_DNS {
+            if olen != 4u64 { return .None }
+            has_dns = true
+            dns = read_be32(data, val_off)
+        }
+        i = val_off + olen
+    }
+    if msg_type == 0u8 || !saw_end { return .None }
+    .Some(DhcpView {
+        op: op, xid: read_be32(data, 4u64), flags: read_be16(data, 10u64),
+        ciaddr: read_be32(data, 12u64), yiaddr: read_be32(data, 16u64),
+        server_ip: read_be32(data, 20u64), chaddr: chaddr, msg_type: msg_type,
+        has_requested_ip: has_requested_ip, requested_ip: requested_ip,
+        has_server_id: has_server_id, server_id: server_id,
+        has_params: has_params, params: params, param_len: param_len,
+        has_lease: has_lease, lease_secs: lease_secs,
+        has_subnet: has_subnet, subnet_mask: subnet_mask,
+        has_router: has_router, router: router, has_dns: has_dns, dns: dns,
+    })
+}
+
+priv fn dhcp_init_header(op: u8, xid: u32, mac: [u8; 6], flags: u16, mut out: [u8]) -> bool {
+    if out.len() < DHCP_MIN_LEN { return false }
+    for i in 0..240u64 { out[i] = 0u8 }
+    out[0u64] = op
+    out[1u64] = 1u8
+    out[2u64] = 6u8
+    write_be32(mut out, 4u64, xid)
+    write_be16(mut out, 10u64, flags)
+    for i in 0..6u64 { out[28u64 + i] = mac[i] }
+    write_be32(mut out, 236u64, DHCP_COOKIE)
+    true
+}
+
+/// Builds a DHCPDISCOVER requesting subnet/router/DNS parameters.
+pub fn build_dhcp_discover(xid: u32, mac: [u8; 6], mut out: [u8]) -> Option<u64> {
+    if out.len() < 249u64 { return .None }
+    if !dhcp_init_header(1u8, xid, mac, 0x8000u16, mut out) { return .None }
+    let i: u64 = 240u64
+    out[i] = DHCP_OPT_MSG_TYPE; out[i + 1u64] = 1u8; out[i + 2u64] = DHCP_MSG_DISCOVER; i += 3u64
+    out[i] = DHCP_OPT_PARAM_LIST; out[i + 1u64] = 3u8
+    out[i + 2u64] = DHCP_OPT_SUBNET; out[i + 3u64] = DHCP_OPT_ROUTER; out[i + 4u64] = DHCP_OPT_DNS
+    i += 5u64
+    out[i] = DHCP_OPT_END
+    .Some(i + 1u64)
+}
+
+/// Builds a DHCPREQUEST for `requested_ip` to `server_ip` with parameter list.
+pub fn build_dhcp_request(xid: u32, mac: [u8; 6], requested_ip: u32, server_ip: u32, mut out: [u8]) -> Option<u64> {
+    if out.len() < 261u64 { return .None }
+    if !dhcp_init_header(1u8, xid, mac, 0x8000u16, mut out) { return .None }
+    let i: u64 = 240u64
+    out[i] = DHCP_OPT_MSG_TYPE; out[i + 1u64] = 1u8; out[i + 2u64] = DHCP_MSG_REQUEST; i += 3u64
+    out[i] = DHCP_OPT_REQUESTED_IP; out[i + 1u64] = 4u8; write_be32(mut out, i + 2u64, requested_ip); i += 6u64
+    out[i] = DHCP_OPT_SERVER_ID; out[i + 1u64] = 4u8; write_be32(mut out, i + 2u64, server_ip); i += 6u64
+    out[i] = DHCP_OPT_PARAM_LIST; out[i + 1u64] = 3u8
+    out[i + 2u64] = DHCP_OPT_SUBNET; out[i + 3u64] = DHCP_OPT_ROUTER; out[i + 4u64] = DHCP_OPT_DNS
+    i += 5u64
+    out[i] = DHCP_OPT_END
+    .Some(i + 1u64)
+}
+
+/// Builds a server OFFER (msg type 2) with yiaddr/server id/lease/mask.
+pub fn build_dhcp_offer(xid: u32, mac: [u8; 6], yiaddr: u32, server_ip: u32, lease_secs: u32, subnet_mask: u32, mut out: [u8]) -> Option<u64> {
+    if out.len() < 262u64 { return .None }
+    if !dhcp_init_header(2u8, xid, mac, 0x8000u16, mut out) { return .None }
+    write_be32(mut out, 16u64, yiaddr)
+    write_be32(mut out, 20u64, server_ip)
+    let i: u64 = 240u64
+    out[i] = DHCP_OPT_MSG_TYPE; out[i + 1u64] = 1u8; out[i + 2u64] = DHCP_MSG_OFFER; i += 3u64
+    out[i] = DHCP_OPT_SERVER_ID; out[i + 1u64] = 4u8; write_be32(mut out, i + 2u64, server_ip); i += 6u64
+    out[i] = DHCP_OPT_LEASE_TIME; out[i + 1u64] = 4u8; write_be32(mut out, i + 2u64, lease_secs); i += 6u64
+    out[i] = DHCP_OPT_SUBNET; out[i + 1u64] = 4u8; write_be32(mut out, i + 2u64, subnet_mask); i += 6u64
+    out[i] = DHCP_OPT_END
+    .Some(i + 1u64)
+}
+
+/// Builds a server ACK (msg type 5) with yiaddr/server id/lease/mask/router/dns.
+pub fn build_dhcp_ack(xid: u32, mac: [u8; 6], yiaddr: u32, server_ip: u32, lease_secs: u32, subnet_mask: u32, router: u32, dns: u32, mut out: [u8]) -> Option<u64> {
+    if out.len() < 274u64 { return .None }
+    if !dhcp_init_header(2u8, xid, mac, 0u16, mut out) { return .None }
+    write_be32(mut out, 16u64, yiaddr)
+    write_be32(mut out, 20u64, server_ip)
+    let i: u64 = 240u64
+    out[i] = DHCP_OPT_MSG_TYPE; out[i + 1u64] = 1u8; out[i + 2u64] = DHCP_MSG_ACK; i += 3u64
+    out[i] = DHCP_OPT_SERVER_ID; out[i + 1u64] = 4u8; write_be32(mut out, i + 2u64, server_ip); i += 6u64
+    out[i] = DHCP_OPT_LEASE_TIME; out[i + 1u64] = 4u8; write_be32(mut out, i + 2u64, lease_secs); i += 6u64
+    out[i] = DHCP_OPT_SUBNET; out[i + 1u64] = 4u8; write_be32(mut out, i + 2u64, subnet_mask); i += 6u64
+    out[i] = DHCP_OPT_ROUTER; out[i + 1u64] = 4u8; write_be32(mut out, i + 2u64, router); i += 6u64
+    out[i] = DHCP_OPT_DNS; out[i + 1u64] = 4u8; write_be32(mut out, i + 2u64, dns); i += 6u64
+    out[i] = DHCP_OPT_END
+    .Some(i + 1u64)
+}
+
+@derive(Copy, Eq, Show)
+pub enum DhcpState { Init, Selecting, Requesting, Bound, Renewing, Rebinding }
+
+@derive(Copy, Eq, Show)
+pub enum DhcpEvent { DiscoverSent, OfferReceived, RequestSent, AckReceived, NakReceived, LeaseExpired }
+
+/// Client state machine: Init->Selecting->Requesting->Bound, renew/rebind
+/// timeouts return to Bound on ACK, NAK returns to Init.
+pub fn dhcp_step(state: DhcpState, ev: DhcpEvent) -> Option<DhcpState> {
+    match (state, ev) {
+        (.Init, .DiscoverSent) => .Some(.Selecting),
+        (.Selecting, .OfferReceived) => .Some(.Requesting),
+        (.Requesting, .RequestSent) => .Some(.Requesting),
+        (.Requesting, .AckReceived) => .Some(.Bound),
+        (.Requesting, .NakReceived) => .Some(.Init),
+        (.Bound, .LeaseExpired) => .Some(.Renewing),
+        (.Renewing, .AckReceived) => .Some(.Bound),
+        (.Renewing, .LeaseExpired) => .Some(.Rebinding),
+        (.Rebinding, .AckReceived) => .Some(.Bound),
+        (.Rebinding, .LeaseExpired) => .Some(.Init),
+        (_, .NakReceived) => .Some(.Init),
+        _ => .None,
+    }
+}
+
+/// Boot self-test: build/parse discover, request, offer, ACK; checks required
+/// options and client state transitions.
+pub fn dhcp_self_test() -> bool {
+    let mac: [u8; 6] = [2u8, 0u8, 0u8, 0u8, 0u8, 1u8]
+    let xid: u32 = 0x1234_5678u32
+    let dis: [u8; 320] = [0u8; 320]
+    let dn = build_dhcp_discover(xid, mac, mut dis) ?? 0u64
+    let dv = parse_dhcp(dis[0..dn]) ?? return false
+    if dv.op != 1u8 || dv.xid != xid || dv.msg_type != DHCP_MSG_DISCOVER || dv.chaddr != mac { return false }
+    let req: [u8; 320] = [0u8; 320]
+    let rn = build_dhcp_request(xid, mac, 0xC000_020Au32, 0xC000_0201u32, mut req) ?? 0u64
+    let rv = parse_dhcp(req[0..rn]) ?? return false
+    if rv.msg_type != DHCP_MSG_REQUEST || rv.xid != xid { return false }
+    let off: [u8; 320] = [0u8; 320]
+    let on = build_dhcp_offer(xid, mac, 0xC000_020Au32, 0xC000_0201u32, 3600u32, 0xFFFF_FF00u32, mut off) ?? 0u64
+    let ov = parse_dhcp(off[0..on]) ?? return false
+    if ov.msg_type != DHCP_MSG_OFFER || ov.yiaddr != 0xC000_020Au32 || !ov.has_lease || ov.lease_secs != 3600u32 { return false }
+    let ack: [u8; 320] = [0u8; 320]
+    let an = build_dhcp_ack(xid, mac, 0xC000_020Au32, 0xC000_0201u32, 3600u32, 0xFFFF_FF00u32, 0xC000_0201u32, 0x0808_0808u32, mut ack) ?? 0u64
+    let av = parse_dhcp(ack[0..an]) ?? return false
+    if av.msg_type != DHCP_MSG_ACK || !av.has_subnet || !av.has_router || !av.has_dns || av.dns != 0x0808_0808u32 { return false }
+    let s1 = dhcp_step(.Init, .DiscoverSent) ?? return false
+    let s2 = dhcp_step(s1, .OfferReceived) ?? return false
+    let s3 = dhcp_step(s2, .RequestSent) ?? return false
+    let s4 = dhcp_step(s3, .AckReceived) ?? return false
+    if s4 != .Bound { return false }
+    let s5 = dhcp_step(s4, .LeaseExpired) ?? return false
+    let s6 = dhcp_step(s5, .LeaseExpired) ?? return false
+    let s7 = dhcp_step(s6, .AckReceived) ?? return false
+    s7 == .Bound && dhcp_step(.Init, .AckReceived) is .None
+}
+
+test "DHCPv4 discover/request/offer/ack codec and state machine" {
+    assert dhcp_self_test()
+    let mac: [u8; 6] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8]
+    let out: [u8; 320] = [0u8; 320]
+    let n = build_dhcp_discover(7u32, mac, mut out) ?? 0u64
+    assert n == 249u64
+    let dv = parse_dhcp(out[0..n]) ?? return
+    assert dv.flags == 0x8000u16 && dv.has_params && dv.param_len == 3u8
+    assert dv.params[0u64] == DHCP_OPT_SUBNET && dv.params[1u64] == DHCP_OPT_ROUTER && dv.params[2u64] == DHCP_OPT_DNS
+    // Missing END, truncated TLV, and wrong known-option length are rejected.
+    assert parse_dhcp(out[0..n - 1u64]) is .None
+    let badlen: [u8; 320] = [0u8; 320]
+    for i in 0..n { badlen[i] = out[i] }
+    badlen[241u64] = 2u8
+    assert parse_dhcp(badlen[0..n]) is .None
+    let trunc: [u8; 320] = [0u8; 320]
+    for i in 0..246u64 { trunc[i] = out[i] }
+    assert parse_dhcp(trunc[0..246u64]) is .None
+    out[236u64] = 0u8
+    assert parse_dhcp(out[0..n]) is .None
+    let req: [u8; 320] = [0u8; 320]
+    let rn = build_dhcp_request(7u32, mac, 0xC000_020Au32, 0xC000_0201u32, mut req) ?? 0u64
+    assert rn == 261u64
+    let rv = parse_dhcp(req[0..rn]) ?? return
+    assert rv.has_requested_ip && rv.requested_ip == 0xC000_020Au32
+    assert rv.has_server_id && rv.server_id == 0xC000_0201u32
+    assert rv.flags == 0x8000u16 && rv.has_params && rv.param_len == 3u8
+    let off: [u8; 320] = [0u8; 320]
+    let on = build_dhcp_offer(7u32, mac, 0xC000_020Au32, 0xC000_0201u32, 60u32, 0xFFFF_FF00u32, mut off) ?? 0u64
+    assert on == 262u64
+    let ov = parse_dhcp(off[0..on]) ?? return
+    assert ov.has_server_id && ov.server_id == 0xC000_0201u32 && ov.has_subnet
+    let exact: [u8; 262] = [0u8; 262]
+    assert build_dhcp_offer(7u32, mac, 1u32, 2u32, 3u32, 4u32, mut exact) == .Some(262u64)
+    let one_short: [u8; 261] = [0u8; 261]
+    assert build_dhcp_offer(7u32, mac, 1u32, 2u32, 3u32, 4u32, mut one_short) is .None
+    let ack: [u8; 320] = [0u8; 320]
+    let an = build_dhcp_ack(7u32, mac, 0xC000_020Au32, 0xC000_0201u32, 60u32, 0xFFFF_FF00u32, 0xC000_0201u32, 0x0808_0808u32, mut ack) ?? 0u64
+    assert an == 274u64
+    let av = parse_dhcp(ack[0..an]) ?? return
+    assert av.chaddr == mac && av.server_ip == 0xC000_0201u32 && av.has_server_id && av.server_id == 0xC000_0201u32
+    assert av.has_router && av.has_dns && av.flags == 0u16
+    let short: [u8; 10] = [0u8; 10]
+    assert parse_dhcp(short[0..10u64]) is .None
+    let tiny: [u8; 64] = [0u8; 64]
+    assert build_dhcp_discover(7u32, mac, mut tiny) is .None
+}
