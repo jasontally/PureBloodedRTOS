@@ -1,0 +1,42 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 384" role="img" aria-label="PureBloodedRTOS monorepo blood-drop stack mark">
+  <title>PureBloodedRTOS monorepo</title>
+  <desc>One upright blood drop built from five stacked strata: a chip and contact base with Xtensa and RISC-V pin groups, a platform collar, a kernel tick ring around a red core drop, board socket contacts, and an app pixel crown at the tip. A bright bead climbs the central channel from silicon to app, lighting each stratum, a cream pulse settles the stack on the way back, and the mark returns to a complete emblem. Badge carries a double frame, corner ticks, dot field and the family red tab.</desc>
+  <rect x="0" y="0" width="384" height="384" rx="54" fill="#0b0a0a" />
+  <rect x="18" y="18" width="348" height="348" rx="52" fill="none" stroke="#f2ebde" stroke-width="4" />
+  <rect x="34" y="34" width="316" height="316" rx="42" fill="none" stroke="#f2ebde" stroke-width="1.75" opacity="0.28" />
+  <path d="M46 60 V46 H60 M324 46 H338 V60 M46 324 V338 H60 M324 338 H338 V324" fill="none" stroke="#f2ebde" stroke-width="2" opacity="0.4" />
+  <rect x="272" y="322" width="50" height="11" rx="5.5" fill="#dc1f3a" />
+  <g fill="#f2ebde" opacity="0.16"><circle cx="300" cy="48" r="1.7" /><circle cx="300" cy="58" r="1.7" /><circle cx="300" cy="68" r="1.7" /><circle cx="310" cy="48" r="1.7" /><circle cx="310" cy="58" r="1.7" /><circle cx="310" cy="68" r="1.7" /><circle cx="320" cy="48" r="1.7" /><circle cx="320" cy="58" r="1.7" /><circle cx="320" cy="68" r="1.7" /><circle cx="330" cy="48" r="1.7" /><circle cx="330" cy="58" r="1.7" /><circle cx="330" cy="68" r="1.7" /><circle cx="340" cy="48" r="1.7" /><circle cx="340" cy="58" r="1.7" /><circle cx="340" cy="68" r="1.7" /></g>
+  <g>
+  <path d="M106 246 C106 258 104 262 104 272 C104 296 150 316 192 316 C234 316 280 296 280 272 C280 262 278 258 278 246 Z" fill="#2a1014" stroke="#f2ebde" stroke-width="2.75" stroke-linejoin="round" />
+  <g fill="#2a1014" stroke="#f2ebde" stroke-width="2.25"><rect x="84" y="252" width="20" height="8" rx="2" /><rect x="280" y="252" width="20" height="8" rx="2" /><rect x="84" y="266" width="20" height="8" rx="2" /><rect x="280" y="266" width="20" height="8" rx="2" /><rect x="84" y="280" width="20" height="8" rx="2" /><rect x="280" y="280" width="20" height="8" rx="2" /></g>
+  <path d="M182 268 L170 277 L182 286 M172 268 L160 277 L172 286 M202 268 L214 277 L202 286 M212 268 L224 277 L212 286" fill="none" stroke="#f2ebde" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+  <rect x="186" y="298" width="12" height="12" rx="3" fill="#2a1014" stroke="#f2ebde" stroke-width="2.5" />
+  </g>
+  <g>
+  <path d="M112 196 C109 216 106 228 106 246 L278 246 C278 228 275 216 272 196 Z" fill="#2a1014" stroke="#f2ebde" stroke-width="2.75" stroke-linejoin="round" />
+  <path d="M116 207 H268 M116 235 H268" fill="none" stroke="#f2ebde" stroke-width="2.25" opacity="0.8" />
+  <path d="M150 212 V230 M176 212 V230 M208 212 V230 M234 212 V230" fill="none" stroke="#f2ebde" stroke-width="2.25" opacity="0.8" />
+  </g>
+  <g>
+  <path d="M136 128 C128 152 116 172 112 196 L272 196 C268 172 256 152 248 128 Z" fill="#2a1014" stroke="#f2ebde" stroke-width="2.75" stroke-linejoin="round" />
+  <g><circle cx="192" cy="162" r="28" fill="none" stroke="#f2ebde" stroke-width="1.5" opacity="0.35" /><path d="M192.0 138.0 L192.0 130.0" stroke="#f2ebde" stroke-width="3" stroke-linecap="round" /><path d="M204.0 141.2 L208.0 134.3" stroke="#f2ebde" stroke-width="3" stroke-linecap="round" /><path d="M212.8 150.0 L219.7 146.0" stroke="#f2ebde" stroke-width="3" stroke-linecap="round" /><path d="M216.0 162.0 L224.0 162.0" stroke="#f2ebde" stroke-width="3" stroke-linecap="round" /><path d="M212.8 174.0 L219.7 178.0" stroke="#f2ebde" stroke-width="3" stroke-linecap="round" /><path d="M204.0 182.8 L208.0 189.7" stroke="#f2ebde" stroke-width="3" stroke-linecap="round" /><path d="M192.0 186.0 L192.0 194.0" stroke="#f2ebde" stroke-width="3" stroke-linecap="round" /><path d="M180.0 182.8 L176.0 189.7" stroke="#f2ebde" stroke-width="3" stroke-linecap="round" /><path d="M171.2 174.0 L164.3 178.0" stroke="#f2ebde" stroke-width="3" stroke-linecap="round" /><path d="M168.0 162.0 L160.0 162.0" stroke="#f2ebde" stroke-width="3" stroke-linecap="round" /><path d="M171.2 150.0 L164.3 146.0" stroke="#f2ebde" stroke-width="3" stroke-linecap="round" /><path d="M180.0 141.2 L176.0 134.3" stroke="#f2ebde" stroke-width="3" stroke-linecap="round" /></g>
+  <g transform="translate(192,162)"><g><path d="M0 -21 C-4 -14.5 -12.5 -7.5 -12.5 0 C-12.5 7.5 -7 11.5 0 11.5 C7 11.5 12.5 7.5 12.5 0 C12.5 -7.5 4 -14.5 0 -21 Z" fill="#dc1f3a" /><circle cx="-5.5" cy="-6.5" r="2.2" fill="#ffffff" /></g></g>
+  </g>
+  <g>
+  <path d="M160 84 C152 98 144 112 136 128 L248 128 C240 112 232 98 224 84 Z" fill="#2a1014" stroke="#f2ebde" stroke-width="2.75" stroke-linejoin="round" />
+  <rect x="160" y="96" width="20" height="26" rx="4" fill="#2a1014" stroke="#f2ebde" stroke-width="2.5" />
+  <rect x="204" y="96" width="20" height="26" rx="4" fill="#2a1014" stroke="#f2ebde" stroke-width="2.5" />
+  <circle cx="170" cy="109" r="2.6" fill="#f2ebde" />
+  <circle cx="214" cy="109" r="2.6" fill="#f2ebde" />
+  </g>
+  <g>
+  <path d="M192 54 C178 62 168 72 160 84 L224 84 C216 72 206 62 192 54 Z" fill="#2a1014" stroke="#f2ebde" stroke-width="2.75" stroke-linejoin="round" />
+  <rect x="174" y="72" width="8" height="8" rx="1.5" fill="#2a1014" stroke="#f2ebde" stroke-width="2" />
+  <rect x="188" y="72" width="8" height="8" rx="1.5" fill="#dc1f3a" stroke="#f2ebde" stroke-width="2" />
+  <rect x="202" y="72" width="8" height="8" rx="1.5" fill="#2a1014" stroke="#f2ebde" stroke-width="2" />
+  </g>
+  <path d="M186 92 V128 M198 92 V128 M186 196 V298 M198 196 V298" fill="none" stroke="#f2ebde" stroke-width="2" opacity="0.85" />
+  <g transform="translate(192,54)" />
+  </svg>
