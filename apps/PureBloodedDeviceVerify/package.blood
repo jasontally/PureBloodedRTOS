@@ -10,6 +10,7 @@ Package {
         Dep { name: "drivers" }
         Dep { name: "runtime" }
         Dep { name: "soc" }
+        Dep { name: "net" }
         Dep { name: "flac", source: .Blood }
     ]
     caps: [.Stdio]

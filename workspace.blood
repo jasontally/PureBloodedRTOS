@@ -5,6 +5,7 @@ Workspace {
         "platform/runtime",
         "platform/drivers",
         "platform/boot",
+        "platform/net",
         "chips/esp32s3",
         "chips/esp32c6",
         "bsp/bsp",

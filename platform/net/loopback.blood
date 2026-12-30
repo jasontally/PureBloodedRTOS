@@ -1,0 +1,102 @@
+/// Pure-Blood loopback IPv4/UDP echo path (first loopback NIC/L3/L4 slice).
+namespace net
+
+@derive(Copy, Eq, Show)
+pub struct LoopbackReply {
+    pub src: u32,
+    pub dst: u32,
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub bytes: u64,
+}
+
+/// Loopback UDP echo: parses an IPv4/UDP request addressed to `local_ip`,
+/// validates the IPv4 and UDP checksums, swaps endpoints/ports, and writes an
+/// echo IPv4/UDP reply into `reply`. Returns reply metadata or None for any
+/// malformed/wrong-address/non-UDP/truncated input or short reply buffer.
+pub fn loopback_udp_echo(local_ip: u32, request: [u8], mut reply: [u8]) -> Option<LoopbackReply> {
+    let ip = parse_ipv4(request) ?? return .None
+    if ip.dst != local_ip { return .None }
+    if ip.protocol != IPV4_PROTO_UDP { return .None }
+    // Reject fragmented IPv4 (MF bit 0x2000 or nonzero fragment offset);
+    // loopback never reassembles fragments.
+    if (ip.flags_frag & 0x3FFFu16) != 0u16 { return .None }
+    let off: u64 = ip.header_len
+    let end: u64 = off + ip.payload_len
+    let udp = parse_udp(request[off..end], ip.src, ip.dst) ?? return .None
+    let payload_off: u64 = off + UDP_HEADER_LEN
+    let payload_len: u64 = udp.payload_len
+    let reply_udp_len: u64 = UDP_HEADER_LEN + payload_len
+    let total: u64 = IPV4_HEADER_LEN + reply_udp_len
+    if reply.len() < total { return .None }
+    let reply_src: u32 = ip.dst
+    let reply_dst: u32 = ip.src
+    // Write UDP header at offset 20 and copy payload after it.
+    write_be16(mut reply, 20u64, udp.dst_port)
+    write_be16(mut reply, 22u64, udp.src_port)
+    write_be16(mut reply, 24u64, reply_udp_len.to_u16())
+    write_be16(mut reply, 26u64, 0u16)
+    for i in 0..payload_len {
+        reply[28u64 + i] = request[payload_off + i]
+    }
+    let c = udp_checksum(reply_src, reply_dst, reply[20u64..total])
+    write_be16(mut reply, 26u64, if c == 0u16 { 0xFFFFu16 } else { c })
+    if !ipv4_write_header(reply_src, reply_dst, IPV4_PROTO_UDP, ip.id, 64u8, total.to_u16(), mut reply) {
+        return .None
+    }
+    .Some(LoopbackReply { src: reply_src, dst: reply_dst, src_port: udp.dst_port, dst_port: udp.src_port, bytes: total })
+}
+
+/// Self-test used by the verification image boot check: builds an IPv4/UDP
+/// request 127.0.0.1:4444 -> 127.0.0.1:7 payload "poke", echoes through
+/// loopback_udp_echo, and verifies the reply endpoints, payload, and checksums.
+pub fn loopback_self_test() -> bool {
+    let payload: [u8; 4] = ['p', 'o', 'k', 'e']
+    let udp_req: [u8; 16] = [0u8; 16]
+    let u = build_udp(0x7F00_0001u32, 0x7F00_0001u32, 4444u16, 7u16, payload, mut udp_req) ?? 0u64
+    let req: [u8; 64] = [0u8; 64]
+    let n = build_ipv4(0x7F00_0001u32, 0x7F00_0001u32, IPV4_PROTO_UDP, 0xBEEFu16, 64u8, udp_req[0..u], mut req) ?? 0u64
+    let reply: [u8; 64] = [0u8; 64]
+    let meta = loopback_udp_echo(0x7F00_0001u32, req[0..n], mut reply) ?? LoopbackReply { src: 0u32, dst: 0u32, src_port: 0u16, dst_port: 0u16, bytes: 0u64 }
+    if meta.src != 0x7F00_0001u32 || meta.dst != 0x7F00_0001u32 { return false }
+    if meta.src_port != 7u16 || meta.dst_port != 4444u16 { return false }
+    let rip = parse_ipv4(reply[0..meta.bytes]) ?? return false
+    if rip.protocol != IPV4_PROTO_UDP || rip.payload_len != 12u64 { return false }
+    let ru = parse_udp(reply[rip.header_len..meta.bytes], rip.src, rip.dst) ?? return false
+    if ru.src_port != 7u16 || ru.dst_port != 4444u16 || ru.payload_len != 4u64 { return false }
+    reply[28u64] == 'p' && reply[29u64] == 'o' && reply[30u64] == 'k' && reply[31u64] == 'e'
+}
+
+test "loopback UDP echo swaps endpoints and preserves payload" {
+    let payload: [u8; 5] = ['h', 'e', 'l', 'l', 'o']
+    let udp_req: [u8; 16] = [0u8; 16]
+    let u = build_udp(0x7F00_0001u32, 0x7F00_0001u32, 1234u16, 7u16, payload, mut udp_req) ?? 0u64
+    let req: [u8; 64] = [0u8; 64]
+    let n = build_ipv4(0x7F00_0001u32, 0x7F00_0001u32, IPV4_PROTO_UDP, 42u16, 64u8, udp_req[0..u], mut req) ?? 0u64
+    let reply: [u8; 64] = [0u8; 64]
+    let m = loopback_udp_echo(0x7F00_0001u32, req[0..n], mut reply) ?? LoopbackReply { src: 0u32, dst: 0u32, src_port: 0u16, dst_port: 0u16, bytes: 0u64 }
+    assert m.bytes == 33u64 && m.src_port == 7u16 && m.dst_port == 1234u16
+    assert m.src == 0x7F00_0001u32 && m.dst == 0x7F00_0001u32
+    let rip = parse_ipv4(reply[0..m.bytes]) ?? Ipv4View { ihl_words: 0u8, total_len: 0u16, id: 0u16, flags_frag: 0u16, ttl: 0u8, protocol: 0u8, src: 0u32, dst: 0u32, header_len: 0u64, payload_len: 0u64 }
+    assert rip.id == 42u16 && rip.ttl == 64u8 && rip.protocol == IPV4_PROTO_UDP
+    let ru = parse_udp(reply[rip.header_len..m.bytes], rip.src, rip.dst) ?? UdpView { src_port: 0u16, dst_port: 0u16, length: 0u16, checksum: 0u16, payload_len: 0u64 }
+    assert ru.src_port == 7u16 && ru.dst_port == 1234u16 && ru.payload_len == 5u64
+    assert reply[28u64] == 'h' && reply[32u64] == 'o'
+    assert loopback_self_test()
+    // Wrong destination IP is dropped.
+    let target: [u8; 64] = [0u8; 64]
+    assert loopback_udp_echo(0x7F00_0002u32, req[0..n], mut target) is .None
+    // Fragmented IPv4 (MF or offset) is rejected by loopback. Use a 64-byte
+    // reply buffer and first prove the same unfragmented request succeeds so
+    // only the fragment check causes the rejection.
+    let frag_reply: [u8; 64] = [0u8; 64]
+    let good = loopback_udp_echo(0x7F00_0001u32, req[0..n], mut frag_reply) ?? LoopbackReply { src: 0u32, dst: 0u32, src_port: 0u16, dst_port: 0u16, bytes: 0u64 }
+    assert good.bytes == 33u64
+    let frag: [u8; 64] = [0u8; 64]
+    for i in 0..n { frag[i] = req[i] }
+    write_be16(mut frag, 6u64, 0x2000u16)
+    write_be16(mut frag, 10u64, 0u16)
+    let fc = checksum(frag[0..20u64])
+    write_be16(mut frag, 10u64, fc)
+    assert loopback_udp_echo(0x7F00_0001u32, frag[0..n], mut frag_reply) is .None
+}

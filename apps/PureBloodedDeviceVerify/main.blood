@@ -618,6 +618,8 @@ priv fn verify_task(_arg: u32) {
             flac.Error.Truncated | flac.Error.Malformed | flac.Error.ChecksumMismatch | flac.Error.Unsupported | flac.Error.OutputTooLarge | flac.Error.InvalidInput => false,
         }
         put("flac_sweep="); put(if flac_ok { "1" } else { "0" }); put("\r\n")
+        let loop_ok = net.loopback_self_test()
+        put("loopback="); put(if loop_ok { "1" } else { "0" }); put("\r\n")
         // Canonical owners: esp32c6.C6_PHY_BT_FILTER_REG (0x600A0900) and
         // esp32c6.C6_PHY_RFRX_SAT_CTRL_REG (0x600A705C) in rf.blood.
         let rf_bt = soc.reg_read32(0x600A_0900u64)
