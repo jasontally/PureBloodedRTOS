@@ -1,0 +1,215 @@
+/// Pure-Blood 6LoWPAN framing slice for IEEE 802.15.4 / Thread: mesh address
+/// header, fragment header (FRAG1/FRAGN), and uncompressed IPv6 dispatch
+/// (0x41). IPHC/HC1 header compression is not implemented yet, and the RFC
+/// 4944 hops-left==15 extension byte is rejected as a documented ceiling
+/// (parse returns None; build returns None).
+namespace net
+
+pub const LOWPAN_DISPATCH_IPV6: u8 = 0x41u8
+pub const LOWPAN_DISPATCH_MESH: u8 = 0x80u8
+pub const LOWPAN_DISPATCH_FRAG1: u8 = 0xC0u8
+pub const LOWPAN_DISPATCH_FRAGN: u8 = 0xE0u8
+
+@derive(Copy, Eq, Show)
+pub struct MeshView {
+    pub orig_short: bool,
+    pub final_short: bool,
+    pub hops_left: u8,
+    pub orig: [u8; 8],
+    pub orig_len: u8,
+    pub final: [u8; 8],
+    pub final_len: u8,
+    pub payload_offset: u64,
+}
+
+/// Parses a 6LoWPAN mesh addressing header (first byte 10F V HHHH: bit7..6=10,
+/// bit5 V (1=64-bit originator), bit4 F (1=64-bit final), bits3..0 hops left).
+/// Addresses are copied as raw over-the-air bytes (short addresses use the
+/// low two bytes; 64-bit uses all eight). Rejects short input or bad dispatch.
+pub fn parse_mesh_header(data: [u8]) -> Option<MeshView> {
+    if data.len() < 5u64 { return .None }
+    if (data[0u64] & 0xC0u8) != LOWPAN_DISPATCH_MESH { return .None }
+    let orig_long: bool = (data[0u64] & 0x20u8) != 0u8
+    let final_long: bool = (data[0u64] & 0x10u8) != 0u8
+    let hops: u8 = data[0u64] & 0x0Fu8
+    if hops == 15u8 { return .None }
+    let olen: u64 = if orig_long { 8u64 } else { 2u64 }
+    let flen: u64 = if final_long { 8u64 } else { 2u64 }
+    let total: u64 = 1u64 + olen + flen
+    if data.len() < total { return .None }
+    let orig: [u8; 8] = [0u8; 8]
+    let final: [u8; 8] = [0u8; 8]
+    for i in 0..olen { orig[i] = data[1u64 + i] }
+    for i in 0..flen { final[i] = data[1u64 + olen + i] }
+    .Some(MeshView {
+        orig_short: !orig_long, final_short: !final_long, hops_left: hops,
+        orig: orig, orig_len: olen.to_u8(),
+        final: final, final_len: flen.to_u8(),
+        payload_offset: total,
+    })
+}
+
+/// Builds a mesh header from explicit short/long flags, hops, and raw address
+/// bytes (uses first 2 or 8 bytes). Returns header length or None if buffer too
+/// small or hops > 15.
+pub fn build_mesh_header(orig_long: bool, final_long: bool, hops_left: u8, orig: [u8; 8], final: [u8; 8], mut out: [u8]) -> Option<u64> {
+    if hops_left >= 15u8 { return .None }
+    let olen: u64 = if orig_long { 8u64 } else { 2u64 }
+    let flen: u64 = if final_long { 8u64 } else { 2u64 }
+    let total: u64 = 1u64 + olen + flen
+    if out.len() < total { return .None }
+    out[0u64] = LOWPAN_DISPATCH_MESH | (if orig_long { 0x20u8 } else { 0u8 })
+        | (if final_long { 0x10u8 } else { 0u8 }) | hops_left
+    for i in 0..olen { out[1u64 + i] = orig[i] }
+    for i in 0..flen { out[1u64 + olen + i] = final[i] }
+    .Some(total)
+}
+
+@derive(Copy, Eq, Show)
+pub struct FragmentView {
+    pub first: bool,
+    pub datagram_size: u16,
+    pub datagram_tag: u16,
+    pub offset_bytes: u16,
+    pub payload_offset: u64,
+    pub payload_len: u64,
+}
+
+/// Parses a 6LoWPAN fragment header: FRAG1 dispatch 11000xxx (0xC0..0xC7) has
+/// 11-bit datagram_size (low 3 bits of byte0 high, byte1 low), 16-bit tag, no
+/// offset; FRAGN dispatch 11100xxx (0xE0..0xE7) adds a byte offset in 8-octet
+/// units. Rejects bad dispatch, size==0, size>2047, short buffer, or offset
+/// beyond datagram size.
+pub fn parse_fragment(data: [u8]) -> Option<FragmentView> {
+    if data.len() < 4u64 { return .None }
+    let d0: u8 = data[0u64]
+    let first: bool = (d0 & 0xF8u8) == LOWPAN_DISPATCH_FRAG1
+    let more: bool = (d0 & 0xF8u8) == LOWPAN_DISPATCH_FRAGN
+    if !first && !more { return .None }
+    let hdr: u64 = if first { 4u64 } else { 5u64 }
+    if data.len() < hdr { return .None }
+    let size: u16 = (((d0 & 0x07u8).to_u32() << 8u32) | data[1u64].to_u32()).to_u16()
+    if size == 0u16 { return .None }
+    let tag: u16 = read_be16(data, 2u64)
+    let off_units: u16 = if first { 0u16 } else { data[4u64].to_u16() }
+    let off_bytes: u16 = ((off_units.to_u32() * 8u32) & 0xFFFFu32).to_u16()
+    if off_bytes > size { return .None }
+    let plen: u64 = data.len() - hdr
+    if off_bytes.to_u64() + plen > size.to_u64() { return .None }
+    .Some(FragmentView {
+        first: first, datagram_size: size, datagram_tag: tag,
+        offset_bytes: off_bytes, payload_offset: hdr, payload_len: plen,
+    })
+}
+
+/// Builds a first fragment (FRAG1) with 11-bit total datagram size, 16-bit tag,
+/// and payload copy. Returns packet length or None for size 0/>2047/buffer short.
+pub fn build_frag1(datagram_size: u16, datagram_tag: u16, payload: [u8], mut out: [u8]) -> Option<u64> {
+    let total: u64 = 4u64 + payload.len()
+    if datagram_size == 0u16 || datagram_size > 2047u16 || out.len() < total { return .None }
+    if payload.len() > datagram_size.to_u64() { return .None }
+    out[0u64] = LOWPAN_DISPATCH_FRAG1 | (((datagram_size.to_u32() >> 8u32) & 7u32).to_u8())
+    out[1u64] = (datagram_size.to_u32() & 0xFFu32).to_u8()
+    write_be16(mut out, 2u64, datagram_tag)
+    for i in 0..payload.len() { out[4u64 + i] = payload[i] }
+    .Some(total)
+}
+
+/// Builds a subsequent fragment (FRAGN) with byte offset multiple of 8 and
+/// <= 2040, datagram size/tag, and payload copy. Returns packet length or None.
+pub fn build_fragn(datagram_size: u16, datagram_tag: u16, offset_bytes: u16, payload: [u8], mut out: [u8]) -> Option<u64> {
+    let total: u64 = 5u64 + payload.len()
+    if datagram_size == 0u16 || datagram_size > 2047u16 || out.len() < total { return .None }
+    if (offset_bytes & 7u16) != 0u16 { return .None }
+    let units: u32 = offset_bytes.to_u32() >> 3u32
+    if units > 255u32 || offset_bytes.to_u64() + payload.len() > datagram_size.to_u64() { return .None }
+    out[0u64] = LOWPAN_DISPATCH_FRAGN | (((datagram_size.to_u32() >> 8u32) & 7u32).to_u8())
+    out[1u64] = (datagram_size.to_u32() & 0xFFu32).to_u8()
+    write_be16(mut out, 2u64, datagram_tag)
+    out[4u64] = units.to_u8()
+    for i in 0..payload.len() { out[5u64 + i] = payload[i] }
+    .Some(total)
+}
+
+/// Wraps an uncompressed IPv6 packet with dispatch 0x41. Returns frame length.
+pub fn build_lowpan_ipv6(ipv6_packet: [u8], mut out: [u8]) -> Option<u64> {
+    let total: u64 = 1u64 + ipv6_packet.len()
+    if out.len() < total { return .None }
+    out[0u64] = LOWPAN_DISPATCH_IPV6
+    for i in 0..ipv6_packet.len() { out[1u64 + i] = ipv6_packet[i] }
+    .Some(total)
+}
+
+@derive(Copy, Eq, Show)
+pub struct LowpanIpv6View {
+    pub payload_offset: u64,
+    pub payload_len: u64,
+}
+
+/// Unwraps dispatch 0x41 uncompressed IPv6; returns offset/length of the IPv6
+/// packet inside the frame. Rejects wrong dispatch/short frame.
+pub fn parse_lowpan_ipv6(data: [u8]) -> Option<LowpanIpv6View> {
+    if data.len() < 1u64 { return .None }
+    if data[0u64] != LOWPAN_DISPATCH_IPV6 { return .None }
+    .Some(LowpanIpv6View { payload_offset: 1u64, payload_len: data.len() - 1u64 })
+}
+
+/// Self-test used by DeviceVerify boot: wraps an IPv6/UDP packet with dispatch
+/// 0x41, checks mesh header 16/64-bit roundtrip, and splits a 60-byte packet
+/// into FRAG1 40 bytes + FRAGN 20 bytes at offset 40.
+pub fn lowpan_self_test() -> bool {
+    let mac_a: [u8; 6] = [2u8, 0u8, 0u8, 0u8, 0u8, 1u8]
+    let a = ipv6_link_local(mac_a)
+    let b = ipv6_loopback()
+    let payload: [u8; 4] = ['t', 'h', 'r', 'd']
+    let udp: [u8; 16] = [0u8; 16]
+    let un = build_udp_ipv6(a, b, 19788u16, 19788u16, payload, mut udp) ?? 0u64
+    let ip: [u8; 96] = [0u8; 96]
+    let in_len = build_ipv6(a, b, IPV6_NEXT_UDP, 64u8, udp[0..un], mut ip) ?? 0u64
+    let frame: [u8; 128] = [0u8; 128]
+    let fn_len = build_lowpan_ipv6(ip[0..in_len], mut frame) ?? 0u64
+    let uv = parse_lowpan_ipv6(frame[0..fn_len]) ?? return false
+    let iv = parse_ipv6(frame[uv.payload_offset..uv.payload_offset + uv.payload_len]) ?? return false
+    if iv.src != a || iv.dst != b || iv.next_header != IPV6_NEXT_UDP { return false }
+    if parse_udp_ipv6(frame[uv.payload_offset + IPV6_HEADER_LEN..uv.payload_offset + uv.payload_len], a, b) is .None { return false }
+    let orig: [u8; 8] = [0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8]
+    let final: [u8; 8] = [0x11u8, 0x12u8, 0x13u8, 0x14u8, 0x15u8, 0x16u8, 0x17u8, 0x18u8]
+    let mh: [u8; 32] = [0u8; 32]
+    let mn = build_mesh_header(false, true, 3u8, orig, final, mut mh) ?? 0u64
+    let mv = parse_mesh_header(mh[0..mn]) ?? return false
+    if !mv.orig_short || mv.final_short || mv.hops_left != 3u8 || mv.orig_len != 2u8 || mv.final_len != 8u8 { return false }
+    if mv.orig[0u64] != 1u8 || mv.orig[1u64] != 2u8 || mv.final[7u64] != 0x18u8 { return false }
+    // Fragment 60 bytes at offset 40 (8-octet aligned).
+    let pkt: [u8; 64] = [0u8; 64]
+    for i in 0..60u64 { pkt[i] = (i + 1u64).to_u8() }
+    let f1: [u8; 64] = [0u8; 64]
+    let f1n = build_frag1(60u16, 0xABCDu16, pkt[0..40u64], mut f1) ?? 0u64
+    let v1 = parse_fragment(f1[0..f1n]) ?? return false
+    if !v1.first || v1.datagram_size != 60u16 || v1.datagram_tag != 0xABCDu16 || v1.offset_bytes != 0u16 || v1.payload_len != 40u64 { return false }
+    let f2: [u8; 64] = [0u8; 64]
+    let f2n = build_fragn(60u16, 0xABCDu16, 40u16, pkt[40..60u64], mut f2) ?? 0u64
+    let v2 = parse_fragment(f2[0..f2n]) ?? return false
+    if v2.first || v2.datagram_size != 60u16 || v2.datagram_tag != 0xABCDu16 || v2.offset_bytes != 40u16 || v2.payload_len != 20u64 { return false }
+    f1[4u64] == 1u8 && f2[5u64] == 41u8
+}
+
+test "6LoWPAN mesh fragment and uncompressed IPv6 self-test" {
+    assert lowpan_self_test()
+    let orig: [u8; 8] = [0u8; 8]
+    let final: [u8; 8] = [0u8; 8]
+    let out: [u8; 32] = [0u8; 32]
+    assert build_mesh_header(false, false, 16u8, orig, final, mut out) is .None
+    let frag: [u8; 16] = [0u8; 16]
+    let payload: [u8; 8] = [0u8; 8]
+    assert build_frag1(4u16, 1u16, payload, mut frag) is .None
+    assert build_mesh_header(false, false, 15u8, orig, final, mut out) is .None
+    assert build_fragn(60u16, 1u16, 42u16, payload, mut frag) is .None
+    assert build_fragn(60u16, 1u16, 40u16, payload, mut frag) is .Some(13u64)
+    let bad: [u8; 4] = [0x00u8, 0u8, 0u8, 0u8]
+    assert parse_fragment(bad[0..4u64]) is .None
+    let short: [u8; 1] = [0u8; 1]
+    assert build_frag1(2048u16, 1u16, payload, mut frag) is .None
+    assert parse_lowpan_ipv6(short[0..1u64]) is .None
+    let wrong: [u8; 2] = [0x42u8, 0u8]
+    assert parse_lowpan_ipv6(wrong[0..2u64]) is .None
+}

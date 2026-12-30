@@ -76,6 +76,44 @@ pub fn build_udp(src_ip: u32, dst_ip: u32, src_port: u16, dst_port: u16, payload
     .Some(len)
 }
 
+/// IPv6 UDP checksum over the IPv6 pseudo-header (mandatory in IPv6; a
+/// computed zero is transmitted as 0xFFFF).
+pub fn udp_checksum_ipv6(src: Ipv6Addr, dst: Ipv6Addr, udp: [u8]) -> u16 {
+    ipv6_upper_checksum(src, dst, IPV6_NEXT_UDP, udp)
+}
+
+/// Builds an IPv6 UDP datagram into `out` with the mandatory IPv6 checksum.
+pub fn build_udp_ipv6(src: Ipv6Addr, dst: Ipv6Addr, src_port: u16, dst_port: u16, payload: [u8], mut out: [u8]) -> Option<u64> {
+    let len: u64 = UDP_HEADER_LEN + payload.len()
+    if len > 65507u64 || out.len() < len { return .None }
+    write_be16(mut out, 0u64, src_port)
+    write_be16(mut out, 2u64, dst_port)
+    write_be16(mut out, 4u64, len.to_u16())
+    write_be16(mut out, 6u64, 0u16)
+    for i in 0..payload.len() { out[UDP_HEADER_LEN + i] = payload[i] }
+    let c = udp_checksum_ipv6(src, dst, out[0..len])
+    write_be16(mut out, 6u64, if c == 0u16 { 0xFFFFu16 } else { c })
+    .Some(len)
+}
+
+/// Parses an IPv6 UDP datagram. IPv6 requires a nonzero UDP checksum, so zero
+/// is rejected (unlike IPv4 UDP where zero means no checksum).
+pub fn parse_udp_ipv6(data: [u8], src: Ipv6Addr, dst: Ipv6Addr) -> Option<UdpView> {
+    if data.len() < UDP_HEADER_LEN { return .None }
+    let length: u16 = read_be16(data, 4u64)
+    if length.to_u64() < UDP_HEADER_LEN || length.to_u64() > data.len() { return .None }
+    let cksum: u16 = read_be16(data, 6u64)
+    if cksum == 0u16 { return .None }
+    if udp_checksum_ipv6(src, dst, data[0..length.to_u64()]) != 0u16 { return .None }
+    .Some(UdpView {
+        src_port: read_be16(data, 0u64),
+        dst_port: read_be16(data, 2u64),
+        length: length,
+        checksum: cksum,
+        payload_len: length.to_u64() - UDP_HEADER_LEN,
+    })
+}
+
 test "UDP build/parse verifies checksum and rejects corruption" {
     let payload: [u8; 5] = ['h', 'e', 'l', 'l', 'o']
     let d: [u8; 64] = [0u8; 64]
@@ -95,4 +133,17 @@ test "UDP zero checksum is accepted on parse" {
     let d: [u8; 8] = [0u8, 53u8, 0u8, 53u8, 0u8, 8u8, 0u8, 0u8]
     let v = parse_udp(d[0..8u64], 1u32, 2u32) ?? UdpView { src_port: 0u16, dst_port: 0u16, length: 0u16, checksum: 0u16, payload_len: 0u64 }
     assert v.src_port == 53u16 && v.dst_port == 53u16 && v.payload_len == 0u64
+}
+
+test "IPv6 UDP checksum matches fixed reference vector and requires nonzero" {
+    let src = Ipv6Addr { b: [0x20u8, 0x01u8, 0x0Du8, 0xB8u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8] }
+    let dst = Ipv6Addr { b: [0x20u8, 0x01u8, 0x0Du8, 0xB8u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 2u8] }
+    let payload: [u8; 4] = ['p', 'i', 'n', 'g']
+    let out: [u8; 32] = [0u8; 32]
+    let n = build_udp_ipv6(src, dst, 19788u16, 19788u16, payload, mut out) ?? 0u64
+    assert n == 12u64
+    assert read_be16(out, 6u64) == 0x2AF8u16
+    assert parse_udp_ipv6(out[0..n], src, dst) is .Some
+    write_be16(mut out, 6u64, 0u16)
+    assert parse_udp_ipv6(out[0..n], src, dst) is .None
 }
