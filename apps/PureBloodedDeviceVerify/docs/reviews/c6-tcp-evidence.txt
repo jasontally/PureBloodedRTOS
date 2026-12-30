@@ -1,0 +1,18 @@
+DeviceVerify TCP codec/checksum/state self-test hardware evidence
+Image: /tmp/deviceverify.bin at 0x100000 on /dev/cu.usbmodem3101
+SHA256: c6ae3c89d50026974d641a0ff05e3678a4c752729538403ab304eb3f70dae641
+60 s reboot gate: port remained present
+15 s capture (bytes=2376, panic=0, WDT=0, backtrace=0):
+screen=368x448
+sim_mic ok=1 sim_touch hits=2 ok=1
+silent=1
+flac_sweep=1
+loopback=1
+netlink=1
+ipv6=1
+lowpan=1
+tcp=1
+lp_core=1
+phy_init=1 status=1 flags=26269352 cal0=89 cal1=1
+bt_bb_init=1 bb2008=234881024 bb2018=370157578
+ble_mac_tx=1

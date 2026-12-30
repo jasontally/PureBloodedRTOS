@@ -95,6 +95,8 @@ pub fn build_tcp_segment(src_port: u16, dst_port: u16, seq: u32, ack: u32, flags
     .Some(total)
 }
 
+// Encoding a computed checksum of zero as 0xFFFF is the UDP rule; for TCP it
+// is harmless because 0 and 0xFFFF both verify under one's complement.
 pub fn build_tcp_ipv4(src: u32, dst: u32, src_port: u16, dst_port: u16, seq: u32, ack: u32, flags: u8, window: u16, payload: [u8], mut out: [u8]) -> Option<u64> {
     let n = build_tcp_segment(src_port, dst_port, seq, ack, flags, window, payload, mut out) ?? return .None
     let c = tcp_checksum_ipv4(src, dst, out[0..n])
@@ -134,6 +136,7 @@ pub fn tcp_step(state: TcpState, ev: TcpEvent) -> Option<TcpState> {
         (.Established, .Close) => .Some(.FinWait1),
         (.CloseWait, .Close) => .Some(.LastAck),
         (.LastAck, .ReceiveAck) => .Some(.Closed),
+        (.FinWait1, .ReceiveAck) => .Some(.FinWait2),
         (.FinWait1, .ReceiveFin) => .Some(.TimeWait),
         (.FinWait1, .ReceiveFinAck) => .Some(.TimeWait),
         (.FinWait2, .ReceiveFin) => .Some(.TimeWait),
@@ -163,7 +166,9 @@ pub fn tcp_self_test() -> bool {
     let s2 = tcp_step(s1, .ReceiveSynAck) ?? return false
     if s2 != .Established { return false }
     let s3 = tcp_step(s2, .Close) ?? return false
-    let s4 = tcp_step(s3, .ReceiveFinAck) ?? return false
+    let s3b = tcp_step(s3, .ReceiveAck) ?? return false
+    if s3b != .FinWait2 { return false }
+    let s4 = tcp_step(s3b, .ReceiveFin) ?? return false
     let s5 = tcp_step(s4, .Timeout) ?? return false
     if s5 != .Closed { return false }
     let p1 = tcp_step(.Closed, .PassiveOpen) ?? return false
@@ -183,6 +188,7 @@ test "TCP IPv4/IPv6 SYN build/parse checksum and state transitions" {
     assert v.payload_len == 3u64 && seg[20u64] == 1u8 && seg[22u64] == 3u8
     assert tcp_checksum_ipv4(0x0102_0304u32, 0x0506_0708u32, seg[0..n]) == 0u16
     seg[16u64] = 0u8
+    seg[17u64] = 0u8
     assert tcp_checksum_ipv4(0x0102_0304u32, 0x0506_0708u32, seg[0..n]) != 0u16
     let small: [u8; 8] = [0u8; 8]
     assert parse_tcp(small[0..8u64]) is .None
