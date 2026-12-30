@@ -1,0 +1,38 @@
+/// Pure-Blood link-layer self-test combining Ethernet, ARP, IPv4 and ICMP echo.
+namespace net
+
+pub fn link_self_test() -> bool {
+    let mac_host: [u8; 6] = [2u8, 0u8, 0u8, 0u8, 0u8, 2u8]
+    let mac_dev: [u8; 6] = [2u8, 0u8, 0u8, 0u8, 0u8, 1u8]
+    let zero: [u8; 6] = [0u8; 6]
+    let bcast: [u8; 6] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    let dev_ip: u32 = 0xC000_0201u32
+    let host_ip: u32 = 0xC000_0202u32
+    let arp: [u8; 28] = [0u8; 28]
+    let an = build_arp(ARP_OP_REQUEST, mac_host, host_ip, zero, dev_ip, mut arp) ?? 0u64
+    let eth_req: [u8; 64] = [0u8; 64]
+    let en = build_ethernet(bcast, mac_host, ETHERTYPE_ARP, arp[0..an], mut eth_req) ?? 0u64
+    let eth_rep: [u8; 64] = [0u8; 64]
+    let rn = arp_reply_frame(dev_ip, mac_dev, eth_req[0..en], mut eth_rep) ?? 0u64
+    let reth = parse_ethernet(eth_rep[0..rn]) ?? return false
+    let rarp = parse_arp(eth_rep[reth.payload_offset..rn]) ?? return false
+    if rarp.op != ARP_OP_REPLY || rarp.sha != mac_dev || rarp.tha != mac_host { return false }
+    let payload: [u8; 4] = ['p', 'i', 'n', 'g']
+    let icmp: [u8; 32] = [0u8; 32]
+    let m = build_icmp_echo_reply(7u16, 3u16, payload, mut icmp) ?? 0u64
+    icmp[0u64] = 8u8
+    write_be16(mut icmp, 2u64, 0u16)
+    let c = checksum(icmp[0..m])
+    write_be16(mut icmp, 2u64, c)
+    let req: [u8; 64] = [0u8; 64]
+    let pn = build_ipv4(host_ip, dev_ip, IPV4_PROTO_ICMP, 0x55u16, 64u8, icmp[0..m], mut req) ?? 0u64
+    let rep: [u8; 64] = [0u8; 64]
+    let qn = icmp_echo_reply_from_ipv4(dev_ip, req[0..pn], mut rep) ?? 0u64
+    let rip = parse_ipv4(rep[0..qn]) ?? return false
+    if rip.protocol != IPV4_PROTO_ICMP || rip.src != dev_ip || rip.dst != host_ip { return false }
+    rep[20u64] == 0u8 && rep[28u64] == 'p' && rep[31u64] == 'g' && checksum(rep[20u64..qn]) == 0u16
+}
+
+test "link self-test covers Ethernet ARP and ICMP echo" {
+    assert link_self_test()
+}

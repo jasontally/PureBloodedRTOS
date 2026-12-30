@@ -1,0 +1,93 @@
+/// Pure-Blood Ethernet/IPv4 ARP packet codec and request responder.
+namespace net
+
+pub const ARP_PACKET_LEN: u64 = 28u64
+pub const ARP_OP_REQUEST: u16 = 1u16
+pub const ARP_OP_REPLY: u16 = 2u16
+
+@derive(Copy, Eq, Show)
+pub struct ArpView {
+    pub op: u16,
+    pub sha: [u8; 6],
+    pub spa: u32,
+    pub tha: [u8; 6],
+    pub tpa: u32,
+}
+
+/// Parses an Ethernet/IPv4 ARP packet (28 bytes; trailing Ethernet padding is
+/// allowed). Rejects non-Ethernet/IPv4 hardware/protocol types, hlen!=6,
+/// plen!=4, operations other than request/reply, and short input.
+pub fn parse_arp(data: [u8]) -> Option<ArpView> {
+    if data.len() < ARP_PACKET_LEN { return .None }
+    if read_be16(data, 0u64) != 1u16 { return .None }
+    if read_be16(data, 2u64) != ETHERTYPE_IPV4 { return .None }
+    if data[4u64] != 6u8 || data[5u64] != 4u8 { return .None }
+    let op = read_be16(data, 6u64)
+    if op != ARP_OP_REQUEST && op != ARP_OP_REPLY { return .None }
+    let sha: [u8; 6] = [0u8; 6]
+    let tha: [u8; 6] = [0u8; 6]
+    for i in 0..6u64 {
+        sha[i] = data[8u64 + i]
+        tha[i] = data[18u64 + i]
+    }
+    .Some(ArpView {
+        op: op, sha: sha, spa: read_be32(data, 14u64),
+        tha: tha, tpa: read_be32(data, 24u64),
+    })
+}
+
+pub fn build_arp(op: u16, sha: [u8; 6], spa: u32, tha: [u8; 6], tpa: u32, mut out: [u8]) -> Option<u64> {
+    if out.len() < ARP_PACKET_LEN { return .None }
+    if op != ARP_OP_REQUEST && op != ARP_OP_REPLY { return .None }
+    write_be16(mut out, 0u64, 1u16)
+    write_be16(mut out, 2u64, ETHERTYPE_IPV4)
+    out[4u64] = 6u8
+    out[5u64] = 4u8
+    write_be16(mut out, 6u64, op)
+    for i in 0..6u64 {
+        out[8u64 + i] = sha[i]
+        out[18u64 + i] = tha[i]
+    }
+    write_be32(mut out, 14u64, spa)
+    write_be32(mut out, 24u64, tpa)
+    .Some(ARP_PACKET_LEN)
+}
+
+/// Builds an Ethernet+ARP reply if `request_eth` is an ARP request for
+/// `local_ip`; otherwise None. Reply is Ethernet unicast to requester's MAC
+/// with sender local_mac/local_ip and target requester sha/spa.
+pub fn arp_reply_frame(local_ip: u32, local_mac: [u8; 6], request_eth: [u8], mut reply_eth: [u8]) -> Option<u64> {
+    let eth = parse_ethernet(request_eth) ?? return .None
+    if eth.ethertype != ETHERTYPE_ARP { return .None }
+    let req = parse_arp(request_eth[eth.payload_offset..eth.payload_offset + eth.payload_len]) ?? return .None
+    if req.op != ARP_OP_REQUEST || req.tpa != local_ip { return .None }
+    let arp_buf: [u8; 28] = [0u8; 28]
+    let _ = build_arp(ARP_OP_REPLY, local_mac, local_ip, req.sha, req.spa, mut arp_buf) ?? 0u64
+    build_ethernet(req.sha, local_mac, ETHERTYPE_ARP, arp_buf[0..ARP_PACKET_LEN], mut reply_eth)
+}
+
+test "ARP build/parse and reply responder" {
+    let mac_a: [u8; 6] = [2u8, 0u8, 0u8, 0u8, 0u8, 1u8]
+    let mac_b: [u8; 6] = [2u8, 0u8, 0u8, 0u8, 0u8, 2u8]
+    let zero: [u8; 6] = [0u8; 6]
+    let a: [u8; 32] = [0u8; 32]
+    let n = build_arp(ARP_OP_REQUEST, mac_a, 0xC000_0202u32, zero, 0xC000_0201u32, mut a) ?? 0u64
+    assert n == 28u64
+    let v = parse_arp(a[0..n]) ?? ArpView { op: 0u16, sha: [0u8; 6], spa: 0u32, tha: [0u8; 6], tpa: 0u32 }
+    assert v.op == ARP_OP_REQUEST && v.sha == mac_a && v.spa == 0xC000_0202u32
+    assert v.tha == zero && v.tpa == 0xC000_0201u32
+    a[0u64] = 2u8
+    assert parse_arp(a[0..n]) is .None
+    a[0u64] = 0u8
+    let bcast: [u8; 6] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    let eth_req: [u8; 64] = [0u8; 64]
+    let en = build_ethernet(bcast, mac_a, ETHERTYPE_ARP, a[0..n], mut eth_req) ?? 0u64
+    let eth_rep: [u8; 64] = [0u8; 64]
+    let rn = arp_reply_frame(0xC000_0201u32, mac_b, eth_req[0..en], mut eth_rep) ?? 0u64
+    let reth = parse_ethernet(eth_rep[0..rn]) ?? EthernetView { dst: [0u8; 6], src: [0u8; 6], ethertype: 0u16, payload_offset: 0u64, payload_len: 0u64 }
+    assert reth.ethertype == ETHERTYPE_ARP && reth.dst == mac_a && reth.src == mac_b
+    let rarp = parse_arp(eth_rep[reth.payload_offset..rn]) ?? v
+    assert rarp.op == ARP_OP_REPLY && rarp.sha == mac_b && rarp.spa == 0xC000_0201u32
+    assert rarp.tha == mac_a && rarp.tpa == 0xC000_0202u32
+    assert arp_reply_frame(0xC000_0203u32, mac_b, eth_req[0..en], mut eth_rep) is .None
+}

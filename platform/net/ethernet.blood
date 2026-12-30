@@ -1,0 +1,59 @@
+/// Pure-Blood Ethernet II frame codec.
+namespace net
+
+pub const ETHERNET_HEADER_LEN: u64 = 14u64
+pub const ETHERTYPE_IPV4: u16 = 0x0800u16
+pub const ETHERTYPE_ARP: u16 = 0x0806u16
+
+@derive(Copy, Eq, Show)
+pub struct EthernetView {
+    pub dst: [u8; 6],
+    pub src: [u8; 6],
+    pub ethertype: u16,
+    pub payload_offset: u64,
+    pub payload_len: u64,
+}
+
+pub fn parse_ethernet(data: [u8]) -> Option<EthernetView> {
+    if data.len() < ETHERNET_HEADER_LEN { return .None }
+    let dst: [u8; 6] = [0u8; 6]
+    let src: [u8; 6] = [0u8; 6]
+    for i in 0..6u64 {
+        dst[i] = data[i]
+        src[i] = data[6u64 + i]
+    }
+    .Some(EthernetView {
+        dst: dst, src: src,
+        ethertype: read_be16(data, 12u64),
+        payload_offset: ETHERNET_HEADER_LEN,
+        payload_len: data.len() - ETHERNET_HEADER_LEN,
+    })
+}
+
+pub fn build_ethernet(dst: [u8; 6], src: [u8; 6], ethertype: u16, payload: [u8], mut out: [u8]) -> Option<u64> {
+    let total: u64 = ETHERNET_HEADER_LEN + payload.len()
+    if out.len() < total { return .None }
+    for i in 0..6u64 {
+        out[i] = dst[i]
+        out[6u64 + i] = src[i]
+    }
+    write_be16(mut out, 12u64, ethertype)
+    for i in 0..payload.len() { out[ETHERNET_HEADER_LEN + i] = payload[i] }
+    .Some(total)
+}
+
+test "Ethernet frame build/parse roundtrip and bounds" {
+    let dst: [u8; 6] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    let src: [u8; 6] = [2u8, 0u8, 0u8, 0u8, 0u8, 1u8]
+    let payload: [u8; 3] = [0x12u8, 0x34u8, 0x56u8]
+    let out: [u8; 32] = [0u8; 32]
+    let n = build_ethernet(dst, src, ETHERTYPE_IPV4, payload, mut out) ?? 0u64
+    assert n == 17u64
+    let v = parse_ethernet(out[0..n]) ?? EthernetView { dst: [0u8; 6], src: [0u8; 6], ethertype: 0u16, payload_offset: 0u64, payload_len: 0u64 }
+    assert v.dst == dst && v.src == src && v.ethertype == ETHERTYPE_IPV4
+    assert v.payload_offset == 14u64 && v.payload_len == 3u64
+    assert out[14u64] == 0x12u8 && out[16u64] == 0x56u8
+    assert parse_ethernet(out[0..13u64]) is .None
+    let short: [u8; 8] = [0u8; 8]
+    assert build_ethernet(dst, src, ETHERTYPE_ARP, payload, mut short) is .None
+}

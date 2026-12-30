@@ -2,6 +2,7 @@
 namespace net
 
 pub const IPV4_HEADER_LEN: u64 = 20u64
+pub const IPV4_PROTO_ICMP: u8 = 1u8
 pub const IPV4_PROTO_UDP: u8 = 17u8
 pub const IPV4_PROTO_TCP: u8 = 6u8
 
