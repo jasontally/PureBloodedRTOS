@@ -1,0 +1,228 @@
+/// Pure-Blood IPv6 ICMPv6 echo and NDP Neighbor Solicitation/Advertisement.
+namespace net
+
+pub const ICMPV6_TYPE_ECHO_REQUEST: u8 = 128u8
+pub const ICMPV6_TYPE_ECHO_REPLY: u8 = 129u8
+pub const ICMPV6_TYPE_NEIGHBOR_SOL: u8 = 135u8
+pub const ICMPV6_TYPE_NEIGHBOR_ADV: u8 = 136u8
+pub const NDP_OPT_SOURCE_LLADDR: u8 = 1u8
+pub const NDP_OPT_TARGET_LLADDR: u8 = 2u8
+
+@derive(Copy, Eq, Show)
+pub struct Icmpv6EchoView {
+    pub id: u16,
+    pub seq: u16,
+    pub payload_offset: u64,
+    pub payload_len: u64,
+}
+
+/// Parses an ICMPv6 echo request (type 128, code 0) and verifies the IPv6
+/// pseudo-header checksum with next_header 58.
+pub fn parse_icmpv6_echo(data: [u8], src: Ipv6Addr, dst: Ipv6Addr) -> Option<Icmpv6EchoView> {
+    if data.len() < 8u64 { return .None }
+    if data[0u64] != ICMPV6_TYPE_ECHO_REQUEST || data[1u64] != 0u8 { return .None }
+    if ipv6_upper_checksum(src, dst, IPV6_NEXT_ICMPV6, data) != 0u16 { return .None }
+    .Some(Icmpv6EchoView {
+        id: read_be16(data, 4u64), seq: read_be16(data, 6u64),
+        payload_offset: 8u64, payload_len: data.len() - 8u64,
+    })
+}
+
+/// Builds an ICMPv6 echo reply (type 129, code 0) with checksum computed for
+/// `src`/`dst`/next_header 58. Returns message length or None on short buffer.
+pub fn build_icmpv6_echo_reply(src: Ipv6Addr, dst: Ipv6Addr, id: u16, seq: u16, payload: [u8], mut out: [u8]) -> Option<u64> {
+    let total: u64 = 8u64 + payload.len()
+    if out.len() < total { return .None }
+    out[0u64] = ICMPV6_TYPE_ECHO_REPLY
+    out[1u64] = 0u8
+    write_be16(mut out, 2u64, 0u16)
+    write_be16(mut out, 4u64, id)
+    write_be16(mut out, 6u64, seq)
+    for i in 0..payload.len() { out[8u64 + i] = payload[i] }
+    let c = ipv6_upper_checksum(src, dst, IPV6_NEXT_ICMPV6, out[0..total])
+    write_be16(mut out, 2u64, c)
+    .Some(total)
+}
+
+/// Builds an IPv6 ICMPv6 echo reply for a request addressed to `local_ip`.
+/// Rejects non-ICMPv6 next header, wrong destination, or bad ICMPv6 checksum.
+pub fn icmpv6_echo_reply_from_ipv6(local_ip: Ipv6Addr, request_ipv6: [u8], mut reply_ipv6: [u8]) -> Option<u64> {
+    let ip = parse_ipv6(request_ipv6) ?? return .None
+    if ip.dst != local_ip || ip.next_header != IPV6_NEXT_ICMPV6 { return .None }
+    let off: u64 = ip.payload_offset
+    let end: u64 = off + ip.payload_len.to_u64()
+    let echo = parse_icmpv6_echo(request_ipv6[off..end], ip.src, ip.dst) ?? return .None
+    let total: u64 = IPV6_HEADER_LEN + ip.payload_len.to_u64()
+    if reply_ipv6.len() < total { return .None }
+    let payload_len: u64 = ip.payload_len.to_u64() - 8u64
+    let payload: [u8; 1024] = [0u8; 1024]
+    if payload_len > 1024u64 { return .None }
+    for i in 0..payload_len { payload[i] = request_ipv6[off + 8u64 + i] }
+    let icmp_len = build_icmpv6_echo_reply(ip.dst, ip.src, echo.id, echo.seq, payload[0..payload_len], mut reply_ipv6[IPV6_HEADER_LEN..total]) ?? return .None
+    if !ipv6_write_header(ip.dst, ip.src, IPV6_NEXT_ICMPV6, 255u8, icmp_len.to_u16(), mut reply_ipv6) { return .None }
+    .Some(total)
+}
+
+@derive(Copy, Eq, Show)
+pub struct NdpNeighborView {
+    pub msg_type: u8,
+    pub flags: u8,
+    pub target: [u8; 16],
+    pub has_slla: bool,
+    pub slla: [u8; 6],
+    pub has_tlla: bool,
+    pub tlla: [u8; 6],
+}
+
+/// Parses an ICMPv6 Neighbor Solicitation (135) or Advertisement (136) with
+/// valid IPv6 pseudo-header checksum and optional Source/Target Link-Layer
+/// Address options (type 1/2, length 1). Rejects short packets, reserved
+/// nonzero, zero option length, and out-of-bounds options.
+pub fn parse_ndp_neighbor(data: [u8], src: Ipv6Addr, dst: Ipv6Addr) -> Option<NdpNeighborView> {
+    if data.len() < 24u64 { return .None }
+    let t = data[0u64]
+    if t != ICMPV6_TYPE_NEIGHBOR_SOL && t != ICMPV6_TYPE_NEIGHBOR_ADV { return .None }
+    if data[1u64] != 0u8 { return .None }
+    if ipv6_upper_checksum(src, dst, IPV6_NEXT_ICMPV6, data) != 0u16 { return .None }
+    if data[5u64] != 0u8 || data[6u64] != 0u8 || data[7u64] != 0u8 { return .None }
+    if t == ICMPV6_TYPE_NEIGHBOR_SOL && data[4u64] != 0u8 { return .None }
+    if t == ICMPV6_TYPE_NEIGHBOR_ADV && (data[4u64] & 0x1Fu8) != 0u8 { return .None }
+    let target: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { target[i] = data[8u64 + i] }
+    let slla: [u8; 6] = [0u8; 6]
+    let tlla: [u8; 6] = [0u8; 6]
+    let has_slla: bool = false
+    let has_tlla: bool = false
+    let off: u64 = 24u64
+    while off < data.len() {
+        if off + 8u64 > data.len() { return .None }
+        let otype = data[off]
+        let olen: u64 = data[off + 1u64].to_u64()
+        if olen == 0u64 { return .None }
+        let bytes: u64 = olen * 8u64
+        if off + bytes > data.len() { return .None }
+        if otype == NDP_OPT_SOURCE_LLADDR && olen == 1u64 {
+            if t != ICMPV6_TYPE_NEIGHBOR_SOL { return .None }
+            for i in 0..6u64 { slla[i] = data[off + 2u64 + i] }
+            has_slla = true
+        } else if otype == NDP_OPT_TARGET_LLADDR && olen == 1u64 {
+            if t != ICMPV6_TYPE_NEIGHBOR_ADV { return .None }
+            for i in 0..6u64 { tlla[i] = data[off + 2u64 + i] }
+            has_tlla = true
+        }
+        off += bytes
+    }
+    .Some(NdpNeighborView {
+        msg_type: t, flags: data[4u64], target: target,
+        has_slla: has_slla, slla: slla, has_tlla: has_tlla, tlla: tlla,
+    })
+}
+
+/// Builds an ICMPv6 Neighbor Solicitation with Source Link-Layer Address
+/// option (32 bytes). `src`/`dst` are the IPv6 pseudo-header endpoints.
+pub fn build_neighbor_solicitation(src: Ipv6Addr, dst: Ipv6Addr, target: [u8; 16], src_mac: [u8; 6], mut out: [u8]) -> Option<u64> {
+    if out.len() < 32u64 { return .None }
+    out[0u64] = ICMPV6_TYPE_NEIGHBOR_SOL
+    out[1u64] = 0u8
+    write_be16(mut out, 2u64, 0u16)
+    write_be32(mut out, 4u64, 0u32)
+    for i in 0..16u64 { out[8u64 + i] = target[i] }
+    out[24u64] = NDP_OPT_SOURCE_LLADDR
+    out[25u64] = 1u8
+    for i in 0..6u64 { out[26u64 + i] = src_mac[i] }
+    let c = ipv6_upper_checksum(src, dst, IPV6_NEXT_ICMPV6, out[0..32u64])
+    write_be16(mut out, 2u64, c)
+    .Some(32u64)
+}
+
+/// Builds an ICMPv6 Neighbor Advertisement. `flags` top three bits
+/// (R=0x80, S=0x40, O=0x20) are copied to byte 4 (reserved otherwise zero).
+/// If `has_tlla` a Target Link-Layer Address option is appended (32 bytes
+/// total), else 24 bytes.
+pub fn build_neighbor_advertisement(src: Ipv6Addr, dst: Ipv6Addr, target: [u8; 16], flags: u8, has_tlla: bool, target_mac: [u8; 6], mut out: [u8]) -> Option<u64> {
+    let total: u64 = if has_tlla { 32u64 } else { 24u64 }
+    if out.len() < total { return .None }
+    out[0u64] = ICMPV6_TYPE_NEIGHBOR_ADV
+    out[1u64] = 0u8
+    write_be16(mut out, 2u64, 0u16)
+    write_be32(mut out, 4u64, (flags & 0xE0u8).to_u32() << 24u32)
+    for i in 0..16u64 { out[8u64 + i] = target[i] }
+    if has_tlla {
+        out[24u64] = NDP_OPT_TARGET_LLADDR
+        out[25u64] = 1u8
+        for i in 0..6u64 { out[26u64 + i] = target_mac[i] }
+    }
+    let c = ipv6_upper_checksum(src, dst, IPV6_NEXT_ICMPV6, out[0..total])
+    write_be16(mut out, 2u64, c)
+    .Some(total)
+}
+
+/// Combined IPv6/ICMPv6/NDP self-test used by DeviceVerify boot.
+pub fn ipv6_self_test() -> bool {
+    let mac_dev: [u8; 6] = [2u8, 0u8, 0u8, 0u8, 0u8, 1u8]
+    let mac_host: [u8; 6] = [2u8, 0u8, 0u8, 0u8, 0u8, 2u8]
+    let dev = ipv6_link_local(mac_dev)
+    let host = ipv6_link_local(mac_host)
+    let payload: [u8; 4] = ['p', 'i', 'n', 'g']
+    let icmp: [u8; 32] = [0u8; 32]
+    let m = build_icmpv6_echo_reply(host, dev, 0x2222u16, 1u16, payload, mut icmp) ?? 0u64
+    // Convert reply into a request: type 128, zero checksum, recompute with request src/dst.
+    icmp[0u64] = ICMPV6_TYPE_ECHO_REQUEST
+    write_be16(mut icmp, 2u64, 0u16)
+    let c = ipv6_upper_checksum(host, dev, IPV6_NEXT_ICMPV6, icmp[0..m])
+    write_be16(mut icmp, 2u64, c)
+    let req: [u8; 64] = [0u8; 64]
+    let rn = build_ipv6(host, dev, IPV6_NEXT_ICMPV6, 255u8, icmp[0..m], mut req) ?? 0u64
+    let rep: [u8; 96] = [0u8; 96]
+    let qn = icmpv6_echo_reply_from_ipv6(dev, req[0..rn], mut rep) ?? 0u64
+    let rip = parse_ipv6(rep[0..qn]) ?? return false
+    if rip.src != dev || rip.dst != host || rip.next_header != IPV6_NEXT_ICMPV6 { return false }
+    if parse_icmpv6_echo(rep[40u64..qn], dev, host) is .Some { return false }
+    if rep[40u64] != ICMPV6_TYPE_ECHO_REPLY || rep[41u64] != 0u8 { return false }
+    if rep[44u64] != 0x22u8 || rep[45u64] != 0x22u8 { return false }
+    if rep[46u64] != 0u8 || rep[47u64] != 1u8 { return false }
+    if rep[48u64] != 'p' || rep[51u64] != 'g' { return false }
+    if ipv6_upper_checksum(dev, host, IPV6_NEXT_ICMPV6, rep[40u64..qn]) != 0u16 { return false }
+    // NDP NS with SLLA, then NA with TLLA.
+    let sn = ipv6_solicited_node(dev)
+    let ns: [u8; 32] = [0u8; 32]
+    let nn = build_neighbor_solicitation(host, sn, dev.b, mac_host, mut ns) ?? 0u64
+    let ns_ip: [u8; 96] = [0u8; 96]
+    let nip = build_ipv6(host, sn, IPV6_NEXT_ICMPV6, 255u8, ns[0..nn], mut ns_ip) ?? 0u64
+    let nv_ip = parse_ipv6(ns_ip[0..nip]) ?? return false
+    let nsv = parse_ndp_neighbor(ns_ip[40u64..nip], nv_ip.src, nv_ip.dst) ?? return false
+    if nsv.msg_type != ICMPV6_TYPE_NEIGHBOR_SOL || nsv.target != dev.b || !nsv.has_slla || nsv.slla != mac_host { return false }
+    let na: [u8; 32] = [0u8; 32]
+    let an = build_neighbor_advertisement(dev, host, dev.b, 0xC0u8, true, mac_dev, mut na) ?? 0u64
+    let na_ip: [u8; 96] = [0u8; 96]
+    let aip = build_ipv6(dev, host, IPV6_NEXT_ICMPV6, 255u8, na[0..an], mut na_ip) ?? 0u64
+    let av_ip = parse_ipv6(na_ip[0..aip]) ?? return false
+    let nav = parse_ndp_neighbor(na_ip[40u64..aip], av_ip.src, av_ip.dst) ?? return false
+    nav.msg_type == ICMPV6_TYPE_NEIGHBOR_ADV && nav.flags == 0xC0u8 && nav.target == dev.b && nav.has_tlla && nav.tlla == mac_dev
+}
+
+test "IPv6 ICMPv6 echo and NDP neighbor exchange" {
+    assert ipv6_self_test()
+    // Corrupt NS checksum must fail parse.
+    let mac_a: [u8; 6] = [2u8, 0u8, 0u8, 0u8, 0u8, 1u8]
+    let mac_b: [u8; 6] = [2u8, 0u8, 0u8, 0u8, 0u8, 2u8]
+    let a = ipv6_link_local(mac_a)
+    let b = ipv6_link_local(mac_b)
+    let ns: [u8; 32] = [0u8; 32]
+    let n = build_neighbor_solicitation(b, ipv6_solicited_node(a), a.b, mac_b, mut ns) ?? 0u64
+    let v = parse_ndp_neighbor(ns[0..n], b, ipv6_solicited_node(a)) ?? NdpNeighborView { msg_type: 0u8, flags: 0u8, target: [0u8; 16], has_slla: false, slla: [0u8; 6], has_tlla: false, tlla: [0u8; 6] }
+    assert v.msg_type == ICMPV6_TYPE_NEIGHBOR_SOL && v.target == a.b && v.has_slla && v.slla == mac_b
+    ns[26u64] = 9u8
+    assert parse_ndp_neighbor(ns[0..n], b, ipv6_solicited_node(a)) is .None
+}
+
+test "ICMPv6 checksum matches fixed reference vector" {
+    let src = Ipv6Addr { b: [0x20u8, 0x01u8, 0x0Du8, 0xB8u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8] }
+    let dst = Ipv6Addr { b: [0x20u8, 0x01u8, 0x0Du8, 0xB8u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 2u8] }
+    let msg: [u8; 12] = [128u8, 0u8, 0u8, 0u8, 0x22u8, 0x22u8, 0u8, 1u8, 'p', 'i', 'n', 'g']
+    let c = ipv6_upper_checksum(src, dst, IPV6_NEXT_ICMPV6, msg)
+    assert c == 0x2350u16
+    write_be16(mut msg, 2u64, c)
+    assert ipv6_upper_checksum(src, dst, IPV6_NEXT_ICMPV6, msg) == 0u16
+}
+

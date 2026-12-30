@@ -1,0 +1,161 @@
+/// Pure-Blood IPv6 header codec, pseudo-header checksum, and address helpers.
+namespace net
+
+pub const IPV6_HEADER_LEN: u64 = 40u64
+pub const IPV6_NEXT_ICMPV6: u8 = 58u8
+pub const IPV6_NEXT_UDP: u8 = 17u8
+pub const IPV6_NEXT_TCP: u8 = 6u8
+
+@derive(Copy, Eq, Show)
+pub struct Ipv6Addr {
+    pub b: [u8; 16],
+}
+
+pub fn ipv6_zero() -> Ipv6Addr {
+    Ipv6Addr { b: [0u8; 16] }
+}
+
+pub fn ipv6_from_bytes(b: [u8; 16]) -> Ipv6Addr {
+    Ipv6Addr { b: b }
+}
+
+pub fn ipv6_loopback() -> Ipv6Addr {
+    Ipv6Addr { b: [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8] }
+}
+
+/// Link-local address fe80::(EUI-64 from MAC with U/L bit flipped): bytes 0..1
+/// fe 80, bytes 2..7 zero, byte 8 = mac[0]^0x02, bytes 9..10 = mac[1..2],
+/// byte 11 = 0xff, byte 12 = 0xfe, bytes 13..15 = mac[3..5].
+pub fn ipv6_link_local(mac: [u8; 6]) -> Ipv6Addr {
+    Ipv6Addr { b: [
+        0xFEu8, 0x80u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        mac[0u64] ^ 0x02u8, mac[1u64], mac[2u64], 0xFFu8, 0xFEu8, mac[3u64], mac[4u64], mac[5u64],
+    ] }
+}
+
+/// Solicited-node multicast ff02::1:ffXX:XXXX from target's low 24 bits.
+pub fn ipv6_solicited_node(target: Ipv6Addr) -> Ipv6Addr {
+    Ipv6Addr { b: [
+        0xFFu8, 0x02u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0x01u8, 0xFFu8, target.b[13u64], target.b[14u64], target.b[15u64],
+    ] }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Ipv6View {
+    pub traffic_class: u8,
+    pub flow_label: u32,
+    pub payload_len: u16,
+    pub next_header: u8,
+    pub hop_limit: u8,
+    pub src: Ipv6Addr,
+    pub dst: Ipv6Addr,
+    pub payload_offset: u64,
+}
+
+/// Parses an IPv6 header. Rejects len<40, version!=6, and payload_len larger
+/// than the remaining bytes; extension headers are exposed via next_header
+/// (parsing/reassembly of extension chains is not in this slice).
+pub fn parse_ipv6(data: [u8]) -> Option<Ipv6View> {
+    if data.len() < IPV6_HEADER_LEN { return .None }
+    if ((data[0u64].to_u32() >> 4u32) & 0xFu32) != 6u32 { return .None }
+    let tc: u8 = ((data[0u64] & 0x0Fu8) << 4u8) | ((data[1u64] >> 4u8) & 0x0Fu8)
+    let fl: u32 = ((data[1u64].to_u32() & 0x0Fu32) << 16u32)
+        | (data[2u64].to_u32() << 8u32) | data[3u64].to_u32()
+    let plen: u16 = read_be16(data, 4u64)
+    if data.len() < IPV6_HEADER_LEN + plen.to_u64() { return .None }
+    let src: [u8; 16] = [0u8; 16]
+    let dst: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 {
+        src[i] = data[8u64 + i]
+        dst[i] = data[24u64 + i]
+    }
+    .Some(Ipv6View {
+        traffic_class: tc, flow_label: fl, payload_len: plen,
+        next_header: data[6u64], hop_limit: data[7u64],
+        src: Ipv6Addr { b: src }, dst: Ipv6Addr { b: dst },
+        payload_offset: IPV6_HEADER_LEN,
+    })
+}
+
+/// Writes a 40-byte IPv6 header (version 6, TC 0, flow label 0) into
+/// `out[0..40]` without copying payload. Returns false on short buffer.
+pub fn ipv6_write_header(src: Ipv6Addr, dst: Ipv6Addr, next_header: u8, hop_limit: u8, payload_len: u16, mut out: [u8]) -> bool {
+    if out.len() < IPV6_HEADER_LEN { return false }
+    out[0u64] = 0x60u8
+    out[1u64] = 0u8
+    out[2u64] = 0u8
+    out[3u64] = 0u8
+    write_be16(mut out, 4u64, payload_len)
+    out[6u64] = next_header
+    out[7u64] = hop_limit
+    for i in 0..16u64 {
+        out[8u64 + i] = src.b[i]
+        out[24u64 + i] = dst.b[i]
+    }
+    true
+}
+
+/// Builds a 40-byte IPv6 header (version 6, TC 0, flow label 0) plus payload.
+/// Returns total length or None when total payload_len > 65535 or buffer short.
+pub fn build_ipv6(src: Ipv6Addr, dst: Ipv6Addr, next_header: u8, hop_limit: u8, payload: [u8], mut out: [u8]) -> Option<u64> {
+    let total: u64 = IPV6_HEADER_LEN + payload.len()
+    if payload.len() > 65535u64 || out.len() < total { return .None }
+    if !ipv6_write_header(src, dst, next_header, hop_limit, payload.len().to_u16(), mut out) { return .None }
+    for i in 0..payload.len() { out[IPV6_HEADER_LEN + i] = payload[i] }
+    .Some(total)
+}
+
+/// Upper-layer checksum for IPv6 (RFC 8200 pseudo-header: src16 + dst16 +
+/// 32-bit upper-layer length + zero24 + next_header + payload).
+pub fn ipv6_upper_checksum(src: Ipv6Addr, dst: Ipv6Addr, next_header: u8, payload: [u8]) -> u16 {
+    let sum: u32 = 0u32
+    let i: u64 = 0u64
+    while i < 16u64 {
+        sum += (src.b[i].to_u32() << 8u32) | src.b[i + 1u64].to_u32()
+        sum += (dst.b[i].to_u32() << 8u32) | dst.b[i + 1u64].to_u32()
+        i += 2u64
+    }
+    sum = fold_add(sum, payload.len().to_u32().to_u16())
+    sum = fold_add(sum, next_header.to_u16())
+    let j: u64 = 0u64
+    while j + 1u64 < payload.len() {
+        sum += (payload[j].to_u32() << 8u32) | payload[j + 1u64].to_u32()
+        j += 2u64
+    }
+    if j < payload.len() { sum += payload[j].to_u32() << 8u32 }
+    while (sum >> 16u32) != 0u32 {
+        sum = (sum & 0xFFFFu32) + (sum >> 16u32)
+    }
+    (~sum & 0xFFFFu32).to_u16()
+}
+
+priv fn fold_add(sum: u32, v: u16) -> u32 {
+    sum + v.to_u32()
+}
+
+test "IPv6 header build/parse and address helpers" {
+    let mac: [u8; 6] = [2u8, 0u8, 0u8, 0u8, 0u8, 1u8]
+    let ll = ipv6_link_local(mac)
+    assert ll.b[0u64] == 0xFEu8 && ll.b[1u64] == 0x80u8 && ll.b[8u64] == 0u8
+    assert ll.b[9u64] == 0u8 && ll.b[10u64] == 0u8 && ll.b[11u64] == 0xFFu8
+    assert ll.b[12u64] == 0xFEu8 && ll.b[15u64] == 1u8
+    let sn = ipv6_solicited_node(ll)
+    assert sn.b[0u64] == 0xFFu8 && sn.b[1u64] == 0x02u8 && sn.b[11u64] == 0x01u8
+    assert sn.b[12u64] == 0xFFu8 && sn.b[13u64] == 0u8 && sn.b[14u64] == 0u8 && sn.b[15u64] == 1u8
+    let src = ipv6_loopback()
+    let dst = ipv6_link_local(mac)
+    let payload: [u8; 3] = [1u8, 2u8, 3u8]
+    let pkt: [u8; 64] = [0u8; 64]
+    let n = build_ipv6(src, dst, IPV6_NEXT_ICMPV6, 64u8, payload, mut pkt) ?? 0u64
+    assert n == 43u64
+    let v = parse_ipv6(pkt[0..n]) ?? Ipv6View { traffic_class: 0u8, flow_label: 0u32, payload_len: 0u16, next_header: 0u8, hop_limit: 0u8, src: ipv6_zero(), dst: ipv6_zero(), payload_offset: 0u64 }
+    assert v.payload_len == 3u16 && v.next_header == IPV6_NEXT_ICMPV6 && v.hop_limit == 64u8
+    assert v.src == src && v.dst == dst && v.traffic_class == 0u8 && v.flow_label == 0u32
+    assert pkt[40u64] == 1u8 && pkt[42u64] == 3u8
+    pkt[0u64] = 0x40u8
+    assert parse_ipv6(pkt[0..n]) is .None
+    assert parse_ipv6(pkt[0..39u64]) is .None
+    let short: [u8; 20] = [0u8; 20]
+    assert build_ipv6(src, dst, IPV6_NEXT_UDP, 64u8, payload, mut short) is .None
+}
