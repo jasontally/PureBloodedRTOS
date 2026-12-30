@@ -426,3 +426,58 @@ test "BLE CSA1 spec worked examples and SCA ppm table" {
     assert c6_ble_sca_ppm(0u8) == 500u32 && c6_ble_sca_ppm(3u8) == 100u32
     assert c6_ble_sca_ppm(5u8) == 50u32 && c6_ble_sca_ppm(7u8) == 20u32
 }
+
+pub const C6_BLE_CONN_LEAD_US: i64 = 300i64
+pub const C6_BLE_CONN_US_AA: i64 = 40i64
+pub const C6_BLE_CONN_UNIT_US: i64 = 1250i64
+pub const C6_BLE_CONN_OWN_PPM: i64 = 500i64
+
+/// Receive window widening in microseconds for a connection event at
+/// `entry_us` anchored at the last central packet start `anchor_us`
+/// (esp-open-radio gen2.c widening: LEAD_US + delta*(peer_ppm+OWN_PPM)/1e6).
+pub fn c6_ble_widening_us(entry_us: i64, anchor_us: i64, sca: u8) -> i64 {
+    let delta: i64 = entry_us - anchor_us
+    if delta <= 0i64 { return C6_BLE_CONN_LEAD_US }
+    C6_BLE_CONN_LEAD_US + (delta * (c6_ble_sca_ppm(sca).to_i64() + C6_BLE_CONN_OWN_PPM)) / 1_000_000i64
+}
+
+/// When the receiver opens for the connection event, in microseconds.
+pub fn c6_ble_conn_open_us(entry_us: i64, anchor_us: i64, sca: u8) -> i64 {
+    entry_us - c6_ble_widening_us(entry_us, anchor_us, sca)
+}
+
+/// First peripheral connection-event entry time after CONNECT_IND end:
+/// end + 1250*(1 + WinOffset) microseconds (Vol 6 Part B 4.5.3).
+pub fn c6_ble_conn_first_entry_us(connind_end_us: i64, win_offset: u16) -> i64 {
+    connind_end_us + C6_BLE_CONN_UNIT_US * (1i64 + win_offset.to_i64())
+}
+
+/// Next connection-event entry: heard events re-anchor to the central packet
+/// start; missed events advance from the previous entry. `upd_at_instant` must
+/// be true only when a pending connection update applies to the event at
+/// (counter+1)==upd_instant; the caller owns that instant check and the
+/// separate transmit-window update (1250*upd_winsize).
+pub fn c6_ble_conn_next_entry_us(entry_us: i64, heard: bool, anchor_us: i64, interval: u16, upd_at_instant: bool, upd_winoffset: u16) -> i64 {
+    let base: i64 = if heard { anchor_us } else { entry_us }
+    let unit: i64 = interval.to_i64() + (if upd_at_instant { upd_winoffset.to_i64() } else { 0i64 })
+    base + C6_BLE_CONN_UNIT_US * unit
+}
+
+/// Central packet start timestamp is the Address event time minus preamble
+/// and access-address air time (40 us at 1M).
+pub fn c6_ble_conn_anchor_us(addr_event_us: i64) -> i64 {
+    addr_event_us - C6_BLE_CONN_US_AA
+}
+
+test "BLE connection timing matches gen2 widening and entry rules" {
+    assert c6_ble_conn_first_entry_us(1_000_000i64, 2u16) == 1_003_750i64
+    assert c6_ble_conn_first_entry_us(1_000_000i64, 0u16) == 1_001_250i64
+    assert c6_ble_widening_us(1_003_750i64, 1_000_000i64, 3u8) == 302i64
+    assert c6_ble_conn_open_us(1_003_750i64, 1_000_000i64, 3u8) == 1_003_448i64
+    assert c6_ble_widening_us(1_000_000i64, 1_000_000i64, 7u8) == 300i64
+    assert c6_ble_conn_next_entry_us(1_003_750i64, false, 0i64, 24u16, false, 0u16) == 1_033_750i64
+    assert c6_ble_conn_next_entry_us(1_003_750i64, true, 1_000_500i64, 24u16, false, 0u16) == 1_030_500i64
+    assert c6_ble_conn_next_entry_us(1_003_750i64, true, 1_000_500i64, 24u16, true, 3u16) == 1_034_250i64
+    assert c6_ble_conn_anchor_us(1_000_040i64) == 1_000_000i64
+    assert c6_ble_widening_us(999_000i64, 1_000_000i64, 0u8) == 300i64
+}
