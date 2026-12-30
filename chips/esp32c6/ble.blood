@@ -378,3 +378,51 @@ test "BLE connectable advertising constants match the gen2 measured sequence" {
     assert C6_BLE_CONNECT_IND_LEN == 34u8
     assert C6_BLE_SCAN_REQ_TYPE == 3u8 && C6_BLE_SCAN_REQ_LEN == 12u8
 }
+
+/// Sleep clock accuracy field of CONNECT_IND (Vol 6 Part B 2.3.3.1) in ppm.
+/// Values 0..7 map to 500, 250, 150, 100, 75, 50, 30, 20 ppm.
+pub fn c6_ble_sca_ppm(sca: u8) -> u32 {
+    match sca & 7u8 {
+        0u8 => 500u32, 1u8 => 250u32, 2u8 => 150u32, 3u8 => 100u32,
+        4u8 => 75u32, 5u8 => 50u32, 6u8 => 30u32, _ => 20u32,
+    }
+}
+
+/// Channel selection algorithm #1 (Vol 6 Part B 4.5.8.2) used for BLE
+/// connection data channels when CONNECT_IND ChSel=0. `unmapped` is the
+/// carry state (0 before the first event); returns the mapped data channel
+/// 0..36, skipping disabled channels in the 37-bit channel map.
+pub fn c6_ble_csa1(unmapped: u8, hop: u8, chmap: [u8; 5]) -> (u8, u8) {
+    let u: u8 = ((unmapped.to_u32() + hop.to_u32()) % 37u32).to_u8()
+    let used: [u8; 37] = [0u8; 37]
+    let n: u8 = 0u8
+    let k: u8 = 0u8
+    while k < 37u8 {
+        let byte: u8 = chmap[(k / 8u8).to_u64()]
+        if ((byte >> (k % 8u8)) & 1u8) != 0u8 {
+            used[n.to_u64()] = k
+            n += 1u8
+        }
+        k += 1u8
+    }
+    let enabled: bool = ((chmap[(u / 8u8).to_u64()] >> (u % 8u8)) & 1u8) != 0u8
+    if n == 0u8 || enabled { return (u, u) }
+    let idx: u8 = (u % n) & 0xFFu8
+    (u, used[idx.to_u64()])
+}
+
+test "BLE CSA1 spec worked examples and SCA ppm table" {
+    let all: [u8; 5] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x1Fu8]
+    let u: u8 = 0u8
+    let (u1, m1) = c6_ble_csa1(u, 7u8, all); u = u1; assert m1 == 7u8
+    let (u2, m2) = c6_ble_csa1(u, 7u8, all); u = u2; assert m2 == 14u8
+    let (u3, m3) = c6_ble_csa1(u, 7u8, all); u = u3; assert m3 == 21u8
+    let (u4, m4) = c6_ble_csa1(u, 7u8, all); u = u4; assert m4 == 28u8
+    let (u5, m5) = c6_ble_csa1(u, 7u8, all); u = u5; assert m5 == 35u8
+    let (_u6, m6) = c6_ble_csa1(u, 7u8, all); assert m6 == 5u8
+    let high: [u8; 5] = [0x00u8, 0xFEu8, 0xFFu8, 0xFFu8, 0x1Fu8]
+    let (h1, hm1) = c6_ble_csa1(0u8, 7u8, high); assert hm1 == 16u8
+    let (_h2, hm2) = c6_ble_csa1(h1, 7u8, high); assert hm2 == 14u8
+    assert c6_ble_sca_ppm(0u8) == 500u32 && c6_ble_sca_ppm(3u8) == 100u32
+    assert c6_ble_sca_ppm(5u8) == 50u32 && c6_ble_sca_ppm(7u8) == 20u32
+}
