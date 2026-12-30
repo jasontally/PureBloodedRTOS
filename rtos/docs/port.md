@@ -211,7 +211,7 @@ lowering (`std.target.halt`), and pure-Blood 64-bit divide/mod helpers.
   buffers, software timers, tick delivery under a critical section, and a
   180 s smoke run (181,984 ticks). Timer-callback wake ran from the timer
   daemon task; no separate hardware peripheral ISR wake path was routed. See
-  [c6-rtos-probe.md](https://github.com/jasontally/PureBloodedESP32C6/blob/master/docs/reviews/c6-rtos-probe.md).
+  [c6-rtos-probe.md](../../chips/esp32c6/docs/reviews/c6-rtos-probe.md).
 - **Remaining:** merge `std.port`, `std.target`, `@section`, `esp32s3` and the
   RISC-V targets into a Blood release; port the remaining hardware-only
   FreeRTOS tests. Hardware testing needs a backup of the board's flash image

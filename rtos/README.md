@@ -31,7 +31,7 @@ difference; every difference is documented in
   yield and context switch, preemptive time slicing, queues, task
   notifications, event groups, stream/message buffers, software timers,
   critical sections, and a 180 s smoke run at 1000 Hz.
-  [Probe evidence](https://github.com/jasontally/PureBloodedESP32C6/blob/master/docs/reviews/c6-rtos-probe.md).
+  [Probe evidence](../chips/esp32c6/docs/reviews/c6-rtos-probe.md).
 - Other ESP32 variants and host operating systems are not claimed.
 
 ## Status

@@ -53,7 +53,7 @@ periodic/stop, reset, blocking command queue), tick delivery under a critical
 section, and a 180 s smoke run at 1000 Hz (90,000/90,000/180 loop counts,
 181,984 ticks, no panic). Host gates with the same compiler: 91/91 tests,
 check ok, lint 0. Evidence:
-[`PureBloodedESP32C6/docs/reviews/c6-rtos-probe.md`](https://github.com/jasontally/PureBloodedESP32C6/blob/master/docs/reviews/c6-rtos-probe.md).
+[`PureBloodedESP32C6/docs/reviews/c6-rtos-probe.md`](../../chips/esp32c6/docs/reviews/c6-rtos-probe.md).
 
 ## Remaining gaps
 
