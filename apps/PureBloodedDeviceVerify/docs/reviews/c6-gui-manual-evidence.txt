@@ -1,0 +1,23 @@
+ESP32-C6 DeviceVerify GUI and manual registration hardware evidence
+Image: /tmp/deviceverify.bin at 0x100000 on /dev/cu.usbmodem3101
+SHA256: 2dfabbe1d527688d41222856b980a174e4a87b7ea0f6bcc9854491fac6417081
+Host UART harness: pyserial 115200 8N1, newline-terminated P <x> <y> taps on the
+same touch shim/state machine as panel touches; display redraws per ack.
+Manual registration screen: opened REG tile (271,153), then sent five target taps:
+reg point=1 target=(73,180) touch=(73,183) err=3 max=3
+reg point=2 target=(294,180) touch=(294,183) err=3 max=3
+reg point=3 target=(184,244) touch=(184,251) err=7 max=7
+reg point=4 target=(73,308) touch=(73,318) err=10 max=10
+reg point=5 target=(294,308) touch=(294,318) err=10 max=10
+reg_done taps=5 max=10 ok=1
+Back to menu, opened WIFI compact picker (non-full-screen character picker):
+NEXT selected 'b', ADD appended ssid, FIELD switched to password, ADD appended pass;
+SCAN logged wifi scan pdu=1 len=43 ch=6 crc=1869514650 ok=0 backend=missing scans=1
+CONNECT logged wifi connect ok=0 backend=missing ssid_len=1 pass_len=1 tries=1
+Back, opened BLE screen: ble_open pairs=0; PAIR logged ble pair ok=0 backend=missing pairs=0
+No panic/WDT/backtrace; bytes=3789 captured. (Wi-Fi/BLE backend remaining missing.)
+MP3 asset verification (host): assets/frequency-sweep.mp3 sha256
+69bc90aa54dca7a5ed3b14197c58eb85eadaed8f62c52ff305ad84617f3a2c4b, ffprobe
+codec mp3 48000 Hz mono 128 kb/s duration 0.900 s; ffmpeg decode 43200 PCM samples;
+per-0.1 s Goertzel dominant frequencies 100,250,500,1000,2000,4000,8000,12000,16000 Hz.
+Pure-Blood MP3 decoder not yet implemented.
