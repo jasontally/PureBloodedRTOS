@@ -30,3 +30,16 @@ ble_mac_tx=1 ble_ll=1 and all prior checks, no panic/WDT/backtrace; Mac central
 discovered PUREBLOOD-C6 (rssi=-20) during the connectable loop with events=200,
 scans=0/other=1, connect_req=0. CONNECT_IND capture, connection scheduling,
 GATT, and SMP pairing remain unimplemented; PAIR never sets Paired.
+
+## Addendum: RX END-only wait refinement
+
+Fresh Haiku 5.5 reviewed the follow-up diff in `c6_ble_adv_listen`: clear
+ADDRESS/END/CRC_GOOD after TX END, wait Disabled, then wait RX END only
+(matching c6_ble_rx_one; ADDRESS no longer required). Verdict APPROVE WITH
+NOTES: no stale events before RX, bounded timeout + radio_stop on all paths,
+valid-packet classification unchanged; low notes: lost-packet timing ceiling
+if work is added between TX END and clears, and bad-CRC frames with no ADDRESS
+now report BadCrc instead of NoPacket. Hardware image 7f08ccef503ba50aa91c7d7a7109ae472fe839e277cb2c1cf529d671a81ea3d5 flashed,
+60 s gate passed, boot capture bytes=2421 shows ble_mac_tx=1 ble_ll=1 and all
+prior checks; PAIR runs captured bad=1/other=1 packets with connect_req=0.
+Evidence: apps/PureBloodedDeviceVerify/docs/reviews/c6-ble-adv-rx-evidence.txt.

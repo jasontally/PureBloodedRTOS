@@ -342,14 +342,15 @@ pub fn c6_ble_adv_listen(chan: u32, tx_addr: u64, rx_addr: u64, tx_polls: u64, r
     }
     soc.reg_write32(C6_BT_MAC_EVT_ADDRESS, 0u32)
     soc.reg_write32(C6_BT_MAC_EVT_END, 0u32)
+    soc.reg_write32(C6_BT_MAC_EVT_CRC_GOOD, 0u32)
     if !c6_ble_wait_event(C6_BT_MAC_EVT_DISABLED, rx_polls) {
         c6_ble_radio_stop(rx_polls)
         return .TxFailed
     }
-    // Chain bit3 (Disabled to receive) auto-starts the RX window. Do not arm
-    // chain 0x07, so no automatic response is sent to any received packet.
-    let got_addr: bool = c6_ble_wait_event(C6_BT_MAC_EVT_ADDRESS, rx_polls)
-    let got_end: bool = got_addr && c6_ble_wait_event(C6_BT_MAC_EVT_END, rx_polls)
+    // Chain bit3 (Disabled to receive) auto-starts the RX window. Wait for
+    // End only (as c6_ble_rx_one does); Address is not required for RX end.
+    // Do not arm chain 0x07, so no automatic response is sent.
+    let got_end: bool = c6_ble_wait_event(C6_BT_MAC_EVT_END, rx_polls)
     if !got_end {
         c6_ble_radio_stop(rx_polls)
         return .NoPacket
