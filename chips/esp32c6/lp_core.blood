@@ -1,0 +1,89 @@
+/// ESP32-C6 low-power (LP) core control: 16 KiB LP SRAM at 0x5000_0000 with
+/// shared marker/counter words in the top page. The LP program is linked at
+/// 0x5000_0000 and starts there on the PMU HP->LP trigger (C6 has no LP ROM
+/// boot-address override).
+namespace esp32c6
+
+pub const C6_LP_MEM_BASE: u64 = 0x5000_0000u64
+pub const C6_LP_MEM_BYTES: u64 = 0x4000u64
+pub const C6_LP_SHARED_MARKER: u64 = 0x5000_3F00u64
+pub const C6_LP_SHARED_COUNTER: u64 = 0x5000_3F04u64
+pub const C6_LP_MARKER_MAGIC: u32 = 0xC6C0_B007u32
+pub const C6_LP_IMAGE_MAX_BYTES: u64 = 0x3F00u64
+
+pub const C6_LP_AON_LPBUS_REG: u64 = 0x600B_1048u64
+pub const C6_PMU_LP_CPU_PWR0_REG: u64 = 0x600B_017Cu64
+pub const C6_PMU_LP_CPU_PWR1_REG: u64 = 0x600B_0180u64
+pub const C6_PMU_HP_LP_CPU_COMM_REG: u64 = 0x600B_0184u64
+pub const C6_LPPERI_CPU_REG: u64 = 0x600B_280Cu64
+
+/// Copies 32-bit LP program words to LP SRAM, clears the shared marker/counter,
+/// and fences before the HP core triggers the LP core.
+pub fn lp_core_load_words(words: [u32]) needs { soc.Mmio } {
+    let bytes: u64 = words.len() * 4u64
+    assert bytes <= C6_LP_IMAGE_MAX_BYTES
+    // HP fast access to LP SRAM must be selected before HP writes; a prior
+    // lp_core_start() leaves the mux on the LP-core side. The hardware latches
+    // fast_mem_mux_sel first and then applies it on a separate update write.
+    let lpbus: u32 = soc.reg_read32(C6_LP_AON_LPBUS_REG)
+    let sel_hp: u32 = lpbus | (1u32 << 31u32)
+    soc.reg_write32(C6_LP_AON_LPBUS_REG, sel_hp & ~(1u32 << 30u32))
+    soc.reg_write32(C6_LP_AON_LPBUS_REG, sel_hp | (1u32 << 30u32))
+    soc.reg_fence()
+    for i in 0..words.len() {
+        soc.reg_write32(C6_LP_MEM_BASE + i * 4u64, words[i])
+    }
+    soc.reg_write32(C6_LP_SHARED_MARKER, 0u32)
+    soc.reg_write32(C6_LP_SHARED_COUNTER, 0u32)
+    soc.reg_fence()
+}
+
+/// Configures LP-core low-power access/wakeup and triggers execution from the
+/// start of LP SRAM. Wakeup source is HP CPU (bit 0); the hardware probe
+/// observed the LP program running while the HP core stayed active.
+pub fn lp_core_start() needs { soc.Mmio } {
+    // Disable fast LP-mem mux (LP core owns LP memory during sleep): set select
+    // then apply with a separate update write.
+    let lpbus: u32 = soc.reg_read32(C6_LP_AON_LPBUS_REG)
+    let sel_lp: u32 = lpbus & ~(1u32 << 31u32) & ~(1u32 << 30u32)
+    soc.reg_write32(C6_LP_AON_LPBUS_REG, sel_lp)
+    soc.reg_write32(C6_LP_AON_LPBUS_REG, sel_lp | (1u32 << 30u32))
+    soc.reg_fence()
+    // Stall and reset LP core at sleep requests.
+    let pwr0: u32 = soc.reg_read32(C6_PMU_LP_CPU_PWR0_REG)
+    soc.reg_write32(C6_PMU_LP_CPU_PWR0_REG, pwr0 | (1u32 << 29u32) | (1u32 << 30u32))
+    // Enable HP CPU as a wakeup source.
+    let pwr1: u32 = soc.reg_read32(C6_PMU_LP_CPU_PWR1_REG)
+    soc.reg_write32(C6_PMU_LP_CPU_PWR1_REG, (pwr1 & ~0xFFFFu32) | 1u32)
+    // Allow debug access to the LP core.
+    let lpcpu: u32 = soc.reg_read32(C6_LPPERI_CPU_REG)
+    soc.reg_write32(C6_LPPERI_CPU_REG, lpcpu & ~(1u32 << 31u32))
+    soc.reg_fence()
+    soc.reg_set_bits(C6_PMU_HP_LP_CPU_COMM_REG, 1u32 << 31u32)
+    soc.reg_fence()
+}
+
+pub fn lp_core_marker() -> u32 needs { soc.Mmio } {
+    soc.reg_read32(C6_LP_SHARED_MARKER)
+}
+
+pub fn lp_core_counter() -> u32 needs { soc.Mmio } {
+    soc.reg_read32(C6_LP_SHARED_COUNTER)
+}
+
+/// Polls the shared marker until the LP program writes the magic or `max_polls`
+/// expires. Returns true when the marker is present.
+pub fn lp_core_wait_marker(max_polls: u64) -> bool needs { soc.Mmio } {
+    let polls: u64 = 0u64
+    while polls < max_polls {
+        if soc.reg_read32(C6_LP_SHARED_MARKER) == C6_LP_MARKER_MAGIC { return true }
+        polls += 1u64
+    }
+    false
+}
+
+test "LP shared marker and counter fit inside LP SRAM" {
+    assert C6_LP_SHARED_COUNTER + 4u64 <= C6_LP_MEM_BASE + C6_LP_MEM_BYTES
+    assert C6_LP_IMAGE_MAX_BYTES == C6_LP_SHARED_MARKER - C6_LP_MEM_BASE
+    assert C6_LP_MARKER_MAGIC == 0xC6C0B007u32
+}

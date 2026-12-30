@@ -1,0 +1,105 @@
+/// CST820/CST816-compatible single-touch controller on I2C0 (address 0x15).
+namespace esp32c6
+
+pub const CST820_ADDR: u8 = 0x15u8
+pub const CST820_CHIP_ID_CST820: u8 = 0xB7u8
+pub const CST820_CHIP_ID_CST816S: u8 = 0xB4u8
+pub const CST820_CHIP_ID_CST816T: u8 = 0xB5u8
+pub const CST820_CHIP_ID_CST816D: u8 = 0xB6u8
+pub const CST820_REG_GESTURE: u8 = 0x01u8
+pub const CST820_REG_FINGER: u8 = 0x02u8
+pub const CST820_REG_XPOS_H: u8 = 0x03u8
+pub const CST820_REG_XPOS_L: u8 = 0x04u8
+pub const CST820_REG_YPOS_H: u8 = 0x05u8
+pub const CST820_REG_YPOS_L: u8 = 0x06u8
+pub const CST820_REG_CHIP_ID: u8 = 0xA7u8
+pub const CST820_REG_FW_VERSION: u8 = 0xA9u8
+pub const CST820_REG_DIS_AUTOSLEEP: u8 = 0xFEu8
+pub const CST820_REG_INTERRUPT_MODE: u8 = 0xFAu8
+pub const CST820_INVALID_COORD: i32 = 0x0FFFi32
+
+@derive(Copy, Eq, Show)
+pub struct Cst820Config {
+    pub port: u8 = 0u8
+    pub addr: u8 = CST820_ADDR
+}
+
+@derive(Copy, Eq, Show)
+pub enum TouchError {
+    I2c
+    WrongChip
+}
+
+@derive(Copy, Eq, Show)
+pub struct Report {
+    pub gesture: u8
+    /// Touch count (`0` or `1`; CST820 is single-touch, masked to 4 bits).
+    pub points: u8
+    pub event: u8
+    pub x: i32
+    pub y: i32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Sample {
+    pub pressed: bool
+    pub lift_only: bool
+    pub x: i32
+    pub y: i32
+}
+
+pub fn cst820_chip_id(cfg: Cst820Config) -> u8 needs { drivers.I2c } fails { TouchError } {
+    try { drivers.read_reg(cfg.port, cfg.addr, CST820_REG_CHIP_ID)? } catch { _ => fail .I2c }
+}
+
+pub fn cst820_init(cfg: Cst820Config) needs { drivers.I2c, runtime.Time } fails { TouchError } {
+    let id = cst820_chip_id(cfg)?
+    if !(id == CST820_CHIP_ID_CST820 || id == CST820_CHIP_ID_CST816S || id == CST820_CHIP_ID_CST816T || id == CST820_CHIP_ID_CST816D) {
+        fail .WrongChip
+    }
+    let _ = try { drivers.write_reg(cfg.port, cfg.addr, CST820_REG_INTERRUPT_MODE, 0x10u8)? } catch { _ => fail .I2c }
+    runtime.delay_ms(20u64)
+    let _ = try { drivers.write_reg(cfg.port, cfg.addr, CST820_REG_DIS_AUTOSLEEP, 1u8)? } catch { _ => fail .I2c }
+}
+
+pub fn cst820_decode(d: [u8; 6]) -> Report {
+    Report {
+        gesture: d[0]
+        points: d[1] & 0x0Fu8
+        event: (d[2] >> 6u8) & 0x03u8
+        x: ((d[2] & 0x0Fu8).to_i32() << 8i32) | d[3].to_i32()
+        y: ((d[4] & 0x0Fu8).to_i32() << 8i32) | d[5].to_i32()
+    }
+}
+
+pub fn cst820_read_report(cfg: Cst820Config) -> Report needs { drivers.I2c } fails { TouchError } {
+    let w: [u8; 1] = [CST820_REG_GESTURE]
+    let buf: [u8; 6] = [0u8; 6]
+    let _ = try { drivers.I2c.write_read(cfg.port, cfg.addr, w, mut buf)? } catch { _ => fail .I2c }
+    cst820_decode(buf)
+}
+
+pub fn cst820_report_sample(r: Report) -> Sample {
+    let valid = r.x != CST820_INVALID_COORD && r.y != CST820_INVALID_COORD
+    // CST820 reports real press samples (event 0/2 with points=1), so release
+    // reports (event 1, points=0) must not be synthesized into taps.
+    Sample {
+        pressed: r.points != 0u8 && r.event != 1u8 && r.event != 3u8 && valid
+        lift_only: false
+        x: r.x
+        y: r.y
+    }
+}
+
+pub fn cst820_read_sample(cfg: Cst820Config) -> Sample needs { drivers.I2c } fails { TouchError } {
+    cst820_report_sample(cst820_read_report(cfg)?)
+}
+
+test "CST820 decodes report bytes and pressed/lift states" {
+    let r = cst820_decode([0x01u8, 0x01u8, 0x41u8, 0x23u8, 0x01u8, 0x45u8])
+    assert r.points == 1u8 && r.event == 1u8 && r.x == 0x123i32 && r.y == 0x145i32
+    let s = cst820_report_sample(cst820_decode([0x05u8, 0x01u8, 0x01u8, 0x2Cu8, 0x00u8, 0xA0u8]))
+    assert s.pressed && !s.lift_only && s.x == 300i32 && s.y == 160i32
+    let lifted = cst820_report_sample(cst820_decode([0x00u8, 0x00u8, 0x4Fu8, 0xFFu8, 0x0Fu8, 0xFFu8]))
+    assert !lifted.lift_only && !lifted.pressed
+}

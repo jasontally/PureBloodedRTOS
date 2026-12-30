@@ -1,0 +1,264 @@
+/// Generic board-level services, geometry, touch event tracking, and error
+/// categories shared by board packages and reusable device components.
+namespace bsp
+
+/// Maximum coordinate in the ESP32-S3 Touch LCD panel family. Boards with a
+/// different resolution pass their own bounds to `TouchTracker.new`.
+pub const DEFAULT_MAX_COORD: i32 = 359i32
+
+/// Two-dimensional point in panel coordinates.
+@derive(Copy, Eq, Show)
+pub struct Point {
+    pub x: i32
+    pub y: i32
+}
+
+/// Touch phase reported to the application.
+@derive(Copy, Eq, Show)
+pub enum TouchPhase {
+    Down
+    Move
+    Up
+}
+
+/// Single touch event with its panel coordinate.
+@derive(Copy, Eq, Show)
+pub struct TouchEvent {
+    pub phase: TouchPhase
+    pub point: Point
+}
+
+/// One raw controller sample normalized into board-neutral terms.
+///
+/// `lift_only` marks a controller report that indicates a tap whose down and
+/// up transitions happened before the poll (CST816 event 1 with no points);
+/// `TouchTracker` can synthesize the missing down/up pair for it.
+@derive(Copy, Eq, Show)
+pub struct TouchSample {
+    pub pressed: bool
+    pub lift_only: bool
+    pub x: i32
+    pub y: i32
+}
+
+/// Stateful converter from controller samples to ordered touch events.
+///
+/// Callers own the tracker and pass it mutably to `Touch.poll`. It emits at
+/// most one event per `TouchTracker.next` call; a collapsed tap queues a Down
+/// followed by an Up on the next two calls.
+@derive(Copy, Eq, Show)
+pub struct TouchTracker {
+    pub max_x: i32
+    pub max_y: i32
+    pub was_down: bool = false
+    pub last_x: i32 = -1
+    pub last_y: i32 = -1
+    pub skip_collapse: bool = false
+    pub pending: Option<TouchEvent> = .None
+    pub pending_after: Option<TouchEvent> = .None
+}
+
+/// Creates a tracker clamped to `max_x` and `max_y` inclusive.
+pub fn TouchTracker.new(max_x: i32, max_y: i32) -> TouchTracker {
+    TouchTracker { max_x, max_y }
+}
+
+/// Clears all latched state (for example after a debug override ends).
+pub fn TouchTracker.clear(mut t: TouchTracker) {
+    t.was_down = false
+    t.last_x = -1i32
+    t.last_y = -1i32
+    t.skip_collapse = false
+    t.pending = .None
+    t.pending_after = .None
+}
+
+/// Marks the next controller report as post-override so a release edge does
+/// not synthesize a tap.
+pub fn TouchTracker.skip_next_collapse(mut t: TouchTracker) {
+    t.skip_collapse = true
+}
+
+/// Returns the next queued or tracked event, if any.
+pub fn TouchTracker.next(mut t: TouchTracker) -> Option<TouchEvent> {
+    if t.pending is .Some(ev) {
+        t.pending = t.pending_after
+        t.pending_after = .None
+        return .Some(ev)
+    }
+    .None
+}
+
+/// Feeds one controller sample into the tracker.
+///
+/// `woke` is true when the controller interrupt fired for this poll; collapsed
+/// taps are only synthesized for interrupt-woken reads, matching the legacy
+/// firmware touch task.
+pub fn TouchTracker.feed(mut t: TouchTracker, sample: TouchSample, woke: bool) {
+    let pressed: bool = sample.pressed && sample.x != 0x0FFFi32 && sample.y != 0x0FFFi32
+    if pressed {
+        let x: i32 = clamp_coord(sample.x, t.max_x)
+        let y: i32 = clamp_coord(sample.y, t.max_y)
+        let point = Point { x, y }
+        if !t.was_down {
+            t.push_event(TouchEvent { phase: .Down, point })
+        } else if x != t.last_x || y != t.last_y {
+            t.push_event(TouchEvent { phase: .Move, point })
+        }
+        t.last_x = x
+        t.last_y = y
+    } else if t.was_down {
+        let lx: i32 = clamp_coord(t.last_x, t.max_x)
+        let ly: i32 = clamp_coord(t.last_y, t.max_y)
+        t.push_event(TouchEvent { phase: .Up, point: Point { x: lx, y: ly } })
+    } else if sample.lift_only && woke && !t.skip_collapse {
+        let px: i32 = if sample.x != 0x0FFFi32 {
+            clamp_coord(sample.x, t.max_x)
+        } else if t.last_x >= 0i32 {
+            clamp_coord(t.last_x, t.max_x)
+        } else {
+            (t.max_x + 1i32) / 2i32
+        }
+        let py: i32 = if sample.y != 0x0FFFi32 {
+            clamp_coord(sample.y, t.max_y)
+        } else if t.last_y >= 0i32 {
+            clamp_coord(t.last_y, t.max_y)
+        } else {
+            (t.max_y + 1i32) / 2i32
+        }
+        let point = Point { x: px, y: py }
+        t.push_event(TouchEvent { phase: .Down, point })
+        t.push_event(TouchEvent { phase: .Up, point })
+        t.last_x = px
+        t.last_y = py
+    }
+    t.skip_collapse = false
+    t.was_down = pressed
+}
+
+priv fn TouchTracker.push_event(mut t: TouchTracker, ev: TouchEvent) {
+    if t.pending is .None {
+        t.pending = .Some(ev)
+    } else if t.pending_after is .None {
+        t.pending_after = .Some(ev)
+    }
+}
+
+/// Clamps a coordinate into `0..=max`.
+pub fn clamp_coord(value: i32, max: i32) -> i32 {
+    if value < 0i32 {
+        0i32
+    } else if value > max {
+        max
+    } else {
+        value
+    }
+}
+
+/// Backlight PWM resolution used by the reference board family.
+pub const BACKLIGHT_DUTY_BITS: u8 = 13u8
+/// Full-scale duty for 13-bit LEDC PWM.
+pub const BACKLIGHT_DUTY_MAX: u32 = 8191u32
+/// Smallest non-zero duty that keeps the backlight visibly on.
+pub const BACKLIGHT_DUTY_MIN: u32 = 64u32
+/// Default power-on backlight percentage.
+pub const BACKLIGHT_DEFAULT_PERCENT: u32 = 80u32
+
+/// Converts a percentage (0..=100, clamped) into a 13-bit LEDC duty value.
+pub fn backlight_duty(percent: u32) -> u32 {
+    let p: u32 = if percent > 100u32 { 100u32 } else { percent }
+    if p == 0u32 { return 0u32 }
+    let raw: u32 = (p * BACKLIGHT_DUTY_MAX) / 100u32
+    if raw < BACKLIGHT_DUTY_MIN { BACKLIGHT_DUTY_MIN } else { raw }
+}
+
+/// Error categories reported by generic BSP services.
+@derive(Copy, Eq, Show)
+pub enum BoardError {
+    NotReady
+    I2c
+    Gpio
+    GpioPin { pin: u8 }
+    Spi
+    Lcd
+    Ledc
+    I2s
+    Device
+    InvalidConfig
+    Unsupported
+    Timeout
+}
+
+/// Board display service.
+pub service Display {
+    /// Configures the panel bus and initializes the display controller.
+    fn init() fails { BoardError };
+    /// Native panel width in pixels.
+    fn width() -> u32;
+    /// Native panel height in pixels.
+    fn height() -> u32;
+    /// Draws full-width rows `y0..y1` from RGB565 pixel bytes.
+    fn draw_rows(y0: u32, y1: u32, pixels: [u8]) fails { BoardError };
+    /// Draws full-width rows `y0..y1` from a DMA-capable RGB565 buffer at
+    /// `data_addr` (`bytes` must be `(y1 - y0) * width * 2`), using the
+    /// 96-byte DMA descriptor region at `desc_addr`.
+    fn draw_rows_dma(y0: u32, y1: u32, data_addr: u64, bytes: u64, desc_addr: u64) fails { BoardError };
+    /// Starts rows `y0..y1` DMA and returns its SPI DMA state without waiting;
+    /// the caller drives `drivers.spi_dma_irq_step` on SPI transfer-done.
+    fn draw_rows_dma_start(y0: u32, y1: u32, data_addr: u64, bytes: u64, desc_addr: u64) -> drivers.SpiDmaTransfer fails { BoardError };
+    /// Waits until the last synchronous transfer has completed.
+    fn wait_idle() fails { BoardError };
+}
+
+/// Normalized accelerometer and gyroscope sample.
+@derive(Copy, Eq, Show)
+pub struct MotionSample {
+    pub ax_mg: i32
+    pub ay_mg: i32
+    pub az_mg: i32
+    pub gx_dps: i32
+    pub gy_dps: i32
+    pub gz_dps: i32
+}
+
+/// Board motion sensor service (accelerometer + optional gyroscope).
+pub service Motion {
+    /// Verifies and configures the motion sensor.
+    fn init() fails { BoardError };
+    /// Reads one normalized sample in milli-g and degrees/second.
+    fn read() -> MotionSample fails { BoardError };
+}
+
+/// Board touch service.
+pub service Touch {
+    /// Resets and initializes the touch controller.
+    fn init() fails { BoardError };
+    /// Returns the next touch event, polling hardware only when no queued
+    /// event is pending.
+    fn poll(mut tracker: TouchTracker) -> Option<TouchEvent> fails { BoardError };
+    /// Reads the raw controller sample when a controller report is ready.
+    fn read_sample() -> Option<TouchSample> fails { BoardError };
+}
+
+/// Board audio service.
+pub service Audio {
+    /// Configures the amplifier pin, audio codec, and I2S TX transport.
+    fn init() fails { BoardError };
+    /// Enables or disables the speaker amplifier.
+    fn set_amplifier(on: bool) fails { BoardError };
+}
+
+/// Board backlight service.
+pub service Backlight {
+    /// Configures the PWM timer, channel, and output pin.
+    fn init() fails { BoardError };
+    /// Sets brightness as a clamped percentage using the BSP policy.
+    fn set_percent(percent: u32) fails { BoardError };
+}
+
+/// Board lifecycle service.
+pub service Board {
+    /// Brings up every board subsystem in order (display, touch, audio,
+    /// backlight). Call before using the other board services.
+    fn init() fails { BoardError };
+}

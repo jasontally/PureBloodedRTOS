@@ -1,0 +1,112 @@
+/// Pure-Blood ESP32-C6 `phy_set_most_tpw` and `chan14_mic_cfg` helpers
+/// (phy_feature.o / phy_basic.o) using the reviewed Wi-Fi TX gain setup.
+namespace esp32c6
+
+pub const C6_PHY_MIC_CFG_REG: u64 = 0x600A_7400u64
+
+/// `phy_set_most_tpw(a0)` from phy_feature.o: ROM stores a0 at phy_param+6;
+/// Blood takes the new value as explicit `pp6_new` and returns without
+/// mutating global state, so the caller persists it if later reads need it.
+/// Reads channel=phy_param+0x11C (explicit) and tail-calls
+/// wifi_set_tx_gain(channel, a1=0 debug=false).
+/// All other phy_param values for Wi-Fi gain are explicit args.
+pub fn c6_rom_phy_set_most_tpw(
+        pp6_new: u8,
+        channel: u32,
+        cal: [i8; 3],
+        param_f7: i8,
+        param_123: u8,
+        param_8: u8,
+        pp_7: u8,
+        phy_18e: u16,
+        phy_190: u16,
+        phy_192: u16,
+        phy_194: u16,
+        param_d0: u16,
+        delay_us: fn(u32) -> ()) -> WifiSetTxGainResult needs { soc.Mmio } {
+    c6_rom_wifi_set_tx_gain(channel, cal, param_f7, param_123, param_8, pp6_new, pp_7, phy_18e, phy_190, phy_192, phy_194, param_d0, false, delay_us)
+}
+
+/// `chan14_mic_cfg(is_chan14)` from phy_basic.o: if is_chan14==1: RMW
+/// 0x600A7400 &= 0xFFFF9FFF then |= 0x2000; value = low byte of signed
+/// phy_param+0x24 (`pp_24`). Else: RMW |= 0x6000; value = pp_6
+/// (phy_param+6). Tail-calls phy_set_most_tpw(value) with explicit Wi-Fi
+/// gain args. Returns the Wi-Fi gain result.
+pub fn c6_rom_chan14_mic_cfg(
+        is_chan14: u32,
+        pp_24: i8,
+        pp_6: u8,
+        channel: u32,
+        cal: [i8; 3],
+        param_f7: i8,
+        param_123: u8,
+        param_8: u8,
+        pp_7: u8,
+        phy_18e: u16,
+        phy_190: u16,
+        phy_192: u16,
+        phy_194: u16,
+        param_d0: u16,
+        delay_us: fn(u32) -> ()) -> WifiSetTxGainResult needs { soc.Mmio } {
+    let v: u8 = if is_chan14 == 1u32 {
+        let r = soc.reg_read32(C6_PHY_MIC_CFG_REG)
+        soc.reg_write32(C6_PHY_MIC_CFG_REG, (r & 0xFFFF_9FFFu32) | 0x0000_2000u32)
+        ((pp_24.to_i32() & 0xFFi32).to_u32()).to_u8()
+    } else {
+        let r = soc.reg_read32(C6_PHY_MIC_CFG_REG)
+        soc.reg_write32(C6_PHY_MIC_CFG_REG, r | 0x0000_6000u32)
+        pp_6
+    }
+    c6_rom_phy_set_most_tpw(v, channel, cal, param_f7, param_123, param_8, pp_7, phy_18e, phy_190, phy_192, phy_194, param_d0, delay_us)
+}
+
+@derive(Copy)
+priv struct MostTpwMockState {
+    mic: u32,
+}
+
+priv service MostTpwMock {
+    fn reset()
+    fn mic() -> u32
+}
+
+priv layer MostTpwMockMmio: soc.Mmio, MostTpwMock {
+    let state: std.sync.Shared<std.sync.Mutex<MostTpwMockState>> =
+        std.sync.Shared.new_mutex<MostTpwMockState>(MostTpwMockState { mic: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<MostTpwMockState, u32>(state, |mut s: MostTpwMockState| -> u32 {
+            if addr == C6_PHY_MIC_CFG_REG { return s.mic }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<MostTpwMockState, ()>(state, |mut s: MostTpwMockState| {
+            if addr == C6_PHY_MIC_CFG_REG { s.mic = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<MostTpwMockState, ()>(state, |mut s: MostTpwMockState| { s.mic = 0u32 })
+    }
+    fn mic() -> u32 {
+        std.sync.Shared.with_mutex<MostTpwMockState, u32>(state, |mut s: MostTpwMockState| -> u32 { s.mic })
+    }
+}
+
+priv fn most_tpw_no_delay(_us: u32) {}
+
+test "C6 ROM chan14_mic_cfg register branches and gain call" {
+    let cal: [i8; 3] = [10i8, 20i8, -30i8]
+    provide { MostTpwMockMmio } {
+        MostTpwMock.reset()
+        let r1 = c6_rom_chan14_mic_cfg(1u32, 0x42i8, 0u8, 1u32, cal, 0i8, 0u8, 0u8, 1u8, 0u16, 0u16, 0u16, 0u16, 0u16, most_tpw_no_delay)
+        assert MostTpwMock.mic() == 0x0000_2000u32
+        assert !r1.ran
+        MostTpwMock.reset()
+        let r0 = c6_rom_chan14_mic_cfg(0u32, 0x42i8, 0u8, 1u32, cal, 0i8, 0u8, 0u8, 1u8, 0u16, 0u16, 0u16, 0u16, 0u16, most_tpw_no_delay)
+        assert MostTpwMock.mic() == 0x0000_6000u32
+        assert !r0.ran
+        assert r0.tables.out1[0] == -10i8
+        assert r0.tables.out3[0] == 23u16
+    }
+}

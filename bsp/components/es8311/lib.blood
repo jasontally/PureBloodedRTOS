@@ -1,0 +1,105 @@
+/// Reusable ES8311 mono audio codec component.
+///
+/// Implements the register sequence from the working reference board demo
+/// (MCLK 256x sample rate, 16-bit samples in 32-bit slots; the C6 board runs 48 kHz
+/// with MCLK 12.288 MHz, so playback covers a 100 Hz..16 kHz sweep). All I2C failures
+/// propagate as `Error.I2c`.
+namespace es8311
+
+/// Default 7-bit I2C address.
+pub const DEFAULT_ADDR: u8 = 0x18u8
+
+pub const REG_CHIP_ID1: u8 = 0xFDu8
+pub const REG_CHIP_ID2: u8 = 0xFEu8
+
+/// I2C port and address selection.
+@derive(Copy, Eq, Show)
+pub struct Config {
+    pub port: u8 = 0u8
+    pub addr: u8 = DEFAULT_ADDR
+}
+
+/// ES8311 component failures.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    I2c
+}
+
+priv fn read_reg(cfg: Config, reg: u8) -> u8 needs { drivers.I2c } fails { Error } {
+    try { drivers.read_reg(cfg.port, cfg.addr, reg)? } catch { _ => fail .I2c }
+}
+
+priv fn write_reg(cfg: Config, reg: u8, value: u8) needs { drivers.I2c } fails { Error } {
+    try { drivers.write_reg(cfg.port, cfg.addr, reg, value)? } catch { _ => fail .I2c }
+}
+
+/// Reads the chip identification registers `0xFD` and `0xFE` (expected
+/// `0x83`, `0x11` on an ES8311).
+pub fn read_id(cfg: Config) -> (u8, u8) needs { drivers.I2c } fails { Error } {
+    let id1: u8 = read_reg(cfg, REG_CHIP_ID1)?
+    let id2: u8 = read_reg(cfg, REG_CHIP_ID2)?
+    (id1, id2)
+}
+
+/// Runs the ES8311 playback codec initialization sequence.
+pub fn init(cfg: Config) needs { drivers.I2c, runtime.Time } fails { Error } {
+    write_reg(cfg, 0x00u8, 0x1Fu8)?
+    runtime.delay_ms(20u64)
+    write_reg(cfg, 0x00u8, 0x00u8)?
+    write_reg(cfg, 0x00u8, 0x80u8)?
+    write_reg(cfg, 0x01u8, 0x3Fu8)?
+    let r06: u8 = read_reg(cfg, 0x06u8)? & 0xDFu8
+    write_reg(cfg, 0x06u8, r06)?
+    let r02: u8 = read_reg(cfg, 0x02u8)? & 0x07u8
+    write_reg(cfg, 0x02u8, r02)?
+    write_reg(cfg, 0x03u8, 0x10u8)?
+    write_reg(cfg, 0x04u8, 0x10u8)?
+    write_reg(cfg, 0x05u8, 0x00u8)?
+    let r06b: u8 = read_reg(cfg, 0x06u8)? & 0xE0u8
+    write_reg(cfg, 0x06u8, r06b | 0x03u8)?
+    let r07: u8 = read_reg(cfg, 0x07u8)? & 0xC0u8
+    write_reg(cfg, 0x07u8, r07)?
+    write_reg(cfg, 0x08u8, 0xFFu8)?
+    let r00: u8 = read_reg(cfg, 0x00u8)? & 0xBFu8
+    write_reg(cfg, 0x00u8, r00)?
+    write_reg(cfg, 0x09u8, 0x0Cu8)?
+    write_reg(cfg, 0x0Au8, 0x0Cu8)?
+    write_reg(cfg, 0x0Du8, 0x01u8)?
+    write_reg(cfg, 0x0Eu8, 0x02u8)?
+    write_reg(cfg, 0x12u8, 0x00u8)?
+    write_reg(cfg, 0x13u8, 0x10u8)?
+    write_reg(cfg, 0x1Cu8, 0x6Au8)?
+    write_reg(cfg, 0x37u8, 0x08u8)?
+    let r31: u8 = read_reg(cfg, 0x31u8)? & 0x9Fu8
+    write_reg(cfg, 0x31u8, r31)?
+    write_reg(cfg, 0x32u8, 0x72u8)?
+}
+
+/// Enables the analog (or PDM digital) microphone path and sets the ADC gain
+/// to the reference board's default (0xC8).
+pub fn enable_microphone(cfg: Config, digital_mic: bool) needs { drivers.I2c } fails { Error } {
+    let reg14: u8 = if digital_mic { 0x1Au8 | (1u8 << 6u8) } else { 0x1Au8 }
+    write_reg(cfg, 0x17u8, 0xC8u8)?
+    write_reg(cfg, 0x14u8, reg14)?
+}
+
+/// Sets the microphone PGA gain step (0..7, clamped).
+pub fn set_microphone_gain(cfg: Config, gain: u8) needs { drivers.I2c } fails { Error } {
+    let g: u8 = if gain > 7u8 { 7u8 } else { gain }
+    write_reg(cfg, 0x16u8, g)?
+}
+
+/// Sets DAC volume as a clamped 0..=100 percentage (0 writes digital zero).
+pub fn set_volume(cfg: Config, percent: u32) needs { drivers.I2c } fails { Error } {
+    let p: u32 = if percent > 100u32 { 100u32 } else { percent }
+    let reg32: u8 = if p == 0u32 { 0u8 } else { (((p * 256u32) / 100u32) - 1u32).to_u8() }
+    write_reg(cfg, 0x32u8, reg32)?
+}
+
+/// Mutes or unmutes the DAC output (DAC_REG31 bits 5 and 6).
+pub fn set_mute(cfg: Config, mute: bool) needs { drivers.I2c } fails { Error } {
+    let reg31: u8 = read_reg(cfg, 0x31u8)?
+    let clear_mask: u8 = 0xFFu8 ^ (0x20u8 | 0x40u8)
+    let next: u8 = if mute { (reg31 & clear_mask) | 0x60u8 } else { reg31 & clear_mask }
+    write_reg(cfg, 0x31u8, next)?
+}

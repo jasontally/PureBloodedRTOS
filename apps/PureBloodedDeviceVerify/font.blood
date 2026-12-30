@@ -1,0 +1,80 @@
+/// Compact 3x5 bitmap glyphs for the verification UI. Glyph rows are packed
+/// three bits per row, top row in bits 0..2; within a row bit 2 is the left
+/// column and bit 0 is the right column.
+namespace purebloodeddeviceverify
+
+pub fn glyph(ch: u8) -> u16 {
+    let c: u8 = if ch >= 'a' && ch <= 'z' { ch - 32u8 } else { ch }
+    match c {
+        '0' => 0x7B6Fu16,
+        '1' => 0x74B2u16,
+        '2' => 0x79CFu16,
+        '3' => 0x73CFu16,
+        '4' => 0x13EDu16,
+        '5' => 0x73E7u16,
+        '6' => 0x7BE7u16,
+        '7' => 0x244Fu16,
+        '8' => 0x7BEFu16,
+        '9' => 0x73EFu16,
+        'A' => 0x5BEAu16,
+        'B' => 0x6BAEu16,
+        'C' => 0x3923u16,
+        'D' => 0x6B6Eu16,
+        'E' => 0x79E7u16,
+        'F' => 0x49E7u16,
+        'G' => 0x3B63u16,
+        'H' => 0x5BEDu16,
+        'I' => 0x7497u16,
+        'J' => 0x2A49u16,
+        'K' => 0x5BADu16,
+        'L' => 0x7924u16,
+        'M' => 0x5BFDu16,
+        'N' => 0x5FFDu16,
+        'O' => 0x2B6Au16,
+        'P' => 0x49AEu16,
+        'Q' => 0x3D6Au16,
+        'R' => 0x5BAEu16,
+        'S' => 0x62A3u16,
+        'T' => 0x2497u16,
+        'U' => 0x7B6Du16,
+        'V' => 0x2B6Du16,
+        'W' => 0x5FEDu16,
+        'X' => 0x5AADu16,
+        'Y' => 0x24ADu16,
+        'Z' => 0x788Fu16,
+        ' ' => 0x0000u16,
+        '-' => 0x01C0u16,
+        ':' => 0x0410u16,
+        '=' => 0x0E38u16,
+        '.' => 0x2000u16,
+        ',' => 0x4400u16,
+        '/' => 0x4889u16,
+        '_' => 0x7000u16,
+        '(' => 0x1491u16,
+        ')' => 0x4494u16,
+        '+' => 0x05D0u16,
+        '?' => 0x208Fu16,
+        '*' => 0x017Du16,
+        _ => 0x0000u16,
+    }
+}
+
+pub fn glyph_row(ch: u8, row: u32) -> u16 {
+    if row >= 5u32 { return 0u16 }
+    ((glyph(ch).to_u32() >> (row * 3u32)) & 7u32).to_u16()
+}
+
+pub fn text_width(text: str, scale: u32) -> u32 {
+    if text.len() == 0u64 || scale == 0u32 { return 0u32 }
+    (text.len() * 4u64 * scale.to_u64() - scale.to_u64()).to_u32()
+}
+
+test "font glyphs are distinct and normalize lowercase" {
+    assert glyph('A') != glyph('B')
+    assert glyph('a') == glyph('A')
+    assert glyph(' ') == 0u16
+    assert glyph('0') != glyph('O')
+    assert glyph_row('T', 0u32) == 7u16
+    assert text_width("MIC", 2u32) == 22u32
+    assert text_width("", 2u32) == 0u32
+}

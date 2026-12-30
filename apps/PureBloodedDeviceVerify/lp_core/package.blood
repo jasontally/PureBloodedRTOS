@@ -1,0 +1,7 @@
+Package {
+    name: "lpcoreselftest"
+    version: "0.1.0"
+    entry: "lpcoreselftest.main"
+    deps: []
+    caps: []
+}

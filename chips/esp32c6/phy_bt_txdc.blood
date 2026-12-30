@@ -1,0 +1,132 @@
+/// Pure-Blood ESP32-C6 BT TX DC calibration init from libphy phy_tx_cal.o:
+/// `bt_txdc_cal_new`.
+namespace esp32c6
+
+@derive(Copy, Eq, Show)
+pub struct BtTxdcCalResult {
+    pub ran: bool,
+    pub flags: u32,
+    pub txdc: [u16; 4],
+}
+
+/// `bt_txdc_cal_new()` from phy_tx_cal.o: if flags bit12 (0x1000) is set,
+/// returns ran=false unchanged. Else enters pbus debug mode; pbus_xpd_tx_on(
+/// 15, 0); pbus_rd(1,1) -> force_test(1,1,(rd|2)&0xFFFF); force_test(4,2,
+/// param_14<<3) where param_14=phy_param+0x14 byte; runs txdc_cal_new into
+/// phy_param+0x104 (returned as txdc); cleanup xpd_rx_on(0,param_2); pbus
+/// work mode; flags |= 0x1000. Returns None after cleanup if a bounded wait
+/// or txdc_cal_new fails (ROM ignores).
+pub fn c6_rom_bt_txdc_cal_new(
+        flags: u32,
+        param_2: u8,
+        param_14: u8,
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<BtTxdcCalResult> needs { soc.Mmio } {
+    if (flags & 0x0000_1000u32) != 0u32 {
+        return .Some(BtTxdcCalResult { ran: false, flags: flags, txdc: [0u16, 0u16, 0u16, 0u16] })
+    }
+    c6_phy_pbus_force_mode(true, delay_us)
+    let ok: bool = true
+    if !c6_rom_pbus_xpd_tx_on(15u32, 0u32, delay_us, max_polls) { ok = false }
+    let rd: u16 = c6_rom_pbus_rd(1u32, 1u32)
+    let v: u32 = (rd.to_u32() | 2u32) & 0xFFFFu32
+    if !c6_phy_pbus_force_test(1u32, 1u32, v, max_polls) { ok = false }
+    let p14: u32 = param_14.to_u32() << 3u32
+    if !c6_phy_pbus_force_test(4u32, 2u32, p14, max_polls) { ok = false }
+    let txdc: [u16; 4] = match c6_rom_txdc_cal_new(delay_us, max_polls) {
+        .Some(t) => t,
+        .None => { ok = false; [0u16, 0u16, 0u16, 0u16] },
+    }
+    if !c6_rom_pbus_xpd_rx_on(0u32, param_2, max_polls) { ok = false }
+    c6_phy_pbus_force_mode(false, delay_us)
+    if !ok { return .None }
+    .Some(BtTxdcCalResult { ran: true, flags: flags | 0x0000_1000u32, txdc: txdc })
+}
+
+@derive(Copy)
+priv struct BtTxdcMockState {
+    r418: u32,
+    pbus_mode: u32,
+    pbus_test: u32,
+    pbus_status: u32,
+    writes: u32,
+}
+
+priv service BtTxdcMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer BtTxdcMockMmio: soc.Mmio, BtTxdcMock {
+    let state: std.sync.Shared<std.sync.Mutex<BtTxdcMockState>> =
+        std.sync.Shared.new_mutex<BtTxdcMockState>(BtTxdcMockState {
+            r418: 0x0040_0000u32, pbus_mode: 0u32, pbus_test: 0u32, pbus_status: 0u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<BtTxdcMockState, u32>(state, |mut s: BtTxdcMockState| -> u32 {
+            if addr == C6_PHY_TXDC_CTRL_REG { return s.r418 }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.pbus_mode }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.pbus_test }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.pbus_status }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<BtTxdcMockState, ()>(state, |mut s: BtTxdcMockState| {
+            if addr == C6_PHY_TXDC_CTRL_REG { s.r418 = value }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { s.pbus_mode = value }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.pbus_test = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.pbus_status = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<BtTxdcMockState, ()>(state, |mut s: BtTxdcMockState| {
+            s.r418 = 0x0040_0000u32; s.pbus_mode = 0u32; s.pbus_test = 0u32; s.pbus_status = 0u32; s.writes = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<BtTxdcMockState, ()>(state, |mut s: BtTxdcMockState| {
+            if kind == 0u32 { s.pbus_status = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<BtTxdcMockState, u32>(state, |mut s: BtTxdcMockState| -> u32 {
+            if kind == 0u32 { return s.pbus_mode }
+            if kind == 1u32 { return s.pbus_test }
+            s.writes
+        })
+    }
+}
+
+priv fn bt_txdc_no_delay(_us: u32) {}
+
+test "C6 ROM bt_txdc_cal_new run and skip paths" {
+    provide { BtTxdcMockMmio } {
+        BtTxdcMock.reset()
+        let r = c6_rom_bt_txdc_cal_new(0u32, 0u8, 0u8, bt_txdc_no_delay, 4u64)
+        match r {
+            .Some(v) => {
+                assert v.ran
+                assert v.flags == 0x0000_1000u32
+                assert v.txdc == [0x01FFu16, 0x01FFu16, 0x0100u16, 0x0100u16]
+            }
+            .None => assert false,
+        }
+        assert (BtTxdcMock.get(0u32) & 0x0800_0000u32) == 0x0800_0000u32
+        let r2 = c6_rom_bt_txdc_cal_new(0x0000_1000u32, 0u8, 0u8, bt_txdc_no_delay, 4u64)
+        match r2 {
+            .Some(v) => { assert !v.ran; assert v.flags == 0x0000_1000u32 }
+            .None => assert false,
+        }
+        BtTxdcMock.reset()
+        // pbus force-status bit31 busy forces bounded force_test timeout -> None
+        BtTxdcMock.set(0u32, 0x8000_0000u32)
+        assert c6_rom_bt_txdc_cal_new(0u32, 0u8, 0u8, bt_txdc_no_delay, 2u64) == .None
+        // cleanup ran: work mode bit27 set, force-test bit1 cleared
+        assert (BtTxdcMock.get(0u32) & 0x0800_0000u32) == 0x0800_0000u32
+        assert (BtTxdcMock.get(1u32) & 2u32) == 0u32
+    }
+}

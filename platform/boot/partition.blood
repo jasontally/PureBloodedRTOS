@@ -1,0 +1,286 @@
+/// ESP-IDF-compatible partition table format and lookup.
+///
+/// Binary layout follows `esp_partition_info_t` (32 bytes, little-endian):
+/// `magic: u16`, `type: u8`, `subtype: u8`, `offset: u32`, `size: u32`,
+/// `label: [u8; 16]`, `flags: u32`. A table ends with an end record
+/// (`magic == 0xFFFF`, `type == 0xFF`, `subtype == 0xFF`) and may contain one
+/// MD5 record (`magic == 0xEBEB`, digest at byte 16).
+namespace boot
+
+/// Fixed flash offset of the primary partition table (ESP-IDF default).
+pub const PARTITION_TABLE_OFFSET: u64 = 0x8000
+/// Maximum partition table bytes covered by verification.
+pub const PARTITION_TABLE_MAX_LEN: u64 = 0xC00
+/// Partition table entry size in bytes.
+pub const PARTITION_ENTRY_SIZE: u64 = 32
+/// Maximum entries including MD5 and end records.
+pub const PARTITION_TABLE_MAX_ENTRIES: u64 = 96
+
+pub const PARTITION_MAGIC: u16 = 0x50AA
+pub const PARTITION_MAGIC_MD5: u16 = 0xEBEB
+pub const PARTITION_MAGIC_END: u16 = 0xFFFF
+pub const PARTITION_MD5_OFFSET: u64 = 16
+
+pub const PART_TYPE_APP: u8 = 0x00
+pub const PART_TYPE_DATA: u8 = 0x01
+pub const PART_TYPE_BOOTLOADER: u8 = 0x02
+pub const PART_TYPE_PARTITION_TABLE: u8 = 0x03
+pub const PART_TYPE_END: u8 = 0xFF
+
+pub const PART_SUBTYPE_APP_FACTORY: u8 = 0x00
+pub const PART_SUBTYPE_APP_OTA_FLAG: u8 = 0x10
+pub const PART_SUBTYPE_APP_OTA_MASK: u8 = 0x0F
+pub const PART_SUBTYPE_APP_TEST: u8 = 0x20
+pub const PART_SUBTYPE_DATA_OTA: u8 = 0x00
+pub const PART_SUBTYPE_DATA_RF: u8 = 0x01
+pub const PART_SUBTYPE_DATA_WIFI: u8 = 0x02
+pub const PART_SUBTYPE_DATA_NVS_KEYS: u8 = 0x04
+pub const PART_SUBTYPE_DATA_EFUSE_EM: u8 = 0x05
+pub const PART_SUBTYPE_BOOTLOADER_PRIMARY: u8 = 0x00
+pub const PART_SUBTYPE_BOOTLOADER_OTA: u8 = 0x01
+pub const PART_SUBTYPE_BOOTLOADER_RECOVERY: u8 = 0x02
+pub const PART_SUBTYPE_PARTITION_TABLE_PRIMARY: u8 = 0x00
+pub const PART_SUBTYPE_PARTITION_TABLE_OTA: u8 = 0x01
+
+pub const PART_FLAG_ENCRYPTED: u32 = 1u32 << 0
+pub const PART_FLAG_READONLY: u32 = 1u32 << 1
+
+/// One partition table entry.
+@derive(Copy, Eq, Show)
+pub struct Partition {
+    pub type_id: u8
+    pub subtype: u8
+    pub offset: u32
+    pub size: u32
+    pub label: [u8; 16]
+    pub flags: u32
+}
+
+/// Why a partition table or entry was rejected.
+@derive(Copy, Eq, Show)
+pub enum PartitionError {
+    BadMagic
+    BadEntry
+    Misaligned
+    DuplicateMd5
+    Md5Mismatch
+    NoTerminator
+    OutOfBounds
+    Overlap
+}
+
+/// Whether this partition is an app slot.
+pub fn Partition.is_app(p: Partition) -> bool { p.type_id == PART_TYPE_APP }
+
+/// Whether this partition is an OTA app slot (`ota_0` .. `ota_15`).
+pub fn Partition.is_ota_app(p: Partition) -> bool {
+    p.type_id == PART_TYPE_APP
+        && (p.subtype & 0xF0u8) == PART_SUBTYPE_APP_OTA_FLAG
+        && (p.subtype & PART_SUBTYPE_APP_OTA_MASK) < 16u8
+}
+
+/// Whether this partition is the factory app.
+pub fn Partition.is_factory_app(p: Partition) -> bool {
+    p.type_id == PART_TYPE_APP && p.subtype == PART_SUBTYPE_APP_FACTORY
+}
+
+/// Whether this partition is the OTA data partition.
+pub fn Partition.is_ota_data(p: Partition) -> bool {
+    p.type_id == PART_TYPE_DATA && p.subtype == PART_SUBTYPE_DATA_OTA
+}
+
+/// Parses one 32-byte partition entry. Rejects non-data magic values.
+pub fn parse_partition_entry(raw: [u8]) -> Partition fails { PartitionError } requires raw.len >= 32
+{
+    if u16_at(raw, 0u64) != PARTITION_MAGIC { fail .BadMagic }
+    let label: [u8; 16] = [
+        raw[12u64], raw[13u64], raw[14u64], raw[15u64],
+        raw[16u64], raw[17u64], raw[18u64], raw[19u64],
+        raw[20u64], raw[21u64], raw[22u64], raw[23u64],
+        raw[24u64], raw[25u64], raw[26u64], raw[27u64],
+    ]
+    Partition {
+        type_id: raw[2u64]
+        subtype: raw[3u64]
+        offset: u32_at(raw, 4u64)
+        size: u32_at(raw, 8u64)
+        label
+        flags: u32_at(raw, 28u64)
+    }
+}
+
+/// Writes one 32-byte partition entry into `out`.
+pub fn encode_partition_entry(p: Partition, mut out: [u8]) requires out.len >= 32 {
+    put_u16_at(mut out, 0u64, PARTITION_MAGIC)
+    out[2u64] = p.type_id
+    out[3u64] = p.subtype
+    put_u32_at(mut out, 4u64, p.offset)
+    put_u32_at(mut out, 8u64, p.size)
+    let i: u64 = 0u64
+    while i < 16u64 {
+        out[12u64 + i] = p.label[i]
+        i += 1u64
+    }
+    put_u32_at(mut out, 28u64, p.flags)
+}
+
+/// Reads one entry by index from flash at `table_offset`.
+pub fn read_partition_entry(table_offset: u64, index: u64) -> [u8; 32] needs { Flash }
+    requires index < PARTITION_TABLE_MAX_ENTRIES
+{
+    let out: [u8; 32] = [0u8; 32]
+    let base: u64 = table_offset + index * PARTITION_ENTRY_SIZE
+    let w: u64 = 0u64
+    while w < 8u64 {
+        put_u32_at(mut out, w * 4u64, Flash.read_u32(base + w * 4u64))
+        w += 1u64
+    }
+    out
+}
+
+/// Reads the magic word of entry `index` without constructing the entry.
+pub fn read_entry_magic(table_offset: u64, index: u64) -> u16 needs { Flash }
+    requires index < PARTITION_TABLE_MAX_ENTRIES
+{
+    let word: u32 = Flash.read_u32(table_offset + index * PARTITION_ENTRY_SIZE)
+    (word & 0xFFFFu32).to_u16()
+}
+
+/// Reads entry `index` as a `Partition`.
+pub fn read_partition(table_offset: u64, index: u64) -> Partition needs { Flash } fails { PartitionError }
+    requires index < PARTITION_TABLE_MAX_ENTRIES
+{
+    let raw: [u8; 32] = read_partition_entry(table_offset, index)
+    parse_partition_entry(raw)?
+}
+
+/// Verifies a partition table in flash and returns the number of partitions
+/// (excluding the optional MD5 record). Checks bounds against `flash_size`.
+pub fn verify_partition_table(table_offset: u64, flash_size: u64) -> u64 needs { Flash } fails { PartitionError } {
+    if table_offset + PARTITION_TABLE_MAX_LEN > flash_size { fail .OutOfBounds }
+    let offsets: [u32; 96] = [0u32; 96]
+    let sizes: [u32; 96] = [0u32; 96]
+    let i: u64 = 0u64
+    let count: u64 = 0u64
+    let md5_found: bool = false
+    while i < PARTITION_TABLE_MAX_ENTRIES {
+        let magic: u16 = read_entry_magic(table_offset, i)
+        if magic == PARTITION_MAGIC {
+            let raw: [u8; 32] = read_partition_entry(table_offset, i)
+            let p: Partition = parse_partition_entry(raw)?
+            let end: u64 = p.offset.to_u64() + p.size.to_u64()
+            if p.offset.to_u64() > flash_size || end > flash_size { fail .OutOfBounds }
+            if (p.offset & 0xFFFu32) != 0u32 || (p.size & 0xFFFu32) != 0u32 || p.size == 0u32 {
+                fail .Misaligned
+            }
+            if count >= PARTITION_TABLE_MAX_ENTRIES { fail .NoTerminator }
+            offsets[count] = p.offset
+            sizes[count] = p.size
+            count += 1u64
+        } else if magic == PARTITION_MAGIC_MD5 {
+            if md5_found { fail .DuplicateMd5 }
+            let md5: Md5Context = md5_new()
+            let m: u64 = 0u64
+            while m < i * 8u64 {
+                let wm: u32 = Flash.read_u32(table_offset + m * 4u64)
+                let bytes: [u8; 4] = [
+                    (wm & 0xFFu32).to_u8(),
+                    ((wm >> 8u32) & 0xFFu32).to_u8(),
+                    ((wm >> 16u32) & 0xFFu32).to_u8(),
+                    ((wm >> 24u32) & 0xFFu32).to_u8(),
+                ]
+                md5_update(mut md5, bytes)
+                m += 1u64
+            }
+            let digest: [u8; 16] = md5_final(mut md5)
+            let raw_md5: [u8; 32] = read_partition_entry(table_offset, i)
+            let j: u64 = 0u64
+            while j < 16u64 {
+                if raw_md5[PARTITION_MD5_OFFSET + j] != digest[j] { fail .Md5Mismatch }
+                j += 1u64
+            }
+            md5_found = true
+        } else if i != 0u64 && magic == PARTITION_MAGIC_END {
+            // The end record must carry magic 0xFFFF, type 0xFF, subtype 0xFF.
+            if Flash.read_u32(table_offset + i * PARTITION_ENTRY_SIZE) != 0xFFFF_FFFFu32 {
+                fail .BadMagic
+            }
+            let a: u64 = 0u64
+            while a < count {
+                let a_start: u64 = offsets[a].to_u64()
+                let a_end: u64 = a_start + sizes[a].to_u64()
+                let b: u64 = a + 1u64
+                while b < count {
+                    let b_start: u64 = offsets[b].to_u64()
+                    let b_end: u64 = b_start + sizes[b].to_u64()
+                    if a_start < b_end && b_start < a_end { fail .Overlap }
+                    b += 1u64
+                }
+                a += 1u64
+            }
+            return count
+        } else {
+            fail .BadMagic
+        }
+        i += 1u64
+    }
+    fail .NoTerminator
+}
+
+/// Finds the first partition of `type_id`/`subtype` in the table.
+pub fn find_partition(table_offset: u64, type_id: u8, subtype: u8) -> Option<Partition> needs { Flash } {
+    let i: u64 = 0u64
+    while i < PARTITION_TABLE_MAX_ENTRIES {
+        let magic: u16 = read_entry_magic(table_offset, i)
+        if magic == PARTITION_MAGIC {
+            let raw: [u8; 32] = read_partition_entry(table_offset, i)
+            match try parse_partition_entry(raw) {
+                .Ok(p) => {
+                    if p.type_id == type_id && p.subtype == subtype { return .Some(p) }
+                },
+                .Err(_) => return .None,
+            }
+        } else if magic == PARTITION_MAGIC_MD5 {
+            () // skip MD5 record and continue scanning
+        } else {
+            return .None
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Finds a partition whose 16-byte label matches `label` (NUL padded).
+pub fn find_partition_by_label(table_offset: u64, label: str) -> Option<Partition> needs { Flash } {
+    let i: u64 = 0u64
+    while i < PARTITION_TABLE_MAX_ENTRIES {
+        let magic: u16 = read_entry_magic(table_offset, i)
+        if magic == PARTITION_MAGIC {
+            let raw: [u8; 32] = read_partition_entry(table_offset, i)
+            match try parse_partition_entry(raw) {
+                .Ok(p) => {
+                    if partition_label_matches(p, label) { return .Some(p) }
+                },
+                .Err(_) => return .None,
+            }
+        } else if magic == PARTITION_MAGIC_MD5 {
+            ()
+        } else {
+            return .None
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Whether the entry's NUL-padded 16-byte label equals `label`.
+pub fn partition_label_matches(p: Partition, label: str) -> bool {
+    if label.len() > 16u64 { return false }
+    let i: u64 = 0u64
+    while i < 16u64 {
+        let want: u8 = if i < label.len() { label.byte(i) } else { 0u8 }
+        if p.label[i] != want { return false }
+        i += 1u64
+    }
+    true
+}

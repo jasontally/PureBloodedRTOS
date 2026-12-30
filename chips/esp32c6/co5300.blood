@@ -1,0 +1,157 @@
+/// CO5300 368x448 AMOLED QSPI panel protocol (Waveshare ESP32-C6-Touch-AMOLED-1.8 V2).
+///
+/// Uses 4-byte QSPI command words on the platform `drivers.LcdPanel` service:
+/// `0x02 0x00 <cmd> 0x00` for commands, `0x02 0x00 0x2C 0x00` (RAMWR), then
+/// pixel data sent as `0x32 0x00 0x3C 0x00` (WRMC) followed by quad pixel
+/// bytes. V2 has a 16-column x offset.
+namespace esp32c6
+
+pub const CO5300_WIDTH: u32 = 368u32
+pub const CO5300_HEIGHT: u32 = 448u32
+pub const CO5300_COL_OFFSET: u32 = 16u32
+
+priv const OPCODE_PARAM: u32 = 0x02u32 << 24u32
+priv const OPCODE_COLOR: u32 = 0x32u32 << 24u32
+priv const CMD_SWRESET: u32 = 0x01u32
+priv const CMD_SLPOUT: u32 = 0x11u32
+priv const CMD_DISPON: u32 = 0x29u32
+priv const CMD_CASET: u32 = 0x2Au32
+priv const CMD_PASET: u32 = 0x2Bu32
+priv const CMD_RAMWR: u32 = 0x2Cu32
+priv const CMD_WRMC: u32 = 0x3Cu32
+priv const CMD_PIXFMT: u32 = 0x3Au32
+priv const CMD_BRIGHTNESS: u32 = 0x51u32
+priv const CMD_WCTRLD1: u32 = 0x53u32
+priv const CMD_TEARON: u32 = 0x35u32
+priv const CMD_HBM: u32 = 0x63u32
+priv const CMD_SPIMODECTL: u32 = 0xC4u32
+priv const CMD_FE: u32 = 0xFEu32
+
+@derive(Copy, Eq, Show)
+pub enum Co5300Error {
+    Lcd
+    InvalidWindow
+    InvalidPixels
+    InvalidBuffer
+}
+
+pub fn co5300_tx_param(cfg: drivers.LcdPanelConfig, cmd: u32, data: [u8]) needs { drivers.LcdPanel } fails { Co5300Error } {
+    let word: u32 = OPCODE_PARAM | ((cmd & 0xFFu32) << 8u32)
+    let _ = try { drivers.LcdPanel.tx_param(cfg, word, data)? } catch { _ => fail .Lcd }
+}
+
+priv fn co5300_color_word() -> u32 {
+    OPCODE_COLOR | (CMD_WRMC << 8u32)
+}
+
+pub fn co5300_tx_color(cfg: drivers.LcdPanelConfig, pixels: [u8]) needs { drivers.LcdPanel } fails { Co5300Error } {
+    let word: u32 = co5300_color_word()
+    let _ = try { drivers.LcdPanel.tx_color(cfg, word, pixels)? } catch { _ => fail .Lcd }
+}
+
+priv fn cmd1(cfg: drivers.LcdPanelConfig, cmd: u32, value: u8) needs { drivers.LcdPanel } fails { Co5300Error } {
+    let b: [u8; 1] = [value]
+    co5300_tx_param(cfg, cmd, b)?
+}
+
+/// Initializes the CO5300 panel (caller must pulse the TCA9554 LCD reset first).
+pub fn co5300_init(cfg: drivers.LcdPanelConfig) needs { drivers.LcdPanel, runtime.Time } fails { Co5300Error } {
+    let empty: [u8; 0] = []
+    co5300_tx_param(cfg, CMD_SWRESET, empty)?
+    runtime.delay_ms(200u64)
+    cmd1(cfg, CMD_FE, 0x00u8)?
+    cmd1(cfg, CMD_SPIMODECTL, 0x80u8)?
+    cmd1(cfg, CMD_PIXFMT, 0x55u8)?
+    cmd1(cfg, CMD_TEARON, 0x00u8)?
+    cmd1(cfg, CMD_WCTRLD1, 0x20u8)?
+    cmd1(cfg, CMD_BRIGHTNESS, 0xFFu8)?
+    cmd1(cfg, CMD_HBM, 0xFFu8)?
+    // Init leaves the full panel window set; draws offset the V2 visible area
+    // by 16 columns because RAM x=0..15 is hidden behind the bezel gap.
+    let caset: [u8; 4] = [0x00u8, 0x00u8, 0x01u8, 0x6Fu8]
+    co5300_tx_param(cfg, CMD_CASET, caset)?
+    let raset: [u8; 4] = [0x00u8, 0x00u8, 0x01u8, 0xBFu8]
+    co5300_tx_param(cfg, CMD_PASET, raset)?
+    co5300_tx_param(cfg, CMD_SLPOUT, empty)?
+    runtime.delay_ms(100u64)
+    co5300_tx_param(cfg, CMD_DISPON, empty)?
+    runtime.delay_ms(10u64)
+}
+
+pub fn co5300_set_brightness(cfg: drivers.LcdPanelConfig, level: u8) needs { drivers.LcdPanel } fails { Co5300Error } {
+    cmd1(cfg, CMD_BRIGHTNESS, level)?
+}
+
+priv fn co5300_check_window(y0: u32, y1: u32, strip_width: u32) fails { Co5300Error } {
+    if y0 >= y1 || y1 > CO5300_HEIGHT || y1 - y0 < 2u32 || strip_width == 0u32 || strip_width > CO5300_WIDTH { fail .InvalidWindow }
+}
+
+/// Programs CASET/PASET for rows `y0..y1` and starts RAMWR. V2 panel RAM has a
+/// 16-column gap before the 368 visible columns; the hardware-verified window
+/// is 16..383 (past the visible 0..367 origin).
+priv fn co5300_set_window(cfg: drivers.LcdPanelConfig, y0: u32, y1: u32, strip_width: u32) needs { drivers.LcdPanel } fails { Co5300Error } {
+    let x0 = CO5300_COL_OFFSET
+    let x1 = CO5300_COL_OFFSET + strip_width - 1u32
+    let caset: [u8; 4] = [
+        ((x0 >> 8u32) & 0xFFu32).to_u8(), (x0 & 0xFFu32).to_u8(),
+        ((x1 >> 8u32) & 0xFFu32).to_u8(), (x1 & 0xFFu32).to_u8(),
+    ]
+    co5300_tx_param(cfg, CMD_CASET, caset)?
+    let ye = y1 - 1u32
+    let raset: [u8; 4] = [
+        ((y0 >> 8u32) & 0xFFu32).to_u8(), (y0 & 0xFFu32).to_u8(),
+        ((ye >> 8u32) & 0xFFu32).to_u8(), (ye & 0xFFu32).to_u8(),
+    ]
+    co5300_tx_param(cfg, CMD_PASET, raset)?
+    let empty: [u8; 0] = []
+    co5300_tx_param(cfg, CMD_RAMWR, empty)?
+}
+
+/// Draws rows `y0..y1` (full 368-pixel width) from RGB565 bytes.
+pub fn co5300_draw_rows(cfg: drivers.LcdPanelConfig, y0: u32, y1: u32, pixels: [u8], strip_width: u32 = CO5300_WIDTH) needs { drivers.LcdPanel } fails { Co5300Error } {
+    co5300_check_window(y0, y1, strip_width)?
+    let expected: u64 = (y1 - y0).to_u64() * strip_width.to_u64() * 2u64
+    if pixels.len() != expected { fail .InvalidPixels }
+    co5300_set_window(cfg, y0, y1, strip_width)?
+    co5300_tx_color(cfg, pixels)?
+}
+
+pub fn co5300_tx_color_dma(cfg: drivers.LcdPanelConfig, data_addr: u64, bytes: u64, desc_addr: u64) needs { drivers.LcdPanel } fails { Co5300Error } {
+    let word: u32 = co5300_color_word()
+    let _ = try { drivers.LcdPanel.tx_color_dma(cfg, word, data_addr, bytes, desc_addr)? } catch { _ => fail .Lcd }
+}
+
+/// Draws rows `y0..y1` from RGB565 bytes already in internal SRAM via GDMA.
+pub fn co5300_draw_rows_dma(cfg: drivers.LcdPanelConfig, y0: u32, y1: u32, data_addr: u64, bytes: u64, desc_addr: u64, strip_width: u32 = CO5300_WIDTH) needs { drivers.LcdPanel } fails { Co5300Error } {
+    co5300_check_window(y0, y1, strip_width)?
+    let expected: u64 = (y1 - y0).to_u64() * strip_width.to_u64() * 2u64
+    if bytes != expected { fail .InvalidPixels }
+    co5300_set_window(cfg, y0, y1, strip_width)?
+    co5300_tx_color_dma(cfg, data_addr, bytes, desc_addr)?
+}
+
+test "CO5300 constants match 368x448 V2 panel" {
+    assert CO5300_WIDTH == 368u32 && CO5300_HEIGHT == 448u32 && CO5300_COL_OFFSET == 16u32
+    assert co5300_color_word() == 0x3200_3C00u32
+}
+
+test "CO5300 rejects single-row windows" {
+    provide { FakeLcd } {
+        let r = try { co5300_draw_rows(drivers.LcdPanelConfig { cmd_bytes: 4u8 }, 0u32, 1u32, [])?; 0u32 } catch {
+            Co5300Error.InvalidWindow => 1u32
+            Co5300Error.Lcd | Co5300Error.InvalidPixels | Co5300Error.InvalidBuffer => 2u32
+        }
+        assert r == 1u32
+    }
+}
+
+priv layer FakeLcd: drivers.LcdPanel {
+    fn tx_param(_cfg: drivers.LcdPanelConfig, _cmd: u32, _data: [u8]) fails { drivers.LcdError } {}
+    fn tx_color(_cfg: drivers.LcdPanelConfig, _cmd: u32, _pixels: [u8]) fails { drivers.LcdError } {}
+    fn tx_color_dma(_cfg: drivers.LcdPanelConfig, _cmd: u32, _data_addr: u64, _bytes: u64, _desc_addr: u64) fails { drivers.LcdError } {}
+    fn tx_color_dma_start(_cfg: drivers.LcdPanelConfig, _cmd: u32, _data_addr: u64, _bytes: u64, _desc_addr: u64) -> drivers.SpiDmaTransfer fails { drivers.LcdError } {
+        drivers.spi_dma_idle()
+    }
+    fn rx_param(_cfg: drivers.LcdPanelConfig, _cmd: u32, mut _out: [u8]) fails { drivers.LcdError } {}
+    fn wait_idle(_cfg: drivers.LcdPanelConfig) -> bool { true }
+}

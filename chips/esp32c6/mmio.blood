@@ -1,0 +1,16 @@
+/// Live ESP32-C6 memory-mapped I/O layer over the target's volatile access primitives.
+namespace esp32c6
+
+pub layer Mmio.Live: soc.Mmio {
+    fn read32(addr: u64) -> u32 {
+        std.hw.mmio_read32(addr)
+    }
+
+    fn write32(addr: u64, value: u32) {
+        std.hw.mmio_write32(addr, value)
+    }
+
+    fn fence() {
+        std.hw.mmio_fence()
+    }
+}

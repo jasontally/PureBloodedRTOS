@@ -1,0 +1,224 @@
+/// ESP32-S3 cache control, external memory MMU, and PSRAM mapping primitives.
+///
+/// Register offsets follow ESP-IDF `soc/esp32s3/register/soc/extmem_reg.h`
+/// and `include/soc/{mmu,ext_mem_defs}.h`. Cache-mode and tag-power sequencing
+/// above these primitives belongs to boot/runtime.
+namespace soc
+
+pub const EXTMEM_DCACHE_CTRL_REG: u64 = EXTMEM_BASE + 0x00
+pub const EXTMEM_DCACHE_CTRL1_REG: u64 = EXTMEM_BASE + 0x04
+pub const EXTMEM_DCACHE_SYNC_CTRL_REG: u64 = EXTMEM_BASE + 0x28
+pub const EXTMEM_DCACHE_SYNC_ADDR_REG: u64 = EXTMEM_BASE + 0x2C
+pub const EXTMEM_DCACHE_SYNC_SIZE_REG: u64 = EXTMEM_BASE + 0x30
+pub const EXTMEM_ICACHE_CTRL_REG: u64 = EXTMEM_BASE + 0x60
+pub const EXTMEM_ICACHE_CTRL1_REG: u64 = EXTMEM_BASE + 0x64
+pub const EXTMEM_ICACHE_SYNC_CTRL_REG: u64 = EXTMEM_BASE + 0x88
+pub const EXTMEM_ICACHE_SYNC_ADDR_REG: u64 = EXTMEM_BASE + 0x8C
+pub const EXTMEM_ICACHE_SYNC_SIZE_REG: u64 = EXTMEM_BASE + 0x90
+pub const EXTMEM_CACHE_MMU_OWNER_REG: u64 = EXTMEM_BASE + 0x148
+
+/// Cache control register fields.
+pub const FIELD_CACHE_ENABLE: Field = Field { shift: 0u32, width: 1u32 }
+pub const FIELD_CACHE_SIZE_MODE: Field = Field { shift: 2u32, width: 1u32 }
+pub const FIELD_DCACHE_BLOCKSIZE_MODE: Field = Field { shift: 3u32, width: 2u32 }
+pub const FIELD_ICACHE_BLOCKSIZE_MODE: Field = Field { shift: 3u32, width: 1u32 }
+pub const FIELD_ICACHE_WAY_MODE: Field = Field { shift: 1u32, width: 1u32 }
+
+/// Cache sync control bits (EXTMEM_DCACHE_SYNC_CTRL_REG and
+/// EXTMEM_ICACHE_SYNC_CTRL_REG bit definitions in `extmem_reg.h`).
+pub const DCACHE_SYNC_INVALIDATE: u32 = 1u32 << 0
+pub const DCACHE_SYNC_WRITEBACK: u32 = 1u32 << 1
+pub const DCACHE_SYNC_CLEAN: u32 = 1u32 << 2
+pub const DCACHE_SYNC_DONE: u32 = 1u32 << 3
+pub const ICACHE_SYNC_INVALIDATE: u32 = 1u32 << 0
+pub const ICACHE_SYNC_DONE: u32 = 1u32 << 1
+pub const CACHE_SYNC_SIZE_MAX: u32 = 0x007F_FFFF
+
+/// External memory MMU geometry and entry bits.
+pub const MMU_ENTRY_COUNT: u64 = 512u64
+pub const MMU_PAGE_SIZE: u64 = 65_536u64
+pub const MMU_ENTRY_PAGE_MASK: u32 = 0x3FFFu32
+pub const MMU_ENTRY_INVALID: u32 = 1u32 << 14
+pub const MMU_ENTRY_TYPE_BIT: u32 = 1u32 << 15
+pub const MMU_DBUS_VADDR_BASE: u64 = 0x3C00_0000
+pub const MMU_IBUS_VADDR_BASE: u64 = 0x4200_0000
+
+/// Instruction or data cache.
+@derive(Copy, Eq, Show)
+pub enum CacheKind {
+    Instruction
+    Data
+}
+
+/// Cache sync operation.
+@derive(Copy, Eq, Show)
+pub enum CacheSync {
+    Invalidate
+    Writeback
+    Clean
+}
+
+/// External-memory MMU backing target.
+@derive(Copy, Eq, Show)
+pub enum MmuTarget {
+    Flash
+    Psram
+}
+
+/// Control register for `kind`.
+pub fn CacheKind.ctrl_reg(k: CacheKind) -> u64 {
+    match k {
+        .Instruction => EXTMEM_ICACHE_CTRL_REG,
+        .Data => EXTMEM_DCACHE_CTRL_REG,
+    }
+}
+
+/// Sync control register for `kind`.
+pub fn CacheKind.sync_ctrl_reg(k: CacheKind) -> u64 {
+    match k {
+        .Instruction => EXTMEM_ICACHE_SYNC_CTRL_REG,
+        .Data => EXTMEM_DCACHE_SYNC_CTRL_REG,
+    }
+}
+
+/// Sync address register for `kind`.
+pub fn CacheKind.sync_addr_reg(k: CacheKind) -> u64 {
+    match k {
+        .Instruction => EXTMEM_ICACHE_SYNC_ADDR_REG,
+        .Data => EXTMEM_DCACHE_SYNC_ADDR_REG,
+    }
+}
+
+/// Sync size register for `kind`.
+pub fn CacheKind.sync_size_reg(k: CacheKind) -> u64 {
+    match k {
+        .Instruction => EXTMEM_ICACHE_SYNC_SIZE_REG,
+        .Data => EXTMEM_DCACHE_SYNC_SIZE_REG,
+    }
+}
+
+/// Sync-done bit for `kind`.
+pub fn CacheKind.sync_done_bit(k: CacheKind) -> u32 {
+    match k {
+        .Instruction => ICACHE_SYNC_DONE,
+        .Data => DCACHE_SYNC_DONE,
+    }
+}
+
+/// Enables or disables `kind`.
+pub fn cache_enable(k: CacheKind, on: bool) needs { Mmio } {
+    FIELD_CACHE_ENABLE.write(k.ctrl_reg(), if on { 1u32 } else { 0u32 })
+}
+
+/// Whether `kind` is enabled.
+pub fn cache_is_enabled(k: CacheKind) -> bool needs { Mmio } {
+    FIELD_CACHE_ENABLE.read(k.ctrl_reg()) != 0u32
+}
+
+/// Selects the cache size mode (Data: 0=32 KiB, 1=64 KiB; Instruction:
+/// 0=16 KiB, 1=32 KiB).
+pub fn cache_set_size_mode(k: CacheKind, large: bool) needs { Mmio } {
+    FIELD_CACHE_SIZE_MODE.write(k.ctrl_reg(), if large { 1u32 } else { 0u32 })
+}
+
+/// Selects the cache line/block size mode (Data: 0=16 B, 1=32 B, 2=64 B;
+/// Instruction: 0=16 B, 1=32 B).
+pub fn cache_set_block_size_mode(k: CacheKind, mode: u32) needs { Mmio } {
+    let field: Field = if k is .Data { FIELD_DCACHE_BLOCKSIZE_MODE } else { FIELD_ICACHE_BLOCKSIZE_MODE }
+    field.write(k.ctrl_reg(), mode)
+}
+
+/// Selects the instruction cache way mode (0=4-way, 1=8-way).
+pub fn cache_set_icache_way_mode(mode: u32) needs { Mmio } {
+    FIELD_ICACHE_WAY_MODE.write(EXTMEM_ICACHE_CTRL_REG, mode)
+}
+
+/// Whether `kind` still has a sync operation in progress.
+pub fn cache_sync_busy(k: CacheKind) -> bool needs { Mmio } {
+    (reg_read32(k.sync_ctrl_reg()) & k.sync_done_bit()) == 0u32
+}
+
+/// Starts a sync operation over a virtual address and block count, without
+/// waiting. `size_blocks` is truncated to `CACHE_SYNC_SIZE_MAX`.
+pub fn cache_sync_start(k: CacheKind, addr: u32, size_blocks: u32, op: CacheSync) needs { Mmio }
+    requires size_blocks >= 1u32 && (op is .Invalidate || k is .Data)
+{
+    reg_write32(k.sync_addr_reg(), addr)
+    let size: u32 = if size_blocks > CACHE_SYNC_SIZE_MAX { CACHE_SYNC_SIZE_MAX } else { size_blocks }
+    reg_write32(k.sync_size_reg(), size)
+    let op_bits: u32 = match op {
+        .Invalidate => if k is .Data { DCACHE_SYNC_INVALIDATE } else { ICACHE_SYNC_INVALIDATE },
+        .Writeback => DCACHE_SYNC_WRITEBACK,
+        .Clean => DCACHE_SYNC_CLEAN,
+    }
+    reg_write32(k.sync_ctrl_reg(), op_bits)
+}
+
+/// Polls sync-done up to `max_reads` times. Returns false on timeout.
+pub fn cache_sync_wait(k: CacheKind, max_reads: u64) -> bool needs { Mmio } {
+    reg_wait_mask(k.sync_ctrl_reg(), k.sync_done_bit(), true, max_reads)
+}
+
+/// Starts a sync operation and waits for it to finish.
+pub fn cache_sync(k: CacheKind, addr: u32, size_blocks: u32, op: CacheSync, max_reads: u64) -> bool needs { Mmio }
+    requires size_blocks >= 1u32 && (op is .Invalidate || k is .Data)
+{
+    cache_sync_start(k, addr, size_blocks, op)
+    cache_sync_wait(k, max_reads)
+}
+
+/// MMU table address for `index`, or None when `index >= 512`.
+pub fn mmu_entry_addr(index: u64) -> Option<u64> {
+    if index < MMU_ENTRY_COUNT { .Some(MMU_TABLE_BASE + index * 4u64) } else { .None }
+}
+
+/// Encodes a 64 KiB-aligned physical page address and target into an MMU entry.
+pub fn mmu_encode(page_addr: u64, target: MmuTarget) -> u32
+    requires (page_addr & 0xFFFFu64) == 0u64 && (page_addr >> 16u64) <= 0x3FFFu64
+{
+    let page: u32 = ((page_addr >> 16u64) & 0x3FFFu64).to_u32()
+    let type_bits: u32 = match target {
+        .Flash => 0u32,
+        .Psram => MMU_ENTRY_TYPE_BIT,
+    }
+    page | type_bits
+}
+
+/// Physical page base address decoded from an MMU entry.
+pub fn mmu_decode_page_addr(raw: u32) -> u64 {
+    (raw & MMU_ENTRY_PAGE_MASK).to_u64() << 16u64
+}
+
+/// Whether an MMU entry is valid (its invalid bit is clear).
+pub fn mmu_entry_valid(raw: u32) -> bool { (raw & MMU_ENTRY_INVALID) == 0u32 }
+
+/// Target of an MMU entry.
+pub fn mmu_entry_target(raw: u32) -> MmuTarget {
+    if (raw & MMU_ENTRY_TYPE_BIT) != 0u32 { .Psram } else { .Flash }
+}
+
+/// Maps `page_addr` at MMU `index` to Flash or PSRAM.
+pub fn mmu_map(index: u64, page_addr: u64, target: MmuTarget) needs { Mmio }
+    requires index < MMU_ENTRY_COUNT && (page_addr & 0xFFFFu64) == 0u64 && (page_addr >> 16u64) <= 0x3FFFu64
+{
+    match mmu_entry_addr(index) {
+        .Some(addr) => reg_write32(addr, mmu_encode(page_addr, target)),
+        .None => (),
+    }
+}
+
+/// Marks MMU `index` invalid.
+pub fn mmu_unmap(index: u64) needs { Mmio } requires index < MMU_ENTRY_COUNT {
+    match mmu_entry_addr(index) {
+        .Some(addr) => reg_write32(addr, MMU_ENTRY_INVALID),
+        .None => (),
+    }
+}
+
+/// Reads raw MMU `index`.
+pub fn mmu_read(index: u64) -> u32 needs { Mmio } requires index < MMU_ENTRY_COUNT {
+    match mmu_entry_addr(index) {
+        .Some(addr) => reg_read32(addr),
+        .None => 0u32,
+    }
+}

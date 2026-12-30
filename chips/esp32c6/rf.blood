@@ -1,0 +1,1764 @@
+/// Pure-Blood ESP32-C6 PHY/RF/baseband register primitives recovered from the
+/// `libphy.a` (phy_reg.o, phy_api.o) RISC-V blobs. These are the first
+/// register-level functions translated from the vendor binary; no vendor
+/// code is linked or called.
+namespace esp32c6
+
+/// PHY baseband/analog register windows touched by the recovered functions.
+pub const C6_PHY_BB_BASE: u64 = 0x600A_0000u64
+pub const C6_PHY_TOP_BASE: u64 = 0x600A_7000u64
+pub const C6_PHY_RF_TXRX_CTRL_REG: u64 = C6_PHY_BB_BASE + 0x910u64
+pub const C6_PHY_BT_FILTER_REG: u64 = C6_PHY_BB_BASE + 0x900u64
+pub const C6_PHY_NOISE_FLOOR_REG: u64 = C6_PHY_TOP_BASE + 0x18u64
+pub const C6_PHY_RFRX_SAT_CTRL_REG: u64 = C6_PHY_TOP_BASE + 0x5Cu64
+pub const C6_PHY_RFRX_SAT_CFG_REG: u64 = C6_PHY_TOP_BASE + 0x68u64
+pub const C6_PHY_CCA_CTRL_REG: u64 = C6_PHY_BB_BASE + 0x4C5Cu64
+pub const C6_PHY_FFT_SCALE_REG: u64 = C6_PHY_TOP_BASE + 0x800u64
+pub const C6_PHY_MAC_TX_CHAN_OFFSET_REG: u64 = C6_PHY_BB_BASE + 0x4400u64
+pub const C6_PHY_TONE_CFG0_REG: u64 = C6_PHY_BB_BASE + 0x414u64
+pub const C6_PHY_TONE_CFG1_REG: u64 = C6_PHY_BB_BASE + 0x420u64
+pub const C6_PHY_TONE_CFG2_REG: u64 = C6_PHY_BB_BASE + 0x424u64
+pub const C6_PHY_RX_GAIN_REG: u64 = C6_PHY_TOP_BASE + 0x2Cu64
+pub const C6_PHY_RX_11B_CFG0_REG: u64 = C6_PHY_TOP_BASE + 0x44u64
+pub const C6_PHY_RX_11B_CFG1_REG: u64 = C6_PHY_TOP_BASE + 0x104u64
+pub const C6_PHY_RX_11B_CFG2_REG: u64 = C6_PHY_TOP_BASE + 0x124u64
+pub const C6_PHY_RX_11B_AUX_REG: u64 = C6_PHY_BB_BASE + 0x8004u64
+pub const C6_PHY_GAIN_MEM0_REG: u64 = C6_PHY_BB_BASE + 0x8CCu64
+pub const C6_PHY_GAIN_MEM1_REG: u64 = C6_PHY_BB_BASE + 0x8D0u64
+pub const C6_PHY_GAIN_MEM2_REG: u64 = C6_PHY_BB_BASE + 0x8D4u64
+pub const C6_PHY_GAIN_CTRL_REG: u64 = C6_PHY_BB_BASE + 0x8C8u64
+pub const C6_PHY_DIG_BACKUP0_REG: u64 = C6_PHY_BB_BASE + 0x8060u64
+pub const C6_PHY_DIG_BACKUP1_REG: u64 = C6_PHY_BB_BASE + 0x807Cu64
+pub const C6_PHY_MODEM_SYSCON_FLAG_REG: u64 = 0x600A_9814u64
+pub const C6_PHY_CCA_READ_REG: u64 = C6_PHY_TOP_BASE + 0x1Cu64
+pub const C6_PHY_NOISE_FLOOR_READ_REG: u64 = C6_PHY_TOP_BASE + 0x50u64
+pub const C6_PHY_RSSI_READ_REG: u64 = C6_PHY_TOP_BASE + 0x6Cu64
+pub const C6_PHY_CCA_CNT0_REG: u64 = C6_PHY_BB_BASE + 0x7C5Cu64
+pub const C6_PHY_CCA_CNT1_REG: u64 = C6_PHY_BB_BASE + 0x7C60u64
+pub const C6_PHY_CCA_CFG_REG: u64 = C6_PHY_BB_BASE + 0x7C58u64
+pub const C6_PHY_TX_PAON0_REG: u64 = C6_PHY_BB_BASE + 0x7C00u64
+pub const C6_PHY_TX_PAON1_REG: u64 = C6_PHY_BB_BASE + 0x7C6Cu64
+pub const C6_PHY_TX_PAON2_REG: u64 = C6_PHY_BB_BASE + 0x7C30u64
+pub const C6_PHY_TX_PAON3_REG: u64 = C6_PHY_BB_BASE + 0x8F8u64
+pub const C6_PHY_TX_PAON4_REG: u64 = C6_PHY_BB_BASE + 0x8FCu64
+pub const C6_PHY_RX_COMP1_REG: u64 = C6_PHY_TOP_BASE + 0xA0u64
+pub const C6_PHY_BTBB_WIFI_CFG2_REG: u64 = C6_PHY_BB_BASE + 0x7CD0u64
+pub const C6_PHY_AGC_CFG0_REG: u64 = C6_PHY_TOP_BASE + 0x13Cu64
+pub const C6_PHY_AGC_CFG1_REG: u64 = C6_PHY_TOP_BASE + 0x94u64
+pub const C6_PHY_AGC_CFG2_REG: u64 = C6_PHY_BB_BASE + 0x958u64
+pub const C6_PHY_AGC_CFG3_REG: u64 = C6_PHY_TOP_BASE + 0x128u64
+pub const C6_PHY_AGC_CFG4_REG: u64 = C6_PHY_TOP_BASE + 0x68u64
+pub const C6_PHY_BB_INIT_0_REG: u64 = C6_PHY_TOP_BASE + 0x400u64
+pub const C6_PHY_BB_INIT_1_REG: u64 = C6_PHY_TOP_BASE + 0x848u64
+pub const C6_PHY_BB_INIT_2_REG: u64 = C6_PHY_TOP_BASE + 0x808u64
+pub const C6_PHY_BB_INIT_3_REG: u64 = C6_PHY_TOP_BASE + 0x8DCu64
+pub const C6_PHY_BB_INIT_4_REG: u64 = C6_PHY_TOP_BASE + 0x8E4u64
+pub const C6_PHY_BB_INIT_5_REG: u64 = C6_PHY_TOP_BASE + 0xC30u64
+pub const C6_PHY_BB_INIT_6_REG: u64 = C6_PHY_TOP_BASE + 0x90Cu64
+pub const C6_PHY_BB_INIT_7_REG: u64 = C6_PHY_TOP_BASE + 0xCA8u64
+pub const C6_PHY_BB_INIT_8_REG: u64 = C6_PHY_TOP_BASE + 0x980u64
+pub const C6_PHY_BB_INIT_9_REG: u64 = C6_PHY_TOP_BASE + 0x890u64
+pub const C6_PHY_BB_INIT_10_REG: u64 = C6_PHY_TOP_BASE + 0xA28u64
+pub const C6_PHY_BB_INIT_11_REG: u64 = C6_PHY_TOP_BASE + 0x424u64
+pub const C6_PHY_BB_INIT_12_REG: u64 = C6_PHY_TOP_BASE + 0x438u64
+pub const C6_PHY_BB_INIT_MODEM_REG: u64 = 0x600A_981Cu64
+pub const C6_PHY_REG_SET_0_REG: u64 = C6_PHY_BB_BASE + 0x44Cu64
+pub const C6_PHY_REG_SET_1_REG: u64 = C6_PHY_BB_BASE + 0x46Cu64
+pub const C6_PHY_REG_SET_2_REG: u64 = C6_PHY_BB_BASE + 0x450u64
+pub const C6_PHY_REG_SET_3_REG: u64 = C6_PHY_TOP_BASE + 0x428u64
+pub const C6_BT_MAC_STATUS0_REG: u64 = 0x600A_207Cu64
+pub const C6_BT_MAC_STATUS1_REG: u64 = 0x600A_1550u64
+pub const C6_BT_MAC_STATUS2_REG: u64 = 0x600A_3088u64
+pub const C6_BT_MAC_STATUS3_REG: u64 = 0x600A_2C38u64
+pub const C6_BT_BB_RX_FILTER_REG: u64 = 0x600A_20FCu64
+pub const C6_BT_BB_CORR_CFG0_REG: u64 = 0x600A_2064u64
+pub const C6_BT_BB_CORR_CFG1_REG: u64 = 0x600A_20F8u64
+pub const C6_BT_BB_CORR_CFG2_REG: u64 = 0x600A_2060u64
+pub const C6_BT_BB_LE_TX_ON_DELAY_REG: u64 = 0x600A_2010u64
+pub const C6_BT_BB_CUR_RX_INFO_REG: u64 = 0x600A_20B0u64
+pub const C6_BT_AGC_GAIN_MAX0_REG: u64 = 0x600A_2850u64
+pub const C6_BT_AGC_GAIN_MAX1_REG: u64 = 0x600A_2840u64
+pub const C6_BT_AGC_TARGET0_REG: u64 = 0x600A_2898u64
+pub const C6_BT_AGC_TARGET1_REG: u64 = 0x600A_289Cu64
+pub const C6_BT_AGC_TARGET2_REG: u64 = 0x600A_28B0u64
+pub const C6_BT_AGC_TARGET3_REG: u64 = 0x600A_2894u64
+pub const C6_BT_AGC_TARGET4_REG: u64 = 0x600A_28B4u64
+pub const C6_BT_AGC_OFFSET0_REG: u64 = 0x600A_2848u64
+pub const C6_BT_AGC_OFFSET1_REG: u64 = 0x600A_2868u64
+pub const C6_BT_AGC_DET0_REG: u64 = 0x600A_28A0u64
+pub const C6_BT_AGC_DET1_REG: u64 = 0x600A_28C0u64
+pub const C6_BT_AGC_DET2_REG: u64 = 0x600A_28A8u64
+pub const C6_BT_AGC_DET3_REG: u64 = 0x600A_28ACu64
+pub const C6_BT_AGC_DET4_REG: u64 = 0x600A_28B8u64
+pub const C6_BT_AGC_DET5_REG: u64 = 0x600A_28C4u64
+
+/// The 18 digital PHY registers saved/restored by phy_dig_reg_backup_new.
+pub const C6_PHY_DIG_BACKUP_REGS: [u64; 18] = [
+    0x600A790Cu64, 0x600A780Cu64, 0x600A7904u64, 0x600A7074u64,
+    0x600A711Cu64, 0x600A08B0u64, 0x600A08B4u64, 0x600A08B8u64,
+    0x600A08BCu64, 0x600A702Cu64, 0x600A7018u64, 0x600A701Cu64,
+    0x600A7010u64, 0x600A7014u64, 0x600A7044u64, 0x600A7108u64,
+    0x600A70CCu64, 0x600A7124u64,
+]
+
+/// Local error code when the caller's backup buffer is shorter than 20 words.
+pub const C6_PHY_DIG_BACKUP_SHORT_BUF: u32 = 0x10u32
+
+/// Result code of phy_dig_reg_backup_new: 0x12 without the extra modem
+/// syscon registers, 0x14 when saved/restored.
+pub fn phy_dig_backup_result(has_extra: bool) -> u32 {
+    if has_extra { 0x14u32 } else { 0x12u32 }
+}
+
+pub const C6_PHY_TXRX_CTRL_CLEAR_MASK: u32 = 0xFFFF_F0FFu32
+pub const C6_PHY_TXRX_OFF_SET: u32 = 0x0000_0800u32
+pub const C6_PHY_TXRX_OFF_SET2: u32 = 0x0000_0A00u32
+pub const C6_PHY_TXRX_ON_SET: u32 = 0x0000_0200u32
+
+/// Old register value -> value after `force_txrx_off(off)`.
+priv fn phy_txrx_force_value(old: u32, off: bool, second: bool) -> u32 {
+    let base = old & C6_PHY_TXRX_CTRL_CLEAR_MASK
+    if off {
+        if second { base | C6_PHY_TXRX_OFF_SET2 } else { base | C6_PHY_TXRX_OFF_SET }
+    } else {
+        if second { base } else { base | C6_PHY_TXRX_ON_SET }
+    }
+}
+
+/// Old value -> value after `bt_filter_reg_new` (set bit25, clear bits 22,23,24).
+pub fn phy_bt_filter_value(old: u32) -> u32 {
+    ((old | 0x0200_0000u32) & 0xFFBF_FFFFu32) & 0xFE7F_FFFFu32
+}
+
+/// Old value -> value after `noise_floor_auto_set_new` (set bits 23 and 28).
+pub fn phy_noise_floor_value(old: u32) -> u32 {
+    old | 0x0080_0000u32 | 0x1000_0000u32
+}
+
+/// Old value -> value after `rfrx_sat_rst(on)` for the post-OR read-back write.
+priv fn phy_rfrx_sat_value(old: u32, on: bool, stage: u32) -> u32 {
+    if on {
+        let s1 = old | 0xD108_0000u32
+        if stage == 1u32 { return s1 }
+        (s1 & 0xFFF8_0000u32) | 0x0000_0800u32
+    } else {
+        let s1 = old & 0x2EF7_FFFFu32
+        if stage == 1u32 { return s1 }
+        (s1 & 0xFFF8_0000u32) | 0x0000_0400u32
+    }
+}
+
+/// Old value -> stage 1/2 of `phy_disable_cca_new` from phy_reg.o.
+pub fn phy_disable_cca_value(old: u32, stage: u32) -> u32 {
+    if stage == 1u32 {
+        (old & 0x3FFF_FFFFu32) | 0x8000_0000u32
+    } else {
+        (old & 0xCFFF_FFFFu32) | 0x2000_0000u32
+    }
+}
+
+/// Old value -> stage 1/2/3 of `phy_fft_scale_force(a0, a1)` from phy_reg.o.
+pub fn phy_fft_scale_value(old: u32, a0: u32, a1: u32, stage: u32) -> u32 {
+    let s1 = (old & 0xF00F_FFFFu32) | ((a1 & 0xFu32) << 20u32)
+    if stage == 1u32 { return s1 }
+    let s2 = s1 & 0xFFF7_FFFFu32
+    if stage == 2u32 { return s2 }
+    s2 | ((a0 << 19u32) & 0x0008_0000u32)
+}
+
+/// Old value -> `mac_tx_chan_offset_new` value: low two bits are 2 for
+/// channel selector 2, 1 for selector 3, else 0.
+pub fn phy_mac_tx_chan_offset_value(old: u32, channel_sel: u32) -> u32 {
+    let v = if channel_sel == 2u32 { 2u32 } else if channel_sel == 3u32 { 1u32 } else { 0u32 }
+    (old & 0xFFFF_FFFCu32) | v
+}
+
+/// `ram_stop_tx_tone` from phy_reg.o: clears bit 18 in both tone config
+/// registers and sets the low two force bits in cfg0.
+pub fn phy_stop_tx_tone_value(old: u32) -> u32 { old & 0xFFFB_FFFFu32 }
+pub fn phy_stop_tx_tone_cfg0_value(old: u32) -> u32 { old | 3u32 }
+
+/// `phy_force_rx_gain(a0, a1)` from phy_reg.o, stage 1 (a1 high byte) and
+/// stage 2 (a0 bit 23, clearing bit 19).
+pub fn phy_force_rx_gain_stage1(old: u32, a1: u32) -> u32 {
+    (old & 0x00FF_FFFFu32) | ((a1 & 0xFFu32) << 24u32)
+}
+pub fn phy_force_rx_gain_stage2(old: u32, a0: u32) -> u32 {
+    ((a0 << 23u32) & 0x0080_0000u32) | (old & 0xFFF7_FFFFu32)
+}
+
+/// `rx_11b_opt(a0)` from phy_reg.o pure register-value stages.
+pub fn phy_rx_11b_cfg0_stage1(old: u32, on: bool) -> u32 {
+    if on { old | 0x3F00_0000u32 } else { (old & 0xFFC0_FFFFu32) | 0x3E00_0000u32 }
+}
+pub fn phy_rx_11b_cfg0_stage2(old: u32, on: bool) -> u32 {
+    (old & 0xFFFF_C0FFu32) | (if on { 0x0000_2100u32 } else { 0x0000_1800u32 })
+}
+pub fn phy_rx_11b_cfg2_stage1(old: u32, on: bool) -> u32 {
+    (old & 0xFFFF_03FFu32) | (if on { 0x0000_8400u32 } else { 0x0000_6000u32 })
+}
+pub fn phy_rx_11b_cfg2_stage2(old: u32, on: bool) -> u32 {
+    (old & 0xFFFF_FFF0u32) | (if on { 3u32 } else { 4u32 })
+}
+pub fn phy_rx_11b_aux_value(old: u32, on: bool) -> u32 {
+    (old & 0xFFFF_0FFFu32) | (if on { 0x0000_9000u32 } else { 0x0000_6000u32 })
+}
+pub fn phy_rx_11b_cfg1_value(old: u32) -> u32 {
+    (old & 0xFFFF_FE00u32) | 0x0000_01C8u32
+}
+
+/// Old value -> stage 1/2 of `phy_enable_cca_new` from phy_reg.o.
+pub fn phy_enable_cca_value(old: u32, stage: u32) -> u32 {
+    if stage == 1u32 { old & 0x3FFF_FFFFu32 } else { old & 0xCFFF_FFFFu32 }
+}
+
+/// Old value -> gain control write for `write_gain_mem_new(a3)` from phy_reg.o.
+pub fn phy_write_gain_ctrl_value(old: u32, a3: u32) -> u32 {
+    ((a3 << 11u32).wrapping_add(0x0008_0000u32)) | (old & 0xFFF0_0000u32)
+}
+
+/// `force_txrx_off` from phy_reg.o: toggles the TX/RX force field with a
+/// 1 us delay between each register write (delays supplied by caller).
+pub fn c6_phy_force_txrx_off(off: bool, delay_us: fn(u32) -> ()) needs { soc.Mmio } {
+    let old = soc.reg_read32(C6_PHY_RF_TXRX_CTRL_REG)
+    soc.reg_write32(C6_PHY_RF_TXRX_CTRL_REG, phy_txrx_force_value(old, off, false))
+    delay_us(1u32)
+    let mid = soc.reg_read32(C6_PHY_RF_TXRX_CTRL_REG)
+    soc.reg_write32(C6_PHY_RF_TXRX_CTRL_REG, phy_txrx_force_value(mid, off, true))
+    delay_us(1u32)
+}
+
+/// `bt_filter_reg_new` from phy_reg.o: three read-modify-writes on the BT
+/// filter register.
+pub fn c6_phy_bt_filter_reg_new() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_BT_FILTER_REG)
+    soc.reg_write32(C6_PHY_BT_FILTER_REG, a | 0x0200_0000u32)
+    let b = soc.reg_read32(C6_PHY_BT_FILTER_REG)
+    soc.reg_write32(C6_PHY_BT_FILTER_REG, b & 0xFFBF_FFFFu32)
+    let c = soc.reg_read32(C6_PHY_BT_FILTER_REG)
+    soc.reg_write32(C6_PHY_BT_FILTER_REG, c & 0xFE7F_FFFFu32)
+}
+
+/// `noise_floor_auto_set_new` from phy_reg.o.
+pub fn c6_phy_noise_floor_auto_set() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_NOISE_FLOOR_REG)
+    soc.reg_write32(C6_PHY_NOISE_FLOOR_REG, a | 0x0080_0000u32)
+    let b = soc.reg_read32(C6_PHY_NOISE_FLOOR_REG)
+    soc.reg_write32(C6_PHY_NOISE_FLOOR_REG, b | 0x1000_0000u32)
+}
+
+/// `mac_tx_chan_offset_new` from phy_reg.o: programs the MAC TX channel offset
+/// bits from the channel selector.
+pub fn c6_phy_mac_tx_chan_offset_new(channel_sel: u32) needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_MAC_TX_CHAN_OFFSET_REG)
+    soc.reg_write32(C6_PHY_MAC_TX_CHAN_OFFSET_REG, phy_mac_tx_chan_offset_value(a, channel_sel))
+}
+
+/// `ram_stop_tx_tone` from phy_reg.o.
+pub fn c6_phy_ram_stop_tx_tone() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_TONE_CFG1_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG1_REG, phy_stop_tx_tone_value(a))
+    let b = soc.reg_read32(C6_PHY_TONE_CFG2_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG2_REG, phy_stop_tx_tone_value(b))
+    let c = soc.reg_read32(C6_PHY_TONE_CFG0_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG0_REG, phy_stop_tx_tone_cfg0_value(c))
+}
+
+/// `phy_force_rx_gain` from phy_reg.o: two read-modify-write passes.
+pub fn c6_phy_force_rx_gain(a0: u32, a1: u32) needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_RX_GAIN_REG)
+    soc.reg_write32(C6_PHY_RX_GAIN_REG, phy_force_rx_gain_stage1(a, a1))
+    let b = soc.reg_read32(C6_PHY_RX_GAIN_REG)
+    soc.reg_write32(C6_PHY_RX_GAIN_REG, phy_force_rx_gain_stage2(b, a0))
+}
+
+/// `rx_11b_opt` from phy_reg.o: programs 11b receive option registers with
+/// two read-back stages on cfg0/cfg2 and one pass on aux/cfg1.
+pub fn c6_phy_rx_11b_opt(on: bool) needs { soc.Mmio } {
+    let g0 = soc.reg_read32(C6_PHY_RX_11B_CFG0_REG)
+    soc.reg_write32(C6_PHY_RX_11B_CFG0_REG, phy_rx_11b_cfg0_stage1(g0, on))
+    let g1 = soc.reg_read32(C6_PHY_RX_11B_CFG0_REG)
+    soc.reg_write32(C6_PHY_RX_11B_CFG0_REG, phy_rx_11b_cfg0_stage2(g1, on))
+    let c0 = soc.reg_read32(C6_PHY_RX_11B_CFG2_REG)
+    soc.reg_write32(C6_PHY_RX_11B_CFG2_REG, phy_rx_11b_cfg2_stage1(c0, on))
+    let c1 = soc.reg_read32(C6_PHY_RX_11B_CFG2_REG)
+    soc.reg_write32(C6_PHY_RX_11B_CFG2_REG, phy_rx_11b_cfg2_stage2(c1, on))
+    let a0 = soc.reg_read32(C6_PHY_RX_11B_AUX_REG)
+    soc.reg_write32(C6_PHY_RX_11B_AUX_REG, phy_rx_11b_aux_value(a0, on))
+    let b0 = soc.reg_read32(C6_PHY_RX_11B_CFG1_REG)
+    soc.reg_write32(C6_PHY_RX_11B_CFG1_REG, phy_rx_11b_cfg1_value(b0))
+}
+
+/// `phy_dig_reg_backup_new(save, buffer)` from phy_feature.o: saves or restores
+/// the 18 digital PHY registers plus the optional two modem-syscon-gated
+/// registers when MODEM_SYSCON+0x14 bit 2 is set. `buf` must hold at least 20
+/// u32 words; returns 0x12 (base only), 0x14 (base + extra), or 0x10 when the
+/// buffer is too short and nothing was done.
+pub fn c6_phy_dig_reg_backup(save: bool, mut buf: [u32]) -> u32 needs { soc.Mmio } {
+    if buf.len() < 20u64 { return C6_PHY_DIG_BACKUP_SHORT_BUF }
+    for i in 0..18u64 {
+        if save {
+            buf[i] = soc.reg_read32(C6_PHY_DIG_BACKUP_REGS[i])
+        } else {
+            soc.reg_write32(C6_PHY_DIG_BACKUP_REGS[i], buf[i])
+        }
+    }
+    let extra = (soc.reg_read32(C6_PHY_MODEM_SYSCON_FLAG_REG) & 4u32) != 0u32
+    if extra {
+        if save {
+            buf[18u64] = soc.reg_read32(C6_PHY_DIG_BACKUP0_REG)
+            buf[19u64] = soc.reg_read32(C6_PHY_DIG_BACKUP1_REG)
+        } else {
+            soc.reg_write32(C6_PHY_DIG_BACKUP0_REG, buf[18u64])
+            soc.reg_write32(C6_PHY_DIG_BACKUP1_REG, buf[19u64])
+        }
+    }
+    phy_dig_backup_result(extra)
+}
+
+/// `bt_agc_target_set` from bt_bb_v2.o pure stage values.
+pub fn bt_agc_target_low(old: u32) -> u32 { (old & 0xFFFF_FE00u32) | 0x0000_01CEu32 }
+pub fn bt_agc_target_s3(old: u32) -> u32 { (old & 0x007F_FFFFu32) | 0xE700_0000u32 }
+pub fn bt_agc_target_s4(old: u32) -> u32 { (old & 0xFF80_3FFFu32) | 0x0073_8000u32 }
+pub fn bt_agc_target_s5(old: u32) -> u32 { (old & 0xFFC0_1FFFu32) | 0x039C_0000u32 }
+pub fn bt_agc_target_s6(old: u32) -> u32 { (old & 0xFFFC_01FFu32) | 0x0003_9C00u32 }
+pub fn bt_agc_target_s7(old: u32) -> u32 { (old & 0xFFF8_01FFu32) | 0x0000_1800u32 }
+pub fn bt_agc_target_s8(old: u32) -> u32 { (old & 0xFF03_FFFFu32) | 0x0030_0000u32 }
+pub fn bt_agc_target_s9(old: u32) -> u32 { (old & 0xFFFE_03FFu32) | 0x0000_0800u32 }
+
+/// `bt_agc_rssi_thresh` from bt_bb_v2.o pure stage values.
+pub fn bt_agc_rssi_thresh_s1(old: u32) -> u32 { (old & 0xFF00_FFFFu32) | 0x009C_0000u32 }
+pub fn bt_agc_rssi_thresh_s2(old: u32) -> u32 { (old & 0x807F_FFFFu32) | 0x4400_0000u32 }
+pub fn bt_agc_rssi_thresh_s3(old: u32) -> u32 { (old & 0xFFF0_0FFFu32) | 0x0008_8000u32 }
+
+/// `bt_agc_detect_set` from bt_bb_v2.o pure stage values.
+pub fn bt_agc_detect_s1(old: u32) -> u32 { (old & 0xF0FF_FFFFu32) | 0x0400_0000u32 }
+pub fn bt_agc_detect_s2(old: u32) -> u32 { (old & 0xFFFF_FC1Fu32) | 0x0000_0140u32 }
+pub fn bt_agc_detect_s3(old: u32) -> u32 { (old & 0xFF83_FFFFu32) | 0x0010_0000u32 }
+pub fn bt_agc_detect_s4(old: u32) -> u32 { (old & 0xCFFF_FFFFu32) | 0x2000_0000u32 }
+pub fn bt_agc_detect_s5(old: u32) -> u32 { (old & 0xFF87_FFFFu32) | 0x0038_0000u32 }
+pub fn bt_agc_detect_s6(old: u32) -> u32 { (old & 0xFFF8_03FFu32) | 0x0000_3C00u32 }
+pub fn bt_agc_detect_s7(old: u32) -> u32 { (old & 0xFFFF_F0FFu32) | 0x0000_0700u32 }
+pub fn bt_agc_detect_s9(old: u32) -> u32 { (old & 0x00FF_FFFFu32) | 0x9C00_0000u32 }
+pub fn bt_agc_detect_s10(old: u32) -> u32 { (old & 0xFF0F_FFFFu32) | 0x0070_0000u32 }
+pub fn bt_agc_detect_s11(old: u32) -> u32 { (old & 0xFFF0_7FFFu32) | 0x0005_0000u32 }
+pub fn bt_agc_detect_s13(old: u32) -> u32 { (old & 0xFF0F_FFFFu32) | 0x00A0_0000u32 }
+pub fn bt_agc_detect_s14(old: u32) -> u32 { (old & 0xFFF0_7FFFu32) | 0x0007_8000u32 }
+
+/// `bt_agc_gain_offset(a0)` from bt_bb_v2.o pure stage values. Vendor shifts
+/// a0 unmasked; callers pass the 8-bit gain offset.
+pub fn bt_agc_offset_s1(old: u32, a0: u32) -> u32 { (old & 0xFF00_FFFFu32) | (a0 << 16u32) }
+pub fn bt_agc_offset_s2(old: u32, a0: u32) -> u32 { (old & 0x00FF_FFFFu32) | (a0 << 24u32) }
+
+/// `bt_agc_gain_max(a0)` from bt_bb_v2.o.
+pub fn bt_agc_gain_max0_value(old: u32, a0: u32) -> u32 {
+    (old & 0xFFE0_3FFFu32) | ((a0 << 14u32) & 0x001F_C000u32)
+}
+pub fn bt_agc_gain_max1_value(old: u32, a0: u32) -> u32 {
+    (old & 0xFFFF_FF80u32) | (a0 & 0x7Fu32)
+}
+
+/// `bt_bb_get_le_tx_on_delay` from bt_bb_v2.o.
+pub fn bt_bb_le_tx_on_delay_get(raw: u32) -> u32 {
+    ((raw >> 5u32) & 0xFFu32) + 5u32
+}
+
+/// `bt_bb_set_le_tx_on_delay(a0)` from bt_bb_v2.o.
+pub fn bt_bb_le_tx_on_delay_value(old: u32, a0: u32) -> u32 {
+    let field = ((a0 << 5u32).wrapping_sub(0xA0u32)) & 0x0000_1FE0u32
+    (old & 0xFFFE_0003u32) | field
+}
+
+/// `bt_bb_set_corr_thresh_le(a0, a1, a2)` from bt_bb_v2.o pure stages.
+pub fn bt_bb_corr_stage1(old: u32, a0: u32) -> u32 {
+    (old & 0xFC0F_FFFFu32) | ((a0 << 20u32) & 0x03F0_0000u32)
+}
+pub fn bt_bb_corr_stage2(old: u32, a1: u32) -> u32 {
+    (old & 0xFFF0_3FFFu32) | ((a1 << 14u32) & 0x000F_C000u32)
+}
+pub fn bt_bb_corr_stage3(old: u32, a1: u32) -> u32 {
+    (old & 0xFE07_FFFFu32) | ((a1 << 19u32) & 0x01F8_0000u32)
+}
+pub fn bt_bb_corr_stage4(old: u32, a1: u32) -> u32 {
+    (old & 0xFFFF_F81Fu32) | ((a1 << 5u32) & 0x0000_07E0u32)
+}
+pub fn bt_bb_corr_stage5(old: u32, a2: u32) -> u32 {
+    (old & 0x03FF_FFFFu32) | (a2 << 26u32)
+}
+
+/// `bt_bb_rx_filter_sel` from libbtbb.a bt_bb_v2.o pure five-pass values.
+pub fn bt_bb_rx_filter_stage(old: u32, stage: u32) -> u32 {
+    assert stage >= 1u32 && stage <= 5u32
+    if stage == 1u32 { old & 0xFE7F_FFFFu32 }
+    else if stage == 2u32 { (old & 0xFF9F_FFFFu32) | 0x0020_0000u32 }
+    else if stage == 3u32 { old & 0xFFE7_FFFFu32 }
+    else if stage == 4u32 { old & 0xFFF9_FFFFu32 }
+    else { (old & 0xFFFE_7FFFu32) | 0x0001_0000u32 }
+}
+
+/// `bbmac_idle_for_swrst` from libbtbb.a bt_bb_v2.o: true when the BT MAC
+/// counters are idle for a software reset.
+pub fn bt_bbmac_idle_value(r0: u32, r1: u32, r2: u32, r3: u32) -> bool {
+    ((r0 >> 28u32) == 0u32)
+        && (((r0 >> 22u32) & 3u32) == 0u32)
+        && ((r1 & 0xFu32) == 0u32)
+        && ((r2 & 0xFu32) == 0u32)
+        && ((r3 & 7u32) == 1u32)
+}
+
+/// `reg_set_new` from phy_init.o pure stage values.
+pub fn phy_reg_set_paon3_value(old: u32) -> u32 { (old & 0xFFFF_FF00u32) | 4u32 }
+pub fn phy_reg_set_cfg0_value(old: u32) -> u32 { old | 0x8000_0000u32 }
+pub fn phy_reg_set_cfg1_value(old: u32) -> u32 { old & 0xDFFF_FFFFu32 }
+pub fn phy_reg_set_cfg2_value(old: u32) -> u32 { old | 0x8000_8000u32 }
+pub fn phy_reg_set_3_value(old: u32) -> u32 { (old & 0xFFFF_C0FFu32) | 0x0000_1500u32 }
+
+/// `bb_reg_init_new` from phy_reg.o pure stage values.
+pub fn phy_bb_init_1a(old: u32) -> u32 { (old & 0xFF00_0000u32) | 0x0004_33AFu32 }
+pub fn phy_bb_init_1b(old: u32) -> u32 { (old & 0xE0FF_FFFFu32) | 0x1700_0000u32 }
+pub fn phy_bb_init_2(old: u32) -> u32 { (old & 0xFFFF_C07Fu32) | 0x0000_3000u32 }
+pub fn phy_bb_init_3(old: u32) -> u32 { (old & 0xFFFF_C07Fu32) | 0x0000_0100u32 }
+pub fn phy_bb_init_4(old: u32) -> u32 { old & 0xFFBF_FFFFu32 }
+pub fn phy_bb_init_5(old: u32) -> u32 { old & 0xFFF0_0FFFu32 }
+pub fn phy_bb_init_6(old: u32) -> u32 { old & 0xFFFF_F7FFu32 }
+pub fn phy_bb_init_8(old: u32) -> u32 { old & 0xFDFF_FFFFu32 }
+pub fn phy_bb_init_10(old: u32) -> u32 { old & 0xFFBF_FFFFu32 }
+pub fn phy_bb_init_11b(old: u32) -> u32 { (old & 0xE01F_FFFFu32) | 0x0100_0000u32 }
+pub fn phy_bb_init_12(old: u32) -> u32 { old & 0xFFFF_FF3Fu32 }
+pub fn phy_bb_init_13(old: u32) -> u32 { old & 0xFFFF_FEFFu32 }
+
+/// `agc_reg_init_new(a0, a1)` from phy_reg.o pure stage values.
+pub fn phy_agc_init_stage1(old: u32, a0: u32) -> u32 {
+    let a4 = a0.wrapping_sub(1u32)
+    (old & 0xFE03_FFFFu32) | ((a4 << 18u32) & 0x01FC_0000u32)
+}
+pub fn phy_agc_init_stage2(old: u32, a0: u32) -> u32 {
+    let a4 = a0.wrapping_sub(1u32)
+    (old & 0xFFFF_FE03u32) | ((a4 << 2u32) & 0x0000_01FCu32)
+}
+pub fn phy_agc_init_stage3(old: u32, a0: u32) -> u32 {
+    (old & 0xFFF8_00FFu32) | ((a0 << 8u32) & 0x0000_7F00u32)
+}
+/// Vendor shifts a0 unmasked; callers pass the small AGC gain index.
+pub fn phy_agc_init_stage4(old: u32, a0: u32) -> u32 {
+    (old & 0xFFFF_F00Fu32) | (a0 << 4u32)
+}
+pub fn phy_agc_init_stage5(old: u32, a1: u32) -> u32 {
+    let v = a1.wrapping_add(0x50u32)
+    (old & 0xFFF0_0FFFu32) | ((v << 12u32) & 0x000F_F000u32)
+}
+pub fn phy_agc_init_stage6a(old: u32) -> u32 { (old & 0x00FF_FFFFu32) | 0x3200_0000u32 }
+pub fn phy_agc_init_stage6b(old: u32) -> u32 { old | 0x0080_0000u32 }
+pub fn phy_agc_init_stage6c(old: u32) -> u32 { old & 0xFF7F_FFFFu32 }
+pub fn phy_agc_init_stage7(old: u32) -> u32 { (old & 0x00FF_FFFFu32) | 0xD200_0000u32 }
+
+/// `set_rx_comp_new` from phy_reg.o pure stage values.
+pub fn phy_rx_comp_cfg0_value(old: u32) -> u32 { (old & 0xFFFF_FF00u32) | 0x0000_00E9u32 }
+pub fn phy_rx_comp_cfg1_value(old: u32) -> u32 { (old & 0x00FF_FFFFu32) | 0xE900_0000u32 }
+
+/// `btbb_wifi_bb_cfg2` from phy_reg.o: sets bits 0,1,3,16..19.
+pub fn phy_btbb_wifi_bb_cfg2_value(old: u32) -> u32 { old | 0x000F_000Bu32 }
+
+/// `tx_paon_set_new` from phy_reg.o pure stage values.
+pub fn phy_tx_paon_stage1(old: u32) -> u32 { (old & 0xFFE0_07FFu32) | 0x0000_A000u32 }
+pub fn phy_tx_paon_stage2(old: u32) -> u32 { (old & 0xFFFF_00FFu32) | 0x0000_5000u32 }
+pub fn phy_tx_paon_stage4(old: u32) -> u32 { (old & 0xFFFF_FC00u32) | 0x0000_001Eu32 }
+pub fn phy_tx_paon_stage5(old: u32) -> u32 { (old & 0x0000_FFFFu32) | 0xA0E0_0000u32 }
+pub fn phy_tx_paon_stage6(old: u32) -> u32 { (old & 0xFFFF_00FFu32) | 0x0000_C800u32 }
+
+/// `phy_get_cca` from phy_feature.o: signed low byte.
+pub fn phy_get_cca_value(raw: u32) -> i32 {
+    let b = (raw & 0xFFu32).to_i32()
+    if b >= 128i32 { b - 256i32 } else { b }
+}
+
+/// `phy_get_noise_floor` from phy_feature.o: low 10 bits sign-extended.
+pub fn phy_get_noise_floor_value(raw: u32) -> i32 {
+    let b = (raw & 0x3FFu32).to_i32()
+    if b >= 512i32 { b - 1024i32 } else { b }
+}
+
+/// `phy_get_rssi` from phy_feature.o: noise/4 + byte from raw>>8, sign
+/// extended from 16 bits.
+pub fn phy_get_rssi_value(noise: i32, raw: u32) -> i32 {
+    let field = ((raw >> 8u32) & 0xFFu32).to_i32()
+    let sum = (noise >> 2i32) + field
+    let v = sum & 0xFFFFi32
+    if v >= 0x8000i32 { v - 0x10000i32 } else { v }
+}
+
+/// Old cfg -> value after `phy_set_cca_cnt(a0, enable)` stage 1/2.
+pub fn phy_set_cca_cnt_value(old: u32, a0: u32, stage: u32) -> u32 {
+    let s1 = (old & 0xF800_0000u32) | (a0 & 0x7FFF_FFFFu32)
+    if stage == 2u32 { s1 | 0x1800_0000u32 } else { s1 }
+}
+
+/// `phy_get_cca` from phy_feature.o.
+pub fn c6_phy_get_cca() -> i32 needs { soc.Mmio } {
+    phy_get_cca_value(soc.reg_read32(C6_PHY_CCA_READ_REG))
+}
+
+/// `phy_get_noise_floor` from phy_feature.o.
+pub fn c6_phy_get_noise_floor() -> i32 needs { soc.Mmio } {
+    phy_get_noise_floor_value(soc.reg_read32(C6_PHY_NOISE_FLOOR_READ_REG))
+}
+
+/// `phy_get_rssi` from phy_feature.o. Noise floor and RSSI are two separate
+/// MMIO reads, so the result may mix two moments if the radio is active.
+pub fn c6_phy_get_rssi() -> i32 needs { soc.Mmio } {
+    let noise = c6_phy_get_noise_floor()
+    phy_get_rssi_value(noise, soc.reg_read32(C6_PHY_RSSI_READ_REG))
+}
+
+/// `phy_get_cca_cnt` from phy_feature.o: stores two masked counters in
+/// out[0..2] and returns bit 27 of the first counter. A buffer shorter than
+/// 2 words is a silent no-op returning 0 (callers pass a fixed 2-word array).
+pub fn c6_phy_get_cca_cnt(mut out: [u32]) -> u32 needs { soc.Mmio } {
+    if out.len() < 2u64 { return 0u32 }
+    let a = soc.reg_read32(C6_PHY_CCA_CNT0_REG)
+    let b = soc.reg_read32(C6_PHY_CCA_CNT1_REG)
+    out[0u64] = a & 0x7FFF_FFFFu32
+    out[1u64] = b & 0x7FFF_FFFFu32
+    (a >> 27u32) & 1u32
+}
+
+/// `phy_set_cca_cnt(a0, enable)` from phy_feature.o.
+pub fn c6_phy_set_cca_cnt(a0: u32, enable: bool) needs { soc.Mmio } {
+    let old = soc.reg_read32(C6_PHY_CCA_CFG_REG)
+    soc.reg_write32(C6_PHY_CCA_CFG_REG, phy_set_cca_cnt_value(old, a0, 1u32))
+    if enable {
+        let cur = soc.reg_read32(C6_PHY_CCA_CFG_REG)
+        soc.reg_write32(C6_PHY_CCA_CFG_REG, phy_set_cca_cnt_value(cur, a0, 2u32))
+    }
+}
+
+/// `bt_agc_rssi_thresh` from libbtbb.a bt_bb_v2.o: three RMW passes.
+pub fn c6_bt_agc_rssi_thresh() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_BT_AGC_DET0_REG)
+    soc.reg_write32(C6_BT_AGC_DET0_REG, bt_agc_rssi_thresh_s1(a))
+    let b = soc.reg_read32(C6_BT_AGC_DET3_REG)
+    soc.reg_write32(C6_BT_AGC_DET3_REG, bt_agc_rssi_thresh_s2(b))
+    let c = soc.reg_read32(C6_BT_AGC_DET4_REG)
+    soc.reg_write32(C6_BT_AGC_DET4_REG, bt_agc_rssi_thresh_s3(c))
+}
+
+/// `bt_agc_detect_set` from libbtbb.a bt_bb_v2.o: 14-pass AGC detector
+/// configuration sequence across six registers.
+pub fn c6_bt_agc_detect_set() needs { soc.Mmio } {
+    let r0 = soc.reg_read32(C6_BT_AGC_DET0_REG)
+    soc.reg_write32(C6_BT_AGC_DET0_REG, bt_agc_detect_s1(r0))
+    let r1 = soc.reg_read32(C6_BT_AGC_DET1_REG)
+    soc.reg_write32(C6_BT_AGC_DET1_REG, bt_agc_detect_s2(r1))
+    let r2 = soc.reg_read32(C6_BT_AGC_DET2_REG)
+    soc.reg_write32(C6_BT_AGC_DET2_REG, bt_agc_detect_s3(r2))
+    let r3 = soc.reg_read32(C6_BT_AGC_DET0_REG)
+    soc.reg_write32(C6_BT_AGC_DET0_REG, bt_agc_detect_s4(r3))
+    let r4 = soc.reg_read32(C6_BT_AGC_DET3_REG)
+    soc.reg_write32(C6_BT_AGC_DET3_REG, bt_agc_detect_s5(r4))
+    let r5 = soc.reg_read32(C6_BT_AGC_DET1_REG)
+    soc.reg_write32(C6_BT_AGC_DET1_REG, bt_agc_detect_s6(r5))
+    let r6 = soc.reg_read32(C6_BT_AGC_DET4_REG)
+    soc.reg_write32(C6_BT_AGC_DET4_REG, bt_agc_detect_s7(r6))
+    let r7 = soc.reg_read32(C6_BT_AGC_DET5_REG)
+    soc.reg_write32(C6_BT_AGC_DET5_REG, bt_agc_detect_s6(r7))
+    let r8 = soc.reg_read32(C6_BT_AGC_DET1_REG)
+    soc.reg_write32(C6_BT_AGC_DET1_REG, bt_agc_detect_s9(r8))
+    let r9 = soc.reg_read32(C6_BT_AGC_DET1_REG)
+    soc.reg_write32(C6_BT_AGC_DET1_REG, bt_agc_detect_s10(r9))
+    let r10 = soc.reg_read32(C6_BT_AGC_DET1_REG)
+    soc.reg_write32(C6_BT_AGC_DET1_REG, bt_agc_detect_s11(r10))
+    let r11 = soc.reg_read32(C6_BT_AGC_DET5_REG)
+    soc.reg_write32(C6_BT_AGC_DET5_REG, bt_agc_detect_s9(r11))
+    let r12 = soc.reg_read32(C6_BT_AGC_DET5_REG)
+    soc.reg_write32(C6_BT_AGC_DET5_REG, bt_agc_detect_s13(r12))
+    let r13 = soc.reg_read32(C6_BT_AGC_DET5_REG)
+    soc.reg_write32(C6_BT_AGC_DET5_REG, bt_agc_detect_s14(r13))
+}
+
+/// `bt_agc_gain_offset(a0)` from libbtbb.a bt_bb_v2.o: four RMW passes across
+/// two AGC registers (useful for gain calibration).
+pub fn c6_bt_agc_gain_offset(a0: u32) needs { soc.Mmio } {
+    let r0 = soc.reg_read32(C6_BT_AGC_OFFSET0_REG)
+    soc.reg_write32(C6_BT_AGC_OFFSET0_REG, bt_agc_offset_s1(r0, a0))
+    let r1 = soc.reg_read32(C6_BT_AGC_OFFSET0_REG)
+    soc.reg_write32(C6_BT_AGC_OFFSET0_REG, bt_agc_offset_s2(r1, a0))
+    let r2 = soc.reg_read32(C6_BT_AGC_OFFSET1_REG)
+    soc.reg_write32(C6_BT_AGC_OFFSET1_REG, bt_agc_offset_s2(r2, a0))
+    let r3 = soc.reg_read32(C6_BT_AGC_OFFSET1_REG)
+    soc.reg_write32(C6_BT_AGC_OFFSET1_REG, bt_agc_offset_s1(r3, a0))
+}
+
+/// `bt_agc_target_set` from libbtbb.a bt_bb_v2.o: programs AGC target regs
+/// through the recovered 13-pass read-modify-write sequence.
+pub fn c6_bt_agc_target_set() needs { soc.Mmio } {
+    let r0 = soc.reg_read32(C6_BT_AGC_TARGET0_REG)
+    soc.reg_write32(C6_BT_AGC_TARGET0_REG, bt_agc_target_low(r0))
+    let r1 = soc.reg_read32(C6_BT_AGC_TARGET1_REG)
+    soc.reg_write32(C6_BT_AGC_TARGET1_REG, bt_agc_target_low(r1))
+    let r2 = soc.reg_read32(C6_BT_AGC_TARGET2_REG)
+    soc.reg_write32(C6_BT_AGC_TARGET2_REG, bt_agc_target_s3(r2))
+    let r3 = soc.reg_read32(C6_BT_AGC_TARGET2_REG)
+    soc.reg_write32(C6_BT_AGC_TARGET2_REG, bt_agc_target_s4(r3))
+    let r4 = soc.reg_read32(C6_BT_AGC_GAIN_MAX1_REG)
+    soc.reg_write32(C6_BT_AGC_GAIN_MAX1_REG, bt_agc_target_s5(r4))
+    let r5 = soc.reg_read32(C6_BT_AGC_TARGET1_REG)
+    soc.reg_write32(C6_BT_AGC_TARGET1_REG, bt_agc_target_s6(r5))
+    let r6 = soc.reg_read32(C6_BT_AGC_TARGET0_REG)
+    soc.reg_write32(C6_BT_AGC_TARGET0_REG, bt_agc_target_s7(r6))
+    let r7 = soc.reg_read32(C6_BT_AGC_TARGET1_REG)
+    soc.reg_write32(C6_BT_AGC_TARGET1_REG, bt_agc_target_s8(r7))
+    let r8 = soc.reg_read32(C6_BT_AGC_GAIN_MAX1_REG)
+    soc.reg_write32(C6_BT_AGC_GAIN_MAX1_REG, bt_agc_target_s9(r8))
+    let r9 = soc.reg_read32(C6_BT_AGC_TARGET3_REG)
+    soc.reg_write32(C6_BT_AGC_TARGET3_REG, bt_agc_target_s4(r9))
+    let r10 = soc.reg_read32(C6_BT_AGC_TARGET3_REG)
+    soc.reg_write32(C6_BT_AGC_TARGET3_REG, bt_agc_target_s3(r10))
+    let r11 = soc.reg_read32(C6_BT_AGC_TARGET4_REG)
+    soc.reg_write32(C6_BT_AGC_TARGET4_REG, bt_agc_target_s3(r11))
+    let r12 = soc.reg_read32(C6_BT_AGC_TARGET4_REG)
+    soc.reg_write32(C6_BT_AGC_TARGET4_REG, bt_agc_target_s4(r12))
+}
+
+/// `bt_bb_get_le_tx_on_delay` from libbtbb.a bt_bb_v2.o.
+pub fn c6_bt_bb_get_le_tx_on_delay() -> u32 needs { soc.Mmio } {
+    bt_bb_le_tx_on_delay_get(soc.reg_read32(C6_BT_BB_LE_TX_ON_DELAY_REG))
+}
+
+/// `bt_agc_gain_max(a0)` from libbtbb.a bt_bb_v2.o: two RMW passes.
+pub fn c6_bt_agc_gain_max(a0: u32) needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_BT_AGC_GAIN_MAX0_REG)
+    soc.reg_write32(C6_BT_AGC_GAIN_MAX0_REG, bt_agc_gain_max0_value(a, a0))
+    let b = soc.reg_read32(C6_BT_AGC_GAIN_MAX1_REG)
+    soc.reg_write32(C6_BT_AGC_GAIN_MAX1_REG, bt_agc_gain_max1_value(b, a0))
+}
+
+/// `bt_bb_set_le_tx_on_delay` from libbtbb.a bt_bb_v2.o.
+pub fn c6_bt_bb_set_le_tx_on_delay(a0: u32) needs { soc.Mmio } {
+    let old = soc.reg_read32(C6_BT_BB_LE_TX_ON_DELAY_REG)
+    soc.reg_write32(C6_BT_BB_LE_TX_ON_DELAY_REG, bt_bb_le_tx_on_delay_value(old, a0))
+}
+
+/// `bt_bb_get_cur_rx_info` from libbtbb.a bt_bb_v2.o: raw RX info register.
+pub fn c6_bt_bb_get_cur_rx_info() -> u32 needs { soc.Mmio } {
+    soc.reg_read32(C6_BT_BB_CUR_RX_INFO_REG)
+}
+
+/// `bt_bb_set_corr_thresh_le(a0, a1, a2)` from libbtbb.a bt_bb_v2.o.
+pub fn c6_bt_bb_set_corr_thresh_le(a0: u32, a1: u32, a2: u32) needs { soc.Mmio } {
+    let r0 = soc.reg_read32(C6_BT_BB_CORR_CFG0_REG)
+    soc.reg_write32(C6_BT_BB_CORR_CFG0_REG, bt_bb_corr_stage1(r0, a0))
+    let r1 = soc.reg_read32(C6_BT_BB_CORR_CFG0_REG)
+    soc.reg_write32(C6_BT_BB_CORR_CFG0_REG, bt_bb_corr_stage2(r1, a1))
+    let r2 = soc.reg_read32(C6_BT_BB_CORR_CFG1_REG)
+    soc.reg_write32(C6_BT_BB_CORR_CFG1_REG, bt_bb_corr_stage3(r2, a1))
+    let r3 = soc.reg_read32(C6_BT_BB_CORR_CFG1_REG)
+    soc.reg_write32(C6_BT_BB_CORR_CFG1_REG, bt_bb_corr_stage4(r3, a1))
+    let r4 = soc.reg_read32(C6_BT_BB_CORR_CFG2_REG)
+    soc.reg_write32(C6_BT_BB_CORR_CFG2_REG, bt_bb_corr_stage5(r4, a2))
+}
+
+/// `bt_bb_rx_filter_sel` from libbtbb.a bt_bb_v2.o: five RMW passes on the
+/// BT baseband RX filter register.
+pub fn c6_bt_bb_rx_filter_sel() needs { soc.Mmio } {
+    let r = soc.reg_read32(C6_BT_BB_RX_FILTER_REG)
+    soc.reg_write32(C6_BT_BB_RX_FILTER_REG, bt_bb_rx_filter_stage(r, 1u32))
+    let r1 = soc.reg_read32(C6_BT_BB_RX_FILTER_REG)
+    soc.reg_write32(C6_BT_BB_RX_FILTER_REG, bt_bb_rx_filter_stage(r1, 2u32))
+    let r2 = soc.reg_read32(C6_BT_BB_RX_FILTER_REG)
+    soc.reg_write32(C6_BT_BB_RX_FILTER_REG, bt_bb_rx_filter_stage(r2, 3u32))
+    let r3 = soc.reg_read32(C6_BT_BB_RX_FILTER_REG)
+    soc.reg_write32(C6_BT_BB_RX_FILTER_REG, bt_bb_rx_filter_stage(r3, 4u32))
+    let r4 = soc.reg_read32(C6_BT_BB_RX_FILTER_REG)
+    soc.reg_write32(C6_BT_BB_RX_FILTER_REG, bt_bb_rx_filter_stage(r4, 5u32))
+}
+
+/// `bbmac_idle_for_swrst` from libbtbb.a bt_bb_v2.o: reads four BT MAC
+/// status registers and reports whether the reset path is idle.
+pub fn c6_bt_bbmac_idle_for_swrst() -> bool needs { soc.Mmio } {
+    bt_bbmac_idle_value(
+        soc.reg_read32(C6_BT_MAC_STATUS0_REG),
+        soc.reg_read32(C6_BT_MAC_STATUS1_REG),
+        soc.reg_read32(C6_BT_MAC_STATUS2_REG),
+        soc.reg_read32(C6_BT_MAC_STATUS3_REG),
+    )
+}
+
+/// `reg_set_new` from phy_init.o: five register read-modify-write passes.
+pub fn c6_phy_reg_set_new() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_TX_PAON3_REG)
+    soc.reg_write32(C6_PHY_TX_PAON3_REG, phy_reg_set_paon3_value(a))
+    let b = soc.reg_read32(C6_PHY_REG_SET_0_REG)
+    soc.reg_write32(C6_PHY_REG_SET_0_REG, phy_reg_set_cfg0_value(b))
+    let c = soc.reg_read32(C6_PHY_REG_SET_1_REG)
+    soc.reg_write32(C6_PHY_REG_SET_1_REG, phy_reg_set_cfg1_value(c))
+    let d = soc.reg_read32(C6_PHY_REG_SET_2_REG)
+    soc.reg_write32(C6_PHY_REG_SET_2_REG, phy_reg_set_cfg2_value(d))
+    let e = soc.reg_read32(C6_PHY_REG_SET_3_REG)
+    soc.reg_write32(C6_PHY_REG_SET_3_REG, phy_reg_set_3_value(e))
+}
+
+/// `bb_reg_init_new` from phy_reg.o: programs baseband registers with the
+/// recovered read-modify-write sequence and tail-calls btbb_wifi_bb_cfg2.
+pub fn c6_phy_bb_reg_init_new() needs { soc.Mmio } {
+    let r0 = soc.reg_read32(C6_PHY_BB_INIT_0_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_0_REG, r0 | 0x0000_6000u32)
+    let r1 = soc.reg_read32(C6_PHY_BB_INIT_1_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_1_REG, phy_bb_init_1a(r1))
+    let r1b = soc.reg_read32(C6_PHY_BB_INIT_1_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_1_REG, phy_bb_init_1b(r1b))
+    let r2 = soc.reg_read32(C6_PHY_BB_INIT_2_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_2_REG, phy_bb_init_2(r2))
+    let r3 = soc.reg_read32(C6_PHY_BB_INIT_3_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_3_REG, phy_bb_init_3(r3))
+    let r4 = soc.reg_read32(C6_PHY_BB_INIT_4_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_4_REG, phy_bb_init_4(r4))
+    let r5 = soc.reg_read32(C6_PHY_BB_INIT_5_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_5_REG, phy_bb_init_5(r5))
+    let r6 = soc.reg_read32(C6_PHY_BB_INIT_6_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_6_REG, phy_bb_init_6(r6))
+    let r7 = soc.reg_read32(C6_PHY_BB_INIT_7_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_7_REG, r7 | 0x0010_0000u32)
+    let r8 = soc.reg_read32(C6_PHY_BB_INIT_8_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_8_REG, phy_bb_init_8(r8))
+    // BB_INIT_9 and BB_INIT_8 use the same clear-bit-25 mask in libphy.
+    let r9 = soc.reg_read32(C6_PHY_BB_INIT_9_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_9_REG, phy_bb_init_8(r9))
+    let r9b = soc.reg_read32(C6_PHY_BB_INIT_9_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_9_REG, r9b | 0x0100_0000u32)
+    let r10 = soc.reg_read32(C6_PHY_BB_INIT_10_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_10_REG, phy_bb_init_10(r10))
+    let r11 = soc.reg_read32(C6_PHY_BB_INIT_11_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_11_REG, phy_bb_init_11b(r11))
+    let r12 = soc.reg_read32(C6_PHY_BTBB_WIFI_CFG2_REG)
+    soc.reg_write32(C6_PHY_BTBB_WIFI_CFG2_REG, r12 | 0x000F_000Fu32)
+    let r13 = soc.reg_read32(C6_PHY_TX_PAON0_REG)
+    soc.reg_write32(C6_PHY_TX_PAON0_REG, r13 | 0x0000_0200u32)
+    let r14 = soc.reg_read32(C6_PHY_BB_INIT_MODEM_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_MODEM_REG, r14 | 0x0000_0800u32)
+    let r15 = soc.reg_read32(C6_PHY_BB_INIT_12_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_12_REG, phy_bb_init_12(r15))
+    let r16 = soc.reg_read32(C6_PHY_BB_INIT_12_REG)
+    soc.reg_write32(C6_PHY_BB_INIT_12_REG, phy_bb_init_13(r16))
+    c6_phy_btbb_wifi_bb_cfg2()
+}
+
+/// `agc_reg_init_new` from phy_reg.o: programs AGC/BB registers with the
+/// recovered read-modify-write sequence and final latch write 0x404.
+pub fn c6_phy_agc_reg_init_new(a0: u32, a1: u32) needs { soc.Mmio } {
+    let r0 = soc.reg_read32(C6_PHY_AGC_CFG0_REG)
+    soc.reg_write32(C6_PHY_AGC_CFG0_REG, phy_agc_init_stage1(r0, a0))
+    let r1 = soc.reg_read32(C6_PHY_AGC_CFG1_REG)
+    soc.reg_write32(C6_PHY_AGC_CFG1_REG, phy_agc_init_stage2(r1, a0))
+    let r2 = soc.reg_read32(C6_PHY_RX_GAIN_REG)
+    soc.reg_write32(C6_PHY_RX_GAIN_REG, phy_agc_init_stage3(r2, a0))
+    let r3 = soc.reg_read32(C6_PHY_AGC_CFG2_REG)
+    soc.reg_write32(C6_PHY_AGC_CFG2_REG, phy_agc_init_stage4(r3, a0))
+    let r4 = soc.reg_read32(C6_PHY_AGC_CFG2_REG)
+    soc.reg_write32(C6_PHY_AGC_CFG2_REG, phy_agc_init_stage5(r4, a1))
+    let r5 = soc.reg_read32(C6_PHY_RX_GAIN_REG)
+    soc.reg_write32(C6_PHY_RX_GAIN_REG, phy_agc_init_stage6a(r5))
+    let r6 = soc.reg_read32(C6_PHY_RX_GAIN_REG)
+    soc.reg_write32(C6_PHY_RX_GAIN_REG, phy_agc_init_stage6b(r6))
+    let r7 = soc.reg_read32(C6_PHY_RX_GAIN_REG)
+    soc.reg_write32(C6_PHY_RX_GAIN_REG, phy_agc_init_stage6c(r7))
+    let r8 = soc.reg_read32(C6_PHY_AGC_CFG3_REG)
+    soc.reg_write32(C6_PHY_AGC_CFG3_REG, phy_agc_init_stage7(r8))
+    soc.reg_write32(C6_PHY_AGC_CFG4_REG, 0x0000_0404u32)
+}
+
+/// `set_rx_comp_new` from phy_reg.o: two RMW writes on rx compensation regs.
+pub fn c6_phy_set_rx_comp_new() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_RX_GAIN_REG)
+    soc.reg_write32(C6_PHY_RX_GAIN_REG, phy_rx_comp_cfg0_value(a))
+    let b = soc.reg_read32(C6_PHY_RX_COMP1_REG)
+    soc.reg_write32(C6_PHY_RX_COMP1_REG, phy_rx_comp_cfg1_value(b))
+}
+
+/// `btbb_wifi_bb_cfg2` from phy_reg.o: OR configuration bits once.
+pub fn c6_phy_btbb_wifi_bb_cfg2() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_BTBB_WIFI_CFG2_REG)
+    soc.reg_write32(C6_PHY_BTBB_WIFI_CFG2_REG, phy_btbb_wifi_bb_cfg2_value(a))
+}
+
+/// `tx_paon_set_new` from phy_reg.o: six register reads/writes (one full write).
+pub fn c6_phy_tx_paon_set_new() needs { soc.Mmio } {
+    let r0 = soc.reg_read32(C6_PHY_TX_PAON0_REG)
+    soc.reg_write32(C6_PHY_TX_PAON0_REG, phy_tx_paon_stage1(r0))
+    let r1 = soc.reg_read32(C6_PHY_TX_PAON3_REG)
+    soc.reg_write32(C6_PHY_TX_PAON3_REG, phy_tx_paon_stage2(r1))
+    soc.reg_write32(C6_PHY_TX_PAON1_REG, 0x140C_F81Eu32)
+    let r2 = soc.reg_read32(C6_PHY_TX_PAON2_REG)
+    soc.reg_write32(C6_PHY_TX_PAON2_REG, phy_tx_paon_stage4(r2))
+    let r3 = soc.reg_read32(C6_PHY_TX_PAON4_REG)
+    soc.reg_write32(C6_PHY_TX_PAON4_REG, phy_tx_paon_stage5(r3))
+    let r4 = soc.reg_read32(C6_PHY_TX_PAON4_REG)
+    soc.reg_write32(C6_PHY_TX_PAON4_REG, phy_tx_paon_stage6(r4))
+}
+
+/// `phy_enable_cca_new` from phy_reg.o: clears CCA override bits in two RMW
+/// passes.
+pub fn c6_phy_enable_cca_new() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_CCA_CTRL_REG)
+    soc.reg_write32(C6_PHY_CCA_CTRL_REG, phy_enable_cca_value(a, 1u32))
+    let b = soc.reg_read32(C6_PHY_CCA_CTRL_REG)
+    soc.reg_write32(C6_PHY_CCA_CTRL_REG, phy_enable_cca_value(b, 2u32))
+}
+
+/// `write_gain_mem_new(a0,a1,a2,a3)` from phy_reg.o: three data writes then
+/// one control read-modify-write.
+pub fn c6_phy_write_gain_mem_new(a0: u32, a1: u32, a2: u32, a3: u32) needs { soc.Mmio } {
+    soc.reg_write32(C6_PHY_GAIN_MEM0_REG, a0)
+    soc.reg_write32(C6_PHY_GAIN_MEM1_REG, a1)
+    soc.reg_write32(C6_PHY_GAIN_MEM2_REG, a2)
+    let old = soc.reg_read32(C6_PHY_GAIN_CTRL_REG)
+    soc.reg_write32(C6_PHY_GAIN_CTRL_REG, phy_write_gain_ctrl_value(old, a3))
+}
+
+/// `phy_disable_cca_new` from phy_reg.o: clears/sets the CCA force bits in
+/// two read-modify-write passes.
+pub fn c6_phy_disable_cca_new() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_CCA_CTRL_REG)
+    soc.reg_write32(C6_PHY_CCA_CTRL_REG, phy_disable_cca_value(a, 1u32))
+    let b = soc.reg_read32(C6_PHY_CCA_CTRL_REG)
+    soc.reg_write32(C6_PHY_CCA_CTRL_REG, phy_disable_cca_value(b, 2u32))
+}
+
+/// `phy_fft_scale_force` from phy_reg.o: three read-modify-write passes
+/// programming scale fields from a0/a1.
+pub fn c6_phy_fft_scale_force(a0: u32, a1: u32) needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_FFT_SCALE_REG)
+    soc.reg_write32(C6_PHY_FFT_SCALE_REG, phy_fft_scale_value(a, a0, a1, 1u32))
+    let b = soc.reg_read32(C6_PHY_FFT_SCALE_REG)
+    soc.reg_write32(C6_PHY_FFT_SCALE_REG, phy_fft_scale_value(b, a0, a1, 2u32))
+    let c = soc.reg_read32(C6_PHY_FFT_SCALE_REG)
+    soc.reg_write32(C6_PHY_FFT_SCALE_REG, phy_fft_scale_value(c, a0, a1, 3u32))
+}
+
+/// `rfrx_sat_rst` from phy_reg.o: writes the config latch, then applies the
+/// on/off saturation mask sequence with read-backs.
+pub fn c6_phy_rfrx_sat_rst(on: bool) needs { soc.Mmio } {
+    soc.reg_write32(C6_PHY_RFRX_SAT_CFG_REG, 0x0000_0404u32)
+    let r0 = soc.reg_read32(C6_PHY_RFRX_SAT_CTRL_REG)
+    if on {
+        soc.reg_write32(C6_PHY_RFRX_SAT_CTRL_REG, phy_rfrx_sat_value(r0, true, 1u32))
+        let r1 = soc.reg_read32(C6_PHY_RFRX_SAT_CTRL_REG)
+        soc.reg_write32(C6_PHY_RFRX_SAT_CTRL_REG, phy_rfrx_sat_value(r1, true, 2u32))
+    } else {
+        soc.reg_write32(C6_PHY_RFRX_SAT_CTRL_REG, phy_rfrx_sat_value(r0, false, 1u32))
+        let r1 = soc.reg_read32(C6_PHY_RFRX_SAT_CTRL_REG)
+        soc.reg_write32(C6_PHY_RFRX_SAT_CTRL_REG, phy_rfrx_sat_value(r1, false, 2u32))
+    }
+}
+
+test "phy txrx force values match libphy bit masks" {
+    let old: u32 = 0xFFFF_FFFFu32
+    assert phy_txrx_force_value(old, true, false) == 0xFFFF_F8FFu32
+    assert phy_txrx_force_value(old, true, true) == 0xFFFF_FAFFu32
+    assert phy_txrx_force_value(old, false, false) == 0xFFFF_F2FFu32
+    assert phy_txrx_force_value(old, false, true) == 0xFFFF_F0FFu32
+}
+
+test "phy bt filter and noise floor values match libphy masks" {
+    let v0: u32 = 0xFFFF_FFFFu32
+    assert phy_bt_filter_value(v0) == 0xFE3F_FFFFu32
+    assert phy_noise_floor_value(0u32) == 0x1080_0000u32
+}
+
+test "phy rfrx saturation values follow on/off branches" {
+    let old: u32 = 0xFFFF_FFFFu32
+    assert phy_rfrx_sat_value(old, true, 1u32) == old
+    assert phy_rfrx_sat_value(0u32, false, 2u32) == 0x0000_0400u32
+    assert phy_rfrx_sat_value(0xFFFF_FFFFu32, false, 1u32) == 0x2EF7_FFFFu32
+    assert phy_rfrx_sat_value(0u32, true, 2u32) == 0xD108_0800u32
+}
+
+test "phy disable cca values match libphy masks" {
+    assert phy_disable_cca_value(0xFFFF_FFFFu32, 1u32) == 0xBFFF_FFFFu32
+    assert phy_disable_cca_value(0xFFFF_FFFFu32, 2u32) == 0xEFFF_FFFFu32
+    assert phy_disable_cca_value(0u32, 1u32) == 0x8000_0000u32
+    assert phy_disable_cca_value(0u32, 2u32) == 0x2000_0000u32
+}
+
+test "phy fft scale values follow the three read-modify-write passes" {
+    let s1 = phy_fft_scale_value(0xFFFF_FFFFu32, 1u32, 2u32, 1u32)
+    assert s1 == 0xF02F_FFFFu32
+    assert phy_fft_scale_value(s1, 1u32, 2u32, 2u32) == 0xF027_FFFFu32
+    assert phy_fft_scale_value(0u32, 1u32, 0u32, 3u32) == 0x0008_0000u32
+    assert phy_fft_scale_value(0u32, 0u32, 0u32, 3u32) == 0u32
+    assert phy_fft_scale_value(0u32, 0u32, 0x10u32, 1u32) == 0u32
+}
+
+test "phy mac tx channel offset selects low bits 2/1/0" {
+    assert phy_mac_tx_chan_offset_value(0xFFFF_FFFFu32, 2u32) == 0xFFFF_FFFEu32
+    assert phy_mac_tx_chan_offset_value(0xFFFF_FFFFu32, 3u32) == 0xFFFF_FFFDu32
+    assert phy_mac_tx_chan_offset_value(0xFFFF_FFFFu32, 0u32) == 0xFFFF_FFFCu32
+    assert phy_mac_tx_chan_offset_value(0xFFFF_FFFCu32, 2u32) == 0xFFFF_FFFEu32
+}
+
+test "phy stop tx tone masks clear bit 18 and set cfg0 force bits" {
+    assert phy_stop_tx_tone_value(0xFFFF_FFFFu32) == 0xFFFB_FFFFu32
+    assert phy_stop_tx_tone_cfg0_value(0xFFFF_FFFCu32) == 0xFFFF_FFFFu32
+}
+
+test "phy force rx gain stages match libphy masks" {
+    assert phy_force_rx_gain_stage1(0xFFFF_FFFFu32, 0x12u32) == 0x12FF_FFFFu32
+    assert phy_force_rx_gain_stage2(0xFFFF_FFFFu32, 1u32) == 0xFFF7_FFFFu32
+    assert phy_force_rx_gain_stage2(0x0008_0000u32, 1u32) == 0x0080_0000u32
+}
+
+test "phy rx 11b opt values match libphy masks" {
+    assert phy_rx_11b_cfg0_stage1(0xFFFF_FFFFu32, true) == 0xFFFF_FFFFu32
+    assert phy_rx_11b_cfg0_stage1(0xFFFF_FFFFu32, false) == 0xFFC0_FFFFu32
+    assert phy_rx_11b_cfg0_stage2(0u32, true) == 0x0000_2100u32
+    assert phy_rx_11b_cfg0_stage2(0u32, false) == 0x0000_1800u32
+    assert phy_rx_11b_cfg2_stage1(0u32, true) == 0x0000_8400u32
+    assert phy_rx_11b_cfg2_stage1(0u32, false) == 0x0000_6000u32
+    assert phy_rx_11b_cfg2_stage2(0u32, true) == 3u32
+    assert phy_rx_11b_cfg2_stage2(0u32, false) == 4u32
+    assert phy_rx_11b_aux_value(0u32, true) == 0x0000_9000u32
+    assert phy_rx_11b_aux_value(0u32, false) == 0x0000_6000u32
+    assert phy_rx_11b_cfg1_value(0u32) == 0x0000_01C8u32
+    assert phy_rx_11b_cfg0_stage1(0xA5A5_A5A5u32, false) == 0xBF80_A5A5u32
+    assert phy_rx_11b_cfg0_stage2(0xA5A5_A5A5u32, true) == 0xA5A5_A1A5u32
+    assert phy_rx_11b_cfg2_stage1(0xA5A5_A5A5u32, true) == 0xA5A5_85A5u32
+    assert phy_rx_11b_cfg2_stage2(0xA5A5_A5A5u32, false) == 0xA5A5_A5A4u32
+    assert phy_rx_11b_aux_value(0xA5A5_A5A5u32, true) == 0xA5A5_95A5u32
+    assert phy_rx_11b_cfg1_value(0xA5A5_A5A5u32) == 0xA5A5_A5C8u32
+}
+
+test "phy enable cca values clear override fields" {
+    assert phy_enable_cca_value(0xFFFF_FFFFu32, 1u32) == 0x3FFF_FFFFu32
+    assert phy_enable_cca_value(0xFFFF_FFFFu32, 2u32) == 0xCFFF_FFFFu32
+    assert phy_enable_cca_value(0xA5A5_A5A5u32, 1u32) == 0x25A5_A5A5u32
+    assert phy_enable_cca_value(0xA5A5_A5A5u32, 2u32) == 0x85A5_A5A5u32
+}
+
+test "phy gain mem control keeps high field and adds shifted value" {
+    assert phy_write_gain_ctrl_value(0xFFFF_FFFFu32, 0u32) == 0xFFF8_0000u32
+    assert phy_write_gain_ctrl_value(0x1234_5678u32, 1u32) == 0x1238_0800u32
+}
+
+test "phy dig reg backup table and result codes" {
+    let want: [u64; 18] = [
+        0x600A_790Cu64, 0x600A_780Cu64, 0x600A_7904u64, 0x600A_7074u64,
+        0x600A_711Cu64, 0x600A_08B0u64, 0x600A_08B4u64, 0x600A_08B8u64,
+        0x600A_08BCu64, 0x600A_702Cu64, 0x600A_7018u64, 0x600A_701Cu64,
+        0x600A_7010u64, 0x600A_7014u64, 0x600A_7044u64, 0x600A_7108u64,
+        0x600A_70CCu64, 0x600A_7124u64,
+    ]
+    for i in 0..18u64 { assert C6_PHY_DIG_BACKUP_REGS[i] == want[i] }
+    assert phy_dig_backup_result(false) == 0x12u32
+    assert phy_dig_backup_result(true) == 0x14u32
+    assert C6_PHY_DIG_BACKUP_SHORT_BUF == 0x10u32
+}
+
+test "phy measurement helpers sign extend and mask" {
+    assert phy_get_cca_value(0x7Fu32) == 127i32
+    assert phy_get_cca_value(0x80u32) == -128i32
+    assert phy_get_cca_value(0xFFFF_FF80u32) == -128i32
+    assert phy_get_noise_floor_value(0u32) == 0i32
+    assert phy_get_noise_floor_value(0x3FFu32) == -1i32
+    assert phy_get_noise_floor_value(0x200u32) == -512i32
+    assert phy_get_rssi_value(-512i32, 0u32) == -128i32
+    assert phy_get_rssi_value(0i32, 0x0000_1000u32) == 16i32
+    assert phy_get_rssi_value(-400i32, 0u32) == -100i32
+    assert phy_set_cca_cnt_value(0xFFFF_FFFFu32, 0x1234u32, 1u32) == ((0xFFFF_FFFFu32 & 0xF800_0000u32) | 0x1234u32)
+    assert phy_set_cca_cnt_value(0u32, 0x1234u32, 2u32) == 0x1800_1234u32
+}
+
+test "phy tx paon values match libphy masks" {
+    assert phy_tx_paon_stage1(0xFFFF_FFFFu32) == 0xFFE0_A7FFu32
+    assert phy_tx_paon_stage2(0xFFFF_FFFFu32) == 0xFFFF_50FFu32
+    assert phy_tx_paon_stage4(0xFFFF_FFFFu32) == 0xFFFF_FC1Eu32
+    assert phy_tx_paon_stage5(0x1234_5678u32) == 0xA0E0_5678u32
+    assert phy_tx_paon_stage6(0xFFFF_FFFFu32) == 0xFFFF_C8FFu32
+    assert phy_tx_paon_stage1(0u32) == 0x0000_A000u32
+    assert phy_tx_paon_stage2(0u32) == 0x0000_5000u32
+    assert phy_tx_paon_stage4(0u32) == 0x0000_001Eu32
+    assert phy_tx_paon_stage5(0u32) == 0xA0E0_0000u32
+    assert phy_tx_paon_stage6(0u32) == 0x0000_C800u32
+}
+
+test "phy rx comp and btbb cfg2 values match libphy masks" {
+    assert phy_rx_comp_cfg0_value(0xFFFF_FFFFu32) == 0xFFFF_FFE9u32
+    assert phy_rx_comp_cfg0_value(0u32) == 0x0000_00E9u32
+    assert phy_rx_comp_cfg1_value(0xFFFF_FFFFu32) == 0xE9FF_FFFFu32
+    assert phy_rx_comp_cfg1_value(0u32) == 0xE900_0000u32
+    assert phy_btbb_wifi_bb_cfg2_value(0u32) == 0x000F_000Bu32
+    assert phy_btbb_wifi_bb_cfg2_value(0xFFFF_FFFFu32) == 0xFFFF_FFFFu32
+}
+
+test "phy agc init stages match libphy masks" {
+    assert phy_agc_init_stage1(0xFFFF_FFFFu32, 2u32) == 0xFE07_FFFFu32
+    assert phy_agc_init_stage1(0u32, 0u32) == 0x01FC_0000u32
+    assert phy_agc_init_stage2(0u32, 2u32) == 0x0000_0004u32
+    assert phy_agc_init_stage3(0u32, 2u32) == 0x0000_0200u32
+    assert phy_agc_init_stage4(0u32, 2u32) == 0x0000_0020u32
+    assert phy_agc_init_stage5(0u32, 0u32) == 0x0005_0000u32
+    assert phy_agc_init_stage5(0u32, 0x10u32) == 0x0006_0000u32
+    assert phy_agc_init_stage6a(0xFFFF_FFFFu32) == 0x32FF_FFFFu32
+    assert phy_agc_init_stage6b(0u32) == 0x0080_0000u32
+    assert phy_agc_init_stage6c(0xFFFF_FFFFu32) == 0xFF7F_FFFFu32
+    assert phy_agc_init_stage7(0u32) == 0xD200_0000u32
+}
+
+test "phy bb init stage masks match libphy" {
+    assert phy_bb_init_1a(0xFFFF_FFFFu32) == 0xFF04_33AFu32
+    assert phy_bb_init_1b(0xFFFF_FFFFu32) == ((0xFFFF_FFFFu32 & 0xE0FF_FFFFu32) | 0x1700_0000u32)
+    assert phy_bb_init_2(0u32) == 0x0000_3000u32
+    assert phy_bb_init_3(0xFFFF_FFFFu32) == 0xFFFF_C17Fu32
+    assert phy_bb_init_4(0xFFFF_FFFFu32) == 0xFFBF_FFFFu32
+    assert phy_bb_init_5(0xFFFF_FFFFu32) == 0xFFF0_0FFFu32
+    assert phy_bb_init_6(0xFFFF_FFFFu32) == 0xFFFF_F7FFu32
+    assert phy_bb_init_8(0xFFFF_FFFFu32) == 0xFDFF_FFFFu32
+    assert phy_bb_init_10(0xFFFF_FFFFu32) == 0xFFBF_FFFFu32
+    assert phy_bb_init_11b(0u32) == 0x0100_0000u32
+    assert phy_bb_init_12(0xFFFF_FFFFu32) == 0xFFFF_FF3Fu32
+    assert phy_bb_init_13(0xFFFF_FFFFu32) == 0xFFFF_FEFFu32
+}
+
+test "phy reg_set_new masks match libphy" {
+    assert phy_reg_set_paon3_value(0xFFFF_FFFFu32) == 0xFFFF_FF04u32
+    assert phy_reg_set_cfg0_value(0u32) == 0x8000_0000u32
+    assert phy_reg_set_cfg1_value(0xFFFF_FFFFu32) == 0xDFFF_FFFFu32
+    assert phy_reg_set_cfg2_value(0u32) == 0x8000_8000u32
+    assert phy_reg_set_3_value(0u32) == 0x0000_1500u32
+    assert phy_reg_set_3_value(0xFFFF_FFFFu32) == 0xFFFF_D5FFu32
+}
+
+test "bt bbmac idle predicate matches libbtbb checks" {
+    assert bt_bbmac_idle_value(0x003F_FFFFu32, 0x0u32, 0x0u32, 1u32)
+    assert !bt_bbmac_idle_value(0x1000_0000u32, 0u32, 0u32, 1u32)
+    assert !bt_bbmac_idle_value(0x00C0_0000u32, 0u32, 0u32, 1u32)
+    assert !bt_bbmac_idle_value(0u32, 0u32, 0x1u32, 1u32)
+    assert !bt_bbmac_idle_value(0u32, 0u32, 0u32, 3u32)
+    assert bt_bbmac_idle_value(0u32, 0u32, 0x0u32, 1u32)
+    assert !bt_bbmac_idle_value(0u32, 0x01u32, 0u32, 1u32)
+    assert bt_bbmac_idle_value(0u32, 0u32, 0u32, 0x9u32)
+}
+
+test "bt bb rx filter stages match libbtbb masks" {
+    let all: u32 = 0xFFFF_FFFFu32
+    assert bt_bb_rx_filter_stage(all, 1u32) == 0xFE7F_FFFFu32
+    assert bt_bb_rx_filter_stage(all, 2u32) == 0xFFBF_FFFFu32
+    assert bt_bb_rx_filter_stage(all, 3u32) == 0xFFE7_FFFFu32
+    assert bt_bb_rx_filter_stage(all, 4u32) == 0xFFF9_FFFFu32
+    assert bt_bb_rx_filter_stage(all, 5u32) == 0xFFFF_7FFFu32
+    assert bt_bb_rx_filter_stage(0u32, 2u32) == 0x0020_0000u32
+    assert bt_bb_rx_filter_stage(0u32, 5u32) == 0x0001_0000u32
+}
+
+test "bt bb correlation threshold stages match libbtbb masks" {
+    assert bt_bb_corr_stage1(0xFFFF_FFFFu32, 0x3Fu32) == 0xFFFF_FFFFu32
+    assert bt_bb_corr_stage1(0u32, 0x15u32) == 0x0150_0000u32
+    assert bt_bb_corr_stage2(0xFFFF_FFFFu32, 0x1Fu32) == 0xFFF7_FFFFu32
+    assert bt_bb_corr_stage2(0u32, 0x15u32) == 0x0005_4000u32
+    assert bt_bb_corr_stage3(0xFFFF_FFFFu32, 0x1Fu32) == 0xFEFF_FFFFu32
+    assert bt_bb_corr_stage3(0u32, 0x15u32) == 0x00A8_0000u32
+    assert bt_bb_corr_stage4(0xFFFF_FFFFu32, 0x1Fu32) == 0xFFFF_FBFFu32
+    assert bt_bb_corr_stage4(0u32, 0x15u32) == 0x0000_02A0u32
+    assert bt_bb_corr_stage5(0xFFFF_FFFFu32, 1u32) == 0x07FF_FFFFu32
+    assert bt_bb_corr_stage5(0u32, 1u32) == 0x0400_0000u32
+    assert bt_bb_corr_stage5(0u32, 0x3Fu32) == 0xFC00_0000u32
+}
+
+test "bt bb LE tx on delay field matches libbtbb" {
+    assert bt_bb_le_tx_on_delay_value(0xFFFF_FFFFu32, 5u32) == 0xFFFE_0003u32
+    assert bt_bb_le_tx_on_delay_value(0u32, 5u32) == 0x0000_0000u32
+    assert bt_bb_le_tx_on_delay_value(0u32, 8u32) == 0x0000_0060u32
+    assert bt_bb_le_tx_on_delay_value(0x0001_FFFFu32, 8u32) == 0x0000_0063u32
+}
+
+test "bt agc gain max and LE delay getter match libbtbb" {
+    assert bt_agc_gain_max0_value(0xFFFF_FFFFu32, 0x7Fu32) == 0xFFFF_FFFFu32
+    assert bt_agc_gain_max0_value(0u32, 0x7Fu32) == 0x001F_C000u32
+    assert bt_agc_gain_max1_value(0xFFFF_FFFFu32, 0x7Fu32) == 0xFFFF_FFFFu32
+    assert bt_agc_gain_max1_value(0u32, 0xFFu32) == 0x0000_007Fu32
+    assert bt_bb_le_tx_on_delay_get(0u32) == 5u32
+    assert bt_bb_le_tx_on_delay_get(0x1000u32) == 0x80u32 + 5u32
+}
+
+test "bt agc target stages match libbtbb masks" {
+    assert bt_agc_target_low(0u32) == 0x0000_01CEu32
+    assert bt_agc_target_s3(0u32) == 0xE700_0000u32
+    assert bt_agc_target_s4(0u32) == 0x0073_8000u32
+    assert bt_agc_target_s5(0u32) == 0x039C_0000u32
+    assert bt_agc_target_s6(0u32) == 0x0003_9C00u32
+    assert bt_agc_target_s7(0u32) == 0x0000_1800u32
+    assert bt_agc_target_s8(0u32) == 0x0030_0000u32
+    assert bt_agc_target_s9(0u32) == 0x0000_0800u32
+    assert bt_agc_target_s3(0xFFFF_FFFFu32) == 0xE77F_FFFFu32
+    assert bt_agc_target_s4(0xFFFF_FFFFu32) == 0xFFF3_BFFFu32
+    assert bt_agc_target_low(0xFFFF_FFFFu32) == 0xFFFF_FFCEu32
+    assert bt_agc_target_s5(0xFFFF_FFFFu32) == 0xFFDC_1FFFu32
+    assert bt_agc_target_s6(0xFFFF_FFFFu32) == 0xFFFF_9DFFu32
+    assert bt_agc_target_s7(0xFFFF_FFFFu32) == 0xFFF8_19FFu32
+    assert bt_agc_target_s8(0xFFFF_FFFFu32) == 0xFF33_FFFFu32
+    assert bt_agc_target_s9(0xFFFF_FFFFu32) == 0xFFFE_0BFFu32
+}
+
+test "bt agc gain offset stages match libbtbb masks" {
+    assert bt_agc_offset_s1(0xFFFF_FFFFu32, 0x12u32) == 0xFF12_FFFFu32
+    assert bt_agc_offset_s1(0u32, 0x12u32) == 0x0012_0000u32
+    assert bt_agc_offset_s2(0xFFFF_FFFFu32, 0x12u32) == 0x12FF_FFFFu32
+    assert bt_agc_offset_s2(0u32, 0x12u32) == 0x1200_0000u32
+}
+
+test "bt agc detect stages match libbtbb masks" {
+    assert bt_agc_detect_s1(0xFFFF_FFFFu32) == 0xF4FF_FFFFu32
+    assert bt_agc_detect_s2(0u32) == 0x0000_0140u32
+    assert bt_agc_detect_s3(0u32) == 0x0010_0000u32
+    assert bt_agc_detect_s4(0u32) == 0x2000_0000u32
+    assert bt_agc_detect_s5(0u32) == 0x0038_0000u32
+    assert bt_agc_detect_s6(0xFFFF_FFFFu32) == 0xFFF8_3FFFu32
+    assert bt_agc_detect_s7(0u32) == 0x0000_0700u32
+    assert bt_agc_detect_s9(0u32) == 0x9C00_0000u32
+    assert bt_agc_detect_s10(0u32) == 0x0070_0000u32
+    assert bt_agc_detect_s11(0u32) == 0x0005_0000u32
+    assert bt_agc_detect_s13(0u32) == 0x00A0_0000u32
+    assert bt_agc_detect_s14(0u32) == 0x0007_8000u32
+    assert bt_agc_detect_s1(0u32) == 0x0400_0000u32
+}
+
+test "bt agc rssi threshold stages match libbtbb masks" {
+    assert bt_agc_rssi_thresh_s1(0u32) == 0x009C_0000u32
+    assert bt_agc_rssi_thresh_s1(0xFFFF_FFFFu32) == 0xFF9C_FFFFu32
+    assert bt_agc_rssi_thresh_s2(0u32) == 0x4400_0000u32
+    assert bt_agc_rssi_thresh_s2(0xFFFF_FFFFu32) == 0xC47F_FFFFu32
+    assert bt_agc_rssi_thresh_s3(0u32) == 0x0008_8000u32
+    assert bt_agc_rssi_thresh_s3(0xFFFF_FFFFu32) == 0xFFF8_8FFFu32
+}
+
+
+// ---------------------------------------------------------------------------
+// Pure-Blood BT baseband v2 init sequence (libbtbb.a bt_bb_v2.o).
+// Parameterized helpers use the defaults from the vendor data: phy_param[0x120]
+// and .LANCHOR1 are zero-initialized here (no RF calibration blob is linked).
+// ---------------------------------------------------------------------------
+
+pub fn c6_bt_bb_tx_set_s0(old: u32) -> u32 { ((old & 0xFFFF00FFu32) | 0x2800u32) }
+pub fn c6_bt_bb_tx_set_s1(old: u32) -> u32 { ((old & 0xFFFF0000u32) | 0x280Au32) }
+pub fn c6_bt_bb_tx_set_s2(old: u32, a0: u32) -> u32 { ((old & 0xFF81FFFFu32) | ((a0 << 17u32) & 0x007E0000u32)) }
+pub fn c6_bt_bb_tx_set_s3(old: u32) -> u32 { ((old & 0xFFFFF0FFu32) | 0x100u32) }
+
+/// `bt_bb_v2_tx_set(a0)` from bt_bb_v2.o.
+pub fn c6_bt_bb_v2_tx_set(a0: u32) needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A2018u64)
+    soc.reg_write32(0x600A2018u64, c6_bt_bb_tx_set_s0(v0))
+    let v1 = soc.reg_read32(0x600A2018u64)
+    soc.reg_write32(0x600A2018u64, c6_bt_bb_tx_set_s1(v1))
+    let v2 = soc.reg_read32(0x600A2008u64)
+    soc.reg_write32(0x600A2008u64, c6_bt_bb_tx_set_s2(v2, a0))
+    let v3 = soc.reg_read32(0x600A200Cu64)
+    soc.reg_write32(0x600A200Cu64, c6_bt_bb_tx_set_s3(v3))
+}
+
+pub fn c6_bt_set_rx_comp_s0(old: u32, a0: u32) -> u32 { ((old & 0xFFFC007Fu32) | ((a0 << 7u32) & 0x00003F80u32)) }
+pub fn c6_bt_set_rx_comp_s1(old: u32, a0: u32) -> u32 { ((old & 0xFFFFFF80u32) | (a0 & 0x7Fu32)) }
+pub fn c6_bt_set_rx_comp_s2(old: u32, a3: u32) -> u32 { ((old & 0xE0FFFFFFu32) | ((a3 << 24u32) & 0x1F000000u32)) }
+pub fn c6_bt_set_rx_comp_s3(old: u32, a2: u32) -> u32 { ((old & 0xFF07FFFFu32) | ((a2 << 19u32) & 0x00F80000u32)) }
+pub fn c6_bt_set_rx_comp_s4(old: u32, a1: u32) -> u32 { ((old & 0xFFF83FFFu32) | ((a1 << 14u32) & 0x0007C000u32)) }
+
+/// `bt_set_rx_comp(a0, a1, a2, a3, a4)` from bt_bb_v2.o (a4 unused in this build).
+pub fn c6_bt_set_rx_comp(a0: u32, a1: u32, a2: u32, a3: u32) needs { soc.Mmio } {
+    let b0: u32 = a0 & 0xFFu32
+    let v0 = soc.reg_read32(0x600A2844u64)
+    soc.reg_write32(0x600A2844u64, c6_bt_set_rx_comp_s0(v0, b0))
+    let v1 = soc.reg_read32(0x600A2844u64)
+    soc.reg_write32(0x600A2844u64, c6_bt_set_rx_comp_s1(v1, b0))
+    let v2 = soc.reg_read32(0x600A2844u64)
+    soc.reg_write32(0x600A2844u64, c6_bt_set_rx_comp_s2(v2, a3))
+    let v3 = soc.reg_read32(0x600A2844u64)
+    soc.reg_write32(0x600A2844u64, c6_bt_set_rx_comp_s3(v3, a2))
+    let v4 = soc.reg_read32(0x600A2844u64)
+    soc.reg_write32(0x600A2844u64, c6_bt_set_rx_comp_s4(v4, a1))
+}
+
+/// `bt_agc_gain_set()` from bt_bb_v2.o with the phy_param gain max supplied by
+/// the caller (vendor reads phy_param[0x120]; zero with no RF calibration).
+pub fn c6_bt_agc_gain_set(gain_max: u32) needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A7CD0u64)
+    soc.reg_write32(0x600A7CD0u64, v0 | 0x000F000Bu32)
+    c6_bt_agc_gain_max(gain_max)
+    let v1 = soc.reg_read32(0x600A2854u64)
+    soc.reg_write32(0x600A2854u64, v1 | 1u32)
+    let v2 = soc.reg_read32(0x600A2854u64)
+    soc.reg_write32(0x600A2854u64, (v2 & 0xFFFFFE03u32) | 0x000000C8u32)
+    let v3 = soc.reg_read32(0x600A2854u64)
+    soc.reg_write32(0x600A2854u64, v3 | 1u32)
+}
+
+pub fn c6_bt_bb_rx_set_s0(old: u32) -> u32 { old & 0xFFFFF800u32 }
+pub fn c6_bt_bb_rx_set_s1(old: u32, a0: u32) -> u32 { ((old & 0x0E07FFFFu32) | ((a0 << 23u32) & 0x1F800000u32)) }
+pub fn c6_bt_bb_rx_set_s2(old: u32) -> u32 { ((old & 0x0000FFFFu32) | 0x199A0000u32) }
+pub fn c6_bt_bb_rx_set_s3(old: u32) -> u32 { old & 0x000DFFFFu32 }
+pub fn c6_bt_bb_rx_set_s4(old: u32) -> u32 { old | 0x00040000u32 }
+pub fn c6_bt_bb_rx_set_s5(old: u32) -> u32 { old | 0x80000000u32 }
+pub fn c6_bt_bb_rx_set_s6(old: u32) -> u32 { old & 0xFFFFFFFCu32 }
+pub fn c6_bt_bb_rx_set_s7(old: u32) -> u32 { old | 0x00E00000u32 }
+pub fn c6_bt_bb_rx_set_s8(old: u32) -> u32 { old | 0x00001C00u32 }
+pub fn c6_bt_bb_rx_set_s9(old: u32) -> u32 { old & 0xFBFFFFFFu32 }
+pub fn c6_bt_bb_rx_set_s10(old: u32) -> u32 { old & 0x000DFFFFu32 }
+pub fn c6_bt_bb_rx_set_s11(old: u32) -> u32 { ((old & 0xFFFFFFE0u32) | 0x14u32) }
+pub fn c6_bt_bb_rx_set_s12(old: u32) -> u32 { old | 1u32 }
+pub fn c6_bt_bb_rx_set_s13(old: u32) -> u32 { old & 0xFFFFFEFFu32 }
+pub fn c6_bt_bb_rx_set_s14(old: u32) -> u32 { ((old & 0x0000FFFFu32) | 0x199A0000u32) }
+pub fn c6_bt_bb_rx_set_s15(old: u32) -> u32 { old & 0xFFFFF7FFu32 }
+
+/// `bt_bb_rx_set(a0)` from bt_bb_v2.o.
+pub fn c6_bt_bb_rx_set(a0: u32) needs { soc.Mmio } {
+    let w0 = soc.reg_read32(0x600A2050u64)
+    soc.reg_write32(0x600A2050u64, c6_bt_bb_rx_set_s0(w0))
+    let w1 = soc.reg_read32(0x600A2008u64)
+    soc.reg_write32(0x600A2008u64, c6_bt_bb_rx_set_s1(w1, a0))
+    let w2 = soc.reg_read32(0x600A200Cu64)
+    soc.reg_write32(0x600A200Cu64, c6_bt_bb_rx_set_s2(w2))
+    c6_bt_agc_v2_set()
+    let w3 = soc.reg_read32(0x600A2888u64)
+    soc.reg_write32(0x600A2888u64, c6_bt_bb_rx_set_s3(w3))
+    let w4 = soc.reg_read32(0x600A2888u64)
+    soc.reg_write32(0x600A2888u64, c6_bt_bb_rx_set_s4(w4))
+    let w5 = soc.reg_read32(0x600A20BCu64)
+    soc.reg_write32(0x600A20BCu64, c6_bt_bb_rx_set_s5(w5))
+    let w6 = soc.reg_read32(0x600A20C0u64)
+    soc.reg_write32(0x600A20C0u64, c6_bt_bb_rx_set_s6(w6))
+    let w7 = soc.reg_read32(0x600A2800u64)
+    soc.reg_write32(0x600A2800u64, c6_bt_bb_rx_set_s7(w7))
+    let w8 = soc.reg_read32(0x600A2800u64)
+    soc.reg_write32(0x600A2800u64, c6_bt_bb_rx_set_s8(w8))
+    let w9 = soc.reg_read32(0x600A284Cu64)
+    soc.reg_write32(0x600A284Cu64, c6_bt_bb_rx_set_s9(w9))
+    let w10 = soc.reg_read32(0x600A288Cu64)
+    soc.reg_write32(0x600A288Cu64, c6_bt_bb_rx_set_s10(w10))
+    let w11 = soc.reg_read32(0x600A2054u64)
+    soc.reg_write32(0x600A2054u64, c6_bt_bb_rx_set_s11(w11))
+    let w12 = soc.reg_read32(0x600A2000u64)
+    soc.reg_write32(0x600A2000u64, c6_bt_bb_rx_set_s12(w12))
+    let w13 = soc.reg_read32(0x600A2C0Cu64)
+    soc.reg_write32(0x600A2C0Cu64, c6_bt_bb_rx_set_s13(w13))
+    let w14 = soc.reg_read32(0x600A2C00u64)
+    soc.reg_write32(0x600A2C00u64, c6_bt_bb_rx_set_s14(w14))
+    let w15 = soc.reg_read32(0x600A2C04u64)
+    soc.reg_write32(0x600A2C04u64, c6_bt_bb_rx_set_s15(w15))
+}
+
+/// `bt_bb_v2_rx_set(a0)` from bt_bb_v2.o: full RX baseband/AGC profile.
+pub fn c6_bt_bb_v2_rx_set(a0: u32) needs { soc.Mmio } {
+    c6_bt_bb_rx_set(a0)
+    c6_bt_set_rx_comp(0x0Cu32, 0xFFFF_FFFEu32, 0xFFFF_FFFAu32, 0xFFFF_FFFAu32)
+    c6_bt_agc_gain_offset(0x50u32)
+    c6_bt_agc_gain_set(0u32)
+    c6_bt_agc_rssi_thresh()
+    c6_bt_agc_target_set()
+    c6_bt_agc_restart_set()
+    c6_bt_agc_recorrect_set()
+    c6_bt_agc_detect_set()
+    c6_bt_bb_rx_correlator_set()
+    c6_bt_bb_rx_dpo_set()
+    c6_bt_bb_rx_filter_sel()
+    c6_zb_rx_core_set()
+    c6_zb_rx_v0_0_set()
+    c6_zb_rx_auto_sel()
+}
+
+@overflow(wrap)
+pub fn c6_bt_bb_tx_cca_period_s0(old: u32, a0: u32, a1: u32) -> u32 {
+    ((old & 0x800FFFFFu32) | (((a0 - a1 + 0x1FFFFFFBu32) << 23u32) & 0x07F80000u32))
+}
+@overflow(wrap)
+pub fn c6_bt_bb_tx_cca_period_s1(old: u32, a0: u32) -> u32 {
+    ((old & 0xFFF001FFu32) | (((a0 + 0x1FFFFFFBu32) << 12u32) & 0x000FFE00u32))
+}
+
+/// `bt_bb_tx_cca_period(a0, a1)` from bt_bb_v2.o.
+pub fn c6_bt_bb_tx_cca_period(a0: u32, a1: u32) needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A20B8u64)
+    soc.reg_write32(0x600A20B8u64, c6_bt_bb_tx_cca_period_s0(v0, a0, a1))
+    let v1 = soc.reg_read32(0x600A20B8u64)
+    soc.reg_write32(0x600A20B8u64, c6_bt_bb_tx_cca_period_s1(v1, a0))
+}
+
+@overflow(wrap)
+pub fn c6_bt_bb_set_zb_tx_on_delay_s0(old: u32, a0: u32) -> u32 {
+    ((old & 0x001FFFFFu32) | (((a0 + 0x1FFFFFFBu32) << 24u32) & 0xFF000000u32))
+}
+
+/// `bt_bb_set_zb_tx_on_delay(a0)` from bt_bb_v2.o.
+pub fn c6_bt_bb_set_zb_tx_on_delay(a0: u32) needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A2010u64)
+    soc.reg_write32(0x600A2010u64, c6_bt_bb_set_zb_tx_on_delay_s0(v0, a0))
+}
+
+/// `bt_bb_v2_init_cmplx(0)` from bt_bb_v2.o: complete BT baseband v2 init
+/// (TX/RX profiles, Gaussian filter, LE/ZB TX delays, legacy TX-on allow).
+/// Ceiling: a C6 hardware probe showed PHY/BB register writes stay masked
+/// (read back unchanged) until the modem power/clock enable sequence, the
+/// pure-Blood counterpart of esp_phy_enable, runs first.
+pub fn c6_bt_bb_v2_init() needs { soc.Mmio } {
+    c6_bt_bb_v2_tx_set(0u32)
+    c6_bt_bb_v2_rx_set(4u32)
+    c6_set_gauss_coeff_1m()
+    c6_set_gauss_coeff_2m()
+    let v0 = soc.reg_read32(0x600A08FCu64)
+    soc.reg_write32(0x600A08FCu64, (v0 & 0xFFF000FFu32) | 0x0000C800u32)
+    let v1 = soc.reg_read32(0x600A2014u64)
+    soc.reg_write32(0x600A2014u64, (v1 & 0xFF00FFFFu32) | 0x000C0000u32)
+    c6_bt_bb_set_le_tx_on_delay(0x1Du32)
+    c6_bt_bb_tx_cca_period(0x30u32, 0x14u32)
+    c6_bt_bb_set_zb_tx_on_delay(0x1Du32)
+    c6_ieee802154_txon_delay_set()
+    let v2 = soc.reg_read32(0x600A200Cu64)
+    soc.reg_write32(0x600A200Cu64, v2 & 0xFFFFFF7Fu32)
+}
+
+pub fn c6_bt_bb_rx_dpo_set_s0(old: u32) -> u32 { ((old & 0xFFFFF87Fu32) | 0x300u32) }
+pub fn c6_bt_bb_rx_dpo_set_s1(old: u32) -> u32 { ((old & 0x87FFFFFFu32) | 0x30000000u32) }
+pub fn c6_bt_bb_rx_dpo_set_s2(old: u32) -> u32 { ((old & 0x0FFFFFFFu32) | 0x70000000u32) }
+pub fn c6_bt_bb_rx_dpo_set_s3(old: u32) -> u32 { ((old & 0xF0FFFFFFu32) | 0x7000000u32) }
+pub fn c6_bt_bb_rx_dpo_set_s4(old: u32) -> u32 { ((old & 0xFFFC3FFFu32) | 0x18000u32) }
+pub fn c6_bt_bb_rx_dpo_set_s5(old: u32) -> u32 { ((old & 0xFFFFC3FFu32) | 0x1C00u32) }
+pub fn c6_bt_bb_rx_dpo_set_s6(old: u32) -> u32 { ((old & 0xFF0FFFFFu32) | 0x700000u32) }
+pub fn c6_bt_bb_rx_dpo_set_s7(old: u32) -> u32 { ((old & 0xFFF0FFFFu32) | 0x70000u32) }
+pub fn c6_bt_bb_rx_dpo_set_s8(old: u32) -> u32 { ((old & 0xFFFFFFC0u32) | 6u32) }
+pub fn c6_bt_bb_rx_dpo_set_s9(old: u32) -> u32 { (old & 0xFBFFFFFFu32) }
+pub fn c6_bt_bb_rx_dpo_set_s10(old: u32) -> u32 { (old & 0xFFFFFFCFu32) }
+pub fn c6_bt_bb_rx_dpo_set_s11(old: u32) -> u32 { ((old & 0xFFFFF00Fu32) | 0xDC0u32) }
+pub fn c6_bt_bb_rx_dpo_set_s12(old: u32) -> u32 { (old & 0xFFFFFFF3u32) }
+pub fn c6_bt_bb_rx_dpo_set_s13(old: u32) -> u32 { ((old & 0xFFFFFFF9u32) | 4u32) }
+pub fn c6_bt_bb_rx_dpo_set_s14(old: u32) -> u32 { ((old & 0xFFFFFFC0u32) | 3u32) }
+pub fn c6_bt_bb_rx_dpo_set_s15(old: u32) -> u32 { ((old & 0xFFF00FFFu32) | 0xA000u32) }
+pub fn c6_bt_bb_rx_dpo_set_s16(old: u32) -> u32 { ((old & 0xE01FFFFFu32) | 0x5000000u32) }
+pub fn c6_bt_bb_rx_dpo_set_s17(old: u32) -> u32 { (old & 0xBFFFFFFFu32) }
+pub fn c6_bt_bb_rx_dpo_set_s18(old: u32) -> u32 { (old & 0x7FFFFFFFu32) }
+pub fn c6_bt_bb_rx_dpo_set_s19(old: u32) -> u32 { (old & 0xDFFFFFFFu32) }
+pub fn c6_bt_bb_rx_dpo_set() needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A2038u64)
+    soc.reg_write32(0x600A2038u64, c6_bt_bb_rx_dpo_set_s0(v0))
+    let v1 = soc.reg_read32(0x600A2024u64)
+    soc.reg_write32(0x600A2024u64, c6_bt_bb_rx_dpo_set_s1(v1))
+    let v2 = soc.reg_read32(0x600A2034u64)
+    soc.reg_write32(0x600A2034u64, c6_bt_bb_rx_dpo_set_s2(v2))
+    let v3 = soc.reg_read32(0x600A2034u64)
+    soc.reg_write32(0x600A2034u64, c6_bt_bb_rx_dpo_set_s3(v3))
+    let v4 = soc.reg_read32(0x600A2020u64)
+    soc.reg_write32(0x600A2020u64, c6_bt_bb_rx_dpo_set_s4(v4))
+    let v5 = soc.reg_read32(0x600A2020u64)
+    soc.reg_write32(0x600A2020u64, c6_bt_bb_rx_dpo_set_s5(v5))
+    let v6 = soc.reg_read32(0x600A2034u64)
+    soc.reg_write32(0x600A2034u64, c6_bt_bb_rx_dpo_set_s6(v6))
+    let v7 = soc.reg_read32(0x600A2034u64)
+    soc.reg_write32(0x600A2034u64, c6_bt_bb_rx_dpo_set_s7(v7))
+    let v8 = soc.reg_read32(0x600A2020u64)
+    soc.reg_write32(0x600A2020u64, c6_bt_bb_rx_dpo_set_s8(v8))
+    let v9 = soc.reg_read32(0x600A2024u64)
+    soc.reg_write32(0x600A2024u64, c6_bt_bb_rx_dpo_set_s9(v9))
+    let v10 = soc.reg_read32(0x600A2028u64)
+    soc.reg_write32(0x600A2028u64, c6_bt_bb_rx_dpo_set_s10(v10))
+    let v11 = soc.reg_read32(0x600A202Cu64)
+    soc.reg_write32(0x600A202Cu64, c6_bt_bb_rx_dpo_set_s11(v11))
+    let v12 = soc.reg_read32(0x600A2028u64)
+    soc.reg_write32(0x600A2028u64, c6_bt_bb_rx_dpo_set_s12(v12))
+    let v13 = soc.reg_read32(0x600A202Cu64)
+    soc.reg_write32(0x600A202Cu64, c6_bt_bb_rx_dpo_set_s13(v13))
+    let v14 = soc.reg_read32(0x600A2030u64)
+    soc.reg_write32(0x600A2030u64, c6_bt_bb_rx_dpo_set_s14(v14))
+    let v15 = soc.reg_read32(0x600A28F4u64)
+    soc.reg_write32(0x600A28F4u64, c6_bt_bb_rx_dpo_set_s15(v15))
+    let v16 = soc.reg_read32(0x600A28F4u64)
+    soc.reg_write32(0x600A28F4u64, c6_bt_bb_rx_dpo_set_s16(v16))
+    let v17 = soc.reg_read32(0x600A28F4u64)
+    soc.reg_write32(0x600A28F4u64, c6_bt_bb_rx_dpo_set_s17(v17))
+    let v18 = soc.reg_read32(0x600A28F4u64)
+    soc.reg_write32(0x600A28F4u64, c6_bt_bb_rx_dpo_set_s18(v18))
+    let v19 = soc.reg_read32(0x600A28F4u64)
+    soc.reg_write32(0x600A28F4u64, c6_bt_bb_rx_dpo_set_s19(v19))
+}
+
+pub fn c6_bt_bb_rx_correlator_set_s0(old: u32) -> u32 { ((old & 0xFC0FFFFFu32) | 0x300000u32) }
+pub fn c6_bt_bb_rx_correlator_set_s1(old: u32) -> u32 { ((old & 0xFFFFC0FFu32) | 0x900u32) }
+pub fn c6_bt_bb_rx_correlator_set_s2(old: u32) -> u32 { ((old & 0x81FFFFFFu32) | 0x12000000u32) }
+pub fn c6_bt_bb_rx_correlator_set_s3(old: u32) -> u32 { ((old & 0xFFFFFF03u32) | 8u32) }
+pub fn c6_bt_bb_rx_correlator_set_s4(old: u32) -> u32 { ((old & 0x3FFFFFFu32) | 0x10000000u32) }
+pub fn c6_bt_bb_rx_correlator_set_s5(old: u32) -> u32 { ((old & 0xFFFFF81Fu32) | 0x60u32) }
+pub fn c6_bt_bb_rx_correlator_set_s6(old: u32) -> u32 { ((old & 0xFC0FFFFFu32) | 0xD00000u32) }
+pub fn c6_bt_bb_rx_correlator_set_s7(old: u32) -> u32 { ((old & 0xFFF00FFFu32) | 0x9B000u32) }
+pub fn c6_bt_bb_rx_correlator_set_s8(old: u32) -> u32 { (old | 0x800u32) }
+pub fn c6_bt_bb_rx_correlator_set_s9(old: u32) -> u32 { ((old & 0x3FFFFFFu32) | 0x10000000u32) }
+pub fn c6_bt_bb_rx_correlator_set_s10(old: u32) -> u32 { ((old & 0xFF3FFFFFu32) | 0x400000u32) }
+pub fn c6_bt_bb_rx_correlator_set_s11(old: u32) -> u32 { (old & 0xF3FFFFFFu32) }
+pub fn c6_bt_bb_rx_correlator_set_s12(old: u32) -> u32 { ((old & 0xFFF03FFFu32) | 0x10000u32) }
+pub fn c6_bt_bb_rx_correlator_set_s13(old: u32) -> u32 { ((old & 0xFE07FFFFu32) | 0x100000u32) }
+pub fn c6_bt_bb_rx_correlator_set_s14(old: u32) -> u32 { ((old & 0xFFFFF81Fu32) | 0x60u32) }
+pub fn c6_bt_bb_rx_correlator_set_s15(old: u32) -> u32 { ((old & 0xFFF807FFu32) | 0x4F000u32) }
+pub fn c6_bt_bb_rx_correlator_set_s16(old: u32) -> u32 { ((old & 0x10000000u32) | 0x2000000u32) }
+pub fn c6_bt_bb_rx_correlator_set_s17(old: u32) -> u32 { (old | 0x10u32) }
+pub fn c6_bt_bb_rx_correlator_set() needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A2064u64)
+    soc.reg_write32(0x600A2064u64, c6_bt_bb_rx_correlator_set_s0(v0))
+    let v1 = soc.reg_read32(0x600A2064u64)
+    soc.reg_write32(0x600A2064u64, c6_bt_bb_rx_correlator_set_s1(v1))
+    let v2 = soc.reg_read32(0x600A20FCu64)
+    soc.reg_write32(0x600A20FCu64, c6_bt_bb_rx_correlator_set_s2(v2))
+    let v3 = soc.reg_read32(0x600A2064u64)
+    soc.reg_write32(0x600A2064u64, c6_bt_bb_rx_correlator_set_s3(v3))
+    let v4 = soc.reg_read32(0x600A2068u64)
+    soc.reg_write32(0x600A2068u64, c6_bt_bb_rx_correlator_set_s4(v4))
+    let v5 = soc.reg_read32(0x600A2068u64)
+    soc.reg_write32(0x600A2068u64, c6_bt_bb_rx_correlator_set_s5(v5))
+    let v6 = soc.reg_read32(0x600A2068u64)
+    soc.reg_write32(0x600A2068u64, c6_bt_bb_rx_correlator_set_s6(v6))
+    let v7 = soc.reg_read32(0x600A2068u64)
+    soc.reg_write32(0x600A2068u64, c6_bt_bb_rx_correlator_set_s7(v7))
+    let v8 = soc.reg_read32(0x600A2068u64)
+    soc.reg_write32(0x600A2068u64, c6_bt_bb_rx_correlator_set_s8(v8))
+    let v9 = soc.reg_read32(0x600A2060u64)
+    soc.reg_write32(0x600A2060u64, c6_bt_bb_rx_correlator_set_s9(v9))
+    let v10 = soc.reg_read32(0x600A2100u64)
+    soc.reg_write32(0x600A2100u64, c6_bt_bb_rx_correlator_set_s10(v10))
+    let v11 = soc.reg_read32(0x600A2100u64)
+    soc.reg_write32(0x600A2100u64, c6_bt_bb_rx_correlator_set_s11(v11))
+    let v12 = soc.reg_read32(0x600A2064u64)
+    soc.reg_write32(0x600A2064u64, c6_bt_bb_rx_correlator_set_s12(v12))
+    let v13 = soc.reg_read32(0x600A20F8u64)
+    soc.reg_write32(0x600A20F8u64, c6_bt_bb_rx_correlator_set_s13(v13))
+    let v14 = soc.reg_read32(0x600A20F8u64)
+    soc.reg_write32(0x600A20F8u64, c6_bt_bb_rx_correlator_set_s14(v14))
+    let v15 = soc.reg_read32(0x600A20F8u64)
+    soc.reg_write32(0x600A20F8u64, c6_bt_bb_rx_correlator_set_s15(v15))
+    let v16 = soc.reg_read32(0x600A20F8u64)
+    soc.reg_write32(0x600A20F8u64, c6_bt_bb_rx_correlator_set_s16(v16))
+    let v17 = soc.reg_read32(0x600A2068u64)
+    soc.reg_write32(0x600A2068u64, c6_bt_bb_rx_correlator_set_s17(v17))
+}
+
+pub fn c6_zb_rx_core_set_s0(old: u32) -> u32 { ((old & 0xFFFFu32) | 0xBB80000u32) }
+pub fn c6_zb_rx_core_set_s1(old: u32) -> u32 { ((old & 0xFFFFu32) | 0x17700000u32) }
+pub fn c6_zb_rx_core_set_s2(old: u32) -> u32 { ((old & 0xFFFF0000u32) | 0xBB8u32) }
+pub fn c6_zb_rx_core_set_s3(old: u32) -> u32 { ((old & 0xFFFFFC03u32) | 0x284u32) }
+pub fn c6_zb_rx_core_set_s4(old: u32) -> u32 { ((old & 0xFFu32) | 0x7A12000u32) }
+pub fn c6_zb_rx_core_set_s5(old: u32) -> u32 { ((old & 0xFFu32) | 0xF85EDF00u32) }
+pub fn c6_zb_rx_core_set() needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A2C04u64)
+    soc.reg_write32(0x600A2C04u64, c6_zb_rx_core_set_s0(v0))
+    let v1 = soc.reg_read32(0x600A2C08u64)
+    soc.reg_write32(0x600A2C08u64, c6_zb_rx_core_set_s1(v1))
+    let v2 = soc.reg_read32(0x600A2C08u64)
+    soc.reg_write32(0x600A2C08u64, c6_zb_rx_core_set_s2(v2))
+    let v3 = soc.reg_read32(0x600A2C04u64)
+    soc.reg_write32(0x600A2C04u64, c6_zb_rx_core_set_s3(v3))
+    let v4 = soc.reg_read32(0x600A2C20u64)
+    soc.reg_write32(0x600A2C20u64, c6_zb_rx_core_set_s4(v4))
+    let v5 = soc.reg_read32(0x600A2C24u64)
+    soc.reg_write32(0x600A2C24u64, c6_zb_rx_core_set_s5(v5))
+}
+
+pub fn c6_zb_rx_v0_0_set_s0(old: u32) -> u32 { ((old & 0x1FFFFFu32) | 0xF4200000u32) }
+pub fn c6_zb_rx_v0_0_set_s1(old: u32) -> u32 { ((old & 0xFFE003FFu32) | 0x1EBC00u32) }
+pub fn c6_zb_rx_v0_0_set_s2(old: u32) -> u32 { ((old & 0xFFFFF800u32) | 0x7AFu32) }
+pub fn c6_zb_rx_v0_0_set_s3(old: u32) -> u32 { ((old & 0xFFE01FFFu32) | 0x14C000u32) }
+pub fn c6_zb_rx_v0_0_set_s4(old: u32) -> u32 { (old & (0x80000000u32 ^ 0xFFFFFEFFu32)) }
+pub fn c6_zb_rx_v0_0_set_s5(old: u32) -> u32 { ((old & 0x800FFFFFu32) | 0x7E100000u32) }
+pub fn c6_zb_rx_v0_0_set_s6(old: u32) -> u32 { ((old & 0xFFF001FFu32) | 0xFDA00u32) }
+pub fn c6_zb_rx_v0_0_set_s7(old: u32) -> u32 { ((old & 0xFFu32) | 0x7A12000u32) }
+pub fn c6_zb_rx_v0_0_set_s8(old: u32) -> u32 { ((old & 0xFFu32) | 0xF85EDF00u32) }
+pub fn c6_zb_rx_v0_0_set_s9(old: u32) -> u32 { (old & 0xFFFFFFFDu32) }
+pub fn c6_zb_rx_v0_0_set_s10(old: u32) -> u32 { (old | 0x200u32) }
+pub fn c6_zb_rx_v0_0_set() needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A2C10u64)
+    soc.reg_write32(0x600A2C10u64, c6_zb_rx_v0_0_set_s0(v0))
+    let v1 = soc.reg_read32(0x600A2C0Cu64)
+    soc.reg_write32(0x600A2C0Cu64, c6_zb_rx_v0_0_set_s1(v1))
+    let v2 = soc.reg_read32(0x600A2C18u64)
+    soc.reg_write32(0x600A2C18u64, c6_zb_rx_v0_0_set_s2(v2))
+    let v3 = soc.reg_read32(0x600A2C10u64)
+    soc.reg_write32(0x600A2C10u64, c6_zb_rx_v0_0_set_s3(v3))
+    let v4 = soc.reg_read32(0x600A2C34u64)
+    soc.reg_write32(0x600A2C34u64, c6_zb_rx_v0_0_set_s4(v4))
+    let v5 = soc.reg_read32(0x600A2C34u64)
+    soc.reg_write32(0x600A2C34u64, c6_zb_rx_v0_0_set_s5(v5))
+    let v6 = soc.reg_read32(0x600A2C34u64)
+    soc.reg_write32(0x600A2C34u64, c6_zb_rx_v0_0_set_s6(v6))
+    let v7 = soc.reg_read32(0x600A2C2Cu64)
+    soc.reg_write32(0x600A2C2Cu64, c6_zb_rx_v0_0_set_s7(v7))
+    let v8 = soc.reg_read32(0x600A2C30u64)
+    soc.reg_write32(0x600A2C30u64, c6_zb_rx_v0_0_set_s8(v8))
+    let v9 = soc.reg_read32(0x600A2C14u64)
+    soc.reg_write32(0x600A2C14u64, c6_zb_rx_v0_0_set_s9(v9))
+    let v10 = soc.reg_read32(0x600A2C0Cu64)
+    soc.reg_write32(0x600A2C0Cu64, c6_zb_rx_v0_0_set_s10(v10))
+}
+
+pub fn c6_zb_rx_auto_sel_s0(old: u32) -> u32 { (old & 0x7FFFFFFFu32) }
+pub fn c6_zb_rx_auto_sel_s1(old: u32) -> u32 { ((old & 0xC03FFFFFu32) | 0x28400000u32) }
+pub fn c6_zb_rx_auto_sel() needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A2C48u64)
+    soc.reg_write32(0x600A2C48u64, c6_zb_rx_auto_sel_s0(v0))
+    let v1 = soc.reg_read32(0x600A2C48u64)
+    soc.reg_write32(0x600A2C48u64, c6_zb_rx_auto_sel_s1(v1))
+}
+
+pub fn c6_bt_agc_restart_set_s0(old: u32) -> u32 { (old & 0xEFFFFFFFu32) }
+pub fn c6_bt_agc_restart_set_s1(old: u32) -> u32 { (old | 0x80000000u32) }
+pub fn c6_bt_agc_restart_set_s2(old: u32) -> u32 { (old | 0x800000u32) }
+pub fn c6_bt_agc_restart_set_s3(old: u32) -> u32 { ((old & 0xFFFFFFu32) | 0xF4000000u32) }
+pub fn c6_bt_agc_restart_set_s4(old: u32) -> u32 { ((old & 0xFFFFFFu32) | 0x14000000u32) }
+pub fn c6_bt_agc_restart_set_s5(old: u32) -> u32 { ((old & 0xFF00FFFFu32) | 0x140000u32) }
+pub fn c6_bt_agc_restart_set_s6(old: u32) -> u32 { ((old & 0xFFFF00FFu32) | 0x1400u32) }
+pub fn c6_bt_agc_restart_set_s7(old: u32) -> u32 { ((old & 0xFF00FFFFu32) | 0xEC0000u32) }
+pub fn c6_bt_agc_restart_set_s8(old: u32) -> u32 { ((old & 0xFFFF00FFu32) | 0xEC00u32) }
+pub fn c6_bt_agc_restart_set_s9(old: u32) -> u32 { ((old & 0xFFFFFF00u32) | 0xECu32) }
+pub fn c6_bt_agc_restart_set_s10(old: u32) -> u32 { ((old & 0xFFFFFF00u32) | 0x14u32) }
+pub fn c6_bt_agc_restart_set_s11(old: u32) -> u32 { ((old & 0xFFFFFFu32) | 0xEC000000u32) }
+pub fn c6_bt_agc_restart_set_s12(old: u32) -> u32 { ((old & 0xFFFFFFu32) | 0x5A000000u32) }
+pub fn c6_bt_agc_restart_set_s13(old: u32) -> u32 { ((old & 0xFFFF00FFu32) | 0xA600u32) }
+pub fn c6_bt_agc_restart_set_s14(old: u32) -> u32 { ((old & 0xFFFFFFu32) | 0xA0000000u32) }
+pub fn c6_bt_agc_restart_set_s15(old: u32) -> u32 { ((old & 0xFFFFFFu32) | 0x19000000u32) }
+pub fn c6_bt_agc_restart_set_s16(old: u32) -> u32 { ((old & 0xFF00FFFFu32) | 0xE70000u32) }
+pub fn c6_bt_agc_restart_set_s17(old: u32) -> u32 { ((old & 0xFF00FFFFu32) | 0x2D0000u32) }
+pub fn c6_bt_agc_restart_set_s18(old: u32) -> u32 { ((old & 0xFFFFFF00u32) | 0xD3u32) }
+pub fn c6_bt_agc_restart_set_s19(old: u32) -> u32 { ((old & 0xFF00FFFFu32) | 0xA60000u32) }
+pub fn c6_bt_agc_restart_set_s20(old: u32) -> u32 { ((old & 0xFFFFF8FFu32) | 0x600u32) }
+pub fn c6_bt_agc_restart_set_s21(old: u32) -> u32 { ((old & 0xFFFFC7FFu32) | 0x3000u32) }
+pub fn c6_bt_agc_restart_set_s22(old: u32) -> u32 { ((old & 0xFFFFFF1Fu32) | 0xC0u32) }
+pub fn c6_bt_agc_restart_set_s23(old: u32) -> u32 { ((old & 0xFFFFFFE3u32) | 0x18u32) }
+pub fn c6_bt_agc_restart_set_s24(old: u32) -> u32 { ((old & 0xFFFE3FFFu32) | 0x18000u32) }
+pub fn c6_bt_agc_restart_set_s25(old: u32) -> u32 { ((old & 0xFFFF03FFu32) | 0xC00u32) }
+pub fn c6_bt_agc_restart_set_s26(old: u32) -> u32 { (old | 0x10000000u32) }
+pub fn c6_bt_agc_restart_set() needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A2888u64)
+    soc.reg_write32(0x600A2888u64, c6_bt_agc_restart_set_s0(v0))
+    let v1 = soc.reg_read32(0x600A28BCu64)
+    soc.reg_write32(0x600A28BCu64, c6_bt_agc_restart_set_s1(v1))
+    let v2 = soc.reg_read32(0x600A2884u64)
+    soc.reg_write32(0x600A2884u64, c6_bt_agc_restart_set_s2(v2))
+    let v3 = soc.reg_read32(0x600A2884u64)
+    soc.reg_write32(0x600A2884u64, c6_bt_agc_restart_set_s3(v3))
+    let v4 = soc.reg_read32(0x600A28E0u64)
+    soc.reg_write32(0x600A28E0u64, c6_bt_agc_restart_set_s4(v4))
+    let v5 = soc.reg_read32(0x600A28E0u64)
+    soc.reg_write32(0x600A28E0u64, c6_bt_agc_restart_set_s5(v5))
+    let v6 = soc.reg_read32(0x600A28E0u64)
+    soc.reg_write32(0x600A28E0u64, c6_bt_agc_restart_set_s6(v6))
+    let v7 = soc.reg_read32(0x600A28E4u64)
+    soc.reg_write32(0x600A28E4u64, c6_bt_agc_restart_set_s7(v7))
+    let v8 = soc.reg_read32(0x600A28E4u64)
+    soc.reg_write32(0x600A28E4u64, c6_bt_agc_restart_set_s8(v8))
+    let v9 = soc.reg_read32(0x600A28E4u64)
+    soc.reg_write32(0x600A28E4u64, c6_bt_agc_restart_set_s9(v9))
+    let v10 = soc.reg_read32(0x600A28E0u64)
+    soc.reg_write32(0x600A28E0u64, c6_bt_agc_restart_set_s10(v10))
+    let v11 = soc.reg_read32(0x600A28E8u64)
+    soc.reg_write32(0x600A28E8u64, c6_bt_agc_restart_set_s11(v11))
+    let v12 = soc.reg_read32(0x600A28ECu64)
+    soc.reg_write32(0x600A28ECu64, c6_bt_agc_restart_set_s12(v12))
+    let v13 = soc.reg_read32(0x600A28ECu64)
+    soc.reg_write32(0x600A28ECu64, c6_bt_agc_restart_set_s13(v13))
+    let v14 = soc.reg_read32(0x600A28F0u64)
+    soc.reg_write32(0x600A28F0u64, c6_bt_agc_restart_set_s14(v14))
+    let v15 = soc.reg_read32(0x600A28E4u64)
+    soc.reg_write32(0x600A28E4u64, c6_bt_agc_restart_set_s15(v15))
+    let v16 = soc.reg_read32(0x600A28E8u64)
+    soc.reg_write32(0x600A28E8u64, c6_bt_agc_restart_set_s16(v16))
+    let v17 = soc.reg_read32(0x600A28ECu64)
+    soc.reg_write32(0x600A28ECu64, c6_bt_agc_restart_set_s17(v17))
+    let v18 = soc.reg_read32(0x600A28ECu64)
+    soc.reg_write32(0x600A28ECu64, c6_bt_agc_restart_set_s18(v18))
+    let v19 = soc.reg_read32(0x600A28F0u64)
+    soc.reg_write32(0x600A28F0u64, c6_bt_agc_restart_set_s19(v19))
+    let v20 = soc.reg_read32(0x600A28DCu64)
+    soc.reg_write32(0x600A28DCu64, c6_bt_agc_restart_set_s20(v20))
+    let v21 = soc.reg_read32(0x600A28DCu64)
+    soc.reg_write32(0x600A28DCu64, c6_bt_agc_restart_set_s21(v21))
+    let v22 = soc.reg_read32(0x600A28DCu64)
+    soc.reg_write32(0x600A28DCu64, c6_bt_agc_restart_set_s22(v22))
+    let v23 = soc.reg_read32(0x600A28DCu64)
+    soc.reg_write32(0x600A28DCu64, c6_bt_agc_restart_set_s23(v23))
+    let v24 = soc.reg_read32(0x600A28DCu64)
+    soc.reg_write32(0x600A28DCu64, c6_bt_agc_restart_set_s24(v24))
+    let v25 = soc.reg_read32(0x600A28E8u64)
+    soc.reg_write32(0x600A28E8u64, c6_bt_agc_restart_set_s25(v25))
+    let v26 = soc.reg_read32(0x600A28DCu64)
+    soc.reg_write32(0x600A28DCu64, c6_bt_agc_restart_set_s26(v26))
+}
+
+pub fn c6_bt_agc_recorrect_set_s0(old: u32) -> u32 { (old | 0x100u32) }
+pub fn c6_bt_agc_recorrect_set_s1(old: u32) -> u32 { ((old & 0xFFFFC1FFu32) | 0x1400u32) }
+pub fn c6_bt_agc_recorrect_set_s2(old: u32) -> u32 { (old | 0xA0u32) }
+pub fn c6_bt_agc_recorrect_set_s3(old: u32) -> u32 { (old | 0x2000u32) }
+pub fn c6_bt_agc_recorrect_set_s4(old: u32) -> u32 { (old & 0xFFFFFEBFu32) }
+pub fn c6_bt_agc_recorrect_set_s5(old: u32) -> u32 { (old | 0x20u32) }
+pub fn c6_bt_agc_recorrect_set_s6(old: u32) -> u32 { (old | 0x1800u32) }
+pub fn c6_bt_agc_recorrect_set_s7(old: u32) -> u32 { ((old & 0xFFFFF83Fu32) | 0x280u32) }
+pub fn c6_bt_agc_recorrect_set_s8(old: u32) -> u32 { ((old & 0xFFFFC1FFu32) | 0x1400u32) }
+pub fn c6_bt_agc_recorrect_set_s9(old: u32) -> u32 { ((old & 0xFFFFFE0Fu32) | 0xA0u32) }
+pub fn c6_bt_agc_recorrect_set_s10(old: u32) -> u32 { ((old & 0xFFFFFFE0u32) | 0xAu32) }
+pub fn c6_bt_agc_recorrect_set_s11(old: u32) -> u32 { ((old & 0xFFFFFFu32) | 0xF000000u32) }
+pub fn c6_bt_agc_recorrect_set() needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A28B4u64)
+    soc.reg_write32(0x600A28B4u64, c6_bt_agc_recorrect_set_s0(v0))
+    let v1 = soc.reg_read32(0x600A28B4u64)
+    soc.reg_write32(0x600A28B4u64, c6_bt_agc_recorrect_set_s1(v1))
+    let v2 = soc.reg_read32(0x600A28BCu64)
+    soc.reg_write32(0x600A28BCu64, c6_bt_agc_recorrect_set_s2(v2))
+    let v3 = soc.reg_read32(0x600A2868u64)
+    soc.reg_write32(0x600A2868u64, c6_bt_agc_recorrect_set_s3(v3))
+    let v4 = soc.reg_read32(0x600A28BCu64)
+    soc.reg_write32(0x600A28BCu64, c6_bt_agc_recorrect_set_s4(v4))
+    let v5 = soc.reg_read32(0x600A2868u64)
+    soc.reg_write32(0x600A2868u64, c6_bt_agc_recorrect_set_s5(v5))
+    let v6 = soc.reg_read32(0x600A2868u64)
+    soc.reg_write32(0x600A2868u64, c6_bt_agc_recorrect_set_s6(v6))
+    let v7 = soc.reg_read32(0x600A2868u64)
+    soc.reg_write32(0x600A2868u64, c6_bt_agc_recorrect_set_s7(v7))
+    let v8 = soc.reg_read32(0x600A28B0u64)
+    soc.reg_write32(0x600A28B0u64, c6_bt_agc_recorrect_set_s8(v8))
+    let v9 = soc.reg_read32(0x600A28B0u64)
+    soc.reg_write32(0x600A28B0u64, c6_bt_agc_recorrect_set_s9(v9))
+    let v10 = soc.reg_read32(0x600A2868u64)
+    soc.reg_write32(0x600A2868u64, c6_bt_agc_recorrect_set_s10(v10))
+    let v11 = soc.reg_read32(0x600A286Cu64)
+    soc.reg_write32(0x600A286Cu64, c6_bt_agc_recorrect_set_s11(v11))
+}
+
+pub fn c6_bt_agc_v2_set_s0(old: u32) -> u32 { (old | 8u32) }
+pub fn c6_bt_agc_v2_set_s1(old: u32) -> u32 { (old | 4u32) }
+pub fn c6_bt_agc_v2_set_s2(old: u32) -> u32 { (old | 1u32) }
+pub fn c6_bt_agc_v2_set_s3(old: u32) -> u32 { ((old & 0xFFFFF01Fu32) | 0x140u32) }
+pub fn c6_bt_agc_v2_set_s4(old: u32) -> u32 { ((old & 0xFFE03FFFu32) | 0x2C000u32) }
+pub fn c6_bt_agc_v2_set_s5(old: u32) -> u32 { ((old & 0xFFFFFF80u32) | 0x2Du32) }
+pub fn c6_bt_agc_v2_set_s6(old: u32) -> u32 { ((old & 0xF01FFFFFu32) | 0x5A00000u32) }
+pub fn c6_bt_agc_v2_set_s7(old: u32) -> u32 { ((old & 0x803FFFFFu32) | 0x7D800000u32) }
+pub fn c6_bt_agc_v2_set_s8(old: u32) -> u32 { ((old & 0xFFC01FFFu32) | 0x34C000u32) }
+pub fn c6_bt_agc_v2_set_s9(old: u32) -> u32 { ((old & 0x1FFFFFFu32) | 0x3C000000u32) }
+pub fn c6_bt_agc_v2_set_s10(old: u32) -> u32 { ((old & 0xFE03FFFFu32) | 0x500000u32) }
+pub fn c6_bt_agc_v2_set_s11(old: u32) -> u32 { ((old & 0xFFFC07FFu32) | 0x5000u32) }
+pub fn c6_bt_agc_v2_set_s12(old: u32) -> u32 { ((old & 0xFFFFF80Fu32) | 0xA0u32) }
+pub fn c6_bt_agc_v2_set_s13(old: u32) -> u32 { ((old & 0x1FFFFFFu32) | 0x14000000u32) }
+pub fn c6_bt_agc_v2_set_s14(old: u32) -> u32 { (old & 0xFFFFFF00u32) }
+pub fn c6_bt_agc_v2_set_s15(old: u32) -> u32 { ((old & 0xFFFF00FFu32) | 0x5A00u32) }
+pub fn c6_bt_agc_v2_set_s16(old: u32) -> u32 { ((old & 0xF01FFFFFu32) | 0x1400000u32) }
+pub fn c6_bt_agc_v2_set() needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A2058u64)
+    soc.reg_write32(0x600A2058u64, c6_bt_agc_v2_set_s0(v0))
+    let v1 = soc.reg_read32(0x600A2058u64)
+    soc.reg_write32(0x600A2058u64, c6_bt_agc_v2_set_s1(v1))
+    let v2 = soc.reg_read32(0x600A2854u64)
+    soc.reg_write32(0x600A2854u64, c6_bt_agc_v2_set_s2(v2))
+    let v3 = soc.reg_read32(0x600A282Cu64)
+    soc.reg_write32(0x600A282Cu64, c6_bt_agc_v2_set_s3(v3))
+    let v4 = soc.reg_read32(0x600A2828u64)
+    soc.reg_write32(0x600A2828u64, c6_bt_agc_v2_set_s4(v4))
+    let v5 = soc.reg_read32(0x600A2828u64)
+    soc.reg_write32(0x600A2828u64, c6_bt_agc_v2_set_s5(v5))
+    let v6 = soc.reg_read32(0x600A2828u64)
+    soc.reg_write32(0x600A2828u64, c6_bt_agc_v2_set_s6(v6))
+    let v7 = soc.reg_read32(0x600A28C8u64)
+    soc.reg_write32(0x600A28C8u64, c6_bt_agc_v2_set_s7(v7))
+    let v8 = soc.reg_read32(0x600A28C8u64)
+    soc.reg_write32(0x600A28C8u64, c6_bt_agc_v2_set_s8(v8))
+    let v9 = soc.reg_read32(0x600A28D0u64)
+    soc.reg_write32(0x600A28D0u64, c6_bt_agc_v2_set_s9(v9))
+    let v10 = soc.reg_read32(0x600A28D0u64)
+    soc.reg_write32(0x600A28D0u64, c6_bt_agc_v2_set_s10(v10))
+    let v11 = soc.reg_read32(0x600A28D0u64)
+    soc.reg_write32(0x600A28D0u64, c6_bt_agc_v2_set_s11(v11))
+    let v12 = soc.reg_read32(0x600A28D0u64)
+    soc.reg_write32(0x600A28D0u64, c6_bt_agc_v2_set_s12(v12))
+    let v13 = soc.reg_read32(0x600A28D4u64)
+    soc.reg_write32(0x600A28D4u64, c6_bt_agc_v2_set_s13(v13))
+    let v14 = soc.reg_read32(0x600A28A0u64)
+    soc.reg_write32(0x600A28A0u64, c6_bt_agc_v2_set_s14(v14))
+    let v15 = soc.reg_read32(0x600A28A0u64)
+    soc.reg_write32(0x600A28A0u64, c6_bt_agc_v2_set_s15(v15))
+    let v16 = soc.reg_read32(0x600A2824u64)
+    soc.reg_write32(0x600A2824u64, c6_bt_agc_v2_set_s16(v16))
+}
+
+pub fn c6_set_gauss_coeff_1m_s0(old: u32) -> u32 { (old & 0x0FFFFFFFu32) }
+pub fn c6_set_gauss_coeff_1m_s1(old: u32) -> u32 { (old & 0xF07FFFFFu32) }
+pub fn c6_set_gauss_coeff_1m_s2(old: u32) -> u32 { ((old & 0xFF81FFFFu32) | 0x40000u32) }
+pub fn c6_set_gauss_coeff_1m_s3(old: u32) -> u32 { ((old & 0xFFFE03FFu32) | 0x2800u32) }
+pub fn c6_set_gauss_coeff_1m_s4(old: u32) -> u32 { ((old & 0xFFFFFC03u32) | 0xB8u32) }
+pub fn c6_set_gauss_coeff_1m_s5(old: u32) -> u32 { ((old & 0x7FFFFFu32) | 0x4D800000u32) }
+pub fn c6_set_gauss_coeff_1m_s6(old: u32) -> u32 { ((old & 0xFF801FFFu32) | 0x31E000u32) }
+pub fn c6_set_gauss_coeff_1m_s7(old: u32) -> u32 { ((old & 0xFFFFE003u32) | 0xC60u32) }
+pub fn c6_set_gauss_coeff_1m_s8(old: u32) -> u32 { ((old & 0x1FFFFFu32) | 0x9CC00000u32) }
+pub fn c6_set_gauss_coeff_1m_s9(old: u32) -> u32 { ((old & 0xFFE003FFu32) | 0x19C000u32) }
+pub fn c6_set_gauss_coeff_1m_s10(old: u32) -> u32 { ((old & 0x1FFFFFu32) | 0xEC400000u32) }
+pub fn c6_set_gauss_coeff_1m_s11(old: u32) -> u32 { ((old & 0xFFE003FFu32) | 0x1F1C00u32) }
+pub fn c6_set_gauss_coeff_1m() needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A20E0u64)
+    soc.reg_write32(0x600A20E0u64, c6_set_gauss_coeff_1m_s0(v0))
+    let v1 = soc.reg_read32(0x600A20E0u64)
+    soc.reg_write32(0x600A20E0u64, c6_set_gauss_coeff_1m_s1(v1))
+    let v2 = soc.reg_read32(0x600A20E0u64)
+    soc.reg_write32(0x600A20E0u64, c6_set_gauss_coeff_1m_s2(v2))
+    let v3 = soc.reg_read32(0x600A20E0u64)
+    soc.reg_write32(0x600A20E0u64, c6_set_gauss_coeff_1m_s3(v3))
+    let v4 = soc.reg_read32(0x600A20E0u64)
+    soc.reg_write32(0x600A20E0u64, c6_set_gauss_coeff_1m_s4(v4))
+    let v5 = soc.reg_read32(0x600A20E4u64)
+    soc.reg_write32(0x600A20E4u64, c6_set_gauss_coeff_1m_s5(v5))
+    let v6 = soc.reg_read32(0x600A20E4u64)
+    soc.reg_write32(0x600A20E4u64, c6_set_gauss_coeff_1m_s6(v6))
+    let v7 = soc.reg_read32(0x600A20E4u64)
+    soc.reg_write32(0x600A20E4u64, c6_set_gauss_coeff_1m_s7(v7))
+    let v8 = soc.reg_read32(0x600A20E8u64)
+    soc.reg_write32(0x600A20E8u64, c6_set_gauss_coeff_1m_s8(v8))
+    let v9 = soc.reg_read32(0x600A20E8u64)
+    soc.reg_write32(0x600A20E8u64, c6_set_gauss_coeff_1m_s9(v9))
+    let v10 = soc.reg_read32(0x600A20ECu64)
+    soc.reg_write32(0x600A20ECu64, c6_set_gauss_coeff_1m_s10(v10))
+    let v11 = soc.reg_read32(0x600A20ECu64)
+    soc.reg_write32(0x600A20ECu64, c6_set_gauss_coeff_1m_s11(v11))
+}
+
+pub fn c6_set_gauss_coeff_2m_s0(old: u32) -> u32 { (old & 0x1FFFFFFu32) }
+pub fn c6_set_gauss_coeff_2m_s1(old: u32) -> u32 { ((old & 0xFE01FFFFu32) | 0xE0000u32) }
+pub fn c6_set_gauss_coeff_2m_s2(old: u32) -> u32 { ((old & 0xFFFE00FFu32) | 0x6900u32) }
+pub fn c6_set_gauss_coeff_2m_s3(old: u32) -> u32 { ((old & 0x3FFFFFu32) | 0x96000000u32) }
+pub fn c6_set_gauss_coeff_2m_s4(old: u32) -> u32 { ((old & 0xFFC007FFu32) | 0x2D3800u32) }
+pub fn c6_set_gauss_coeff_2m_s5(old: u32) -> u32 { ((old & 0xFFFFF800u32) | 0x78Fu32) }
+pub fn c6_set_gauss_coeff_2m() needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A20F0u64)
+    soc.reg_write32(0x600A20F0u64, c6_set_gauss_coeff_2m_s0(v0))
+    let v1 = soc.reg_read32(0x600A20F0u64)
+    soc.reg_write32(0x600A20F0u64, c6_set_gauss_coeff_2m_s1(v1))
+    let v2 = soc.reg_read32(0x600A20F0u64)
+    soc.reg_write32(0x600A20F0u64, c6_set_gauss_coeff_2m_s2(v2))
+    let v3 = soc.reg_read32(0x600A20F4u64)
+    soc.reg_write32(0x600A20F4u64, c6_set_gauss_coeff_2m_s3(v3))
+    let v4 = soc.reg_read32(0x600A20F4u64)
+    soc.reg_write32(0x600A20F4u64, c6_set_gauss_coeff_2m_s4(v4))
+    let v5 = soc.reg_read32(0x600A20F4u64)
+    soc.reg_write32(0x600A20F4u64, c6_set_gauss_coeff_2m_s5(v5))
+}
+
+pub fn c6_ieee802154_txon_delay_set_s0(old: u32) -> u32 { ((old & 0xFFFFFC00u32) | 0x23u32) }
+pub fn c6_ieee802154_txon_delay_set_s1(old: u32) -> u32 { ((old & 0xFFFFF800u32) | 0x32u32) }
+pub fn c6_ieee802154_txon_delay_set_s2(old: u32) -> u32 { ((old & 0xFFFFFC00u32) | 0x7Fu32) }
+pub fn c6_ieee802154_txon_delay_set_s3(old: u32) -> u32 { (old & 0xFFFFFFC0u32) }
+pub fn c6_ieee802154_txon_delay_set() needs { soc.Mmio } {
+    let v0 = soc.reg_read32(0x600A3104u64)
+    soc.reg_write32(0x600A3104u64, c6_ieee802154_txon_delay_set_s0(v0))
+    let v1 = soc.reg_read32(0x600A3110u64)
+    soc.reg_write32(0x600A3110u64, c6_ieee802154_txon_delay_set_s1(v1))
+    let v2 = soc.reg_read32(0x600A3114u64)
+    soc.reg_write32(0x600A3114u64, c6_ieee802154_txon_delay_set_s2(v2))
+    let v3 = soc.reg_read32(0x600A310Cu64)
+    soc.reg_write32(0x600A310Cu64, c6_ieee802154_txon_delay_set_s3(v3))
+}
+
+
+test "bt baseband v2 init helpers match libbtbb masks" {
+    assert c6_bt_bb_tx_set_s0(0xFFFF_FFFFu32) == 0xFFFF28FFu32
+    assert c6_bt_bb_tx_set_s2(0u32, 1u32) == 0x00020000u32
+    assert c6_bt_set_rx_comp_s0(0u32, 0x0Cu32) == 0x00000600u32
+    assert c6_bt_set_rx_comp_s1(0xFFFF_FFFFu32, 0x0Cu32) == 0xFFFF_FF8Cu32
+    assert c6_bt_bb_rx_set_s1(0u32, 4u32) == 0x02000000u32
+    assert c6_bt_bb_rx_set_s2(0u32) == 0x199A0000u32
+    assert c6_bt_bb_rx_set_s11(0u32) == 0x00000014u32
+    assert c6_bt_bb_tx_cca_period_s0(0u32, 0x30u32, 0x14u32) == 0x03800000u32
+    assert c6_bt_bb_set_zb_tx_on_delay_s0(0u32, 0x1Du32) == 0x18000000u32
+}
+

@@ -1,0 +1,57 @@
+/// Pure-Blood IEEE 802.11 2.4 GHz probe-request frame builder for the Wi-Fi
+/// SCAN flow: management header, SSID/rates/DS IEs, and little-endian FCS.
+namespace purebloodeddeviceverify
+
+pub const WIFI_PROBE_PACKET_LEN: u64 = 43u64
+
+/// IEEE 802.3 CRC-32 (reflected polynomial 0xEDB88320, init/final 0xFFFFFFFF).
+pub fn wifi_crc32(data: [u8]) -> u32 {
+    let crc: u32 = 0xFFFF_FFFFu32
+    for i in 0..data.len() {
+        crc = crc ^ data[i].to_u32()
+        let bit: u32 = 0u32
+        while bit < 8u32 {
+            if (crc & 1u32) != 0u32 { crc = (crc >> 1u32) ^ 0xEDB8_8320u32 } else { crc = crc >> 1u32 }
+            bit += 1u32
+        }
+    }
+    crc ^ 0xFFFF_FFFFu32
+}
+
+/// Builds a broadcast probe request (wildcard SSID, 8 basic rates, DS channel
+/// `channel` 1..13), appends little-endian FCS, and returns the CRC; returns 0
+/// for an invalid channel or too-small output buffer. The fixed probe frame
+/// has a nonzero FCS for every channel 1..13, so 0 is unambiguous here.
+pub fn wifi_probe_request(channel: u32, mut out: [u8]) -> u32 {
+    if channel < 1u32 || channel > 13u32 || out.len() < WIFI_PROBE_PACKET_LEN { return 0u32 }
+    let body: [u8; 43] = [
+        0x40u8, 0x00u8, 0x00u8, 0x00u8,
+        0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+        0xC6u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x06u8,
+        0xC6u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x06u8,
+        0x00u8, 0x00u8,
+        0x00u8, 0x00u8,
+        0x01u8, 0x08u8, 0x82u8, 0x84u8, 0x8Bu8, 0x96u8, 0x0Cu8, 0x12u8, 0x18u8, 0x24u8,
+        0x03u8, 0x01u8, channel.to_u8(),
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let crc: u32 = wifi_crc32(body[0..39u64])
+    for i in 0..39u64 { out[i] = body[i] }
+    out[39] = (crc & 0xFFu32).to_u8()
+    out[40] = ((crc >> 8u32) & 0xFFu32).to_u8()
+    out[41] = ((crc >> 16u32) & 0xFFu32).to_u8()
+    out[42] = ((crc >> 24u32) & 0xFFu32).to_u8()
+    crc
+}
+
+test "Wi-Fi probe request channel 6 frame and FCS match reference bytes" {
+    let pkt: [u8; 43] = [0u8; 43]
+    let crc = wifi_probe_request(6u32, mut pkt[0..43u64])
+    assert crc == 0x6F6E879Au32
+    assert pkt[0] == 0x40u8 && pkt[1] == 0x00u8 && pkt[4] == 0xFFu8
+    assert pkt[10] == 0xC6u8 && pkt[15] == 0x06u8
+    assert pkt[36] == 0x03u8 && pkt[37] == 0x01u8 && pkt[38] == 0x06u8
+    assert pkt[39] == 0x9Au8 && pkt[40] == 0x87u8 && pkt[41] == 0x6Eu8 && pkt[42] == 0x6Fu8
+    let bad: [u8; 43] = [0u8; 43]
+    assert wifi_probe_request(0u32, mut bad[0..43u64]) == 0u32
+}

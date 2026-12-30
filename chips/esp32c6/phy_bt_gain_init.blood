@@ -1,0 +1,180 @@
+/// Pure-Blood ESP32-C6 BT TX gain setup wrappers from libphy phy_tx_gain.o:
+/// `bt_get_tx_tab`, `set_tx_gain_mem`, `bt_set_tx_gain`.
+namespace esp32c6
+
+/// `bt_get_tx_tab(a0=out_tab_c, a1=out_tab_b, a2=out_tab_a, a3=debug)` from
+/// phy_tx_gain.o: copies table1 rodata+0x44 (C6_PHY_BT_TX_TAB1), zeroes
+/// table2 (14 i16), copies table3 rodata+0x60 (C6_PHY_BT_TX_TAB3); calls
+/// bt_get_tx_gain_new with cal_b1=sign8(phy_param+0xfc), target=sign8(
+/// phy_param+0xfe), offset=sign8(u8(phy_param+0x124)-u8(phy_param+8)),
+/// start_level=-96, step=12, debug prints omitted. Returns the gain tables.
+pub fn c6_rom_bt_get_tx_tab(
+        param_fc: i8,
+        param_fe: i8,
+        param_8: u8,
+        param_124: u8,
+        debug: bool) -> BtTxGainTables {
+    let diff: u32 = (param_124.to_u32().wrapping_sub(param_8.to_u32())) & 0xFFu32
+    let offset: i32 = c6_phy_sign8(diff.to_i32())
+    let zeros: [i16; 14] = [0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16]
+    c6_rom_bt_get_tx_gain_new(param_fc, param_fe.to_i32(), offset, C6_PHY_BT_TX_TAB1, zeros, C6_PHY_BT_TX_TAB3, -96i32, 12i32, debug)
+}
+
+/// `set_tx_gain_mem(sel, count, tab_c, tab_b, tab_a, dco_a104, param_d0)` from
+/// phy_tx_gain.o: starts with force_txrx_off(true) and ends with
+/// force_txrx_off(false); base=(sel!=0?0x20:0)+((reg 0x600A0410>>24)&0xFF)
+/// (u8). For i in 0..count-1: gain=u16 tab_b[i]; idx=bt_bb_to_index(gain) when
+/// sel else txbbgain_to_index(gain); load dco_a104[idx][0..3]; build
+/// write_gain_mem args per ROM bit packing (tab_c low3 bits, sign byte
+/// tab_a[i], gain bits, dco words, param_d0 (u16 read from phy_param+0xd0)
+/// low13) and call
+/// write_gain_mem_new(a0,a1,a2,zext8(base+i)).
+pub fn c6_rom_set_tx_gain_mem(
+        sel: u32,
+        count: u32,
+        tab_c: [u16; 32],
+        tab_b: [u16; 32],
+        tab_a: [i8; 32],
+        dco_a104: [[u16; 4]; 5],
+        param_d0: u16,
+        delay_us: fn(u32) -> ()) needs { soc.Mmio } {
+    let r: u32 = (soc.reg_read32(0x600A_0410u64) >> 24u32) & 0xFFu32
+    let base: u32 = ((if sel != 0u32 { 0x20u32 } else { 0u32 }) + r) & 0xFFu32
+    c6_phy_force_txrx_off(true, delay_us)
+    let i: u32 = 0u32
+    while i < count {
+        let s11v: u32 = tab_b[i.to_u64()].to_u32()
+        let idx: u32 = if sel != 0u32 { c6_rom_bt_bb_to_index(s11v) } else { c6_phy_txbbgain_to_index(s11v) }
+        let entry: [u16; 4] = dco_a104[idx.to_u64()]
+        let t0: u32 = entry[0u64].to_u32()
+        let t1: u32 = entry[1u64].to_u32()
+        let t2: u32 = entry[2u64].to_u32()
+        let t3: u32 = entry[3u64].to_u32()
+        let tc: u32 = tab_c[i.to_u64()].to_u32()
+        let ta: i32 = tab_a[i.to_u64()].to_i32()
+        let low3: u32 = tc & 7u32
+        let a6: u32 = ((ta << 7i32).to_u32()) | (low3 >> 1u32)
+        let a1_0: u32 = (t0 << 8u32) | (t1 >> 1u32)
+        let a0hi: u32 = (((s11v >> 6u32) & 0xFFu32) << 17u32)
+        let a4sh: u32 = low3 << 31u32
+        let a1: u32 = a1_0 | a0hi | a4sh | ((s11v & 0x3Fu32) << 20u32) | 0x1000_0000u32
+        let a4v: u32 = (t2 << 22u32) | (t1 << 31u32) | (t3 << 13u32)
+        let a0: u32 = (param_d0.to_u32() & 0x1FFFu32) | a4v
+        let a2: u32 = ((tc >> 1u32) & 0x1Cu32) | a6
+        let a3: u32 = (base + i) & 0xFFu32
+        c6_phy_write_gain_mem_new(a0, a1, a2, a3)
+        i += 1u32
+    }
+    c6_phy_force_txrx_off(false, delay_us)
+}
+
+/// `bt_set_tx_gain(debug)` from phy_tx_gain.o: bt_get_tx_tab into three
+/// tables then set_tx_gain_mem(sel=1,count=16,tab_c,tab_b,tab_a,dco_a104,
+/// param_d0). Returns the generated tables (ROM discards them).
+pub fn c6_rom_bt_set_tx_gain(
+        debug: bool,
+        param_fc: i8,
+        param_fe: i8,
+        param_8: u8,
+        param_124: u8,
+        dco_a104: [[u16; 4]; 5],
+        param_d0: u16,
+        delay_us: fn(u32) -> ()) -> BtTxGainTables needs { soc.Mmio } {
+    let t = c6_rom_bt_get_tx_tab(param_fc, param_fe, param_8, param_124, debug)
+    c6_rom_set_tx_gain_mem(1u32, 16u32, pad16u(t.tab_c), pad16u(t.tab_b), pad16i(t.tab_a), dco_a104, param_d0, delay_us)
+    t
+}
+
+priv fn pad16u(t: [u16; 16]) -> [u16; 32] {
+    [t[0u64], t[1u64], t[2u64], t[3u64], t[4u64], t[5u64], t[6u64], t[7u64], t[8u64], t[9u64], t[10u64], t[11u64], t[12u64], t[13u64], t[14u64], t[15u64],
+     0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+}
+
+priv fn pad16i(t: [i8; 16]) -> [i8; 32] {
+    [t[0u64], t[1u64], t[2u64], t[3u64], t[4u64], t[5u64], t[6u64], t[7u64], t[8u64], t[9u64], t[10u64], t[11u64], t[12u64], t[13u64], t[14u64], t[15u64],
+     0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8]
+}
+
+@derive(Copy)
+priv struct BtGainInitMockState {
+    txrx: u32,
+    g0: u32,
+    g1: u32,
+    g2: u32,
+    ctrl: u32,
+    writes: u32,
+}
+
+priv service BtGainInitMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer BtGainInitMockMmio: soc.Mmio, BtGainInitMock {
+    let state: std.sync.Shared<std.sync.Mutex<BtGainInitMockState>> =
+        std.sync.Shared.new_mutex<BtGainInitMockState>(BtGainInitMockState {
+            txrx: 0xFFFF_FFFFu32, g0: 0u32, g1: 0u32, g2: 0u32, ctrl: 0xABC0_0123u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<BtGainInitMockState, u32>(state, |mut s: BtGainInitMockState| -> u32 {
+            if addr == C6_PHY_RF_TXRX_CTRL_REG { return s.txrx }
+            if addr == C6_PHY_GAIN_MEM0_REG { return s.g0 }
+            if addr == C6_PHY_GAIN_MEM1_REG { return s.g1 }
+            if addr == C6_PHY_GAIN_MEM2_REG { return s.g2 }
+            if addr == C6_PHY_GAIN_CTRL_REG { return s.ctrl }
+            if addr == 0x600A_0410u64 { return 5u32 << 24u32 }
+            if addr == 0x600A_0910u64 { return 0u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<BtGainInitMockState, ()>(state, |mut s: BtGainInitMockState| {
+            if addr == C6_PHY_RF_TXRX_CTRL_REG { s.txrx = value }
+            if addr == C6_PHY_GAIN_MEM0_REG { s.g0 = value }
+            if addr == C6_PHY_GAIN_MEM1_REG { s.g1 = value }
+            if addr == C6_PHY_GAIN_MEM2_REG { s.g2 = value }
+            if addr == C6_PHY_GAIN_CTRL_REG { s.ctrl = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<BtGainInitMockState, ()>(state, |mut s: BtGainInitMockState| {
+            s.txrx = 0xFFFF_FFFFu32; s.g0 = 0u32; s.g1 = 0u32; s.g2 = 0u32; s.ctrl = 0xABC0_0123u32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<BtGainInitMockState, u32>(state, |mut s: BtGainInitMockState| -> u32 {
+            if kind == 0u32 { return s.g0 }
+            if kind == 1u32 { return s.g1 }
+            if kind == 2u32 { return s.g2 }
+            if kind == 3u32 { return s.ctrl }
+            if kind == 4u32 { return s.txrx }
+            s.writes
+        })
+    }
+}
+
+priv fn bt_gain_init_no_delay(_us: u32) {}
+
+test "C6 ROM bt_get_tx_tab and set_tx_gain_mem packing" {
+    let t = c6_rom_bt_get_tx_tab(0i8, 0i8, 0u8, 0u8, false)
+    assert t.tab_c[0] == 2u16
+    assert t.tab_b[0] == 0u16
+    assert t.tab_a[0] == 8i8
+    provide { BtGainInitMockMmio } {
+        BtGainInitMock.reset()
+        let zeros: [[u16; 4]; 5] = [[0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16]]
+        let dco: [[u16; 4]; 5] = [[0u16, 0u16, 0u16, 0u16], [0x1111u16, 0x2222u16, 0x3333u16, 0x4444u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16]]
+        let _ = zeros
+        let tc: [u16; 32] = [7u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+        let tb: [u16; 32] = [0x80u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+        let ta: [i8; 32] = [1i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8]
+        c6_rom_set_tx_gain_mem(1u32, 1u32, tc, tb, ta, dco, 0x1234u16, bt_gain_init_no_delay)
+        assert BtGainInitMock.get(0u32) == 0xCCC8_9234u32
+        assert BtGainInitMock.get(1u32) == 0x9015_1111u32
+        assert BtGainInitMock.get(2u32) == 0x0000_0083u32
+        assert BtGainInitMock.get(3u32) == 0xABC9_2800u32
+        assert BtGainInitMock.get(5u32) > 0u32
+    }
+}

@@ -1,0 +1,57 @@
+/// Board display layer: TCA9554 LCD reset, ST77916 QSPI panel protocol.
+namespace waveshare_esp32s3_touch_lcd_1_85c
+
+pub layer Display: bsp.Display needs { drivers.I2c, drivers.Spi, drivers.LcdPanel, runtime.Time } {
+    fn init() fails { bsp.BoardError } {
+        init_bus()?
+        let tca = tca9554.Config { port: I2C_PORT, addr: ADDR_TCA9554 }
+        let _ = try { tca9554.configure_outputs(tca)? } catch { _ => fail .I2c }
+        let _ = try { tca9554.reset_output(tca, TCA_LCD_RST_PIN, 10u64, 50u64)? } catch { _ => fail .I2c }
+
+        configure_spi(LCD_PROBE_HZ)?
+        // Probe panel register 0x04 at low speed, matching the reference
+        // bring-up; a failed probe is non-fatal and only diagnostic.
+        let pcfg = panel_config()
+        let _ = try { st77916.read_reg(pcfg, 0x04u8)? } catch { st77916.Error.Lcd | st77916.Error.InvalidWindow | st77916.Error.InvalidPixels | st77916.Error.InvalidBuffer => [0u8; 4] }
+        configure_spi(LCD_RUN_HZ)?
+        let _ = try { st77916.init(pcfg)? } catch { _ => fail .Lcd }
+    }
+
+    fn width() -> u32 {
+        LCD_WIDTH
+    }
+
+    fn height() -> u32 {
+        LCD_HEIGHT
+    }
+
+    fn draw_rows(y0: u32, y1: u32, pixels: [u8]) fails { bsp.BoardError } {
+        let _ = try { st77916.draw_rows(panel_config(), y0, y1, pixels)? } catch {
+            st77916.Error.Lcd => fail .Lcd,
+            st77916.Error.InvalidWindow | st77916.Error.InvalidPixels | st77916.Error.InvalidBuffer => fail .InvalidConfig,
+        }
+    }
+
+    fn draw_rows_dma(y0: u32, y1: u32, data_addr: u64, bytes: u64, desc_addr: u64) fails { bsp.BoardError } {
+        let _ = try { st77916.draw_rows_dma(panel_config(), y0, y1, data_addr, bytes, desc_addr)? } catch {
+            st77916.Error.Lcd => fail .Lcd,
+            st77916.Error.InvalidWindow | st77916.Error.InvalidPixels | st77916.Error.InvalidBuffer => fail .InvalidConfig,
+        }
+    }
+
+    fn draw_rows_dma_start(y0: u32, y1: u32, data_addr: u64, bytes: u64, desc_addr: u64) -> drivers.SpiDmaTransfer fails { bsp.BoardError } {
+        let xfer = try { st77916.draw_rows_dma_start(panel_config(), y0, y1, data_addr, bytes, desc_addr)? } catch {
+            st77916.Error.Lcd => fail .Lcd,
+            st77916.Error.InvalidWindow | st77916.Error.InvalidPixels | st77916.Error.InvalidBuffer => fail .InvalidConfig,
+        }
+        xfer
+    }
+
+    fn wait_idle() fails { bsp.BoardError } {
+        if st77916.wait_idle(panel_config()) { () } else { fail .Timeout }
+    }
+}
+
+priv fn configure_spi(freq_hz: u32) needs { drivers.Spi } fails { bsp.BoardError } {
+    let _ = try { drivers.Spi.configure(LCD_SPI_HOST, lcd_spi_config(freq_hz))? } catch { _ => fail .Spi }
+}

@@ -1,0 +1,85 @@
+=== libphy rx_pbus_reset ===
+
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_pbus.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.rx_pbus_reset:
+
+00000000 <rx_pbus_reset>:
+   0:	1141                	addi	sp,sp,-16
+   2:	c422                	sw	s0,8(sp)
+   4:	00000437          	lui	s0,0x0
+			4: R_RISCV_HI20	g_phyFuns
+			4: R_RISCV_RELAX	*ABS*
+   8:	00042783          	lw	a5,0(s0) # 0 <rx_pbus_reset>
+			8: R_RISCV_LO12_I	g_phyFuns
+			8: R_RISCV_RELAX	*ABS*
+   c:	c226                	sw	s1,4(sp)
+   e:	4601                	li	a2,0
+  10:	5bfc                	lw	a5,116(a5)
+  12:	c606                	sw	ra,12(sp)
+  14:	84aa                	mv	s1,a0
+  16:	4585                	li	a1,1
+  18:	4505                	li	a0,1
+  1a:	9782                	jalr	a5
+  1c:	00042783          	lw	a5,0(s0)
+			1c: R_RISCV_LO12_I	g_phyFuns
+			1c: R_RISCV_RELAX	*ABS*
+  20:	1c900613          	li	a2,457
+  24:	5bfc                	lw	a5,116(a5)
+  26:	c099                	beqz	s1,2c <.L78>
+			26: R_RISCV_RVC_BRANCH	.L78
+  28:	1cb00613          	li	a2,459
+
+0000002c <.L78>:
+  2c:	4585                	li	a1,1
+  2e:	4505                	li	a0,1
+  30:	9782                	jalr	a5
+  32:	00042783          	lw	a5,0(s0)
+			32: R_RISCV_LO12_I	g_phyFuns
+			32: R_RISCV_RELAX	*ABS*
+  36:	18b00613          	li	a2,395
+  3a:	0747a303          	lw	t1,116(a5)
+  3e:	e099                	bnez	s1,44 <.L79>
+			3e: R_RISCV_RVC_BRANCH	.L79
+  40:	18900613          	li	a2,393
+
+00000044 <.L79>:
+  44:	4422                	lw	s0,8(sp)
+  46:	40b2                	lw	ra,12(sp)
+  48:	4492                	lw	s1,4(sp)
+  4a:	4585                	li	a1,1
+  4c:	4505                	li	a0,1
+  4e:	0141                	addi	sp,sp,16
+  50:	8302                	jr	t1
+=== ROM chip_v7_set_chan_ana ===
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+40005cdc <chip_v7_set_chan_ana>:
+40005cdc:	1141                	addi	sp,sp,-16
+40005cde:	c422                	sw	s0,8(sp)
+40005ce0:	40880437          	lui	s0,0x40880
+40005ce4:	ce842783          	lw	a5,-792(s0) # 4087fce8 <phy_param_rom>
+40005ce8:	c226                	sw	s1,4(sp)
+40005cea:	c606                	sw	ra,12(sp)
+40005cec:	04f7c583          	lbu	a1,79(a5)
+40005cf0:	4601                	li	a2,0
+40005cf2:	84aa                	mv	s1,a0
+40005cf4:	3f49                	jal	40005c86 <set_channel_rfpll_freq>
+40005cf6:	ce842783          	lw	a5,-792(s0)
+40005cfa:	40b2                	lw	ra,12(sp)
+40005cfc:	4422                	lw	s0,8(sp)
+40005cfe:	10979e23          	sh	s1,284(a5)
+40005d02:	4492                	lw	s1,4(sp)
+40005d04:	0141                	addi	sp,sp,16
+40005d06:	8082                	ret
+
+Disassembly of section .iram1.4:

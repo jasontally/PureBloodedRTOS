@@ -1,0 +1,225 @@
+/// Reusable ST77916 QSPI 360x360 display controller protocol component.
+///
+/// Holds the vendor V2 initialization table, CASET/RASET window commands, and
+/// RGB565 color streaming over the platform `drivers.LcdPanel` service.
+namespace st77916
+
+pub const WIDTH: u32 = 360u32
+pub const HEIGHT: u32 = 360u32
+pub const INIT_ENTRIES: u64 = 184u64
+
+// ST77916 QSPI 32-bit command word opcodes (high byte).
+priv const OPCODE_PARAM: u32 = 0x02u32 << 24u32
+priv const OPCODE_COLOR: u32 = 0x32u32 << 24u32
+priv const OPCODE_READ: u32 = 0x0Bu32 << 24u32
+
+pub const CMD_SWRESET: u32 = 0x01u32
+pub const CMD_MADCTL: u32 = 0x36u32
+pub const CMD_COLMOD: u32 = 0x3Au32
+pub const CMD_CASET: u32 = 0x2Au32
+pub const CMD_RASET: u32 = 0x2Bu32
+pub const CMD_RAMWR: u32 = 0x2Cu32
+
+/// ST77916 component failures.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Lcd
+    InvalidWindow
+    InvalidPixels
+    InvalidBuffer
+}
+
+
+/// Sends one parameter command (`0x02` opcode + 8-bit command).
+pub fn tx_param(cfg: drivers.LcdPanelConfig, cmd: u32, data: [u8]) needs { drivers.LcdPanel } fails { Error } {
+    let word: u32 = OPCODE_PARAM | ((cmd & 0xFFu32) << 8u32)
+    let _ = try { drivers.LcdPanel.tx_param(cfg, word, data)? } catch { _ => fail .Lcd }
+}
+
+/// Sends the RAMWR command (`0x32` opcode + `0x2C`) and pixel bytes.
+pub fn tx_color(cfg: drivers.LcdPanelConfig, pixels: [u8]) needs { drivers.LcdPanel } fails { Error } {
+    let word: u32 = OPCODE_COLOR | (CMD_RAMWR << 8u32)
+    let _ = try { drivers.LcdPanel.tx_color(cfg, word, pixels)? } catch { _ => fail .Lcd }
+}
+
+/// Streams RAMWR pixels from a DMA-capable buffer through `tx_color_dma`.
+pub fn tx_color_dma(
+    cfg: drivers.LcdPanelConfig,
+    data_addr: u64,
+    bytes: u64,
+    desc_addr: u64,
+) needs { drivers.LcdPanel } fails { Error } {
+    if data_addr == 0u64 || bytes == 0u64 || desc_addr == 0u64 || (desc_addr % 4u64) != 0u64 {
+        fail .InvalidBuffer
+    }
+    let word: u32 = OPCODE_COLOR | (CMD_RAMWR << 8u32)
+    let _ = try { drivers.LcdPanel.tx_color_dma(cfg, word, data_addr, bytes, desc_addr)? } catch { _ => fail .Lcd }
+}
+
+/// Reads a panel register over QSPI using the `0x0B` read opcode.
+pub fn read_reg(cfg: drivers.LcdPanelConfig, reg: u8) -> [u8; 4] needs { drivers.LcdPanel } fails { Error } {
+    let buf: [u8; 4] = [0u8; 4]
+    let word: u32 = OPCODE_READ | (reg.to_u32() << 8u32)
+    let _ = try { drivers.LcdPanel.rx_param(cfg, word, mut buf)? } catch { _ => fail .Lcd }
+    buf
+}
+
+/// Runs MADCTL/COLMOD setup and the 184-entry V2 init table (ends with display-on).
+pub fn init(cfg: drivers.LcdPanelConfig) needs { drivers.LcdPanel, runtime.Time } fails { Error } {
+    let reset_data: [u8; 0] = []
+    tx_param(cfg, CMD_SWRESET, reset_data)?
+    runtime.delay_ms(120u64)
+    let one: [u8; 1] = [0u8; 1]
+    one[0] = 0x00u8 // MADCTL: RGB order
+    tx_param(cfg, CMD_MADCTL, one)?
+    one[0] = 0x55u8 // COLMOD: RGB565
+    tx_param(cfg, CMD_COLMOD, one)?
+
+    let buf: [u8; 16] = [0u8; 16]
+    for i in 0..INIT_ENTRIES {
+        let h: u32 = INIT_HDR[i]
+        let cmd: u32 = h & 0xFFu32
+        let len: u32 = (h >> 8u32) & 0xFFu32
+        let off: u32 = (h >> 16u32) & 0xFFu32
+        let delay: u32 = (h >> 24u32) & 0xFFu32
+        if len > buf.len().to_u32() || off.to_u64() + len.to_u64() > INIT_DATA.len() { fail .Lcd }
+        for j in 0..len.to_u64() {
+            buf[j] = INIT_DATA[(off.to_u64() + j)]
+        }
+        tx_param(cfg, cmd, buf[0..len.to_u64()])?
+        if delay > 0u32 {
+            runtime.delay_ms(delay.to_u64())
+        }
+    }
+}
+
+/// Draws rows `y0..y1` (full 360-pixel width) from RGB565 bytes.
+pub fn draw_rows(
+    cfg: drivers.LcdPanelConfig,
+    y0: u32,
+    y1: u32,
+    pixels: [u8],
+) needs { drivers.LcdPanel } fails { Error } {
+    if y0 >= y1 || y1 > HEIGHT { fail .InvalidWindow }
+    let expected: u64 = (y1 - y0).to_u64() * WIDTH.to_u64() * 2u64
+    if pixels.len() != expected { fail .InvalidPixels }
+
+    // CASET: columns 0..359.
+    let caset: [u8; 4] = [0x00u8, 0x00u8, 0x01u8, 0x67u8]
+    tx_param(cfg, CMD_CASET, caset)?
+    // RASET: rows y0..y1-1.
+    let ye: u32 = y1 - 1u32
+    let raset: [u8; 4] = [
+        ((y0 >> 8u32) & 0xFFu32).to_u8(),
+        (y0 & 0xFFu32).to_u8(),
+        ((ye >> 8u32) & 0xFFu32).to_u8(),
+        (ye & 0xFFu32).to_u8(),
+    ]
+    tx_param(cfg, CMD_RASET, raset)?
+    tx_color(cfg, pixels)?
+}
+
+/// Draws rows `y0..y1` from a DMA-capable RGB565 buffer at `data_addr`.
+///
+/// `bytes` must equal `(y1 - y0) * 360 * 2`; `desc_addr` is the 96-byte DMA
+/// descriptor region required by `drivers.Spi.write_dma`; the panel IO
+/// validates the memory regions.
+pub fn draw_rows_dma(
+    cfg: drivers.LcdPanelConfig,
+    y0: u32,
+    y1: u32,
+    data_addr: u64,
+    bytes: u64,
+    desc_addr: u64,
+) needs { drivers.LcdPanel } fails { Error } {
+    if y0 >= y1 || y1 > HEIGHT { fail .InvalidWindow }
+    let expected: u64 = (y1 - y0).to_u64() * WIDTH.to_u64() * 2u64
+    if bytes != expected { fail .InvalidBuffer }
+    if data_addr == 0u64 || desc_addr == 0u64 || (desc_addr % 4u64) != 0u64 { fail .InvalidBuffer }
+    let caset: [u8; 4] = [0x00u8, 0x00u8, 0x01u8, 0x67u8]
+    tx_param(cfg, CMD_CASET, caset)?
+    let ye: u32 = y1 - 1u32
+    let raset: [u8; 4] = [
+        ((y0 >> 8u32) & 0xFFu32).to_u8(),
+        (y0 & 0xFFu32).to_u8(),
+        ((ye >> 8u32) & 0xFFu32).to_u8(),
+        (ye & 0xFFu32).to_u8(),
+    ]
+    tx_param(cfg, CMD_RASET, raset)?
+    tx_color_dma(cfg, data_addr, bytes, desc_addr)?
+}
+
+/// Prepares rows `y0..y1` and starts a continuous DMA color transfer without
+/// waiting; returns the SPI DMA state for interrupt-driven completion.
+pub fn draw_rows_dma_start(
+    cfg: drivers.LcdPanelConfig,
+    y0: u32,
+    y1: u32,
+    data_addr: u64,
+    bytes: u64,
+    desc_addr: u64,
+) -> drivers.SpiDmaTransfer needs { drivers.LcdPanel } fails { Error } {
+    if y0 >= y1 || y1 > HEIGHT { fail .InvalidWindow }
+    let expected: u64 = (y1 - y0).to_u64() * WIDTH.to_u64() * 2u64
+    if bytes != expected { fail .InvalidBuffer }
+    if data_addr == 0u64 || desc_addr == 0u64 || (desc_addr % 4u64) != 0u64 { fail .InvalidBuffer }
+    let caset: [u8; 4] = [0x00u8, 0x00u8, 0x01u8, 0x67u8]
+    tx_param(cfg, CMD_CASET, caset)?
+    let ye: u32 = y1 - 1u32
+    let raset: [u8; 4] = [
+        ((y0 >> 8u32) & 0xFFu32).to_u8(),
+        (y0 & 0xFFu32).to_u8(),
+        ((ye >> 8u32) & 0xFFu32).to_u8(),
+        (ye & 0xFFu32).to_u8(),
+    ]
+    tx_param(cfg, CMD_RASET, raset)?
+    let word: u32 = OPCODE_COLOR | (CMD_RAMWR << 8u32)
+    let xfer = try { drivers.LcdPanel.tx_color_dma_start(cfg, word, data_addr, bytes, desc_addr)? } catch { _ => fail .Lcd }
+    xfer
+}
+
+/// Whether the panel transport is idle.
+pub fn wait_idle(cfg: drivers.LcdPanelConfig) -> bool needs { drivers.LcdPanel } {
+    drivers.LcdPanel.wait_idle(cfg)
+}
+
+// ST77916 V2 init sequence (184 commands) from the board vendor table (ICHOR demo).
+// Header packs: cmd | len<<8 | data_offset<<16 | delay_ms<<24.
+pub const INIT_HDR: [u32; 184] = [
+    496u32, 66034u32, 131443u32, 196988u32, 262531u32, 328068u32, 393714u32, 459248u32, 524784u32, 590321u32,
+    655792u32, 721329u32, 786866u32, 852404u32, 917941u32, 983478u32, 1049015u32, 1114552u32, 1180090u32, 1245627u32,
+    1311164u32, 1376701u32, 1442240u32, 1507777u32, 1573314u32, 1638851u32, 1704388u32, 1769925u32, 1835462u32, 1900999u32,
+    1966536u32, 2032073u32, 2097610u32, 2163147u32, 2228688u32, 2294225u32, 2359762u32, 2425589u32, 2556381u32, 2621918u32,
+    2687473u32, 2753008u32, 2818544u32, 2887392u32, 3804897u32, 4719088u32, 4784627u32, 4850144u32, 4915681u32, 4981218u32,
+    5046755u32, 5112292u32, 5177829u32, 5243366u32, 5308903u32, 5374440u32, 5439977u32, 5505514u32, 5571051u32, 5636588u32,
+    5702125u32, 5767662u32, 5833199u32, 5898744u32, 5964281u32, 6029818u32, 6095355u32, 6160892u32, 6226429u32, 6291966u32,
+    6357503u32, 6422880u32, 6488417u32, 6553954u32, 6619491u32, 6685028u32, 6750565u32, 6816102u32, 6881639u32, 6947176u32,
+    7012713u32, 7078250u32, 7143787u32, 7209328u32, 7274865u32, 7340402u32, 7405939u32, 7471476u32, 7537013u32, 7602550u32,
+    7668087u32, 7733624u32, 7799161u32, 7864698u32, 7930235u32, 7995776u32, 8061313u32, 8126850u32, 8192387u32, 8257924u32,
+    8323461u32, 8388998u32, 8454535u32, 8520072u32, 8585609u32, 8651146u32, 8716683u32, 8782220u32, 8847757u32, 8913294u32,
+    8978831u32, 9044368u32, 9109905u32, 9175442u32, 9240979u32, 9306516u32, 9372053u32, 9437590u32, 9503127u32, 9568664u32,
+    9634201u32, 9699738u32, 9765275u32, 9830812u32, 9896349u32, 9961886u32, 10027423u32, 10092960u32, 10158497u32, 10224034u32,
+    10289571u32, 10355108u32, 10420645u32, 10486182u32, 10551719u32, 10617256u32, 10682793u32, 10748330u32, 10813867u32, 10879404u32,
+    10944941u32, 11010478u32, 11076015u32, 11141552u32, 11207089u32, 11272626u32, 11338163u32, 11403700u32, 11469237u32, 11534774u32,
+    11600311u32, 11665848u32, 11731385u32, 11796922u32, 11862459u32, 11927996u32, 11993533u32, 12059070u32, 12124607u32, 12190144u32,
+    12255681u32, 12321218u32, 12386755u32, 12452292u32, 12517829u32, 12583366u32, 12648903u32, 12714440u32, 12779977u32, 12845520u32,
+    12911057u32, 12976594u32, 13042131u32, 13107668u32, 13173205u32, 13238742u32, 13304279u32, 13369816u32, 13435353u32, 13500915u32,
+    13566448u32, 13631777u32, 2026963217u32, 13762857u32,
+]
+
+pub const INIT_DATA: [u8; 211] = [
+    40u8, 40u8, 240u8, 209u8, 224u8, 97u8, 130u8, 0u8, 1u8, 1u8, 86u8, 77u8, 36u8, 135u8, 68u8, 139u8,
+    64u8, 134u8, 0u8, 8u8, 8u8, 0u8, 128u8, 16u8, 55u8, 128u8, 16u8, 55u8, 169u8, 65u8, 1u8, 169u8,
+    65u8, 1u8, 145u8, 104u8, 104u8, 0u8, 165u8, 79u8, 79u8, 16u8, 0u8, 2u8, 240u8, 10u8, 16u8, 9u8,
+    9u8, 54u8, 53u8, 51u8, 74u8, 41u8, 21u8, 21u8, 46u8, 52u8, 240u8, 10u8, 15u8, 8u8, 8u8, 5u8,
+    52u8, 51u8, 74u8, 57u8, 21u8, 21u8, 45u8, 51u8, 16u8, 16u8, 7u8, 0u8, 0u8, 0u8, 224u8, 6u8,
+    33u8, 1u8, 5u8, 2u8, 218u8, 0u8, 0u8, 15u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 64u8, 4u8, 0u8, 66u8, 217u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 64u8, 3u8,
+    0u8, 66u8, 216u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 72u8, 0u8, 6u8, 2u8, 214u8, 4u8,
+    0u8, 0u8, 72u8, 0u8, 8u8, 2u8, 216u8, 4u8, 0u8, 0u8, 72u8, 0u8, 10u8, 2u8, 218u8, 4u8,
+    0u8, 0u8, 72u8, 0u8, 12u8, 2u8, 220u8, 4u8, 0u8, 0u8, 72u8, 0u8, 5u8, 2u8, 213u8, 4u8,
+    0u8, 0u8, 72u8, 0u8, 7u8, 2u8, 215u8, 4u8, 0u8, 0u8, 72u8, 0u8, 9u8, 2u8, 217u8, 4u8,
+    0u8, 0u8, 72u8, 0u8, 11u8, 2u8, 219u8, 4u8, 0u8, 0u8, 16u8, 71u8, 86u8, 101u8, 116u8, 136u8,
+    153u8, 1u8, 187u8, 170u8, 16u8, 71u8, 86u8, 101u8, 116u8, 136u8, 153u8, 1u8, 187u8, 170u8, 1u8, 0u8,
+    0u8, 0u8, 0u8,
+]

@@ -2,5 +2,4 @@ Package {
     name: "purebloodedrtos"
     version: "0.1.0"
     entry: "purebloodedrtos.main"
-    toolchain: "0.0.26"
 }

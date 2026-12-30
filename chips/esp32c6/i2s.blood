@@ -1,0 +1,528 @@
+/// ESP32-C6 I2S0 standard-mode TX/RX driver over GDMA channel 0.
+///
+/// C6 has one I2S controller; TX and RX share the controller and can run
+/// full-duplex by routing the RX module's BCK/WS and enabling signal loopback.
+/// Clock control lives in the PCR block (XTAL 40 MHz source), unlike S3 where
+/// the divider sits in the I2S controller.
+namespace esp32c6
+
+pub const C6_I2S_BASE: u64 = 0x6000_C000u64
+pub const C6_PCR_I2S_CONF_REG: u64 = C6_PCR_BASE + 0x6Cu64
+pub const C6_PCR_I2S_TX_CLKM_CONF_REG: u64 = C6_PCR_BASE + 0x70u64
+pub const C6_PCR_I2S_TX_CLKM_DIV_CONF_REG: u64 = C6_PCR_BASE + 0x74u64
+pub const C6_PCR_I2S_RX_CLKM_CONF_REG: u64 = C6_PCR_BASE + 0x78u64
+pub const C6_PCR_I2S_RX_CLKM_DIV_CONF_REG: u64 = C6_PCR_BASE + 0x7Cu64
+
+/// Fixed internal-SRAM audio DMA window reserved by `linker/esp32c6.ld`.
+/// TX uses the first half, RX the second half.
+pub const C6_AUDIO_DMA_BASE: u64 = 0x4085_A000u64
+pub const C6_AUDIO_DMA_BYTES: u64 = 16_384u64
+pub const C6_AUDIO_TX_BASE: u64 = C6_AUDIO_DMA_BASE
+pub const C6_AUDIO_RX_BASE: u64 = C6_AUDIO_DMA_BASE + 0x2000u64
+
+priv const REG_TX_CONF: u64 = 0x24u64
+priv const REG_RX_CONF: u64 = 0x20u64
+priv const REG_TX_CONF1: u64 = 0x2Cu64
+priv const REG_RX_CONF1: u64 = 0x28u64
+priv const REG_TX_TDM_CTRL: u64 = 0x54u64
+priv const REG_RX_TDM_CTRL: u64 = 0x50u64
+priv const REG_RX_EOF_NUM: u64 = 0x64u64
+
+priv const CONF_RESET: u32 = 1u32 << 0u32
+priv const CONF_FIFO_RESET: u32 = 1u32 << 1u32
+priv const CONF_START: u32 = 1u32 << 2u32
+priv const CONF_BIG_ENDIAN: u32 = 1u32 << 7u32
+priv const CONF_UPDATE: u32 = 1u32 << 8u32
+priv const CONF_MONO_FST_VLD: u32 = 1u32 << 9u32
+// RX_PCM_CONF is a two-bit field at 11:10; value 1 (bit 10) is the reset default.
+priv const CONF_RX_PCM_CONF_LSB: u32 = 1u32 << 10u32
+priv const CONF_PCM_BYPASS: u32 = 1u32 << 12u32
+priv const CONF_TX_STOP_EN: u32 = 1u32 << 13u32
+priv const CONF_LEFT_ALIGN: u32 = 1u32 << 15u32
+priv const CONF_WS_IDLE_POL: u32 = 1u32 << 17u32
+priv const CONF_TDM_EN: u32 = 1u32 << 19u32
+priv const CONF_SIG_LOOPBACK: u32 = 1u32 << 27u32
+
+priv const CONF1_MSB_SHIFT: u32 = 1u32 << 29u32
+priv const CONF1_TX_BCK_NO_DLY: u32 = 1u32 << 30u32
+
+pub const C6_I2S_SIG_MCLK: u8 = 12u8
+pub const C6_I2S_SIG_TX_BCK: u8 = 13u8
+pub const C6_I2S_SIG_TX_WS: u8 = 14u8
+pub const C6_I2S_SIG_SD_OUT: u8 = 15u8
+pub const C6_I2S_SIG_SD_IN: u8 = 15u8
+pub const C6_I2S_SIG_RX_BCK: u8 = 16u8
+pub const C6_I2S_SIG_RX_WS: u8 = 17u8
+
+priv fn i2s_reg(off: u64) -> u64 { C6_I2S_BASE + off }
+
+/// Encodes the C6 TX/RX configuration register 0, including the hardware
+/// reset defaults that a whole-register write would otherwise clear.
+pub fn c6_i2s_conf0(cfg: drivers.I2sConfig, tx: bool) -> u32 {
+    let defaults: u32 = if tx {
+        CONF_MONO_FST_VLD | CONF_PCM_BYPASS | CONF_TX_STOP_EN | CONF_LEFT_ALIGN
+    } else {
+        CONF_MONO_FST_VLD | CONF_RX_PCM_CONF_LSB | CONF_PCM_BYPASS | CONF_LEFT_ALIGN
+    }
+    let base: u32 = defaults | CONF_TDM_EN
+    let endian: u32 = if cfg.big_endian { CONF_BIG_ENDIAN } else { 0u32 }
+    let left_mask: u32 = if cfg.left_align { 0xFFFF_FFFFu32 } else { ~CONF_LEFT_ALIGN }
+    let polar: u32 = if cfg.ws_pol { CONF_WS_IDLE_POL } else { 0u32 }
+    (base | endian | polar) & left_mask
+}
+
+/// Encodes the C6 TX/RX configuration register 1. `half_sample_bits` is the
+/// slot width (matching ESP-IDF's hardware-v2 slot setup); TX keeps BCK_NO_DLY
+/// at its reset default of 1.
+pub fn c6_i2s_conf1(cfg: drivers.I2sConfig, bclk_div: u32, tx: bool) -> u32 {
+    let ws: u32 = if cfg.ws_width == 0u8 { 0u32 } else { (cfg.ws_width - 1u8).to_u32() & 0x7Fu32 }
+    let bck: u32 = if bclk_div == 0u32 { 0u32 } else { (bclk_div - 1u32) & 0x3Fu32 }
+    let data: u32 = (if cfg.data_bits > 0u8 { cfg.data_bits - 1u8 } else { 0u8 }).to_u32() & 0x1Fu32
+    let slot: u32 = (if cfg.slot_bits > 0u8 { cfg.slot_bits - 1u8 } else { 0u8 }).to_u32() & 0x1Fu32
+    let half: u32 = slot
+    let msb: u32 = if cfg.msb_shift { CONF1_MSB_SHIFT } else { 0u32 }
+    let nodly: u32 = if tx { CONF1_TX_BCK_NO_DLY } else { 0u32 }
+    (ws & 0x7Fu32)
+        | (bck << 7u32)
+        | (data << 13u32)
+        | (half << 18u32)
+        | (slot << 24u32)
+        | msb
+        | nodly
+}
+
+priv fn c6_i2s_check_cfg(cfg: drivers.I2sConfig) -> bool {
+    let bits_ok: bool = cfg.data_bits == 8u8 || cfg.data_bits == 16u8 || cfg.data_bits == 24u8 || cfg.data_bits == 32u8
+    let slot_ok: bool = cfg.slot_bits == 16u8 || cfg.slot_bits == 24u8 || cfg.slot_bits == 32u8
+    let mult_ok: bool = cfg.mclk_multiple == 128u32 || cfg.mclk_multiple == 192u32 || cfg.mclk_multiple == 256u32 || cfg.mclk_multiple == 384u32 || cfg.mclk_multiple == 512u32
+    cfg.port == drivers.I2S_PORT_0 && cfg.sample_rate_hz > 0u32 && bits_ok && slot_ok && mult_ok && cfg.data_bits <= cfg.slot_bits
+}
+
+priv fn c6_i2s_route_out(pin: u8, sig: u8) needs { soc.Mmio } {
+    c6_gpio_pad_select_gpio(pin)
+    c6_gpio_set_input_enable(pin, false)
+    c6_gpio_set_output_enable(pin, true)
+    c6_gpio_matrix_out_select(pin, sig, true)
+}
+
+priv fn c6_i2s_route_in(pin: u8, sig: u8) needs { soc.Mmio } {
+    c6_gpio_pad_select_gpio(pin)
+    c6_gpio_set_input_enable(pin, true)
+    c6_gpio_set_output_enable(pin, false)
+    c6_gpio_matrix_in_connect(sig, pin, false)
+}
+
+priv fn c6_i2s_route_opt_out(pin: Option<u8>, sig: u8) needs { soc.Mmio } fails { drivers.I2sError } {
+    match pin {
+        .Some(p) => {
+            if !c6_gpio_pin_valid(p) { fail .InvalidPin(p) }
+            c6_i2s_route_out(p, sig)
+        }
+        .None => ()
+    }
+}
+
+priv fn c6_i2s_route_opt_in(pin: Option<u8>, sig: u8) needs { soc.Mmio } fails { drivers.I2sError } {
+    match pin {
+        .Some(p) => {
+            if !c6_gpio_pin_valid(p) { fail .InvalidPin(p) }
+            c6_i2s_route_in(p, sig)
+        }
+        .None => ()
+    }
+}
+
+priv fn c6_i2s_module_clock() needs { soc.Mmio } {
+    soc.reg_set_bits(C6_PCR_I2S_CONF_REG, 1u32)
+    soc.reg_set_bits(C6_PCR_I2S_CONF_REG, 1u32 << 1u32)
+    soc.reg_clear_bits(C6_PCR_I2S_CONF_REG, 1u32 << 1u32)
+}
+
+priv fn c6_i2s_set_tx_clock(clk: drivers.I2sClkDiv) needs { soc.Mmio } {
+    // XTAL 40 MHz source, TX function clock enabled, double-division workaround.
+    soc.reg_write32(C6_PCR_I2S_TX_CLKM_CONF_REG, (2u32 << 12u32) | (1u32 << 22u32))
+    soc.reg_write32(C6_PCR_I2S_TX_CLKM_DIV_CONF_REG, 1u32 << 9u32)
+    soc.reg_write32(C6_PCR_I2S_TX_CLKM_DIV_CONF_REG, drivers.i2s_clk_div_word(clk))
+    soc.reg_write32(C6_PCR_I2S_TX_CLKM_CONF_REG, ((clk.div_num & 0xFFu32) << 12u32) | (1u32 << 22u32))
+    // Bind MCLK output to the TX clock.
+    soc.reg_clear_bits(C6_PCR_I2S_RX_CLKM_CONF_REG, 1u32 << 23u32)
+}
+
+priv fn c6_i2s_set_rx_clock(clk: drivers.I2sClkDiv) needs { soc.Mmio } {
+    // XTAL 40 MHz source, RX function clock enabled, MCLK bound to RX clock.
+    soc.reg_write32(C6_PCR_I2S_RX_CLKM_CONF_REG, (2u32 << 12u32) | (1u32 << 22u32) | (1u32 << 23u32))
+    soc.reg_write32(C6_PCR_I2S_RX_CLKM_DIV_CONF_REG, 1u32 << 9u32)
+    soc.reg_write32(C6_PCR_I2S_RX_CLKM_DIV_CONF_REG, drivers.i2s_clk_div_word(clk))
+    soc.reg_write32(C6_PCR_I2S_RX_CLKM_CONF_REG, ((clk.div_num & 0xFFu32) << 12u32) | (1u32 << 22u32) | (1u32 << 23u32))
+}
+
+priv fn c6_i2s_wait_update(conf_reg: u64) -> bool needs { soc.Mmio } {
+    soc.reg_set_bits(conf_reg, CONF_UPDATE)
+    soc.reg_wait_mask(conf_reg, CONF_UPDATE, false, 100_000u64)
+}
+
+priv fn c6_i2s_in_internal_ram(addr: u64) -> bool {
+    addr >= C6_INTERNAL_RAM_LOW && addr < C6_INTERNAL_RAM_HIGH
+}
+
+priv fn c6_i2s_validate_buf(buf: drivers.I2sDmaBuffer) -> bool {
+    buf.bytes > 0u64
+        && buf.bytes <= drivers.I2S_MAX_DMA_BYTES
+        && (buf.bytes % 4u64) == 0u64
+        && (buf.desc_addr % 4u64) == 0u64
+        && (buf.data_addr % 4u64) == 0u64
+        && c6_i2s_in_internal_ram(buf.desc_addr)
+        && c6_i2s_in_internal_ram(buf.data_addr)
+}
+
+priv fn c6_i2s_validate_ring(ring: drivers.I2sTxRing) -> bool {
+    if (ring.desc_addr % 4u64) != 0u64 || (ring.data_addr % 4u64) != 0u64 { return false }
+    if ring.desc_count == 0u8 || ring.desc_count > drivers.I2S_TX_RING_MAX_DESCS { return false }
+    if ring.buf_bytes == 0u32 || (ring.buf_bytes % 4u32) != 0u32 || ring.buf_bytes.to_u64() > drivers.I2S_MAX_DMA_BYTES { return false }
+    if !c6_i2s_in_internal_ram(ring.desc_addr) || !c6_i2s_in_internal_ram(ring.data_addr) { return false }
+    let desc_end: u64 = ring.desc_addr + ring.desc_count.to_u64() * GDMA_DESC_BYTES
+    desc_end <= C6_INTERNAL_RAM_HIGH
+}
+
+priv fn c6_i2s_stop_tx_raw() needs { soc.Mmio } {
+    soc.reg_clear_bits(i2s_reg(REG_TX_CONF), CONF_START)
+    soc.reg_set_bits(gdma_out_reg(0u8, GDMA_OUT_LINK), GDMA_OUT_LINK_STOP)
+    soc.reg_clear_bits(gdma_out_int_reg(0u8, GDMA_OUT_INT_ENA), GDMA_EOF_INT)
+    soc.reg_write32(gdma_out_int_reg(0u8, GDMA_OUT_INT_CLR), 0xFFu32)
+}
+
+priv fn c6_i2s_tx_done_raw() -> bool needs { soc.Mmio } {
+    (soc.reg_read32(gdma_out_int_reg(0u8, GDMA_OUT_INT_RAW)) & 0x3u32) != 0u32
+}
+
+priv fn c6_i2s_wait_tx_raw(max_polls: u64) -> bool needs { soc.Mmio } {
+    let i: u64 = 0u64
+    while i < max_polls {
+        if c6_i2s_tx_done_raw() { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn c6_i2s_start_tx_raw(buf: drivers.I2sDmaBuffer) needs { soc.Mmio } fails { drivers.I2sError } {
+    if !c6_i2s_validate_buf(buf) { fail .InvalidBuffer }
+    soc.reg_set_bits(i2s_reg(REG_TX_CONF), CONF_RESET)
+    soc.reg_clear_bits(i2s_reg(REG_TX_CONF), CONF_RESET)
+    soc.reg_set_bits(i2s_reg(REG_TX_CONF), CONF_FIFO_RESET)
+    soc.reg_clear_bits(i2s_reg(REG_TX_CONF), CONF_FIFO_RESET)
+    c6_gdma_enable()
+    gdma_write_desc(buf.desc_addr, buf.data_addr, buf.bytes, true, 0u64)
+    let out_conf0 = gdma_out_reg(0u8, GDMA_OUT_CONF0)
+    soc.reg_set_bits(out_conf0, GDMA_OUT_RST)
+    soc.reg_clear_bits(out_conf0, GDMA_OUT_RST)
+    soc.reg_write32(out_conf0, GDMA_OUT_EOF_MODE | GDMA_OUT_DSCR_BURST | GDMA_OUT_DATA_BURST)
+    soc.reg_write32(gdma_out_reg(0u8, GDMA_OUT_CONF1), 0u32)
+    soc.reg_write32(gdma_out_int_reg(0u8, GDMA_OUT_INT_CLR), 0xFFu32)
+    soc.reg_write32(gdma_out_reg(0u8, GDMA_OUT_PERI_SEL), GDMA_PERIPH_I2S0)
+    soc.reg_fence()
+    let link = gdma_out_reg(0u8, GDMA_OUT_LINK)
+    let link_base: u32 = (soc.reg_read32(link) & ~0x000F_FFFFu32) | (buf.desc_addr & 0x000F_FFFFu64).to_u32()
+    soc.reg_write32(link, link_base | GDMA_OUT_LINK_START)
+    if !c6_i2s_wait_update(i2s_reg(REG_TX_CONF)) {
+        c6_i2s_stop_tx_raw()
+        fail .Timeout
+    }
+    soc.reg_set_bits(i2s_reg(REG_TX_CONF), CONF_START)
+}
+
+priv fn c6_i2s_start_ring_tx_raw(ring: drivers.I2sTxRing) needs { soc.Mmio } fails { drivers.I2sError } {
+    if !c6_i2s_validate_ring(ring) { fail .InvalidBuffer }
+    soc.reg_set_bits(i2s_reg(REG_TX_CONF), CONF_RESET)
+    soc.reg_clear_bits(i2s_reg(REG_TX_CONF), CONF_RESET)
+    soc.reg_set_bits(i2s_reg(REG_TX_CONF), CONF_FIFO_RESET)
+    soc.reg_clear_bits(i2s_reg(REG_TX_CONF), CONF_FIFO_RESET)
+    c6_gdma_enable()
+    let count: u64 = ring.desc_count.to_u64()
+    for i in 0..count {
+        let desc: u64 = ring.desc_addr + i * GDMA_DESC_BYTES
+        let data: u64 = ring.data_addr + i * ring.buf_bytes.to_u64()
+        let next: u64 = if i + 1u64 == count { ring.desc_addr } else { desc + GDMA_DESC_BYTES }
+        gdma_write_desc(desc, data, ring.buf_bytes.to_u64(), true, next)
+    }
+    let out_conf0 = gdma_out_reg(0u8, GDMA_OUT_CONF0)
+    soc.reg_set_bits(out_conf0, GDMA_OUT_RST)
+    soc.reg_clear_bits(out_conf0, GDMA_OUT_RST)
+    soc.reg_write32(out_conf0, GDMA_OUT_EOF_MODE | GDMA_OUT_DSCR_BURST | GDMA_OUT_DATA_BURST)
+    soc.reg_write32(gdma_out_reg(0u8, GDMA_OUT_CONF1), 0u32)
+    soc.reg_write32(gdma_out_int_reg(0u8, GDMA_OUT_INT_CLR), 0xFFu32)
+    soc.reg_write32(gdma_out_reg(0u8, GDMA_OUT_PERI_SEL), GDMA_PERIPH_I2S0)
+    soc.reg_fence()
+    let link = gdma_out_reg(0u8, GDMA_OUT_LINK)
+    let link_base: u32 = (soc.reg_read32(link) & ~0x000F_FFFFu32) | (ring.desc_addr & 0x000F_FFFFu64).to_u32()
+    soc.reg_write32(link, link_base | GDMA_OUT_LINK_START)
+    if !c6_i2s_wait_update(i2s_reg(REG_TX_CONF)) {
+        c6_i2s_stop_tx_raw()
+        fail .Timeout
+    }
+    soc.reg_set_bits(i2s_reg(REG_TX_CONF), CONF_START)
+}
+
+priv fn c6_i2s_tx_ring_eof_slot_raw(ring: drivers.I2sTxRing) -> Option<u32> needs { soc.Mmio } {
+    if !c6_i2s_validate_ring(ring) { return .None }
+    let addr: u64 = soc.reg_read32(gdma_out_reg(0u8, GDMA_OUT_EOF_DESC)).to_u64()
+    let start: u64 = ring.desc_addr
+    let end: u64 = start + ring.desc_count.to_u64() * GDMA_DESC_BYTES
+    if addr < start || addr >= end { return .None }
+    let delta: u64 = addr - start
+    if (delta % GDMA_DESC_BYTES) != 0u64 { return .None }
+    .Some((delta / GDMA_DESC_BYTES).to_u32())
+}
+
+/// ESP32-C6 I2S0 implementation of `drivers.I2s` over `soc.Mmio` and GDMA.
+pub layer I2s.C6: drivers.I2s needs { soc.Mmio } {
+    fn configure_tx(cfg: drivers.I2sConfig) fails { drivers.I2sError } {
+        if cfg.port != drivers.I2S_PORT_0 { fail .InvalidPort(cfg.port) }
+        if !c6_i2s_check_cfg(cfg) { fail .InvalidConfig }
+        let clk = drivers.i2s_clk_div(cfg.sample_rate_hz, cfg.mclk_multiple) ?? fail .InvalidConfig
+        let bclk_div = drivers.i2s_bclk_div(cfg) ?? fail .InvalidConfig
+        c6_i2s_module_clock()
+        c6_i2s_set_tx_clock(clk)
+        soc.reg_set_bits(i2s_reg(REG_TX_CONF), CONF_RESET)
+        soc.reg_clear_bits(i2s_reg(REG_TX_CONF), CONF_RESET)
+        soc.reg_set_bits(i2s_reg(REG_TX_CONF), CONF_FIFO_RESET)
+        soc.reg_clear_bits(i2s_reg(REG_TX_CONF), CONF_FIFO_RESET)
+        soc.reg_write32(i2s_reg(REG_TX_CONF), c6_i2s_conf0(cfg, true))
+        soc.reg_write32(i2s_reg(REG_TX_CONF1), c6_i2s_conf1(cfg, bclk_div, true))
+        soc.reg_write32(i2s_reg(REG_TX_TDM_CTRL), 0x3u32 | (1u32 << 16u32))
+        c6_i2s_route_opt_out(cfg.mclk, C6_I2S_SIG_MCLK)?
+        c6_i2s_route_opt_out(cfg.bclk, C6_I2S_SIG_TX_BCK)?
+        c6_i2s_route_opt_out(cfg.ws, C6_I2S_SIG_TX_WS)?
+        c6_i2s_route_opt_out(cfg.dout, C6_I2S_SIG_SD_OUT)?
+        if !c6_i2s_wait_update(i2s_reg(REG_TX_CONF)) { fail .Timeout }
+        soc.reg_set_bits(i2s_reg(REG_TX_CONF), CONF_START)
+    }
+
+    fn configure_rx(cfg: drivers.I2sConfig) fails { drivers.I2sError } {
+        if cfg.port != drivers.I2S_PORT_0 { fail .InvalidPort(cfg.port) }
+        if !c6_i2s_check_cfg(cfg) { fail .InvalidConfig }
+        let clk = drivers.i2s_clk_div(cfg.sample_rate_hz, cfg.mclk_multiple) ?? fail .InvalidConfig
+        let bclk_div = drivers.i2s_bclk_div(cfg) ?? fail .InvalidConfig
+        c6_i2s_set_rx_clock(clk)
+        soc.reg_set_bits(i2s_reg(REG_RX_CONF), CONF_RESET)
+        soc.reg_clear_bits(i2s_reg(REG_RX_CONF), CONF_RESET)
+        soc.reg_set_bits(i2s_reg(REG_RX_CONF), CONF_FIFO_RESET)
+        soc.reg_clear_bits(i2s_reg(REG_RX_CONF), CONF_FIFO_RESET)
+        soc.reg_write32(i2s_reg(REG_RX_CONF), c6_i2s_conf0(cfg, false))
+        soc.reg_write32(i2s_reg(REG_RX_CONF1), c6_i2s_conf1(cfg, bclk_div, false))
+        soc.reg_write32(i2s_reg(REG_RX_TDM_CTRL), 0x3u32 | (1u32 << 16u32))
+        c6_i2s_route_opt_out(cfg.mclk, C6_I2S_SIG_MCLK)?
+        // RX drives the shared BCK/WS pins; TX shares them via signal loopback.
+        c6_i2s_route_opt_out(cfg.bclk, C6_I2S_SIG_RX_BCK)?
+        c6_i2s_route_opt_out(cfg.ws, C6_I2S_SIG_RX_WS)?
+        c6_i2s_route_opt_in(cfg.din, C6_I2S_SIG_SD_IN)?
+        soc.reg_set_bits(i2s_reg(REG_TX_CONF), CONF_SIG_LOOPBACK)
+        if !c6_i2s_wait_update(i2s_reg(REG_TX_CONF)) { fail .Timeout }
+        if !c6_i2s_wait_update(i2s_reg(REG_RX_CONF)) { fail .Timeout }
+        soc.reg_set_bits(i2s_reg(REG_RX_CONF), CONF_START)
+    }
+
+    fn start_tx(port: u8, buf: drivers.I2sDmaBuffer) fails { drivers.I2sError } {
+        if port != drivers.I2S_PORT_0 { fail .InvalidPort(port) }
+        c6_i2s_start_tx_raw(buf)?
+    }
+
+    fn start_ring_tx(port: u8, ring: drivers.I2sTxRing) fails { drivers.I2sError } {
+        if port != drivers.I2S_PORT_0 { fail .InvalidPort(port) }
+        c6_i2s_start_ring_tx_raw(ring)?
+    }
+
+    fn tx_ring_eof_slot(port: u8, ring: drivers.I2sTxRing) -> Option<u32> {
+        if port != drivers.I2S_PORT_0 { return .None }
+        c6_i2s_tx_ring_eof_slot_raw(ring)
+    }
+
+    fn enable_ring_tx_eof_irq(port: u8, ring: drivers.I2sTxRing) -> bool {
+        if port != drivers.I2S_PORT_0 || !c6_i2s_validate_ring(ring) { return false }
+        soc.reg_write32(gdma_out_int_reg(0u8, GDMA_OUT_INT_CLR), GDMA_EOF_INT)
+        soc.reg_set_bits(gdma_out_int_reg(0u8, GDMA_OUT_INT_ENA), GDMA_EOF_INT)
+        true
+    }
+
+    fn ack_ring_tx_eof_irq(port: u8) -> bool {
+        if port != drivers.I2S_PORT_0 { return false }
+        let raw: u32 = soc.reg_read32(gdma_out_int_reg(0u8, GDMA_OUT_INT_RAW))
+        if (raw & GDMA_EOF_INT) == 0u32 { return false }
+        soc.reg_write32(gdma_out_int_reg(0u8, GDMA_OUT_INT_CLR), GDMA_EOF_INT)
+        true
+    }
+
+    fn disable_ring_tx_eof_irq(port: u8) {
+        if port != drivers.I2S_PORT_0 { return }
+        soc.reg_clear_bits(gdma_out_int_reg(0u8, GDMA_OUT_INT_ENA), GDMA_EOF_INT)
+        soc.reg_write32(gdma_out_int_reg(0u8, GDMA_OUT_INT_CLR), GDMA_EOF_INT)
+    }
+
+    fn write_tx(port: u8, samples: [i16], buf: drivers.I2sDmaBuffer) fails { drivers.I2sError } {
+        if port != drivers.I2S_PORT_0 { fail .InvalidPort(port) }
+        if samples.len() == 0u64 || (samples.len() % 2u64) != 0u64 { fail .InvalidBuffer }
+        let nbytes: u64 = samples.len() * 2u64
+        if !c6_i2s_validate_buf(buf) || nbytes > buf.bytes || nbytes > drivers.I2S_MAX_DMA_BYTES {
+            fail .InvalidBuffer
+        }
+        let words: u64 = samples.len() / 2u64
+        for i in 0..words {
+            let lo: u32 = samples[i * 2u64].to_u16().to_u32()
+            let hi: u32 = samples[i * 2u64 + 1u64].to_u16().to_u32()
+            soc.reg_write32(buf.data_addr + i * 4u64, lo | (hi << 16u32))
+        }
+        let actual = drivers.I2sDmaBuffer { desc_addr: buf.desc_addr, data_addr: buf.data_addr, bytes: nbytes }
+        c6_i2s_start_tx_raw(actual)?
+        if !c6_i2s_wait_tx_raw(drivers.I2S_TX_WAIT_POLLS) {
+            c6_i2s_stop_tx_raw()
+            fail .Timeout
+        }
+    }
+
+    fn wait_tx(port: u8, max_polls: u64) -> bool {
+        if port != drivers.I2S_PORT_0 { return false }
+        c6_i2s_wait_tx_raw(max_polls)
+    }
+
+    fn tx_done(port: u8) -> bool {
+        if port != drivers.I2S_PORT_0 { return false }
+        c6_i2s_tx_done_raw()
+    }
+
+    fn stop_tx(port: u8) fails { drivers.I2sError } {
+        if port != drivers.I2S_PORT_0 { fail .InvalidPort(port) }
+        c6_i2s_stop_tx_raw()
+    }
+
+    fn start_rx(port: u8, buf: drivers.I2sDmaBuffer) fails { drivers.I2sError } {
+        if port != drivers.I2S_PORT_0 { fail .InvalidPort(port) }
+        if !c6_i2s_validate_buf(buf) { fail .InvalidBuffer }
+        // Full-duplex TX can keep RX_START set; otherwise stop_rx clears it.
+        // Restart RX for each transfer with RX reset/FIFO reset and update+start.
+        soc.reg_set_bits(i2s_reg(REG_RX_CONF), CONF_RESET)
+        soc.reg_clear_bits(i2s_reg(REG_RX_CONF), CONF_RESET)
+        soc.reg_set_bits(i2s_reg(REG_RX_CONF), CONF_FIFO_RESET)
+        soc.reg_clear_bits(i2s_reg(REG_RX_CONF), CONF_FIFO_RESET)
+        let eof_num = c6_i2s_rx_eof_num(buf.bytes) ?? fail .InvalidConfig
+        soc.reg_write32(i2s_reg(REG_RX_EOF_NUM), eof_num)
+        c6_gdma_enable()
+        gdma_write_desc(buf.desc_addr, buf.data_addr, buf.bytes, true, 0u64)
+        let in_conf0 = gdma_in_reg(0u8, GDMA_IN_CONF0)
+        soc.reg_set_bits(in_conf0, GDMA_IN_RST)
+        soc.reg_clear_bits(in_conf0, GDMA_IN_RST)
+        soc.reg_write32(in_conf0, GDMA_IN_DSCR_BURST | GDMA_IN_DATA_BURST)
+        soc.reg_write32(gdma_in_reg(0u8, GDMA_IN_INT_CLR), 0x3FFu32)
+        soc.reg_write32(gdma_in_reg(0u8, GDMA_IN_PERI_SEL), GDMA_PERIPH_I2S0)
+        soc.reg_fence()
+        let link = gdma_in_reg(0u8, GDMA_IN_LINK)
+        let link_base: u32 = (soc.reg_read32(link) & ~0x000F_FFFFu32) | (buf.desc_addr & 0x000F_FFFFu64).to_u32()
+        soc.reg_write32(link, link_base | GDMA_IN_LINK_START)
+        if !c6_i2s_wait_update(i2s_reg(REG_RX_CONF)) { fail .Timeout }
+        soc.reg_set_bits(i2s_reg(REG_RX_CONF), CONF_START)
+    }
+
+    fn rx_done(port: u8) -> bool {
+        if port != drivers.I2S_PORT_0 { return false }
+        (soc.reg_read32(gdma_in_reg(0u8, GDMA_IN_INT_RAW)) & 0x3u32) != 0u32
+    }
+
+    fn stop_rx(port: u8) fails { drivers.I2sError } {
+        if port != drivers.I2S_PORT_0 { fail .InvalidPort(port) }
+        // Full-duplex TX shares the RX module's BCK/WS clocks; keep RX_START
+        // running while TX is active so a microphone capture does not silence
+        // subsequent playback. RX-only streams still stop the clock.
+        let tx_on = (soc.reg_read32(i2s_reg(REG_TX_CONF)) & CONF_START) != 0u32
+        if !tx_on {
+            soc.reg_clear_bits(i2s_reg(REG_RX_CONF), CONF_START)
+        }
+        soc.reg_set_bits(gdma_in_reg(0u8, GDMA_IN_LINK), GDMA_IN_LINK_STOP)
+        soc.reg_write32(gdma_in_reg(0u8, GDMA_IN_INT_CLR), 0x3FFu32)
+    }
+}
+
+/// Encodes the C6 RX_EOF_NUM value for a capture of `nbytes`.
+/// The peripheral triggers `in_suc_eof` after `(RX_EOF_NUM + 1)` bytes
+/// (verified on hardware with 2046- and 4092-byte captures), so this returns
+/// `nbytes - 1` (0..=4095).
+pub fn c6_i2s_rx_eof_num(nbytes: u64) -> Option<u32> {
+    if nbytes == 0u64 || nbytes > 4096u64 { return .None }
+    .Some((nbytes - 1u64).to_u32())
+}
+
+/// Reads packed stereo 16-bit sample `index` from a TX/RX DMA data buffer.
+pub fn c6_i2s_read_i16(addr: u64, index: u64) -> i16 needs { soc.Mmio } {
+    let word = soc.reg_read32(addr + (index / 2u64) * 4u64)
+    if (index & 1u64) == 0u64 {
+        (word & 0xFFFFu32).to_u16().to_i16()
+    } else {
+        ((word >> 16u32) & 0xFFFFu32).to_u16().to_i16()
+    }
+}
+
+test "C6 I2S slot words include v2 half-sample fields and TX defaults" {
+    let cfg = drivers.I2sConfig {
+        port: drivers.I2S_PORT_0
+        sample_rate_hz: 32_000u32
+        data_bits: 16u8
+        slot_bits: 32u8
+        mclk_multiple: 256u32
+        ws_width: 16u8
+        left_align: true
+        msb_shift: true
+        big_endian: false
+        ws_pol: false
+        mclk: .Some(19u8)
+        bclk: .Some(20u8)
+        ws: .Some(22u8)
+        dout: .Some(23u8)
+        din: .Some(21u8)
+    }
+    let c0tx = c6_i2s_conf0(cfg, true)
+    let c0rx = c6_i2s_conf0(cfg, false)
+    assert (c0tx & CONF_TDM_EN) != 0u32
+    assert (c0tx & CONF_PCM_BYPASS) != 0u32
+    assert (c0tx & CONF_TX_STOP_EN) != 0u32
+    assert (c0tx & CONF_RX_PCM_CONF_LSB) == 0u32
+    assert (c0rx & CONF_RX_PCM_CONF_LSB) != 0u32
+    assert (c0rx & CONF_TX_STOP_EN) == 0u32
+    let bclk = drivers.i2s_bclk_div(cfg) ?? 0u32
+    assert bclk == 4u32
+    let c1tx = c6_i2s_conf1(cfg, bclk, true)
+    let c1rx = c6_i2s_conf1(cfg, bclk, false)
+    // ws_width 16 -> field 15; bck 4 -> field 3; data 16 -> 15;
+    // half_sample 32 -> 31; slot 32 -> 31; MSB shift and TX BCK_NO_DLY.
+    assert (c1tx & 0x7Fu32) == 15u32
+    assert ((c1tx >> 7u32) & 0x3Fu32) == 3u32
+    assert ((c1tx >> 13u32) & 0x1Fu32) == 15u32
+    assert ((c1tx >> 18u32) & 0x3Fu32) == 31u32
+    assert ((c1tx >> 24u32) & 0x1Fu32) == 31u32
+    assert (c1tx & CONF1_MSB_SHIFT) != 0u32
+    assert (c1tx & CONF1_TX_BCK_NO_DLY) != 0u32
+    assert (c1rx & CONF1_TX_BCK_NO_DLY) == 0u32
+    match drivers.i2s_clk_div(cfg.sample_rate_hz, cfg.mclk_multiple) {
+        Option.Some(clk) => {
+            assert clk.div_num == 4u32
+            assert (drivers.i2s_clk_div_word(clk) & 0x1FFu32) != 0u32
+        }
+        Option.None => assert false
+    }
+}
+
+test "C6 I2S DMA validation and read sample unpacking" {
+    let buf = drivers.I2sDmaBuffer { desc_addr: C6_AUDIO_TX_BASE, data_addr: C6_AUDIO_TX_BASE + 16u64, bytes: 4u64 }
+    assert c6_i2s_validate_buf(buf)
+    let bad = drivers.I2sDmaBuffer { desc_addr: C6_AUDIO_TX_BASE, data_addr: C6_AUDIO_TX_BASE + 16u64, bytes: 2u64 }
+    assert !c6_i2s_validate_buf(bad)
+    let flash = drivers.I2sDmaBuffer { desc_addr: 0x4200_0000u64, data_addr: C6_AUDIO_TX_BASE + 16u64, bytes: 4u64 }
+    assert !c6_i2s_validate_buf(flash)
+    let ring = drivers.I2sTxRing { desc_addr: C6_AUDIO_TX_BASE, data_addr: C6_AUDIO_TX_BASE + 16u64, desc_count: 2u8, buf_bytes: 1024u32 }
+    assert c6_i2s_validate_ring(ring)
+    let bad_ring = drivers.I2sTxRing { desc_addr: C6_AUDIO_TX_BASE, data_addr: C6_AUDIO_TX_BASE + 16u64, desc_count: 0u8, buf_bytes: 1024u32 }
+    assert !c6_i2s_validate_ring(bad_ring)
+    let flash_ring = drivers.I2sTxRing { desc_addr: 0x4200_0000u64, data_addr: C6_AUDIO_TX_BASE + 16u64, desc_count: 2u8, buf_bytes: 1024u32 }
+    assert !c6_i2s_validate_ring(flash_ring)
+    assert c6_i2s_rx_eof_num(4092u64) == .Some(4091u32)
+    assert c6_i2s_rx_eof_num(4u64) == .Some(3u32)
+    assert c6_i2s_rx_eof_num(2046u64) == .Some(2045u32)
+    assert c6_i2s_rx_eof_num(0u64) == .None
+    assert c6_i2s_rx_eof_num(4097u64) == .None
+}

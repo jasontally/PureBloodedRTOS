@@ -1,0 +1,268 @@
+/// Pure-Blood ESP32-C6 Bluetooth LE MAC/baseband radio driver from the
+/// measured register sequences in esp-open-radio docs/chips/esp32c6.md
+/// (Sections 4.2-4.5, 6.1-6.3, 6.6): MAC event paths for ADV_IND/
+/// ADV_NONCONN_IND transmit and single-packet receive, without Espressif's
+/// controller blobs. Transmit events are hardware-verified; receive is not
+/// yet verified on air, and the RF PHY front-end enable is still pending.
+namespace esp32c6
+
+pub const C6_BT_MAC_BASE: u64 = 0x600A_1000u64
+pub const C6_BT_BB_BASE: u64 = 0x600A_2000u64
+
+// BTMAC command/event registers.
+pub const C6_BT_MAC_CMD_START_TX: u64 = C6_BT_MAC_BASE + 0x000u64
+pub const C6_BT_MAC_CMD_START_RX: u64 = C6_BT_MAC_BASE + 0x004u64
+pub const C6_BT_MAC_CMD_GO: u64 = C6_BT_MAC_BASE + 0x008u64
+pub const C6_BT_MAC_CMD_DISABLE: u64 = C6_BT_MAC_BASE + 0x010u64
+pub const C6_BT_MAC_EVT_READY: u64 = C6_BT_MAC_BASE + 0x100u64
+pub const C6_BT_MAC_EVT_ADDRESS: u64 = C6_BT_MAC_BASE + 0x104u64
+pub const C6_BT_MAC_EVT_PAYLOAD: u64 = C6_BT_MAC_BASE + 0x108u64
+pub const C6_BT_MAC_EVT_END: u64 = C6_BT_MAC_BASE + 0x10Cu64
+pub const C6_BT_MAC_EVT_DISABLED: u64 = C6_BT_MAC_BASE + 0x110u64
+pub const C6_BT_MAC_EVT_CRC_GOOD: u64 = C6_BT_MAC_BASE + 0x130u64
+pub const C6_BT_MAC_EVT_ILLEGAL: u64 = C6_BT_MAC_BASE + 0x13Cu64
+pub const C6_BT_MAC_CHAIN: u64 = C6_BT_MAC_BASE + 0x200u64
+pub const C6_BT_MAC_RX_CRC: u64 = C6_BT_MAC_BASE + 0x40Cu64
+pub const C6_BT_MAC_RX_ACCESS_SEL: u64 = C6_BT_MAC_BASE + 0x408u64
+pub const C6_BT_MAC_TX_FREQ: u64 = C6_BT_MAC_BASE + 0x508u64
+pub const C6_BT_MAC_TX_POWER: u64 = C6_BT_MAC_BASE + 0x50Cu64
+pub const C6_BT_MAC_PHY: u64 = C6_BT_MAC_BASE + 0x510u64
+pub const C6_BT_MAC_PKT_FMT: u64 = C6_BT_MAC_BASE + 0x514u64
+pub const C6_BT_MAC_PKT_FMT2: u64 = C6_BT_MAC_BASE + 0x518u64
+pub const C6_BT_MAC_AA_LO: u64 = C6_BT_MAC_BASE + 0x51Cu64
+pub const C6_BT_MAC_AA_HI: u64 = C6_BT_MAC_BASE + 0x524u64
+pub const C6_BT_MAC_AA_SEL: u64 = C6_BT_MAC_BASE + 0x52Cu64
+pub const C6_BT_MAC_RX_ENABLE: u64 = C6_BT_MAC_BASE + 0x530u64
+pub const C6_BT_MAC_CRC_LEN: u64 = C6_BT_MAC_BASE + 0x534u64
+pub const C6_BT_MAC_CRC_POLY: u64 = C6_BT_MAC_BASE + 0x538u64
+pub const C6_BT_MAC_CRC_INIT: u64 = C6_BT_MAC_BASE + 0x53Cu64
+pub const C6_BT_MAC_WHITEN_INIT: u64 = C6_BT_MAC_BASE + 0x554u64
+pub const C6_BT_MAC_STATE: u64 = C6_BT_MAC_BASE + 0x550u64
+pub const C6_BT_MAC_TX_BUF_LO: u64 = C6_BT_MAC_BASE + 0x830u64
+pub const C6_BT_MAC_RX_BUF_LO: u64 = C6_BT_MAC_BASE + 0x834u64
+pub const C6_BT_MAC_BUF_HI: u64 = C6_BT_MAC_BASE + 0x844u64
+pub const C6_BT_MAC_RX_WINDOW: u64 = C6_BT_MAC_BASE + 0x854u64
+pub const C6_BT_MAC_RX_STATUS: u64 = C6_BT_MAC_BASE + 0x860u64
+
+// BTBB enable/reset registers (Table 3-3).
+pub const C6_BT_BB_CTRL_008: u64 = C6_BT_BB_BASE + 0x008u64
+pub const C6_BT_BB_CTRL_00C: u64 = C6_BT_BB_BASE + 0x00Cu64
+pub const C6_BT_BB_CTRL_050: u64 = C6_BT_BB_BASE + 0x050u64
+pub const C6_BT_BB_CTRL_8C8: u64 = C6_BT_BB_BASE + 0x8C8u64
+
+pub const C6_BLE_ADV_ACCESS_ADDR: u32 = 0x8E89_BED6u32
+pub const C6_BLE_CRC_POLY: u32 = 0x0000_065Bu32
+pub const C6_BLE_CRC_INIT: u32 = 0x0055_5555u32
+pub const C6_BLE_PKT_FMT2: u32 = 0x0203_00FFu32
+pub const C6_BLE_RX_WINDOW: u32 = 21000u32
+pub const C6_BLE_MAX_PDU_BYTES: u64 = 255u64
+
+/// BLE channel (0..39) frequency offset above 2402 MHz (Table 4-8).
+pub fn c6_ble_chan_freq_offset(chan: u32) -> Option<u32> {
+    if chan == 37u32 { return .Some(0u32) }
+    if chan == 38u32 { return .Some(24u32) }
+    if chan == 39u32 { return .Some(78u32) }
+    if chan < 11u32 { return .Some(2u32 + 2u32 * chan) }
+    if chan <= 36u32 { return .Some(4u32 + 2u32 * chan) }
+    .None
+}
+
+/// BLE channel whitening initial value: 0x40 + channel index.
+pub fn c6_ble_whiten_init(chan: u32) -> Option<u32> {
+    if chan > 39u32 { return .None }
+    .Some(0x40u32 | chan)
+}
+
+/// BTMAC+0x844[31:20] megabyte base for a packet buffer address.
+pub fn c6_ble_buffer_hi(addr: u64) -> u32 { (addr & 0x0000_0000_FFF0_0000u64).to_u32() }
+/// BTMAC+0x830/+0x834 low 20-bit buffer offset.
+pub fn c6_ble_buffer_lo(addr: u64) -> u32 { (addr & 0x0000_0000_000F_FFFFu64).to_u32() }
+
+pub fn c6_ble_aa_lo(aa: u32) -> u32 { aa << 8u32 }
+pub fn c6_ble_aa_hi(aa: u32) -> u32 { aa >> 24u32 }
+
+/// `c6_btbb_ctrl_8c8_value`: Table 3-3 clears +0x8C8[31:16] (keep [15:0]).
+pub fn c6_btbb_ctrl_8c8_value(old: u32) -> u32 { old & 0x0000_FFFFu32 }
+
+/// Four BTBB read-modify-writes that enable transmit and receive (Table 3-3).
+/// The doc C example writes +0x8C8 whole as 0; this RMW clears [31:16] and
+/// keeps [15:0] per the table field.
+pub fn c6_btbb_enable_four_writes() needs { soc.Mmio } {
+    let v8: u32 = soc.reg_read32(C6_BT_BB_CTRL_008)
+    soc.reg_write32(C6_BT_BB_CTRL_008, v8 & ~(1u32 << 19u32))
+    let vc: u32 = soc.reg_read32(C6_BT_BB_CTRL_00C)
+    soc.reg_write32(C6_BT_BB_CTRL_00C, (vc & ~(0x3Fu32 << 24u32)) | (0x3Eu32 << 24u32))
+    let v50: u32 = soc.reg_read32(C6_BT_BB_CTRL_050)
+    soc.reg_write32(C6_BT_BB_CTRL_050, v50 & ~(1u32 << 9u32))
+    let v8c8: u32 = soc.reg_read32(C6_BT_BB_CTRL_8C8)
+    soc.reg_write32(C6_BT_BB_CTRL_8C8, c6_btbb_ctrl_8c8_value(v8c8))
+    soc.reg_fence()
+}
+
+/// Writes a PDU buffer (header, length, payload) into SRAM through Mmio.
+/// Whole 4-byte words are stored, so a non-multiple-of-4 length zero-pads up
+/// to 3 bytes past the end; the buffer region must be 4-byte padded. Max
+/// length follows PKT_FMT2[7:0] = 0xFF (255 bytes; Table 4-11 inference).
+pub fn c6_ble_write_buffer(buf_addr: u64, bytes: [u8]) -> bool needs { soc.Mmio } {
+    if (buf_addr & 3u64) != 0u64 || bytes.len() > C6_BLE_MAX_PDU_BYTES { return false }
+    let words: u64 = (bytes.len() + 3u64) / 4u64
+    let w: u64 = 0u64
+    while w < words {
+        let base: u64 = w * 4u64
+        let b0: u32 = if base < bytes.len() { bytes[base].to_u32() } else { 0u32 }
+        let b1: u32 = if base + 1u64 < bytes.len() { bytes[base + 1u64].to_u32() } else { 0u32 }
+        let b2: u32 = if base + 2u64 < bytes.len() { bytes[base + 2u64].to_u32() } else { 0u32 }
+        let b3: u32 = if base + 3u64 < bytes.len() { bytes[base + 3u64].to_u32() } else { 0u32 }
+        soc.reg_write32(buf_addr + base, b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32))
+        w += 1u64
+    }
+    soc.reg_fence()
+    true
+}
+
+pub fn c6_ble_read_buffer_byte(buf_addr: u64, index: u64) -> u8 needs { soc.Mmio } {
+    let aligned: u64 = buf_addr + (index & ~3u64)
+    let word: u32 = soc.reg_read32(aligned)
+    let shift: u32 = ((index & 3u64).to_u32()) * 8u32
+    ((word >> shift) & 0xFFu32).to_u8()
+}
+
+/// Radio MAC initialization (Section 6.6 radio_init). `power` is the
+/// BTMAC+0x50C[4:0] output level: Table 4-9 measured 0x00..0x0D, and the C
+/// example uses 0x0F (0x0E/0x0F not in that run; 0x12/0x1F received
+/// nothing). Values above 0x0F are rejected as unmeasured. Requires both
+/// packet buffers in one megabyte and 4-byte aligned.
+/// Caller order: c6_modem_phy_enable, c6_bt_modem_clock_enable,
+/// c6_bt_reset_baseband, c6_bt_reset_mac, PHY front-end enable (pending),
+/// c6_btbb_enable_four_writes, then this function; this function does not
+/// call c6_btbb_enable_four_writes itself.
+pub fn c6_ble_radio_init(tx_addr: u64, rx_addr: u64, power: u32) -> bool needs { soc.Mmio } {
+    if (tx_addr & 3u64) != 0u64 || (rx_addr & 3u64) != 0u64 { return false }
+    if c6_ble_buffer_hi(tx_addr) != c6_ble_buffer_hi(rx_addr) { return false }
+    if power > 0x0Fu32 { return false }
+    soc.reg_write32(C6_BT_MAC_BUF_HI, c6_ble_buffer_hi(tx_addr))
+    soc.reg_write32(C6_BT_MAC_TX_BUF_LO, c6_ble_buffer_lo(tx_addr))
+    soc.reg_write32(C6_BT_MAC_RX_BUF_LO, c6_ble_buffer_lo(rx_addr))
+    soc.reg_write32(C6_BT_MAC_AA_LO, c6_ble_aa_lo(C6_BLE_ADV_ACCESS_ADDR))
+    // The doc writes +0x524 whole; RMW keeps bits 31:8 (other access
+    // addresses' top bytes) since this driver enables only address 0.
+    let old_hi: u32 = soc.reg_read32(C6_BT_MAC_AA_HI)
+    soc.reg_write32(C6_BT_MAC_AA_HI, (old_hi & 0xFFFF_FF00u32) | c6_ble_aa_hi(C6_BLE_ADV_ACCESS_ADDR))
+    soc.reg_write32(C6_BT_MAC_PKT_FMT2, C6_BLE_PKT_FMT2)
+    soc.reg_write32(C6_BT_MAC_TX_POWER, power)
+    soc.reg_write32(C6_BT_MAC_CRC_POLY, C6_BLE_CRC_POLY)
+    soc.reg_write32(C6_BT_MAC_CRC_INIT, C6_BLE_CRC_INIT)
+    soc.reg_write32(C6_BT_MAC_RX_ENABLE, 1u32)
+    soc.reg_write32(C6_BT_MAC_RX_WINDOW, C6_BLE_RX_WINDOW)
+    soc.reg_write32(C6_BT_MAC_CHAIN, 1u32)
+    soc.reg_fence()
+    true
+}
+
+priv fn c6_ble_wait_event(reg: u64, max_polls: u64) -> bool needs { soc.Mmio } {
+    let polls: u64 = 0u64
+    while polls < max_polls {
+        if soc.reg_read32(reg) != 0u32 { return true }
+        polls += 1u64
+    }
+    false
+}
+
+/// Transmits the PDU buffer already written at the TX buffer address on `chan`
+/// (Section 6.6 run(0x000, ...)): set channel and whitening, clear events,
+/// start transmit, wait for End, then disable and wait for Disabled. Matches
+/// the doc's measured C example; Table 6-2 step 10 lists disable then start,
+/// a conflict documented here (the C example is the measured 20/20 path).
+pub fn c6_ble_tx_one(chan: u32, max_polls: u64) -> bool needs { soc.Mmio } {
+    let .Some(off) = c6_ble_chan_freq_offset(chan) else { return false }
+    let .Some(white) = c6_ble_whiten_init(chan) else { return false }
+    soc.reg_write32(C6_BT_MAC_TX_FREQ, off)
+    soc.reg_write32(C6_BT_MAC_WHITEN_INIT, white)
+    soc.reg_write32(C6_BT_MAC_EVT_END, 0u32)
+    soc.reg_write32(C6_BT_MAC_EVT_DISABLED, 0u32)
+    soc.reg_write32(C6_BT_MAC_EVT_CRC_GOOD, 0u32)
+    soc.reg_write32(C6_BT_MAC_EVT_ILLEGAL, 0u32)
+    soc.reg_write32(C6_BT_MAC_CMD_START_TX, 1u32)
+    let ended: bool = c6_ble_wait_event(C6_BT_MAC_EVT_END, max_polls)
+    soc.reg_write32(C6_BT_MAC_CMD_DISABLE, 1u32)
+    let disabled: bool = c6_ble_wait_event(C6_BT_MAC_EVT_DISABLED, max_polls)
+    soc.reg_fence()
+    ended && disabled
+}
+
+@derive(Eq, Copy, Show)
+pub enum BleRxStatus { Good, BadCrc, WindowTimeout, Other, NoEnd }
+
+/// Classifies BTMAC+0x860 receive status plus the +0x130 CRC-good event
+/// (Table 4-12): status 0 with CRC good is Good; bit4 is bad CRC; bit0 is
+/// receive window timeout; anything else is Other. If both bit4 and bit0 are
+/// set, BadCrc wins (Table 4-12 gives no precedence).
+pub fn c6_ble_rx_classify(status: u32, crc_good: bool) -> BleRxStatus {
+    if status == 0u32 && crc_good { return .Good }
+    if (status & 0x10u32) != 0u32 { return .BadCrc }
+    if (status & 1u32) != 0u32 { return .WindowTimeout }
+    .Other
+}
+
+/// Receives one packet into the RX buffer on `chan` (Table 6-3): configures
+/// channel/whitening, clears events, starts receive, waits for End, reads RX
+/// status and CRC-good event before disabling (as the C example does), then
+/// disables. An invalid channel returns .Other (same as an unknown status).
+pub fn c6_ble_rx_one(chan: u32, max_polls: u64) -> BleRxStatus needs { soc.Mmio } {
+    let .Some(off) = c6_ble_chan_freq_offset(chan) else { return .Other }
+    let .Some(white) = c6_ble_whiten_init(chan) else { return .Other }
+    soc.reg_write32(C6_BT_MAC_TX_FREQ, off)
+    soc.reg_write32(C6_BT_MAC_WHITEN_INIT, white)
+    soc.reg_write32(C6_BT_MAC_EVT_END, 0u32)
+    soc.reg_write32(C6_BT_MAC_EVT_DISABLED, 0u32)
+    soc.reg_write32(C6_BT_MAC_EVT_CRC_GOOD, 0u32)
+    soc.reg_write32(C6_BT_MAC_EVT_ILLEGAL, 0u32)
+    soc.reg_write32(C6_BT_MAC_CMD_START_RX, 1u32)
+    let ended: bool = c6_ble_wait_event(C6_BT_MAC_EVT_END, max_polls)
+    let status: u32 = soc.reg_read32(C6_BT_MAC_RX_STATUS)
+    let good: bool = soc.reg_read32(C6_BT_MAC_EVT_CRC_GOOD) != 0u32
+    soc.reg_write32(C6_BT_MAC_CMD_DISABLE, 1u32)
+    let _ = c6_ble_wait_event(C6_BT_MAC_EVT_DISABLED, max_polls)
+    if !ended { return .NoEnd }
+    c6_ble_rx_classify(status, good)
+}
+
+test "BLE channel offsets and whitening match the C6 measured table" {
+    assert c6_ble_chan_freq_offset(37u32) == .Some(0u32)
+    assert c6_ble_chan_freq_offset(38u32) == .Some(24u32)
+    assert c6_ble_chan_freq_offset(39u32) == .Some(78u32)
+    assert c6_ble_chan_freq_offset(0u32) == .Some(2u32)
+    assert c6_ble_chan_freq_offset(10u32) == .Some(22u32)
+    assert c6_ble_chan_freq_offset(11u32) == .Some(26u32)
+    assert c6_ble_chan_freq_offset(36u32) == .Some(76u32)
+    assert c6_ble_chan_freq_offset(40u32) == .None
+    assert c6_ble_whiten_init(37u32) == .Some(0x65u32)
+    assert c6_ble_whiten_init(38u32) == .Some(0x66u32)
+    assert c6_ble_whiten_init(39u32) == .Some(0x67u32)
+    assert c6_ble_whiten_init(40u32) == .None
+}
+
+test "BLE buffer address split and access address fields" {
+    assert c6_ble_buffer_hi(0x4085_A000u64) == 0x4080_0000u32
+    assert c6_ble_buffer_lo(0x4085_A000u64) == 0x0005_A000u32
+    assert c6_ble_aa_lo(C6_BLE_ADV_ACCESS_ADDR) == 0x89BE_D600u32
+    assert c6_ble_aa_hi(C6_BLE_ADV_ACCESS_ADDR) == 0x8Eu32
+    assert c6_ble_buffer_hi(0x4085_B000u64) == c6_ble_buffer_hi(0x4085_C000u64)
+    assert c6_ble_buffer_hi(0x4085_B000u64) != c6_ble_buffer_hi(0x4075_C000u64)
+}
+
+test "BLE receive status classification follows Table 4-12" {
+    assert c6_ble_rx_classify(0u32, true) is .Good
+    assert c6_ble_rx_classify(0u32, false) is .Other
+    assert c6_ble_rx_classify(0x10u32, false) is .BadCrc
+    assert c6_ble_rx_classify(0x10u32, true) is .BadCrc
+    assert c6_ble_rx_classify(0x01u32, false) is .WindowTimeout
+    assert c6_ble_rx_classify(0x11u32, false) is .BadCrc
+    assert c6_ble_rx_classify(0x20u32, true) is .Other
+}
+
+test "BTBB +0x8C8 clear keeps low 16 bits (Table 3-3)" {
+    assert c6_btbb_ctrl_8c8_value(0xFFFF_FFFFu32) == 0x0000_FFFFu32
+    assert c6_btbb_ctrl_8c8_value(0x1234_5678u32) == 0x0000_5678u32
+    assert c6_btbb_ctrl_8c8_value(0u32) == 0u32
+}

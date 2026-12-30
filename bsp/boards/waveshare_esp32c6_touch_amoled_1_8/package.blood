@@ -1,0 +1,14 @@
+Package {
+    name: "waveshare_esp32c6_touch_amoled_1_8"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "bsp" }
+        Dep { name: "tca9554" }
+        Dep { name: "es8311" }
+        Dep { name: "esp32c6" }
+        Dep { name: "drivers" }
+        Dep { name: "runtime" }
+        Dep { name: "soc" }
+    ]
+    caps: []
+}

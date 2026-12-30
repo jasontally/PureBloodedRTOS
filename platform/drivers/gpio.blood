@@ -1,0 +1,183 @@
+/// General-purpose I/O service and its ESP32-S3 register implementation.
+///
+/// The service is board-agnostic: callers configure pads by pin number and
+/// never touch SoC registers. `Gpio.Esp32` implements the contract over
+/// `soc.Mmio` and `soc.gpio`.
+namespace drivers
+
+/// Pad direction and drive mode for a GPIO pin.
+@derive(Copy, Eq, Show)
+pub enum PinMode {
+    /// High impedance, output disabled, input disabled.
+    Disabled
+    /// Input buffer enabled, output disabled.
+    Input
+    /// Input buffer disabled, push-pull output enabled.
+    Output
+    /// Input and push-pull output enabled.
+    InputOutput
+    /// Input and open-drain output enabled.
+    OpenDrain
+}
+
+/// Internal pull resistor selection.
+@derive(Copy, Eq, Show)
+pub enum Pull {
+    None
+    Up
+    Down
+}
+
+/// Pad drive strength (0..3).
+@derive(Copy, Eq, Show)
+pub enum Drive {
+    Weak
+    Medium
+    Strong
+    Max
+}
+
+/// Encodes a drive strength selection to its register value.
+pub fn Drive.raw(d: Drive) -> u32 {
+    match d {
+        .Weak => 0u32,
+        .Medium => 1u32,
+        .Strong => 2u32,
+        .Max => 3u32,
+    }
+}
+
+/// Static configuration applied to a GPIO pin.
+@derive(Copy, Eq, Show)
+pub struct GpioConfig {
+    pub mode: PinMode = .Input
+    pub pull: Pull = .None
+    pub drive: Drive = .Weak
+    pub filter: bool = false
+    /// Output level driven when the pin is configured as an output.
+    pub initial_high: bool = false
+}
+
+/// GPIO failures. Pin numbers are the real ESP32-S3 GPIO numbers (0..48,
+/// excluding 22..25).
+@derive(Copy, Eq, Show)
+pub enum GpioError {
+    InvalidPin { pin: u8 }
+}
+
+/// GPIO pin service.
+pub service Gpio {
+    /// Applies the complete static pad configuration for `pin`.
+    fn configure(pin: u8, cfg: GpioConfig) fails { GpioError };
+    /// Sets the output level of `pin`.
+    fn write(pin: u8, high: bool) fails { GpioError };
+    /// Reads the input level of `pin`.
+    fn read(pin: u8) -> bool fails { GpioError };
+    /// Updates only the pull resistor selection of `pin`.
+    fn set_pull(pin: u8, pull: Pull) fails { GpioError };
+    /// Enables or disables open-drain mode on `pin`.
+    fn set_open_drain(pin: u8, on: bool) fails { GpioError };
+    /// Enables or disables the input buffer of `pin`.
+    fn set_input_enable(pin: u8, on: bool) fails { GpioError };
+    /// Enables or disables the output driver of `pin`.
+    fn set_output_enable(pin: u8, on: bool) fails { GpioError };
+    /// Selects the interrupt trigger for `pin`.
+    fn set_interrupt(pin: u8, kind: soc.GpioIntr) fails { GpioError };
+    /// Enables or disables the interrupt for `pin`.
+    fn enable_interrupt(pin: u8, on: bool) fails { GpioError };
+    /// Whether the latched interrupt status bit for `pin` is set.
+    fn interrupt_pending(pin: u8) -> bool fails { GpioError };
+    /// Clears the latched interrupt status bit for `pin`.
+    fn clear_interrupt(pin: u8) fails { GpioError };
+}
+
+priv fn gpio_pin_ok(pin: u8) -> bool {
+    soc.gpio_pin_valid(pin)
+}
+
+/// ESP32-S3 GPIO implementation over `soc.Mmio`.
+pub layer Gpio.Esp32: Gpio needs { soc.Mmio } {
+    fn configure(pin: u8, cfg: GpioConfig) fails { GpioError } {
+        if !gpio_pin_ok(pin) { fail .InvalidPin(pin) }
+        soc.gpio_pad_select_gpio(pin)
+        let input = cfg.mode is .Input | .InputOutput | .OpenDrain
+        let output = cfg.mode is .Output | .InputOutput | .OpenDrain
+        soc.gpio_set_input_enable(pin, input)
+        soc.gpio_set_pullup(pin, cfg.pull is .Up)
+        soc.gpio_set_pulldown(pin, cfg.pull is .Down)
+        soc.gpio_set_filter_enable(pin, cfg.filter)
+        soc.gpio_set_drive_strength(pin, cfg.drive.raw())
+        soc.gpio_set_open_drain(pin, cfg.mode is .OpenDrain)
+        soc.gpio_matrix_out_connect_gpio(pin)
+        if output && cfg.initial_high {
+            soc.gpio_set_level(pin, true)
+        }
+        soc.gpio_set_output_enable(pin, output)
+    }
+
+    fn write(pin: u8, high: bool) fails { GpioError } {
+        if !gpio_pin_ok(pin) { fail .InvalidPin(pin) }
+        soc.gpio_set_level(pin, high)
+    }
+
+    fn read(pin: u8) -> bool fails { GpioError } {
+        if !gpio_pin_ok(pin) { fail .InvalidPin(pin) }
+        soc.gpio_get_level(pin)
+    }
+
+    fn set_pull(pin: u8, pull: Pull) fails { GpioError } {
+        if !gpio_pin_ok(pin) { fail .InvalidPin(pin) }
+        soc.gpio_set_pullup(pin, pull is .Up)
+        soc.gpio_set_pulldown(pin, pull is .Down)
+    }
+
+    fn set_open_drain(pin: u8, on: bool) fails { GpioError } {
+        if !gpio_pin_ok(pin) { fail .InvalidPin(pin) }
+        soc.gpio_set_open_drain(pin, on)
+    }
+
+    fn set_input_enable(pin: u8, on: bool) fails { GpioError } {
+        if !gpio_pin_ok(pin) { fail .InvalidPin(pin) }
+        soc.gpio_set_input_enable(pin, on)
+    }
+
+    fn set_output_enable(pin: u8, on: bool) fails { GpioError } {
+        if !gpio_pin_ok(pin) { fail .InvalidPin(pin) }
+        soc.gpio_set_output_enable(pin, on)
+    }
+
+    fn set_interrupt(pin: u8, kind: soc.GpioIntr) fails { GpioError } {
+        if !gpio_pin_ok(pin) { fail .InvalidPin(pin) }
+        soc.gpio_set_intr_type(pin, kind)
+    }
+
+    fn enable_interrupt(pin: u8, on: bool) fails { GpioError } {
+        if !gpio_pin_ok(pin) { fail .InvalidPin(pin) }
+        soc.gpio_intr_enable(pin, on)
+    }
+
+    fn interrupt_pending(pin: u8) -> bool fails { GpioError } {
+        if !gpio_pin_ok(pin) { fail .InvalidPin(pin) }
+        let mask: u32 = soc.gpio_pin_mask(pin)
+        if pin < 32u8 {
+            (soc.gpio_intr_status_low() & mask) != 0u32
+        } else {
+            (soc.gpio_intr_status_high() & mask) != 0u32
+        }
+    }
+
+    fn clear_interrupt(pin: u8) fails { GpioError } {
+        if !gpio_pin_ok(pin) { fail .InvalidPin(pin) }
+        soc.gpio_intr_clear(pin)
+    }
+}
+
+/// Writes a level and ignores an invalid pin.
+pub fn try_write(pin: u8, high: bool) needs { Gpio } {
+    let _ = Gpio.write(pin, high) ?? ()
+}
+
+/// Reads a level, returning false for an invalid pin.
+pub fn read_or_low(pin: u8) -> bool needs { Gpio } {
+    Gpio.read(pin) ?? false
+}

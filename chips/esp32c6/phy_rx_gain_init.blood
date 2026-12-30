@@ -1,0 +1,330 @@
+/// Pure-Blood ESP32-C6 `set_rx_gain_table` from libphy phy_rx_gain.o.
+/// Generates RX gain tables, runs DC calibration/wr_rx_gain_mem, and updates
+/// final TOP/BB gain registers. Uses reviewed helpers.
+namespace esp32c6
+
+@derive(Eq, Show)
+pub struct RxGainTableState {
+    pub flag_a4: u32,
+    pub count_120: u8,
+    pub count_121: u8,
+    pub param_198: u16,
+    pub aux_a: [u16; 14],
+    pub aux_b: [u16; 16],
+    pub s9: [u16; 2],
+    pub roots: [u16; 14],
+    pub param_1a2: u16,
+    pub chan_ana: Option<u16>,
+}
+
+/// `set_rx_gain_table()` from phy_rx_gain.o. `flag_a4` is phy_param+0xA4:
+/// bit 0x200 set skips calibration/tables/writes and goes to final register
+/// updates using count_121; bit 0x80 clear runs three
+/// set_rx_gain_cal_dc_new calls (0,1), (0,0), (1,0) then flag|=0x80.
+/// gen_rx_gain_table_new call1: max_gain33, table [0x40,0x41,0x43,0x6b,0x77,
+/// 0x79,0x7b,0x7f], a=[11,10,6,6,6,6,8,0], b=[3,8,8,8,8,8,8,8], len8, debug =
+/// param_10 bit8. count capped at 79 stored +0x121; wr_rx_gain_mem(mode0,
+/// count+1, out, aux_b pairs0..7 + s9 as pair8, s9 dco, roots[12..13], flag
+/// false, param_2, param_d4). gen2: max_gain28, table [0x41,0x43,0x6b,0x77,
+/// 0x79,0x7b,0x7f,0], a=[11,14,6,5,6,8,0,0], b=[0,0,8,8,8,8,8,0], len7; count
+/// capped79 -> +0x120; wr_rx_gain_mem(mode1, count+1, out, aux_a pairs0..6 +
+/// aux_b pair0 as pair7 + aux_b pair1 as pair8, s9 dco, roots dummy, false,
+/// param_2, param_d4). Then flag|=0x200, phy_param+0x198 = param_0 halfword.
+/// Final: 0x600A702C = (old&0xFFFF80FF)|((count_121<<8)&0x7F00);
+/// 0x600A713C = (old&0xFE03FFFF)|((min(count_121,76))<<18);
+/// bt_gain_offset(80); iq_corr_enable(). Returns updated state or None if any
+/// bounded wait fails (ROM ignores returns). gen debug prints omitted in
+/// gen_rx_gain_table_new (debug accepted there).
+pub fn c6_rom_set_rx_gain_table(
+        state_in: RxGainTableState,
+        param_0: u16,
+        param_2: u8,
+        param_4f: u8,
+        param_10: u16,
+        param_1a4: u8,
+        param_d4: u16,
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<RxGainTableState> needs { soc.Mmio } {
+    let st: RxGainTableState = state_in
+    let ok: bool = true
+    let flag: u32 = st.flag_a4
+    if (flag & 0x0000_0200u32) == 0u32 {
+        if (flag & 0x0000_0080u32) == 0u32 {
+            let z16: [u16; 16] = [0u16; 16]
+            let z2: [u16; 2] = [0u16; 2]
+            let z14: [u16; 14] = [0u16; 14]
+            let r1 = c6_rom_set_rx_gain_cal_dc_new(0u32, 1u32, z16, z2, z14, param_2, param_4f, st.param_1a2, param_1a4, delay_us, max_polls)
+            match r1 {
+                .Some(v1) => {
+                    st.aux_a = [
+                        v1.s11[0u64], v1.s11[1u64], v1.s11[2u64], v1.s11[3u64], v1.s11[4u64], v1.s11[5u64], v1.s11[6u64],
+                        v1.s11[7u64], v1.s11[8u64], v1.s11[9u64], v1.s11[10u64], v1.s11[11u64], v1.s11[12u64], v1.s11[13u64],
+                    ]
+                    st.param_1a2 = v1.param_1a2
+                    st.chan_ana = v1.chan_ana
+                }
+                .None => { ok = false }
+            }
+            let r2 = c6_rom_set_rx_gain_cal_dc_new(0u32, 0u32, z16, z2, st.roots, param_2, param_4f, st.param_1a2, param_1a4, delay_us, max_polls)
+            match r2 {
+                .Some(v2) => {
+                    st.aux_b = v2.s11
+                    st.s9 = v2.s9
+                    st.roots = v2.s3
+                    st.param_1a2 = v2.param_1a2
+                    st.chan_ana = v2.chan_ana
+                }
+                .None => { ok = false }
+            }
+            let r3 = c6_rom_set_rx_gain_cal_dc_new(1u32, 0u32, st.aux_b, st.s9, st.roots, param_2, param_4f, st.param_1a2, param_1a4, delay_us, max_polls)
+            match r3 {
+                .Some(v3) => {
+                    st.aux_b = v3.s11
+                    st.s9 = v3.s9
+                    st.roots = v3.s3
+                    st.param_1a2 = v3.param_1a2
+                    st.chan_ana = v3.chan_ana
+                }
+                .None => { ok = false }
+            }
+            st.flag_a4 = flag | 0x0000_0080u32
+        }
+        let dbg: bool = ((param_10.to_u32() >> 8u32) & 1u32) != 0u32
+        let tab1: [u16; 8] = [0x40u16, 0x41u16, 0x43u16, 0x6bu16, 0x77u16, 0x79u16, 0x7bu16, 0x7fu16]
+        let a1: [i8; 8] = [11i8, 10i8, 6i8, 6i8, 6i8, 6i8, 8i8, 0i8]
+        let b1: [i8; 8] = [3i8, 8i8, 8i8, 8i8, 8i8, 8i8, 8i8, 8i8]
+        let g1 = c6_rom_gen_rx_gain_table_new(33u8, tab1, a1, b1, 8u8, dbg)
+        let c1: u8 = if g1.count > 79u8 { 79u8 } else { g1.count }
+        st.count_121 = c1
+        let wr1_aux: [[u16; 2]; 9] = [
+            [st.aux_b[0u64], st.aux_b[1u64]], [st.aux_b[2u64], st.aux_b[3u64]], [st.aux_b[4u64], st.aux_b[5u64]],
+            [st.aux_b[6u64], st.aux_b[7u64]], [st.aux_b[8u64], st.aux_b[9u64]], [st.aux_b[10u64], st.aux_b[11u64]],
+            [st.aux_b[12u64], st.aux_b[13u64]], [st.aux_b[14u64], st.aux_b[15u64]],
+            [st.s9[0u64], st.s9[1u64]],
+        ]
+        let wr1_roots: [u16; 2] = [st.roots[12u64], st.roots[13u64]]
+        let wr1 = c6_rom_wr_rx_gain_mem(0u32, (c1.to_u32() + 1u32) & 0xFFu32, g1.out, wr1_aux, st.s9, wr1_roots, false, param_2, param_d4, delay_us, max_polls)
+        if wr1 is .None { ok = false }
+        let tab2: [u16; 8] = [0x41u16, 0x43u16, 0x6bu16, 0x77u16, 0x79u16, 0x7bu16, 0x7fu16, 0u16]
+        let a2b: [i8; 8] = [11i8, 14i8, 6i8, 5i8, 6i8, 8i8, 0i8, 0i8]
+        let b2: [i8; 8] = [0i8, 0i8, 8i8, 8i8, 8i8, 8i8, 8i8, 0i8]
+        let g2 = c6_rom_gen_rx_gain_table_new(28u8, tab2, a2b, b2, 7u8, dbg)
+        let c2: u8 = if g2.count > 79u8 { 79u8 } else { g2.count }
+        st.count_120 = c2
+        let wr2_aux: [[u16; 2]; 9] = [
+            [st.aux_a[0u64], st.aux_a[1u64]], [st.aux_a[2u64], st.aux_a[3u64]], [st.aux_a[4u64], st.aux_a[5u64]],
+            [st.aux_a[6u64], st.aux_a[7u64]], [st.aux_a[8u64], st.aux_a[9u64]], [st.aux_a[10u64], st.aux_a[11u64]],
+            [st.aux_a[12u64], st.aux_a[13u64]], [st.aux_b[0u64], st.aux_b[1u64]],
+            [st.aux_b[2u64], st.aux_b[3u64]],
+        ]
+        let wr2_roots: [u16; 2] = [st.aux_a[0u64], st.aux_a[1u64]]
+        let wr2 = c6_rom_wr_rx_gain_mem(1u32, (c2.to_u32() + 1u32) & 0xFFu32, g2.out, wr2_aux, st.s9, wr2_roots, false, param_2, param_d4, delay_us, max_polls)
+        if wr2 is .None { ok = false }
+        st.flag_a4 = st.flag_a4 | 0x0000_0200u32
+        st.param_198 = param_0
+    }
+    let cnt: u32 = st.count_121.to_u32()
+    let top = soc.reg_read32(C6_PHY_TOP_REG_2C)
+    soc.reg_write32(C6_PHY_TOP_REG_2C, (top & 0xFFFF_80FFu32) | ((cnt << 8u32) & 0x0000_7F00u32))
+    let old713c = soc.reg_read32(0x600A_713Cu64)
+    let cap: u32 = if cnt > 76u32 { 76u32 } else { cnt }
+    soc.reg_write32(0x600A_713Cu64, (old713c & 0xFE03_FFFFu32) | (cap << 18u32))
+    c6_rom_bt_gain_offset(80u32)
+    c6_phy_iq_corr_enable()
+    if !ok { return .None }
+    .Some(st)
+}
+
+priv struct RxGainInitMockState {
+    test_reg: u32,
+    status: u32,
+    mode: u32,
+    freq_ctrl: u32,
+    nrx: u32,
+    iq470: u32,
+    iq474: u32,
+    r488: u32,
+    r48c: u32,
+    r490: u32,
+    r914: u32,
+    i2c_ctrl: u32,
+    i2c_conf2: u32,
+    i2c_cmd1: u32,
+    polls: u32,
+    ready_after: u32,
+    status_checks: u32,
+    top2c: u32,
+    reg713c: u32,
+    g0: u32,
+    g1: u32,
+    g2: u32,
+    gain_ctrl: u32,
+    r2848: u32,
+    r2868: u32,
+    r450: u32,
+}
+
+priv service RxGainInitMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer RxGainInitMockMmio: soc.Mmio, RxGainInitMock {
+    let state: std.sync.Shared<std.sync.Mutex<RxGainInitMockState>> =
+        std.sync.Shared.new_mutex<RxGainInitMockState>(RxGainInitMockState {
+            test_reg: 0u32, status: 0u32, mode: 0u32, freq_ctrl: 0u32, nrx: 0u32,
+            iq470: 0u32, iq474: 0u32, r488: 2048u32, r48c: 1536u32, r490: 160u32,
+            r914: 0u32, i2c_ctrl: 0u32, i2c_conf2: 4u32, i2c_cmd1: 0u32,
+            polls: 0u32, ready_after: 0u32, status_checks: 0u32,
+            top2c: 0u32, reg713c: 0u32, g0: 0u32, g1: 0u32, g2: 0u32, gain_ctrl: 0xABC0_0123u32,
+            r2848: 0x1234_5678u32, r2868: 0x9ABC_DEF0u32, r450: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RxGainInitMockState, u32>(state, |mut s: RxGainInitMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.test_reg }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.status }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.mode }
+            if addr == C6_PHY_FREQ_CTRL_REG { return s.freq_ctrl }
+            if addr == C6_PHY_FREQ_BUSY_REG { return 0x100u32 }
+            if addr == C6_PHY_NRX_FREQ_REG { return s.nrx }
+            if addr == C6_PHY_IQ_EST_CFG0_REG { return s.iq470 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { return s.iq474 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG {
+                s.status_checks += 1u32
+                if s.polls < s.ready_after {
+                    s.polls += 1u32
+                    return 0u32
+                }
+                return 0x0001_0000u32
+            }
+            if addr == C6_PHY_IQ_EST_0_REG { return s.r488 }
+            if addr == C6_PHY_IQ_EST_1_REG { return s.r48c }
+            if addr == C6_PHY_IQ_EST_2_REG { return s.r490 }
+            if addr == 0x600A_0914u64 { return s.r914 }
+            if addr == C6_PHY_I2C_CTRL_REG { return s.i2c_ctrl }
+            if addr == C6_PHY_I2C_CONF2_REG { return s.i2c_conf2 }
+            if addr == C6_PHY_I2C_BASE + 4u64 {
+                if (s.i2c_cmd1 & 0x0100_0000u32) == 0u32 { return 0x005C_0000u32 }
+                return 0u32
+            }
+            if addr == C6_PHY_TOP_REG_2C { return s.top2c }
+            if addr == 0x600A_713Cu64 { return s.reg713c }
+            if addr == C6_PHY_GAIN_MEM0_REG { return s.g0 }
+            if addr == C6_PHY_GAIN_MEM1_REG { return s.g1 }
+            if addr == C6_PHY_GAIN_MEM2_REG { return s.g2 }
+            if addr == C6_PHY_GAIN_CTRL_REG { return s.gain_ctrl }
+            if addr == C6_PHY_BT_GAIN_OFFSET0_REG { return s.r2848 }
+            if addr == C6_PHY_BT_GAIN_OFFSET1_REG { return s.r2868 }
+            if addr == C6_PHY_IQ_CORR_REG { return s.r450 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RxGainInitMockState, ()>(state, |mut s: RxGainInitMockState| {
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.test_reg = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.status = value }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { s.mode = value }
+            if addr == C6_PHY_FREQ_CTRL_REG { s.freq_ctrl = value }
+            if addr == C6_PHY_NRX_FREQ_REG { s.nrx = value }
+            if addr == C6_PHY_IQ_EST_CFG0_REG { s.iq470 = value; s.polls = 0u32 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { s.iq474 = value }
+            if addr == C6_PHY_I2C_CTRL_REG { s.i2c_ctrl = value }
+            if addr == C6_PHY_I2C_BASE + 4u64 { s.i2c_cmd1 = value }
+            if addr == C6_PHY_TOP_REG_2C { s.top2c = value }
+            if addr == 0x600A_713Cu64 { s.reg713c = value }
+            if addr == C6_PHY_GAIN_MEM0_REG { s.g0 = value }
+            if addr == C6_PHY_GAIN_MEM1_REG { s.g1 = value }
+            if addr == C6_PHY_GAIN_MEM2_REG { s.g2 = value }
+            if addr == C6_PHY_GAIN_CTRL_REG { s.gain_ctrl = value }
+            if addr == C6_PHY_BT_GAIN_OFFSET0_REG { s.r2848 = value }
+            if addr == C6_PHY_BT_GAIN_OFFSET1_REG { s.r2868 = value }
+            if addr == C6_PHY_IQ_CORR_REG { s.r450 = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RxGainInitMockState, ()>(state, |mut s: RxGainInitMockState| {
+            s.test_reg = 0u32; s.status = 0u32; s.mode = 0u32; s.freq_ctrl = 0u32; s.nrx = 0u32
+            s.iq470 = 0u32; s.iq474 = 0u32; s.r488 = 2048u32; s.r48c = 1536u32; s.r490 = 160u32
+            s.r914 = 0u32; s.i2c_ctrl = 0u32; s.i2c_conf2 = 4u32; s.i2c_cmd1 = 0u32
+            s.polls = 0u32; s.ready_after = 0u32; s.status_checks = 0u32
+            s.top2c = 0u32; s.reg713c = 0u32; s.g0 = 0u32; s.g1 = 0u32; s.g2 = 0u32
+            s.gain_ctrl = 0xABC0_0123u32; s.r2848 = 0x1234_5678u32; s.r2868 = 0x9ABC_DEF0u32; s.r450 = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<RxGainInitMockState, ()>(state, |mut s: RxGainInitMockState| {
+            if kind == 0u32 { s.r488 = v }
+            if kind == 1u32 { s.r48c = v }
+            if kind == 2u32 { s.r490 = v }
+            if kind == 3u32 { s.top2c = v }
+            if kind == 4u32 { s.reg713c = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<RxGainInitMockState, u32>(state, |mut s: RxGainInitMockState| -> u32 {
+            if kind == 0u32 { return s.status_checks }
+            if kind == 1u32 { return s.top2c }
+            if kind == 2u32 { return s.reg713c }
+            if kind == 3u32 { return s.r2848 }
+            if kind == 4u32 { return s.r450 }
+            if kind == 5u32 { return s.g0 }
+            if kind == 6u32 { return s.gain_ctrl }
+            s.g2
+        })
+    }
+}
+
+priv fn rxgaininit_no_delay(_us: u32) {}
+
+test "C6 set_rx_gain_table calibration, skip and already-flag paths" {
+    provide { RxGainInitMockMmio } {
+        let zero14: [u16; 14] = [0u16; 14]
+        let zero16: [u16; 16] = [0u16; 16]
+        let zero2: [u16; 2] = [0u16; 2]
+        let st0 = RxGainTableState {
+            flag_a4: 0u32, count_120: 0u8, count_121: 0u8, param_198: 0u16,
+            aux_a: zero14, aux_b: zero16, s9: zero2, roots: zero14,
+            param_1a2: 0u16, chan_ana: .None,
+        }
+        RxGainInitMock.reset()
+        let r = c6_rom_set_rx_gain_table(st0, 0x1234u16, 0u8, 1u8, 0u16, 0u8, 0u16, rxgaininit_no_delay, 4u64)
+        assert r is .Some
+        let v = r ?? st0
+        assert v.flag_a4 == 0x280u32
+        assert v.param_198 == 0x1234u16
+        assert v.aux_a[0u64] == 256u16
+        assert v.aux_a[13u64] == 256u16
+        assert v.aux_b[0u64] == 256u16
+        assert v.aux_b[15u64] == 256u16
+        assert v.s9[0u64] == 256u16
+        assert v.s9[1u64] == 256u16
+        assert v.roots[0u64] == 256u16
+        assert v.roots[13u64] == 256u16
+        assert v.chan_ana == .Some(13u16)
+        assert v.count_121 == 79u8
+        assert v.count_120 == 71u8
+        assert RxGainInitMock.get(0u32) == 47u32
+        assert RxGainInitMock.get(1u32) == (0x4600_0000u32 | ((v.count_121.to_u32() << 8u32) & 0x7F00u32))
+        assert RxGainInitMock.get(2u32) == (76u32 << 18u32)
+        assert RxGainInitMock.get(3u32) == 0x5050_5678u32
+        assert RxGainInitMock.get(4u32) == 0x6000_6000u32
+        assert RxGainInitMock.get(5u32) != 0u32
+        RxGainInitMock.reset()
+        RxGainInitMock.set(3u32, 0x00FF_80FFu32)
+        RxGainInitMock.set(4u32, 0xFE00_0000u32)
+        let st200 = RxGainTableState {
+            flag_a4: 0x200u32, count_120: 7u8, count_121: 5u8, param_198: 0x5678u16,
+            aux_a: zero14, aux_b: zero16, s9: zero2, roots: zero14,
+            param_1a2: 0u16, chan_ana: .None,
+        }
+        let r2 = c6_rom_set_rx_gain_table(st200, 0x1234u16, 0u8, 1u8, 0u16, 0u8, 0u16, rxgaininit_no_delay, 4u64)
+        assert r2 == .Some(st200)
+        assert RxGainInitMock.get(0u32) == 0u32
+        assert RxGainInitMock.get(1u32) == 0x00FF_85FFu32
+        assert RxGainInitMock.get(2u32) == 0xFE14_0000u32
+        assert RxGainInitMock.get(3u32) == 0x5050_5678u32
+        assert RxGainInitMock.get(4u32) == 0x6000_6000u32
+    }
+}

@@ -1,0 +1,339 @@
+=== libphy rxiq_cal_init (phy_rx_gain.o) ===
+phy_rx_gain.o:     file format elf32-littleriscv
+Disassembly of section .text.rxiq_cal_init:
+00000000 <rxiq_cal_init>:
+   0:	1101                	addi	sp,sp,-32
+   2:	ca26                	sw	s1,20(sp)
+   4:	000004b7          	lui	s1,0x0
+			4: R_RISCV_HI20	phy_param
+			4: R_RISCV_RELAX	*ABS*
+   8:	00048793          	mv	a5,s1
+			8: R_RISCV_LO12_I	phy_param
+			8: R_RISCV_RELAX	*ABS*
+   c:	0a47a783          	lw	a5,164(a5)
+  10:	ce06                	sw	ra,28(sp)
+  12:	cc22                	sw	s0,24(sp)
+  14:	c84a                	sw	s2,16(sp)
+  16:	c64e                	sw	s3,12(sp)
+  18:	c452                	sw	s4,8(sp)
+  1a:	4007f793          	andi	a5,a5,1024
+  1e:	16079563          	bnez	a5,188 <.L40>
+			1e: R_RISCV_BRANCH	.L40
+  22:	8a2a                	mv	s4,a0
+  24:	4519                	li	a0,6
+  26:	8932                	mv	s2,a2
+  28:	000009b7          	lui	s3,0x0
+			28: R_RISCV_HI20	g_phyFuns
+			28: R_RISCV_RELAX	*ABS*
+  2c:	00000097          	auipc	ra,0x0
+			2c: R_RISCV_CALL	chip_v7_set_chan_ana
+			2c: R_RISCV_RELAX	*ABS*
+  30:	000080e7          	jalr	ra # 2c <rxiq_cal_init+0x2c>
+  34:	0009a783          	lw	a5,0(s3) # 0 <rxiq_cal_init>
+			34: R_RISCV_LO12_I	g_phyFuns
+			34: R_RISCV_RELAX	*ABS*
+  38:	00000537          	lui	a0,0x0
+			38: R_RISCV_HI20	phy_param+0xdc
+			38: R_RISCV_RELAX	*ABS*+0xdc
+  3c:	4599                	li	a1,6
+  3e:	53fc                	lw	a5,100(a5)
+  40:	0dc50513          	addi	a0,a0,220 # dc <.L42+0x38>
+			40: R_RISCV_LO12_I	phy_param+0xdc
+			40: R_RISCV_RELAX	*ABS*+0xdc
+  44:	00048493          	mv	s1,s1
+			44: R_RISCV_LO12_I	phy_param
+			44: R_RISCV_RELAX	*ABS*
+  48:	9782                	jalr	a5
+  4a:	600a17b7          	lui	a5,0x600a1
+  4e:	9107a703          	lw	a4,-1776(a5) # 600a0910 <.L37+0x600a0660>
+  52:	6691                	lui	a3,0x4
+  54:	8f55                	or	a4,a4,a3
+  56:	90e7a823          	sw	a4,-1776(a5)
+  5a:	9107a703          	lw	a4,-1776(a5)
+  5e:	66a1                	lui	a3,0x8
+  60:	8f55                	or	a4,a4,a3
+  62:	90e7a823          	sw	a4,-1776(a5)
+  66:	00000097          	auipc	ra,0x0
+			66: R_RISCV_CALL	pbus_debugmode
+			66: R_RISCV_RELAX	*ABS*
+  6a:	000080e7          	jalr	ra # 66 <rxiq_cal_init+0x66>
+  6e:	0009a783          	lw	a5,0(s3)
+			6e: R_RISCV_LO12_I	g_phyFuns
+			6e: R_RISCV_RELAX	*ABS*
+  72:	4501                	li	a0,0
+  74:	0847a783          	lw	a5,132(a5)
+  78:	9782                	jalr	a5
+  7a:	0009a783          	lw	a5,0(s3)
+			7a: R_RISCV_LO12_I	g_phyFuns
+			7a: R_RISCV_RELAX	*ABS*
+  7e:	4505                	li	a0,1
+  80:	47dc                	lw	a5,12(a5)
+  82:	9782                	jalr	a5
+  84:	020a0063          	beqz	s4,a4 <.L42>
+			84: R_RISCV_BRANCH	.L42
+  88:	0009a783          	lw	a5,0(s3)
+			88: R_RISCV_LO12_I	g_phyFuns
+			88: R_RISCV_RELAX	*ABS*
+  8c:	4585                	li	a1,1
+  8e:	4505                	li	a0,1
+  90:	5be0                	lw	s0,116(a5)
+  92:	5fbc                	lw	a5,120(a5)
+  94:	9782                	jalr	a5
+  96:	00256613          	ori	a2,a0,2
+  9a:	0642                	slli	a2,a2,0x10
+  9c:	8241                	srli	a2,a2,0x10
+  9e:	4585                	li	a1,1
+  a0:	4505                	li	a0,1
+  a2:	9402                	jalr	s0
+000000a4 <.L42>:
+  a4:	600a07b7          	lui	a5,0x600a0
+  a8:	4507a703          	lw	a4,1104(a5) # 600a0450 <.L37+0x600a01a0>
+  ac:	200006b7          	lui	a3,0x20000
+  b0:	6409                	lui	s0,0x2
+  b2:	8f55                	or	a4,a4,a3
+  b4:	44e7a823          	sw	a4,1104(a5)
+  b8:	4507a703          	lw	a4,1104(a5)
+  bc:	c00006b7          	lui	a3,0xc0000
+  c0:	16fd                	addi	a3,a3,-1 # bfffffff <.L37+0xbffffd4f>
+  c2:	8f41                	or	a4,a4,s0
+  c4:	44e7a823          	sw	a4,1104(a5)
+  c8:	4507a703          	lw	a4,1104(a5)
+  cc:	00000637          	lui	a2,0x0
+			cc: R_RISCV_HI20	phy_param+0xd4
+			cc: R_RISCV_RELAX	*ABS*+0xd4
+  d0:	0d460613          	addi	a2,a2,212 # d4 <.L42+0x30>
+			d0: R_RISCV_LO12_I	phy_param+0xd4
+			d0: R_RISCV_RELAX	*ABS*+0xd4
+  d4:	8f75                	and	a4,a4,a3
+  d6:	44e7a823          	sw	a4,1104(a5)
+  da:	4507a703          	lw	a4,1104(a5)
+  de:	76f1                	lui	a3,0xffffc
+  e0:	16fd                	addi	a3,a3,-1 # ffffbfff <.L37+0xffffbd4f>
+  e2:	8f75                	and	a4,a4,a3
+  e4:	44e7a823          	sw	a4,1104(a5)
+  e8:	4681                	li	a3,0
+  ea:	08000593          	li	a1,128
+  ee:	4501                	li	a0,0
+  f0:	00000097          	auipc	ra,0x0
+			f0: R_RISCV_CALL	set_rx_gain_cal_iq_new
+			f0: R_RISCV_RELAX	*ABS*
+  f4:	000080e7          	jalr	ra # f0 <.L42+0x4c>
+  f8:	87a6                	mv	a5,s1
+  fa:	00848613          	addi	a2,s1,8 # 8 <rxiq_cal_init+0x8>
+  fe:	f8040413          	addi	s0,s0,-128 # 1f80 <.L37+0x1cd0>
+00000102 <.L43>:
+ 102:	0d47d683          	lhu	a3,212(a5)
+ 106:	0789                	addi	a5,a5,2
+ 108:	0016d713          	srli	a4,a3,0x1
+ 10c:	8f61                	and	a4,a4,s0
+ 10e:	07f6f693          	andi	a3,a3,127
+ 112:	8f55                	or	a4,a4,a3
+ 114:	0ce79923          	sh	a4,210(a5)
+ 118:	fef615e3          	bne	a2,a5,102 <.L43>
+			118: R_RISCV_BRANCH	.L43
+ 11c:	06091063          	bnez	s2,17c <.L44>
+			11c: R_RISCV_BRANCH	.L44
+ 120:	600a07b7          	lui	a5,0x600a0
+ 124:	4507a703          	lw	a4,1104(a5) # 600a0450 <.L37+0x600a01a0>
+ 128:	400006b7          	lui	a3,0x40000
+ 12c:	4501                	li	a0,0
+ 12e:	8f55                	or	a4,a4,a3
+ 130:	44e7a823          	sw	a4,1104(a5)
+ 134:	4507a703          	lw	a4,1104(a5)
+ 138:	6691                	lui	a3,0x4
+ 13a:	8f55                	or	a4,a4,a3
+ 13c:	44e7a823          	sw	a4,1104(a5)
+ 140:	4507a703          	lw	a4,1104(a5)
+ 144:	e00006b7          	lui	a3,0xe0000
+ 148:	16fd                	addi	a3,a3,-1 # dfffffff <.L37+0xdffffd4f>
+ 14a:	8f75                	and	a4,a4,a3
+ 14c:	44e7a823          	sw	a4,1104(a5)
+ 150:	600a16b7          	lui	a3,0x600a1
+ 154:	9106a783          	lw	a5,-1776(a3) # 600a0910 <.L37+0x600a0660>
+ 158:	7761                	lui	a4,0xffff8
+ 15a:	177d                	addi	a4,a4,-1 # ffff7fff <.L37+0xffff7d4f>
+ 15c:	8ff9                	and	a5,a5,a4
+ 15e:	90f6a823          	sw	a5,-1776(a3)
+ 162:	0009a783          	lw	a5,0(s3)
+			162: R_RISCV_LO12_I	g_phyFuns
+			162: R_RISCV_RELAX	*ABS*
+ 166:	47dc                	lw	a5,12(a5)
+ 168:	9782                	jalr	a5
+ 16a:	0009a783          	lw	a5,0(s3)
+			16a: R_RISCV_LO12_I	g_phyFuns
+			16a: R_RISCV_RELAX	*ABS*
+ 16e:	0887a783          	lw	a5,136(a5)
+ 172:	9782                	jalr	a5
+ 174:	00000097          	auipc	ra,0x0
+			174: R_RISCV_CALL	pbus_workmode
+			174: R_RISCV_RELAX	*ABS*
+ 178:	000080e7          	jalr	ra # 174 <.L43+0x72>
+0000017c <.L44>:
+ 17c:	0a44a783          	lw	a5,164(s1)
+ 180:	4007e793          	ori	a5,a5,1024
+ 184:	0af4a223          	sw	a5,164(s1)
+00000188 <.L40>:
+ 188:	40f2                	lw	ra,28(sp)
+ 18a:	4462                	lw	s0,24(sp)
+ 18c:	44d2                	lw	s1,20(sp)
+ 18e:	4942                	lw	s2,16(sp)
+ 190:	49b2                	lw	s3,12(sp)
+ 192:	4a22                	lw	s4,8(sp)
+ 194:	6105                	addi	sp,sp,32
+ 196:	8082                	ret
+=== ROM pbus_debugmode: loads a0=1, jumps slot104 ===
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+Disassembly of section .fixed.text:
+Disassembly of section .init.text:
+Disassembly of section .text:
+40004464 <pbus_debugmode>:
+40004464:	408807b7          	lui	a5,0x40880
+40004468:	a047a783          	lw	a5,-1532(a5) # 4087fa04 <rom_phyFuns>
+4000446c:	4505                	li	a0,1
+4000446e:	0687a303          	lw	t1,104(a5)
+40004472:	8302                	jr	t1
+Disassembly of section .iram1.4:
+=== ROM pbus_workmode: loads a0=0, jumps slot104 ===
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+Disassembly of section .fixed.text:
+Disassembly of section .init.text:
+Disassembly of section .text:
+40004474 <pbus_workmode>:
+40004474:	408807b7          	lui	a5,0x40880
+40004478:	a047a783          	lw	a5,-1532(a5) # 4087fa04 <rom_phyFuns>
+4000447c:	4501                	li	a0,0
+4000447e:	0687a303          	lw	t1,104(a5)
+40004482:	8302                	jr	t1
+Disassembly of section .iram1.4:
+=== ROM chip_v7_set_chan_ana: ignores incoming a1; loads phy_param+0x4F into a1 at 0x5cec ===
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+Disassembly of section .text:
+40005cdc <chip_v7_set_chan_ana>:
+40005cdc:	1141                	addi	sp,sp,-16
+40005cde:	c422                	sw	s0,8(sp)
+40005ce0:	40880437          	lui	s0,0x40880
+40005ce4:	ce842783          	lw	a5,-792(s0) # 4087fce8 <phy_param_rom>
+40005ce8:	c226                	sw	s1,4(sp)
+40005cea:	c606                	sw	ra,12(sp)
+40005cec:	04f7c583          	lbu	a1,79(a5)
+40005cf0:	4601                	li	a2,0
+40005cf2:	84aa                	mv	s1,a0
+40005cf4:	3f49                	jal	40005c86 <set_channel_rfpll_freq>
+40005cf6:	ce842783          	lw	a5,-792(s0)
+40005cfa:	40b2                	lw	ra,12(sp)
+40005cfc:	4422                	lw	s0,8(sp)
+40005cfe:	10979e23          	sh	s1,284(a5)
+40005d02:	4492                	lw	s1,4(sp)
+40005d04:	0141                	addi	sp,sp,16
+40005d06:	8082                	ret
+=== libphy ram_pbus_xpd_rx_on (slot132 target): ignores incoming a1/a2; loads phy_param+2 at 0x4c-0x50; uses incoming a0 in final force_test(1,2,a0) at 0x78 ===
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_pbus.o:     file format elf32-littleriscv
+Disassembly of section .text.ram_pbus_xpd_rx_on:
+00000000 <ram_pbus_xpd_rx_on>:
+   0:	1141                	addi	sp,sp,-16
+   2:	c422                	sw	s0,8(sp)
+   4:	00000437          	lui	s0,0x0
+			4: R_RISCV_HI20	g_phyFuns
+			4: R_RISCV_RELAX	*ABS*
+   8:	00042783          	lw	a5,0(s0) # 0 <ram_pbus_xpd_rx_on>
+			8: R_RISCV_LO12_I	g_phyFuns
+			8: R_RISCV_RELAX	*ABS*
+   c:	c606                	sw	ra,12(sp)
+   e:	c226                	sw	s1,4(sp)
+  10:	5bfc                	lw	a5,116(a5)
+  12:	84aa                	mv	s1,a0
+  14:	4601                	li	a2,0
+  16:	4585                	li	a1,1
+  18:	4511                	li	a0,4
+  1a:	9782                	jalr	a5
+  1c:	00042783          	lw	a5,0(s0)
+			1c: R_RISCV_LO12_I	g_phyFuns
+			1c: R_RISCV_RELAX	*ABS*
+  20:	4605                	li	a2,1
+  22:	4589                	li	a1,2
+  24:	5bfc                	lw	a5,116(a5)
+  26:	4511                	li	a0,4
+  28:	9782                	jalr	a5
+  2a:	00042783          	lw	a5,0(s0)
+			2a: R_RISCV_LO12_I	g_phyFuns
+			2a: R_RISCV_RELAX	*ABS*
+  2e:	4601                	li	a2,0
+  30:	4585                	li	a1,1
+  32:	5bfc                	lw	a5,116(a5)
+  34:	4515                	li	a0,5
+  36:	9782                	jalr	a5
+  38:	00042783          	lw	a5,0(s0)
+			38: R_RISCV_LO12_I	g_phyFuns
+			38: R_RISCV_RELAX	*ABS*
+  3c:	04000613          	li	a2,64
+  40:	4585                	li	a1,1
+  42:	5bfc                	lw	a5,116(a5)
+  44:	4501                	li	a0,0
+  46:	9782                	jalr	a5
+  48:	00042783          	lw	a5,0(s0)
+			48: R_RISCV_LO12_I	g_phyFuns
+			48: R_RISCV_RELAX	*ABS*
+  4c:	00000737          	lui	a4,0x0
+			4c: R_RISCV_HI20	phy_param+0x2
+			4c: R_RISCV_RELAX	*ABS*+0x2
+  50:	00274603          	lbu	a2,2(a4) # 2 <ram_pbus_xpd_rx_on+0x2>
+			50: R_RISCV_LO12_I	phy_param+0x2
+			50: R_RISCV_RELAX	*ABS*+0x2
+  54:	5bfc                	lw	a5,116(a5)
+  56:	4589                	li	a1,2
+  58:	4501                	li	a0,0
+  5a:	9782                	jalr	a5
+  5c:	00042783          	lw	a5,0(s0)
+			5c: R_RISCV_LO12_I	g_phyFuns
+			5c: R_RISCV_RELAX	*ABS*
+  60:	18900613          	li	a2,393
+  64:	4585                	li	a1,1
+  66:	5bfc                	lw	a5,116(a5)
+  68:	4505                	li	a0,1
+  6a:	9782                	jalr	a5
+  6c:	00042783          	lw	a5,0(s0)
+			6c: R_RISCV_LO12_I	g_phyFuns
+			6c: R_RISCV_RELAX	*ABS*
+  70:	4422                	lw	s0,8(sp)
+  72:	40b2                	lw	ra,12(sp)
+  74:	0747a303          	lw	t1,116(a5)
+  78:	8626                	mv	a2,s1
+  7a:	4492                	lw	s1,4(sp)
+  7c:	4589                	li	a1,2
+  7e:	4505                	li	a0,1
+  80:	0141                	addi	sp,sp,16
+  82:	8302                	jr	t1
+=== libphy set_rx_gain_cal_iq_new excerpts (0x1c reads phy_param+0x10 halfword; 0x3c saves a2 out pointer; 0xa2 reads phy_param+0xD0; 0x21e-0x220 writes result through saved a2) ===
+  16:	00078713          	mv	a4,a5
+			16: R_RISCV_LO12_I	phy_param
+			16: R_RISCV_RELAX	*ABS*
+  1a:	d0ca                	sw	s2,96(sp)
+  1c:	01075903          	lhu	s2,16(a4)
+  20:	d4a2                	sw	s0,104(sp)
+  22:	d2a6                	sw	s1,100(sp)
+  24:	cad6                	sw	s5,84(sp)
+  26:	c6de                	sw	s7,76(sp)
+  28:	c4e2                	sw	s8,72(sp)
+  2a:	c2e6                	sw	s9,68(sp)
+  2c:	00395913          	srli	s2,s2,0x3
+  30:	d686                	sw	ra,108(sp)
+  32:	cece                	sw	s3,92(sp)
+  34:	ccd2                	sw	s4,88(sp)
+  36:	c8da                	sw	s6,80(sp)
+  38:	c0ea                	sw	s10,64(sp)
+  3a:	de6e                	sw	s11,60(sp)
+  3c:	ca32                	sw	a2,20(sp)
+  3e:	8c2a                	mv	s8,a0
+  40:	8cae                	mv	s9,a1
+  9e:	4d89                	li	s11,2
+  a0:	9782                	jalr	a5
+  a2:	0d045503          	lhu	a0,208(s0)
+  a6:	02000a13          	li	s4,32
+  aa:	03000413          	li	s0,48
+  ae:	00000097          	auipc	ra,0x0
+			216: R_RISCV_RELAX	*ABS*
+ 21a:	000080e7          	jalr	ra # 216 <.L179+0x8>
+ 21e:	47d2                	lw	a5,20(sp)
+ 220:	00a79023          	sh	a0,0(a5)
+ 224:	000c0e63          	beqz	s8,240 <.L170>
+			224: R_RISCV_BRANCH	.L170

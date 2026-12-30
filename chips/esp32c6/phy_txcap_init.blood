@@ -1,0 +1,200 @@
+/// Pure-Blood ESP32-C6 TX capacitor calibration loop from libphy
+/// phy_tx_cal.o: `tx_cap_init_loop`.
+namespace esp32c6
+
+@derive(Copy, Eq, Show)
+pub struct TxCapInitResult {
+    pub caps: [[u8; 2]; 3],
+    pub dco: [i16; 2],
+}
+
+/// `tx_cap_init_loop()` from phy_tx_cal.o: debug is phy_param+0x10 bit7
+/// (`param_10`; passed to rfcal_txcap_loop where it gates omitted prints).
+/// Loops channels
+/// [1,6,11] with band `param_51` and offset 0 via set_channel_rfpll_freq
+/// (pow=1; channels 1/6/11 take the switch path); sets bits 14+15 of
+/// 0x600A0910; pbus debug mode (pbus_debugmode sets a0=1 -> slot104 debug);
+/// xpd_rx_on(0, param_2) (slot132 callee ram_pbus_xpd_rx_on reads
+/// phy_param+2; see docs/reviews/c6-rfcal-callee-evidence.txt); loopback_mode_en(true);
+/// set_loopback_gain(0,32); pbus_rx_dco_cal(samples=0x800, shared dco buf,
+/// delay=10us, a3=0, a4=0); I2C block0x6B reg2 writes [3:0]=1 and [7:4]=5;
+/// up to two tone attempts with start_tx_tone_step(1,128,step,0,0,0), step
+/// starts 60 and moves +24 when dc_iq_est(0x800) power >46, -24 when <=31,
+/// stopping immediately if 32..46 (transfer into 2:1 clamp/wrap), then runs
+/// rfcal_txcap_loop and stores its [u8;2] per channel. Per channel cleanup:
+/// stop tone, loopback_mode_en(false), xpd_tx_off, pbus work mode, clear
+/// bits 14 then 15 of 0x600A0910. Returns None if any bounded wait fails
+/// (cleanup still runs; ROM ignores wait results).
+pub fn c6_rom_tx_cap_init_loop(
+        param_10: u16,
+        param_2: u8,
+        param_51: u8,
+        dco_in: [i16; 2],
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<TxCapInitResult> needs { soc.Mmio } {
+    let debug: bool = ((param_10.to_u32() >> 7u32) & 1u32) != 0u32
+    let ok: bool = true
+    let caps: [[u8; 2]; 3] = [[0u8, 0u8], [0u8, 0u8], [0u8, 0u8]]
+    let dco: [i16; 2] = dco_in
+    let channels: [u32; 3] = [1u32, 6u32, 11u32]
+    let idx: u32 = 0u32
+    while idx < 3u32 {
+        let ch: u32 = channels[idx.to_u64()]
+        if !c6_rfpll_set_channel(ch, param_51.to_u32(), 0i32, 1u32, delay_us, max_polls) { ok = false }
+        let v0 = soc.reg_read32(C6_PHY_PBUS_FORCE_STATUS_REG)
+        soc.reg_write32(C6_PHY_PBUS_FORCE_STATUS_REG, v0 | 0x0000_C000u32)
+        c6_phy_pbus_force_mode(true, delay_us)
+        if !c6_rom_pbus_xpd_rx_on(0u32, param_2, max_polls) { ok = false }
+        if !c6_rom_loopback_mode_en(true, max_polls) { ok = false }
+        if !c6_rom_set_loopback_gain(0u32, 32u32, max_polls) { ok = false }
+        let dco_next: [i16; 2] = match c6_rom_pbus_rx_dco_cal(0x800u32, dco, 10u32, 0u32, 0u32, delay_us, max_polls) {
+            .Some(v) => v,
+            .None => { ok = false; dco },
+        }
+        dco = dco_next
+        if !c6_phy_i2c_write_reg_mask(0x6Bu32, 2u32, 3u32, 0u32, 1u32, max_polls) { ok = false }
+        if !c6_phy_i2c_write_reg_mask(0x6Bu32, 2u32, 7u32, 4u32, 5u32, max_polls) { ok = false }
+        let step: u8 = 60u8
+        let attempt: u32 = 0u32
+        let proceed: bool = true
+        while attempt < 2u32 && proceed {
+            c6_rom_ram_start_tx_tone_step(1u32, 128u32, step.to_u32(), 0u32, 0u32, 0u32)
+            let est = match c6_rom_dc_iq_est(0x800u32, delay_us, max_polls) {
+                .Some(e) => e,
+                .None => { ok = false; DcIqEstimate { i: 0i32, q: 0i32, power: 0i32 } },
+            }
+            if !ok {
+                proceed = false
+            } else if est.power > 46i32 {
+                let next: i32 = (step.to_i32() + 24i32) & 0xFFi32
+                step = next.to_u8()
+                attempt += 1u32
+                if attempt >= 2u32 { proceed = false }
+            } else if est.power > 31i32 {
+                proceed = false
+            } else {
+                let next: i32 = (step.to_i32() - 24i32) & 0xFFi32
+                step = next.to_u8()
+                attempt += 1u32
+                if attempt >= 2u32 { proceed = false }
+            }
+        }
+        let cap: [u8; 2] = match c6_rom_rfcal_txcap_loop(debug, delay_us, max_polls) {
+            .Some(v) => v,
+            .None => { ok = false; [0u8, 0u8] },
+        }
+        caps[idx.to_u64()] = cap
+        c6_phy_ram_stop_tx_tone()
+        if !c6_rom_loopback_mode_en(false, max_polls) { ok = false }
+        if !c6_rom_pbus_xpd_tx_off(max_polls) { ok = false }
+        c6_phy_pbus_force_mode(false, delay_us)
+        let c0 = soc.reg_read32(C6_PHY_PBUS_FORCE_STATUS_REG)
+        soc.reg_write32(C6_PHY_PBUS_FORCE_STATUS_REG, c0 & 0xFFFF_BFFFu32)
+        let c1 = soc.reg_read32(C6_PHY_PBUS_FORCE_STATUS_REG)
+        soc.reg_write32(C6_PHY_PBUS_FORCE_STATUS_REG, c1 & 0xFFFF_7FFFu32)
+        idx += 1u32
+    }
+    if !ok { return .None }
+    .Some(TxCapInitResult { caps: caps, dco: dco })
+}
+
+@derive(Copy)
+priv struct TxCapInitMockState {
+    pbus_mode: u32,
+    pbus_test: u32,
+    pbus_status: u32,
+    tone0: u32,
+    tone1: u32,
+    tone2: u32,
+    tone3: u32,
+    nrx: u32,
+    freq_ctrl: u32,
+    i2c_ctrl: u32,
+    i2c_cmds: u32,
+    writes: u32,
+}
+
+priv service TxCapInitMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer TxCapInitMockMmio: soc.Mmio, TxCapInitMock {
+    let state: std.sync.Shared<std.sync.Mutex<TxCapInitMockState>> =
+        std.sync.Shared.new_mutex<TxCapInitMockState>(TxCapInitMockState {
+            pbus_mode: 0u32, pbus_test: 0u32, pbus_status: 0u32,
+            tone0: 0u32, tone1: 0u32, tone2: 0u32, tone3: 0u32,
+            nrx: 0u32, freq_ctrl: 0u32, i2c_ctrl: 0u32, i2c_cmds: 0u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TxCapInitMockState, u32>(state, |mut s: TxCapInitMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.pbus_mode }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.pbus_test }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.pbus_status }
+            if addr == C6_PHY_FREQ_BUSY_REG { return 0x100u32 }
+            if addr == C6_PHY_NRX_FREQ_REG { return s.nrx }
+            if addr == C6_PHY_FREQ_CTRL_REG { return s.freq_ctrl }
+            if addr == C6_PHY_TONE_CFG0_REG { return s.tone0 }
+            if addr == C6_PHY_TONE_CFG1_REG { return s.tone1 }
+            if addr == C6_PHY_TONE_CFG2_REG { return s.tone2 }
+            if addr == C6_PHY_TONE_CFG3_REG { return s.tone3 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG { return 0x0001_0000u32 }
+            if addr == C6_PHY_IQ_EST_CFG0_REG || addr == C6_PHY_IQ_EST_CFG1_REG { return 0u32 }
+            if addr == C6_PHY_IQ_EST_0_REG || addr == C6_PHY_IQ_EST_1_REG || addr == C6_PHY_IQ_EST_2_REG { return 0u32 }
+            if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
+            if addr == C6_PHY_I2C_CTRL_REG { return s.i2c_ctrl }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 { return 0u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<TxCapInitMockState, ()>(state, |mut s: TxCapInitMockState| {
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { s.pbus_mode = value }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.pbus_test = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.pbus_status = value }
+            if addr == C6_PHY_NRX_FREQ_REG { s.nrx = value }
+            if addr == C6_PHY_FREQ_CTRL_REG { s.freq_ctrl = value }
+            if addr == C6_PHY_TONE_CFG0_REG { s.tone0 = value }
+            if addr == C6_PHY_TONE_CFG1_REG { s.tone1 = value }
+            if addr == C6_PHY_TONE_CFG2_REG { s.tone2 = value }
+            if addr == C6_PHY_TONE_CFG3_REG { s.tone3 = value }
+            if addr == C6_PHY_I2C_CTRL_REG { s.i2c_ctrl = value }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                if (value & 0x0500_0000u32) == 0x0500_0000u32 { s.i2c_cmds = value }
+            }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<TxCapInitMockState, ()>(state, |mut s: TxCapInitMockState| {
+            s.pbus_mode = 0u32; s.pbus_test = 0u32; s.pbus_status = 0u32
+            s.tone0 = 0u32; s.tone1 = 0u32; s.tone2 = 0u32; s.tone3 = 0u32
+            s.nrx = 0u32; s.freq_ctrl = 0u32; s.i2c_ctrl = 0u32; s.i2c_cmds = 0u32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<TxCapInitMockState, u32>(state, |mut s: TxCapInitMockState| -> u32 {
+            if kind == 0u32 { return s.pbus_mode }
+            if kind == 1u32 { return s.pbus_test }
+            if kind == 2u32 { return s.i2c_cmds }
+            if kind == 3u32 { return s.nrx }
+            s.writes
+        })
+    }
+}
+
+priv fn txcap_init_no_delay(_us: u32) {}
+
+test "C6 ROM tx_cap_init_loop fills three channel caps with fake Mmio" {
+    provide { TxCapInitMockMmio } {
+        TxCapInitMock.reset()
+        let r = c6_rom_tx_cap_init_loop(0u16, 0u8, 0u8, [1i16, 1i16], txcap_init_no_delay, 4u64)
+        assert r == .Some(TxCapInitResult { caps: [[7u8, 13u8], [7u8, 13u8], [7u8, 13u8]], dco: [1i16, 1i16] })
+        assert (TxCapInitMock.get(0u32) & 0x0800_0000u32) == 0x0800_0000u32
+        assert (TxCapInitMock.get(1u32) & 0x0000_0001u32) == 0u32
+        assert TxCapInitMock.get(4u32) > 0u32
+        // last I2C write is per-channel cleanup loopback_mode_en(false): block 0x67 reg0 value0
+        assert TxCapInitMock.get(2u32) == 0x0500_0067u32
+    }
+}

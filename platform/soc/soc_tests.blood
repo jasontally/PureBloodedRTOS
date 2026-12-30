@@ -1,0 +1,501 @@
+namespace soc
+
+/// One recorded register write for the test register file.
+@derive(Copy, Eq, Show)
+priv struct RegWrite {
+    addr: u64
+    value: u32
+}
+
+/// Inspection and setup operations for [[Mmio.Ram]].
+priv service Mmio.RamControl {
+    fn reset();
+    fn peek(addr: u64) -> u32;
+    fn poke(addr: u64, value: u32);
+    fn read_count() -> u64;
+    fn write_count() -> u64;
+    fn last_write() -> Option<RegWrite>;
+    fn log() -> Vec<RegWrite>;
+}
+
+@derive(Copy, Eq)
+priv struct RegEntry {
+    addr: u64
+    value: u32
+}
+
+priv struct RamState {
+    entries: Vec<RegEntry>
+    reads: u64
+    writes: u64
+    last: Option<RegWrite>
+}
+
+priv fn ram_empty() -> RamState {
+    RamState { entries: Vec.new<RegEntry>(), reads: 0u64, writes: 0u64, last: .None }
+}
+
+/// In-memory 32-bit register file with read/write counters and a write log.
+priv layer Mmio.Ram: Mmio, Mmio.RamControl {
+    let state: std.sync.Shared<std.sync.Mutex<RamState>> =
+        std.sync.Shared.new_mutex<RamState>(ram_empty())
+
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RamState, u32>(state, |mut st: RamState| -> u32 {
+            st.reads += 1
+            let value: u32 = 0u32
+            for e in st.entries {
+                if e.addr == addr { value = e.value }
+            }
+            value
+        })
+    }
+
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RamState, ()>(state, |mut st: RamState| {
+            st.writes += 1
+            let found = false
+            for e in mut st.entries {
+                if e.addr == addr {
+                    e.value = value
+                    found = true
+                }
+            }
+            if !found {
+                st.entries.push(RegEntry { addr, value })
+            }
+            st.last = .Some(RegWrite { addr, value })
+        })
+    }
+
+    fn fence() {}
+
+    fn reset() {
+        std.sync.Shared.with_mutex<RamState, ()>(state, |mut st: RamState| {
+            st.entries.clear()
+            st.reads = 0u64
+            st.writes = 0u64
+            st.last = .None
+        })
+    }
+
+    fn peek(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RamState, u32>(state, |mut st: RamState| -> u32 {
+            let value: u32 = 0u32
+            for e in st.entries {
+                if e.addr == addr { value = e.value }
+            }
+            value
+        })
+    }
+
+    fn poke(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RamState, ()>(state, |mut st: RamState| {
+            let found = false
+            for e in mut st.entries {
+                if e.addr == addr {
+                    e.value = value
+                    found = true
+                }
+            }
+            if !found {
+                st.entries.push(RegEntry { addr, value })
+            }
+        })
+    }
+
+    fn read_count() -> u64 {
+        std.sync.Shared.with_mutex<RamState, u64>(state, |mut st: RamState| -> u64 { st.reads })
+    }
+
+    fn write_count() -> u64 {
+        std.sync.Shared.with_mutex<RamState, u64>(state, |mut st: RamState| -> u64 { st.writes })
+    }
+
+    fn last_write() -> Option<RegWrite> {
+        std.sync.Shared.with_mutex<RamState, Option<RegWrite>>(state, |mut st: RamState| -> Option<RegWrite> {
+            st.last
+        })
+    }
+
+    fn log() -> Vec<RegWrite> {
+        std.sync.Shared.with_mutex<RamState, Vec<RegWrite>>(state, |mut st: RamState| -> Vec<RegWrite> {
+            let out: Vec<RegWrite> = Vec.new<RegWrite>()
+            for e in st.entries {
+                out.push(RegWrite { addr: e.addr, value: e.value })
+            }
+            out
+        })
+    }
+}
+
+test "memory map regions and aliases" {
+    assert is_iram(IRAM_LOW) && is_iram(IRAM_HIGH - 1u64)
+    assert !is_iram(IRAM_HIGH)
+    assert is_dram(DRAM_LOW) && is_dram(DRAM_HIGH - 1u64)
+    assert is_internal_ram(DRAM_LOW) && is_internal_ram(IRAM_LOW)
+    assert is_flash_mapped(DROM_LOW) && is_flash_mapped(IROM_LOW)
+    assert !is_flash_mapped(IRAM_LOW)
+    assert is_extram(EXTRAM_DATA_LOW) && is_extram(DROM_LOW)
+    assert is_rtc_ram(RTC_DATA_LOW) && is_rtc_ram(RTC_IRAM_LOW)
+    assert !is_rtc_ram(RTC_IRAM_HIGH)
+    assert is_peripheral(GPIO_BASE) && is_peripheral(INTERRUPT_BASE)
+    assert !is_peripheral(RTC_IRAM_LOW)
+    assert is_dma_capable(DMA_LOW) && !is_dma_capable(IRAM_LOW)
+    assert dram_to_iram(DIRAM_DRAM_LOW) == .Some(DIRAM_IRAM_LOW)
+    assert dram_to_iram(DRAM_LOW - 1u64) is .None
+    assert dram_to_iram(DIRAM_DRAM_HIGH) is .None
+    assert iram_to_dram(DIRAM_IRAM_LOW) == .Some(DIRAM_DRAM_LOW)
+    assert iram_to_dram(DIRAM_IRAM_HIGH) is .None
+    assert GPIO_BASE == 0x6000_4000 && SYSTEM_BASE == 0x600C_0000
+    assert MMU_TABLE_BASE == 0x600C_5000 && INTERRUPT_BASE == 0x600C_2000
+}
+
+test "field mask get and put" {
+    let f: Field = Field { shift: 4u32, width: 8u32 }
+    assert f.mask() == 0xFFu32
+    assert f.get(0x1234_5678u32) == 0x67u32
+    assert f.put(0xFFFF_FFFFu32, 0xABu32) == 0xFFFF_FABFu32
+    assert f.put(0u32, 0x1FFu32) == 0xFF0u32
+    let all: Field = Field { shift: 0u32, width: 32u32 }
+    assert all.mask() == 0xFFFF_FFFFu32
+    assert all.get(0xDEAD_BEEFu32) == 0xDEAD_BEEFu32
+    let top: Field = Field { shift: 31u32, width: 1u32 }
+    assert top.get(0x8000_0000u32) == 1u32
+    assert top.put(0u32, 1u32) == 0x8000_0000u32
+}
+
+test "mmio ram helpers and counters" {
+    provide { Mmio.Ram } {
+        reg_write32(0x100u64, 0x0F0F_0000u32)
+        assert reg_read32(0x100u64) == 0x0F0F_0000u32
+        assert reg_read32(0x200u64) == 0u32
+        reg_set_bits(0x100u64, 0x0000_00F0u32)
+        assert reg_read32(0x100u64) == 0x0F0F_00F0u32
+        reg_clear_bits(0x100u64, 0x0F00_0000u32)
+        assert reg_read32(0x100u64) == 0x000F_00F0u32
+        reg_update_bits(0x100u64, 0x0000_FF00u32, 0x0000_AB00u32)
+        assert reg_read32(0x100u64) == 0x000F_ABF0u32
+        let f: Field = Field { shift: 8u32, width: 8u32 }
+        assert f.read(0x100u64) == 0xABu32
+        f.write(0x100u64, 0x34u32)
+        assert reg_read32(0x100u64) == 0x000F_34F0u32
+        assert reg_wait_mask(0x100u64, 0x0000_3000u32, true, 1u64)
+        assert !reg_wait_mask(0x100u64, 0x0000_C000u32, true, 2u64)
+        assert reg_wait_mask(0x100u64, 0x0000_C000u32, false, 1u64)
+        reg_fence()
+        assert Mmio.RamControl.peek(0x100u64) == 0x000F_34F0u32
+        assert Mmio.RamControl.read_count() > 0u64
+        assert Mmio.RamControl.write_count() > 0u64
+        let last = Mmio.RamControl.last_write()
+        assert last is .Some(w) && w.addr == 0x100u64
+        Mmio.RamControl.poke(0x300u64, 0x55u32)
+        assert Mmio.RamControl.peek(0x300u64) == 0x55u32
+        assert Mmio.RamControl.log().len() == 2u64
+        Mmio.RamControl.reset()
+        assert Mmio.RamControl.peek(0x100u64) == 0u32
+        assert Mmio.RamControl.read_count() == 0u64 && Mmio.RamControl.write_count() == 0u64
+    }
+}
+
+test "cpu clock and divider raw controls" {
+    assert CpuClkSrc.Xtal.raw() == 0u32
+    assert CpuClkSrc.Pll.raw() == 1u32
+    assert CpuClkSrc.RcFast.raw() == 2u32
+    assert cpu_clk_src_from_raw(3u32) is .None
+    assert CpuPllFreq.Mhz80.period_sel() == 0u32 && CpuPllFreq.Mhz80.mhz() == 80u32
+    assert CpuPllFreq.Mhz240.period_sel() == 2u32 && CpuPllFreq.Mhz240.mhz() == 240u32
+    assert cpu_pll_freq_from_raw(3u32) is .None
+
+    provide { Mmio.Ram } {
+        assert cpu_clock_source() == .Some(.Xtal)
+        set_cpu_clock_source(.Pll)
+        assert cpu_clock_source() == .Some(.Pll)
+        assert FIELD_SOC_CLK_SEL.read(SYSTEM_SYSCLK_CONF_REG) == 1u32
+        assert cpu_pre_divider() == 1u32
+        set_cpu_pre_divider(4u32)
+        assert cpu_pre_divider() == 4u32
+        assert FIELD_PRE_DIV_CNT.read(SYSTEM_SYSCLK_CONF_REG) == 3u32
+        assert cpu_pll_freq() == .Some(.Mhz80)
+        set_cpu_pll_freq(.Mhz160)
+        assert cpu_pll_freq() == .Some(.Mhz160)
+        assert FIELD_CPU_PERIOD_SEL.read(SYSTEM_CPU_PER_CONF_REG) == 1u32
+    }
+}
+
+test "peripheral clock and reset banks" {
+    assert Periph.Uart.bank() == 0u8 && Periph.Uart.bit() == 2u32
+    assert Periph.Spi4.bank() == 0u8 && Periph.Spi4.bit() == 31u32
+    assert Periph.Uart2.bank() == 1u8 && Periph.Uart2.bit() == 9u32
+    assert Periph.PeriBackup.bank() == 1u8 && Periph.PeriBackup.bit() == 0u32
+    assert Periph.UsbDevice.bank() == 1u8 && Periph.UsbDevice.bit() == 10u32
+
+    provide { Mmio.Ram } {
+        periph_clk_enable(.LcdCam)
+        assert Mmio.RamControl.peek(SYSTEM_PERIP_CLK_EN1_REG) == 0x100u32
+        assert periph_clk_enabled(.LcdCam)
+        periph_clk_disable(.LcdCam)
+        assert !periph_clk_enabled(.LcdCam)
+        assert Mmio.RamControl.peek(SYSTEM_PERIP_CLK_EN1_REG) == 0u32
+
+        periph_reset_assert(.Uart)
+        assert Mmio.RamControl.peek(SYSTEM_PERIP_RST_EN0_REG) == 0x4u32
+        periph_reset_release(.Uart)
+        assert Mmio.RamControl.peek(SYSTEM_PERIP_RST_EN0_REG) == 0u32
+        periph_reset_pulse(.Systimer)
+        assert Mmio.RamControl.peek(SYSTEM_PERIP_RST_EN0_REG) == 0u32
+        assert Mmio.RamControl.write_count() >= 5u64
+    }
+}
+
+test "software reset and reset cause" {
+    assert RESET_CAUSE_POWER_ON == 0x01u8
+    assert RESET_CAUSE_SYS_BROWN_OUT == 0x0Fu8
+    assert RESET_CAUSE_CORE_SW == 0x03u8
+    assert RESET_CAUSE_CPU_SW == 0x0Cu8
+    assert RESET_CAUSE_POWER_ON != RESET_CAUSE_SYS_BROWN_OUT
+    assert RESET_CAUSE_POWER_ON != RESET_CAUSE_CORE_SW
+    assert RESET_CAUSE_CORE_SW != RESET_CAUSE_CPU_SW
+    assert RESET_CAUSE_CPU_SW != RESET_CAUSE_SYS_RTC_WDT
+    provide { Mmio.Ram } {
+        Mmio.RamControl.poke(RTC_CNTL_RESET_STATE_REG, 0x01u32)
+        assert reset_cause(PRO_CPU) == RESET_CAUSE_POWER_ON
+        Mmio.RamControl.poke(RTC_CNTL_RESET_STATE_REG, 0x0Fu32)
+        assert reset_cause(PRO_CPU) == RESET_CAUSE_SYS_BROWN_OUT
+        Mmio.RamControl.poke(RTC_CNTL_RESET_STATE_REG, 0x0Cu32 | (0x03u32 << 6u32))
+        assert reset_cause(PRO_CPU) == RESET_CAUSE_CPU_SW
+        assert reset_cause(APP_CPU) == RESET_CAUSE_CORE_SW
+
+        reset_cpu(PRO_CPU)
+        assert (Mmio.RamControl.peek(RTC_CNTL_OPTIONS0_REG) & RTC_CNTL_SW_PROCPU_RST) != 0u32
+        Mmio.RamControl.reset()
+        reset_cpu(APP_CPU)
+        assert (Mmio.RamControl.peek(RTC_CNTL_OPTIONS0_REG) & RTC_CNTL_SW_APPCPU_RST) != 0u32
+        Mmio.RamControl.reset()
+        reset_system()
+        assert (Mmio.RamControl.peek(RTC_CNTL_OPTIONS0_REG) & RTC_CNTL_SW_SYS_RST) != 0u32
+    }
+}
+
+test "cache enable modes and sync registers" {
+    assert CacheKind.Instruction.ctrl_reg() == EXTMEM_ICACHE_CTRL_REG
+    assert CacheKind.Data.ctrl_reg() == EXTMEM_DCACHE_CTRL_REG
+    assert CacheKind.Data.sync_ctrl_reg() == EXTMEM_DCACHE_SYNC_CTRL_REG
+    assert CacheKind.Instruction.sync_done_bit() == ICACHE_SYNC_DONE
+
+    provide { Mmio.Ram } {
+        assert !cache_is_enabled(.Data) && !cache_is_enabled(.Instruction)
+        cache_enable(.Data, true)
+        cache_enable(.Instruction, true)
+        assert cache_is_enabled(.Data) && cache_is_enabled(.Instruction)
+        assert (Mmio.RamControl.peek(EXTMEM_DCACHE_CTRL_REG) & 1u32) == 1u32
+        assert (Mmio.RamControl.peek(EXTMEM_ICACHE_CTRL_REG) & 1u32) == 1u32
+        cache_set_size_mode(.Data, true)
+        assert FIELD_CACHE_SIZE_MODE.read(EXTMEM_DCACHE_CTRL_REG) == 1u32
+        cache_set_block_size_mode(.Data, 2u32)
+        assert FIELD_DCACHE_BLOCKSIZE_MODE.read(EXTMEM_DCACHE_CTRL_REG) == 2u32
+        cache_set_block_size_mode(.Instruction, 1u32)
+        assert FIELD_ICACHE_BLOCKSIZE_MODE.read(EXTMEM_ICACHE_CTRL_REG) == 1u32
+        cache_set_icache_way_mode(1u32)
+        assert FIELD_ICACHE_WAY_MODE.read(EXTMEM_ICACHE_CTRL_REG) == 1u32
+
+        cache_sync_start(.Data, 0x3C00_0000u32, 16u32, .Invalidate)
+        assert reg_read32(EXTMEM_DCACHE_SYNC_ADDR_REG) == 0x3C00_0000u32
+        assert reg_read32(EXTMEM_DCACHE_SYNC_SIZE_REG) == 16u32
+        assert reg_read32(EXTMEM_DCACHE_SYNC_CTRL_REG) == DCACHE_SYNC_INVALIDATE
+        assert cache_sync_busy(.Data)
+        assert !cache_sync_wait(.Data, 2u64)
+        Mmio.RamControl.poke(EXTMEM_DCACHE_SYNC_CTRL_REG, DCACHE_SYNC_DONE)
+        assert cache_sync_wait(.Data, 1u64)
+        assert !cache_sync_busy(.Data)
+
+        cache_sync_start(.Data, 0x3C00_0000u32, 8u32, .Writeback)
+        assert reg_read32(EXTMEM_DCACHE_SYNC_CTRL_REG) == DCACHE_SYNC_WRITEBACK
+        cache_sync_start(.Data, 0x3C00_0000u32, 8u32, .Clean)
+        assert reg_read32(EXTMEM_DCACHE_SYNC_CTRL_REG) == DCACHE_SYNC_CLEAN
+
+        assert !cache_sync(.Instruction, 0x4200_0000u32, 4u32, .Invalidate, 1u64)
+        assert reg_read32(EXTMEM_ICACHE_SYNC_ADDR_REG) == 0x4200_0000u32
+        assert reg_read32(EXTMEM_ICACHE_SYNC_SIZE_REG) == 4u32
+        assert reg_read32(EXTMEM_ICACHE_SYNC_CTRL_REG) == ICACHE_SYNC_INVALIDATE
+        Mmio.RamControl.poke(EXTMEM_ICACHE_SYNC_CTRL_REG, ICACHE_SYNC_INVALIDATE | ICACHE_SYNC_DONE)
+        assert cache_sync_wait(.Instruction, 1u64)
+        cache_enable(.Data, false)
+        assert !cache_is_enabled(.Data)
+    }
+}
+
+test "mmu encoding and flash psram mapping" {
+    assert MMU_ENTRY_COUNT == 512u64 && MMU_PAGE_SIZE == 65_536u64
+    assert mmu_entry_addr(0u64) == .Some(MMU_TABLE_BASE)
+    assert mmu_entry_addr(511u64) == .Some(MMU_TABLE_BASE + 511u64 * 4u64)
+    assert mmu_entry_addr(512u64) is .None
+    let flash: u32 = mmu_encode(0x0040_0000u64, .Flash)
+    assert flash == 0x40u32
+    assert mmu_decode_page_addr(flash) == 0x0040_0000u64
+    assert mmu_entry_valid(flash) && mmu_entry_target(flash) is .Flash
+    let psram: u32 = mmu_encode(0x0080_0000u64, .Psram)
+    assert psram == (0x80u32 | MMU_ENTRY_TYPE_BIT)
+    assert mmu_entry_target(psram) is .Psram
+    assert !mmu_entry_valid(MMU_ENTRY_INVALID)
+
+    provide { Mmio.Ram } {
+        mmu_unmap(10u64)
+        assert !mmu_entry_valid(mmu_read(10u64))
+        mmu_map(10u64, 0x0040_0000u64, .Flash)
+        let e = mmu_read(10u64)
+        assert mmu_entry_valid(e) && mmu_entry_target(e) is .Flash
+        assert mmu_decode_page_addr(e) == 0x0040_0000u64
+        assert Mmio.RamControl.peek(MMU_TABLE_BASE + 10u64 * 4u64) == e
+        mmu_map(11u64, 0x0080_0000u64, .Psram)
+        let p = mmu_read(11u64)
+        assert mmu_entry_valid(p) && mmu_entry_target(p) is .Psram
+        assert mmu_decode_page_addr(p) == 0x0080_0000u64
+        mmu_unmap(10u64)
+        mmu_unmap(10u64)
+        assert !mmu_entry_valid(mmu_read(10u64))
+    }
+}
+
+test "interrupt source table routing and status" {
+    assert INTR_SOURCE_COUNT == 99u64 && CPU_INTR_INVALID == 6u32
+    assert INTR_SOURCE_GPIO == 16u64
+    assert INTR_SOURCE_LCD_CAM == 24u64
+    assert INTR_SOURCE_LEDC == 35u64
+    assert INTR_SOURCE_TIMER1 == 48u64
+    assert INTR_SOURCE_SPI_MEM_REJECT_CACHE == 60u64
+    assert INTR_SOURCE_FROM_CPU_0 == 79u64
+    assert INTR_SOURCE_USB_SERIAL_JTAG == 96u64
+    assert INTR_SOURCE_DMA_EXTMEM_REJECT == 98u64
+    assert intr_map_addr(0u64) == .Some(INTERRUPT_BASE)
+    assert intr_map_addr(16u64) == .Some(INTERRUPT_BASE + 64u64)
+    assert intr_map_addr(98u64) == .Some(INTERRUPT_BASE + 392u64)
+    assert intr_map_addr(99u64) is .None
+    assert intr_status_addr(3u32) == .Some(INTR_STATUS3_REG)
+    assert intr_status_addr(4u32) is .None
+    assert cpu_intr_trigger_addr(2u8) == .Some(SYSTEM_CPU_INTR_FROM_CPU_2_REG)
+    assert cpu_intr_trigger_addr(4u8) is .None
+
+    provide { Mmio.Ram } {
+        intr_route(INTR_SOURCE_GPIO, 12u32)
+        assert intr_route_of(INTR_SOURCE_GPIO) == 12u32
+        assert Mmio.RamControl.peek(intr_map_addr(INTR_SOURCE_GPIO) ?? 0u64) == 12u32
+        intr_disconnect(INTR_SOURCE_GPIO)
+        assert intr_route_of(INTR_SOURCE_GPIO) == CPU_INTR_INVALID
+        Mmio.RamControl.poke(INTR_STATUS0_REG, 1u32 << 16u32)
+        assert intr_is_pending(INTR_SOURCE_GPIO)
+        assert !intr_is_pending(INTR_SOURCE_SPI2)
+        Mmio.RamControl.poke(INTR_STATUS3_REG, 1u32)
+        assert intr_is_pending(INTR_SOURCE_USB_SERIAL_JTAG)
+        assert intr_status(3u32) == 1u32
+        cpu_intr_trigger(1u8, true)
+        assert Mmio.RamControl.peek(SYSTEM_CPU_INTR_FROM_CPU_1_REG) == 1u32
+        cpu_intr_trigger(1u8, false)
+        assert Mmio.RamControl.peek(SYSTEM_CPU_INTR_FROM_CPU_1_REG) == 0u32
+    }
+}
+
+test "gpio pad and matrix pure helpers" {
+    assert gpio_pin_valid(0u8) && gpio_pin_valid(21u8) && gpio_pin_valid(26u8) && gpio_pin_valid(48u8)
+    assert !gpio_pin_valid(22u8) && !gpio_pin_valid(25u8) && !gpio_pin_valid(49u8)
+    assert io_mux_addr(0u8) == .Some(IO_MUX_BASE + 0x04u64)
+    assert io_mux_addr(26u8) == .Some(IO_MUX_BASE + 0x6Cu64)
+    assert io_mux_addr(48u8) == .Some(IO_MUX_BASE + 0xC4u64)
+    assert io_mux_addr(23u8) is .None
+    assert gpio_pin_reg(48u8) == .Some(GPIO_PIN0_REG + 48u64 * 4u64)
+    assert gpio_matrix_in_addr(255u8) == .Some(GPIO_FUNC_IN_SEL0_REG + 255u64 * 4u64)
+    assert gpio_matrix_out_addr(48u8) == .Some(GPIO_FUNC_OUT_SEL0_REG + 48u64 * 4u64)
+    assert gpio_pin_mask(0u8) == 1u32 && gpio_pin_mask(31u8) == 0x8000_0000u32
+    assert gpio_pin_mask(32u8) == 1u32 && gpio_pin_mask(48u8) == 0x1_0000u32
+    assert gpio_drive_bits(5u8, 3u32) == 3u32
+    assert gpio_drive_bits(17u8, 1u32) == 2u32 && gpio_drive_bits(17u8, 2u32) == 1u32
+    assert gpio_drive_bits(18u8, 3u32) == 3u32 && gpio_drive_bits(18u8, 0u32) == 0u32
+    assert gpio_drive_bits(19u8, 1u32) == 1u32
+    assert GpioIntr.AnyEdge.raw() == 3u32 && GpioIntr.HighLevel.raw() == 5u32
+    assert gpio_matrix_in_value(43u8, false) == 0xABu32
+    assert gpio_matrix_in_value(43u8, true) == 0xEBu32
+    assert gpio_matrix_in_value(GPIO_MATRIX_CONST_ONE_INPUT.to_u8(), false) == 0xB8u32
+    assert gpio_matrix_in_value(GPIO_MATRIX_CONST_ZERO_INPUT.to_u8(), false) == 0xBCu32
+}
+
+test "gpio pad gpio and matrix operations" {
+    provide { Mmio.Ram } {
+        let pad5: u64 = io_mux_addr(5u8) ?? 0u64
+        gpio_pad_select_gpio(5u8)
+        assert FIELD_PAD_MCU_SEL.read(pad5) == GPIO_PIN_FUNC_GPIO
+        gpio_set_input_enable(5u8, true)
+        gpio_set_pullup(5u8, true)
+        gpio_set_pulldown(5u8, true)
+        assert Mmio.RamControl.peek(pad5) == ((1u32 << 12u32) | (1u32 << 9u32) | (1u32 << 8u32) | (1u32 << 7u32))
+        gpio_set_filter_enable(5u8, true)
+        assert (Mmio.RamControl.peek(pad5) & (1u32 << 15u32)) != 0u32
+        gpio_set_pullup(5u8, false)
+        assert (Mmio.RamControl.peek(pad5) & (1u32 << 8u32)) == 0u32
+
+        gpio_set_drive_strength(17u8, 1u32)
+        assert FIELD_PAD_DRIVE.read(io_mux_addr(17u8) ?? 0u64) == 2u32
+        gpio_set_drive_strength(18u8, 2u32)
+        assert FIELD_PAD_DRIVE.read(io_mux_addr(18u8) ?? 0u64) == 1u32
+
+        gpio_set_output_enable(5u8, true)
+        assert Mmio.RamControl.peek(GPIO_ENABLE_W1TS_REG) == (1u32 << 5u32)
+        gpio_set_output_enable(40u8, true)
+        assert Mmio.RamControl.peek(GPIO_ENABLE1_W1TS_REG) == (1u32 << 8u32)
+        gpio_set_output_enable(40u8, false)
+        assert Mmio.RamControl.peek(GPIO_ENABLE1_W1TC_REG) == (1u32 << 8u32)
+
+        gpio_set_level(5u8, true)
+        assert Mmio.RamControl.peek(GPIO_OUT_W1TS_REG) == (1u32 << 5u32)
+        gpio_set_level(40u8, false)
+        assert Mmio.RamControl.peek(GPIO_OUT1_W1TC_REG) == (1u32 << 8u32)
+        Mmio.RamControl.poke(GPIO_IN_REG, 1u32 << 5u32)
+        Mmio.RamControl.poke(GPIO_IN1_REG, 1u32 << 8u32)
+        assert gpio_get_level(5u8) && gpio_get_level(40u8)
+        assert !gpio_get_level(6u8)
+
+        gpio_set_open_drain(5u8, true)
+        assert (Mmio.RamControl.peek(gpio_pin_reg(5u8) ?? 0u64) & (1u32 << 2u32)) != 0u32
+        gpio_set_intr_type(5u8, .AnyEdge)
+        assert FIELD_GPIO_PIN_INT_TYPE.read(gpio_pin_reg(5u8) ?? 0u64) == 3u32
+        gpio_intr_enable(5u8, true)
+        assert FIELD_GPIO_PIN_INT_ENA.read(gpio_pin_reg(5u8) ?? 0u64) == 1u32
+        gpio_intr_enable(5u8, false)
+        assert FIELD_GPIO_PIN_INT_ENA.read(gpio_pin_reg(5u8) ?? 0u64) == 0u32
+
+        Mmio.RamControl.poke(GPIO_PCPU_INT_REG, 0x20u32)
+        assert gpio_intr_status_low() == 0x20u32
+        Mmio.RamControl.poke(GPIO_PCPU_INT1_REG, 0x100u32)
+        assert gpio_intr_status_high() == 0x100u32
+        gpio_intr_clear_low(0x20u32)
+        assert Mmio.RamControl.peek(GPIO_STATUS_W1TC_REG) == 0x20u32
+        gpio_intr_clear_high(0x100u32)
+        assert Mmio.RamControl.peek(GPIO_STATUS1_W1TC_REG) == 0x100u32
+        gpio_intr_clear(40u8)
+        assert Mmio.RamControl.peek(GPIO_STATUS1_W1TC_REG) == 0x100u32
+
+        gpio_matrix_out_connect_gpio(5u8)
+        assert Mmio.RamControl.peek(gpio_matrix_out_addr(5u8) ?? 0u64) == (SIG_GPIO_OUT_IDX | (1u32 << 10u32))
+        gpio_matrix_out_select(5u8, 12u16)
+        assert FIELD_GPIO_FUNC_OUT_SEL.read(gpio_matrix_out_addr(5u8) ?? 0u64) == 12u32
+        gpio_matrix_out_set_invert(5u8, true)
+        assert FIELD_GPIO_FUNC_OUT_INV.read(gpio_matrix_out_addr(5u8) ?? 0u64) == 1u32
+        gpio_matrix_out_set_oen(5u8, .GpioRegister, false)
+        assert FIELD_GPIO_FUNC_OEN_SEL.read(gpio_matrix_out_addr(5u8) ?? 0u64) == 1u32
+        gpio_matrix_out_set_oen(5u8, .Peripheral, true)
+        assert FIELD_GPIO_FUNC_OEN_SEL.read(gpio_matrix_out_addr(5u8) ?? 0u64) == 0u32
+        assert FIELD_GPIO_FUNC_OEN_INV.read(gpio_matrix_out_addr(5u8) ?? 0u64) == 1u32
+
+        gpio_matrix_in_connect(12u8, 43u8, false)
+        assert Mmio.RamControl.peek(gpio_matrix_in_addr(12u8) ?? 0u64) == 0xABu32
+        gpio_matrix_in_connect(12u8, 43u8, true)
+        assert Mmio.RamControl.peek(gpio_matrix_in_addr(12u8) ?? 0u64) == 0xEBu32
+        gpio_matrix_in_connect_const(12u8, true)
+        assert Mmio.RamControl.peek(gpio_matrix_in_addr(12u8) ?? 0u64) == 0xB8u32
+        gpio_matrix_in_connect_const(12u8, false)
+        assert Mmio.RamControl.peek(gpio_matrix_in_addr(12u8) ?? 0u64) == 0xBCu32
+        gpio_matrix_in_connect(12u8, 43u8, false)
+        gpio_matrix_in_bypass(12u8)
+        assert Mmio.RamControl.peek(gpio_matrix_in_addr(12u8) ?? 0u64) == 0x2Bu32
+    }
+}
+

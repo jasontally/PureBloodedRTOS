@@ -1,0 +1,16 @@
+/// ESP32-C6 LP-core self-test program. Linked at 0x5000_0000 (LP SRAM) and
+/// started by the HP-core loader; writes a magic marker then keeps incrementing
+/// a shared counter so the HP core can prove the LP core is executing.
+namespace lpcoreselftest
+
+pub fn main() -> u8 {
+    let marker: u64 = 0x5000_3F00u64
+    std.hw.mmio_write32(marker, 0xC6C0_B007u32)
+    let counter: u64 = 0x5000_3F04u64
+    let n: u32 = 0u32
+    while true {
+        n = n + 1u32
+        std.hw.mmio_write32(counter, n)
+    }
+    0u8
+}

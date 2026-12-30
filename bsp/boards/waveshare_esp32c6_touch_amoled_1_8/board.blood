@@ -1,0 +1,14 @@
+/// Board lifecycle: display, touch, audio, brightness, and AXP2101 power monitor.
+namespace waveshare_esp32c6_touch_amoled_1_8
+
+pub layer Board: bsp.Board needs { bsp.Display, bsp.Touch, bsp.Audio, bsp.Backlight, drivers.I2c, soc.Mmio } {
+    fn init() fails { bsp.BoardError } {
+        esp32c6.c6_disable_rwdt()
+        bsp.Display.init()?
+        bsp.Touch.init()?
+        bsp.Audio.init()?
+        power_init()?
+        bsp.Backlight.init()?
+        bsp.Backlight.set_percent(bsp.BACKLIGHT_DEFAULT_PERCENT)?
+    }
+}

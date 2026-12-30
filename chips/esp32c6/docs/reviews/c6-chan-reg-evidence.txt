@@ -1,0 +1,242 @@
+===mac_tx_chan_offset
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+40004dbe <mac_tx_chan_offset>:
+40004dbe:	4789                	li	a5,2
+40004dc0:	00f51b63          	bne	a0,a5,40004dd6 <mac_tx_chan_offset+0x18>
+40004dc4:	600a4737          	lui	a4,0x600a4
+40004dc8:	40072783          	lw	a5,1024(a4) # 600a4400 <SYSTIMER+0x9a400>
+40004dcc:	0037e793          	ori	a5,a5,3
+40004dd0:	40f72023          	sw	a5,1024(a4)
+40004dd4:	8082                	ret
+40004dd6:	478d                	li	a5,3
+40004dd8:	600a4737          	lui	a4,0x600a4
+40004ddc:	00f51863          	bne	a0,a5,40004dec <mac_tx_chan_offset+0x2e>
+40004de0:	40072783          	lw	a5,1024(a4) # 600a4400 <SYSTIMER+0x9a400>
+40004de4:	9bf1                	andi	a5,a5,-4
+40004de6:	0017e793          	ori	a5,a5,1
+40004dea:	b7dd                	j	40004dd0 <mac_tx_chan_offset+0x12>
+40004dec:	40072783          	lw	a5,1024(a4)
+40004df0:	9bf1                	andi	a5,a5,-4
+40004df2:	bff9                	j	40004dd0 <mac_tx_chan_offset+0x12>
+
+Disassembly of section .iram1.4:
+===bb_bss_cbw40_dig
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+40004d8e <bb_bss_cbw40_dig>:
+40004d8e:	600aa737          	lui	a4,0x600aa
+40004d92:	81c72783          	lw	a5,-2020(a4) # 600a981c <SYSTIMER+0x9f81c>
+40004d96:	050a                	slli	a0,a0,0x2
+40004d98:	8911                	andi	a0,a0,4
+40004d9a:	9bcd                	andi	a5,a5,-13
+40004d9c:	8d5d                	or	a0,a0,a5
+40004d9e:	80a72e23          	sw	a0,-2020(a4)
+40004da2:	8082                	ret
+
+Disassembly of section .iram1.4:
+===wifi_fbw_sel
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+400054a8 <wifi_fbw_sel>:
+400054a8:	600a17b7          	lui	a5,0x600a1
+400054ac:	9007a703          	lw	a4,-1792(a5) # 600a0900 <SYSTIMER+0x96900>
+400054b0:	fff706b7          	lui	a3,0xfff70
+400054b4:	16fd                	addi	a3,a3,-1 # fff6ffff <LP_WDT+0x9febe3ff>
+400054b6:	8f75                	and	a4,a4,a3
+400054b8:	90e7a023          	sw	a4,-1792(a5)
+400054bc:	fffa0737          	lui	a4,0xfffa0
+400054c0:	fff70693          	addi	a3,a4,-1 # fff9ffff <LP_WDT+0x9feee3ff>
+400054c4:	9007a703          	lw	a4,-1792(a5)
+400054c8:	8f75                	and	a4,a4,a3
+400054ca:	c115                	beqz	a0,400054ee <wifi_fbw_sel+0x46>
+400054cc:	000206b7          	lui	a3,0x20
+400054d0:	8f55                	or	a4,a4,a3
+400054d2:	90e7a023          	sw	a4,-1792(a5)
+400054d6:	9007a703          	lw	a4,-1792(a5)
+400054da:	ffd006b7          	lui	a3,0xffd00
+400054de:	16fd                	addi	a3,a3,-1 # ffcfffff <LP_WDT+0x9fc4e3ff>
+400054e0:	8f75                	and	a4,a4,a3
+400054e2:	001006b7          	lui	a3,0x100
+400054e6:	8f55                	or	a4,a4,a3
+400054e8:	90e7a023          	sw	a4,-1792(a5)
+400054ec:	8082                	ret
+400054ee:	90e7a023          	sw	a4,-1792(a5)
+400054f2:	9007a703          	lw	a4,-1792(a5)
+400054f6:	ffd006b7          	lui	a3,0xffd00
+400054fa:	16fd                	addi	a3,a3,-1 # ffcfffff <LP_WDT+0x9fc4e3ff>
+400054fc:	8f75                	and	a4,a4,a3
+400054fe:	b7ed                	j	400054e8 <wifi_fbw_sel+0x40>
+
+Disassembly of section .iram1.4:
+===cbw2040_cfg
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+40004da4 <cbw2040_cfg>:
+40004da4:	600a8737          	lui	a4,0x600a8
+40004da8:	c0072783          	lw	a5,-1024(a4) # 600a7c00 <SYSTIMER+0x9dc00>
+40004dac:	c511                	beqz	a0,40004db8 <cbw2040_cfg+0x14>
+40004dae:	0407e793          	ori	a5,a5,64
+40004db2:	c0f72023          	sw	a5,-1024(a4)
+40004db6:	8082                	ret
+40004db8:	fbf7f793          	andi	a5,a5,-65
+40004dbc:	bfdd                	j	40004db2 <cbw2040_cfg+0xe>
+
+Disassembly of section .iram1.4:
+===set_rx_comp
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+4000501c <set_rx_comp>:
+4000501c:	600a7737          	lui	a4,0x600a7
+40005020:	575c                	lw	a5,44(a4)
+40005022:	010006b7          	lui	a3,0x1000
+40005026:	16fd                	addi	a3,a3,-1 # ffffff <RvExcFrameSize+0xffff6f>
+40005028:	f007f793          	andi	a5,a5,-256
+4000502c:	0e07e793          	ori	a5,a5,224
+40005030:	d75c                	sw	a5,44(a4)
+40005032:	0a072783          	lw	a5,160(a4) # 600a70a0 <SYSTIMER+0x9d0a0>
+40005036:	8ff5                	and	a5,a5,a3
+40005038:	da0006b7          	lui	a3,0xda000
+4000503c:	8fd5                	or	a5,a5,a3
+4000503e:	0af72023          	sw	a5,160(a4)
+40005042:	8082                	ret
+
+Disassembly of section .iram1.4:
+===rom_bb_bss_cbw40
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+40002ed8 <rom_bb_bss_cbw40>:
+40002ed8:	1141                	addi	sp,sp,-16
+40002eda:	c422                	sw	s0,8(sp)
+40002edc:	842a                	mv	s0,a0
+40002ede:	0ff57513          	zext.b	a0,a0
+40002ee2:	c606                	sw	ra,12(sp)
+40002ee4:	6db010ef          	jal	40004dbe <mac_tx_chan_offset>
+40002ee8:	e811                	bnez	s0,40002efc <rom_bb_bss_cbw40+0x24>
+40002eea:	4501                	li	a0,0
+40002eec:	6a3010ef          	jal	40004d8e <bb_bss_cbw40_dig>
+40002ef0:	4422                	lw	s0,8(sp)
+40002ef2:	40b2                	lw	ra,12(sp)
+40002ef4:	4501                	li	a0,0
+40002ef6:	0141                	addi	sp,sp,16
+40002ef8:	5b00206f          	j	400054a8 <wifi_fbw_sel>
+40002efc:	4505                	li	a0,1
+40002efe:	691010ef          	jal	40004d8e <bb_bss_cbw40_dig>
+40002f02:	4785                	li	a5,1
+40002f04:	00f41e63          	bne	s0,a5,40002f20 <rom_bb_bss_cbw40+0x48>
+40002f08:	4505                	li	a0,1
+40002f0a:	69b010ef          	jal	40004da4 <cbw2040_cfg>
+40002f0e:	4501                	li	a0,0
+40002f10:	598020ef          	jal	400054a8 <wifi_fbw_sel>
+40002f14:	600a8737          	lui	a4,0x600a8
+40002f18:	80c72783          	lw	a5,-2036(a4) # 600a780c <SYSTIMER+0x9d80c>
+40002f1c:	9bf9                	andi	a5,a5,-2
+40002f1e:	a005                	j	40002f3e <rom_bb_bss_cbw40+0x66>
+40002f20:	4501                	li	a0,0
+40002f22:	683010ef          	jal	40004da4 <cbw2040_cfg>
+40002f26:	4505                	li	a0,1
+40002f28:	580020ef          	jal	400054a8 <wifi_fbw_sel>
+40002f2c:	478d                	li	a5,3
+40002f2e:	fef413e3          	bne	s0,a5,40002f14 <rom_bb_bss_cbw40+0x3c>
+40002f32:	600a8737          	lui	a4,0x600a8
+40002f36:	80c72783          	lw	a5,-2036(a4) # 600a780c <SYSTIMER+0x9d80c>
+40002f3a:	0017e793          	ori	a5,a5,1
+40002f3e:	40b2                	lw	ra,12(sp)
+40002f40:	4422                	lw	s0,8(sp)
+40002f42:	80f72623          	sw	a5,-2036(a4)
+40002f46:	0141                	addi	sp,sp,16
+40002f48:	8082                	ret
+
+Disassembly of section .iram1.4:
+===set_chan_reg
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+40002f4a <set_chan_reg>:
+40002f4a:	1141                	addi	sp,sp,-16
+40002f4c:	c422                	sw	s0,8(sp)
+40002f4e:	c226                	sw	s1,4(sp)
+40002f50:	40880437          	lui	s0,0x40880
+40002f54:	408804b7          	lui	s1,0x40880
+40002f58:	ce842703          	lw	a4,-792(s0) # 4087fce8 <phy_param_rom>
+40002f5c:	a044a783          	lw	a5,-1532(s1) # 4087fa04 <rom_phyFuns>
+40002f60:	c606                	sw	ra,12(sp)
+40002f62:	c04a                	sw	s2,0(sp)
+40002f64:	4b9c                	lw	a5,16(a5)
+40002f66:	892a                	mv	s2,a0
+40002f68:	11f70503          	lb	a0,287(a4)
+40002f6c:	9782                	jalr	a5
+40002f6e:	0ae020ef          	jal	4000501c <set_rx_comp>
+40002f72:	00090c63          	beqz	s2,40002f8a <set_chan_reg+0x40>
+40002f76:	ce842503          	lw	a0,-792(s0)
+40002f7a:	a044a783          	lw	a5,-1532(s1)
+40002f7e:	11c55583          	lhu	a1,284(a0)
+40002f82:	53fc                	lw	a5,100(a5)
+40002f84:	0dc50513          	addi	a0,a0,220
+40002f88:	9782                	jalr	a5
+40002f8a:	ce842783          	lw	a5,-792(s0)
+40002f8e:	11c7d503          	lhu	a0,284(a5)
+40002f92:	0c7020ef          	jal	40005858 <chan_to_freq>
+40002f96:	4422                	lw	s0,8(sp)
+40002f98:	40b2                	lw	ra,12(sp)
+40002f9a:	4492                	lw	s1,4(sp)
+40002f9c:	4902                	lw	s2,0(sp)
+40002f9e:	0141                	addi	sp,sp,16
+40002fa0:	7b20206f          	j	40005752 <nrx_freq_set>
+
+Disassembly of section .iram1.4:

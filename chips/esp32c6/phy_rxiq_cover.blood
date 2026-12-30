@@ -1,0 +1,141 @@
+/// Pure-Blood ESP32-C6 RX IQ cover loop `rxiq_cover_mg_mp_new` from libphy
+/// phy_rx_cal.o. Uses reviewed rxiq_set_reg and rxiq_get_mis_new helpers.
+namespace esp32c6
+
+priv fn cover_sign8(v: i32) -> i32 {
+    let b: i32 = v & 0xFFi32
+    if b >= 0x80i32 { b - 256i32 } else { b }
+}
+
+/// `rxiq_cover_mg_mp_new(a0, out0, out1, do_print)` from phy_rx_cal.o:
+/// two iterations. Each iteration sets RX IQ from the running pair
+/// `(a0, s0)` with `rxiq_set_reg(a0,1)` and `rxiq_set_reg(s0,0)`, calls
+/// `rxiq_get_mis_new(a0, out2, do_print)`, then updates
+/// `s0=sign8(s0 - (out[1]&0xFF))` and `a0=sign8((out[0]&0xFF) + ret0)`.
+/// After two iterations it clamps the pair to +/-31 (I) and +/-63 (Q) via
+/// `get_data_sat`, writes them with `rxiq_set_reg(...,1)` / `(...,0)`, and
+/// returns the clamped `[I,Q]` as i8 pair. Vendor takes out pointers and
+/// debug flag; Blood returns the pair. Debug print is inside rxiq_get_mis_new
+/// (omitted there). `max_polls` bounds each estimator enable; returns None
+/// on timeout (ROM waits unbounded). Iterations run in order; if the second
+/// mis times out the caller gets None and the partial swap writes stay in the
+/// register.
+pub fn c6_rom_rxiq_cover_mg_mp_new(a0_init: u32, delay_us: fn(u32) -> (), max_polls: u64) -> Option<[i8; 2]> needs { soc.Mmio } {
+    let mut_a0: i32 = 0i32
+    let mut_s0: i32 = 0i32
+    let mut_iter: u32 = 2u32
+    while true {
+        let r0: i32 = c6_rom_rxiq_set_reg(mut_a0, true)
+        let r1: i32 = c6_rom_rxiq_set_reg(mut_s0, false)
+        let mis = c6_rom_rxiq_get_mis_new(a0_init, delay_us, max_polls)
+        let pair: [i8; 2] = match mis {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        let b0: u32 = pair[0u64].to_u32() & 0xFFu32
+        let b1: u32 = pair[1u64].to_u32() & 0xFFu32
+        let s0_next: i32 = cover_sign8(r1.wrapping_sub(b1.to_i32()))
+        let a0_next: i32 = cover_sign8(b0.to_i32().wrapping_add(r0))
+        mut_a0 = a0_next
+        mut_s0 = s0_next
+        if mut_iter == 1u32 {
+            let hi: i32 = phy_get_data_sat(mut_a0, 31i32, -31i32)
+            let lo: i32 = phy_get_data_sat(mut_s0, 63i32, -63i32)
+            let hi8: i32 = cover_sign8(hi)
+            let lo8: i32 = cover_sign8(lo)
+            let _ = c6_rom_rxiq_set_reg(hi8, true)
+            let _ = c6_rom_rxiq_set_reg(lo8, false)
+            return .Some([hi8.to_i8(), lo8.to_i8()])
+        }
+        mut_iter = 1u32
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct RxiqCoverMockState {
+    swap: u32,
+    iq470: u32,
+    iq474: u32,
+    iq4a0: u32,
+    r478: u32,
+    r47c: u32,
+    r480: u32,
+    r484: u32,
+    writes: u32,
+}
+
+priv service RxiqCoverMock {
+    fn reset()
+    fn set_status(v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer RxiqCoverMockMmio: soc.Mmio, RxiqCoverMock {
+    let state: std.sync.Shared<std.sync.Mutex<RxiqCoverMockState>> =
+        std.sync.Shared.new_mutex<RxiqCoverMockState>(RxiqCoverMockState {
+            swap: 0u32, iq470: 0u32, iq474: 0xFFFF_FFFFu32, iq4a0: 0x0001_0000u32,
+            r478: 0x0000_1000u32, r47c: 0x0000_2000u32, r480: 0x0000_3000u32, r484: 0x0000_4000u32,
+            writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RxiqCoverMockState, u32>(state, |mut s: RxiqCoverMockState| -> u32 {
+            if addr == C6_PHY_IQ_SWAP_REG { return s.swap }
+            if addr == C6_PHY_IQ_EST_CFG0_REG { return s.iq470 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { return s.iq474 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG { return s.iq4a0 }
+            if addr == C6_PHY_IQ_MISC_QR_REG { return s.r478 }
+            if addr == C6_PHY_IQ_MISC_QI_REG { return s.r47c }
+            if addr == C6_PHY_IQ_MISC_II_REG { return s.r480 }
+            if addr == C6_PHY_IQ_MISC_IR_REG { return s.r484 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RxiqCoverMockState, ()>(state, |mut s: RxiqCoverMockState| {
+            if addr == C6_PHY_IQ_SWAP_REG { s.swap = value; s.writes += 1u32 }
+            if addr == C6_PHY_IQ_EST_CFG0_REG { s.iq470 = value }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { s.iq474 = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RxiqCoverMockState, ()>(state, |mut s: RxiqCoverMockState| {
+            s.swap = 0u32; s.iq470 = 0u32; s.iq474 = 0xFFFF_FFFFu32; s.iq4a0 = 0x0001_0000u32
+            s.r478 = 0x0000_1000u32; s.r47c = 0x0000_2000u32; s.r480 = 0x0000_3000u32; s.r484 = 0x0000_4000u32
+            s.writes = 0u32
+        })
+    }
+    fn set_status(v: u32) {
+        std.sync.Shared.with_mutex<RxiqCoverMockState, ()>(state, |mut s: RxiqCoverMockState| {
+            s.iq4a0 = v
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<RxiqCoverMockState, u32>(state, |mut s: RxiqCoverMockState| -> u32 {
+            if kind == 0u32 { return s.swap }
+            if kind == 1u32 { return s.iq474 }
+            s.writes
+        })
+    }
+}
+
+priv fn rxiqcover_no_delay(_us: u32) {}
+
+test "C6 ROM rxiq_cover_mg_mp_new runs two iterations and clamps pair" {
+    provide { RxiqCoverMockMmio } {
+        RxiqCoverMock.reset()
+        let r = c6_rom_rxiq_cover_mg_mp_new(14u32, rxiqcover_no_delay, 4u64)
+        let v = r ?? [0i8, 0i8]
+        assert v[0u64] == 31i8
+        assert v[1u64] == -63i8
+        assert RxiqCoverMock.get(0u32) == 0x105F_0000u32
+        assert RxiqCoverMock.get(1u32) == 0xFFF7_0000u32
+        assert RxiqCoverMock.get(2u32) == 6u32
+        RxiqCoverMock.reset()
+        RxiqCoverMock.set_status(0u32)
+        assert c6_rom_rxiq_cover_mg_mp_new(14u32, rxiqcover_no_delay, 2u64) is .None
+        assert RxiqCoverMock.get(1u32) == 0xFFF7_0000u32
+        assert RxiqCoverMock.get(2u32) == 2u32
+    }
+}

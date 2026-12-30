@@ -1,0 +1,116 @@
+namespace blooddemo
+
+/// Fixed PSRAM and internal-DMA memory layout for the Blood demo firmware.
+///
+/// The app linker script (`blood/linker.ld`) reserves the 259200-byte internal framebuffer
+/// at `0x3FC8_C000` and the 8192-byte internal-DRAM DMA window at `DMA_WINDOW_BASE`; the
+/// app maps PSRAM into the data bus at `0x3D00_0000`. Both heaps are managed by
+/// `runtime.Heap` so buffers have stable addresses for the I2S GDMA ring and display
+/// descriptors.
+pub const PSRAM_BASE: u64 = 0x3D00_0000u64
+pub const INTERNAL_FB_BASE: u64 = 0x3FC8_C000u64
+pub const PSRAM_PAGES: u64 = 128u64
+pub const PSRAM_BYTES: u64 = PSRAM_PAGES * soc.MMU_PAGE_SIZE
+pub const DMA_WINDOW_BASE: u64 = 0x3FCC_B480u64
+pub const DMA_WINDOW_BYTES: u64 = 0x2000u64
+
+pub const FB_BYTES: u64 = 360u64 * 360u64 * 2u64
+pub const VIS_BYTES: u64 = 8256u64 * 4u64
+pub const AU_STATE_BYTES: u64 = 4096u64 * 4u64
+/// Static background cache: framebuffer rows 70..203 (134 rows, 180 u32 each).
+pub const BG_BYTES: u64 = blooddemocore.BG_WORDS * 4u64
+pub const DMA_BUF_BYTES: u64 = 256u64
+/// Continuous I2S TX DMA ring: 6 circular descriptors (matching the old IDF
+/// `dma_desc_num = 6`) and 6 internal-SRAM sample slots of 256 stereo frames
+/// (1024 bytes = 8 ms per slot, 48 ms total), matching the old IDF internal
+/// DMA ring RAM placement.
+pub const I2S_RING_DESC_COUNT: u8 = 6u8
+pub const I2S_RING_SLOT_BYTES: u32 = 1024u32
+pub const I2S_RING_BYTES: u64 = 6144u64
+/// I2S ring descriptors occupy the first 96 bytes of the 256-byte
+/// `DMA_BUF_BYTES` descriptor allocation (6 * 12 = 72 bytes used).
+pub const I2S_DESC_BYTES: u64 = 96u64
+/// SPI/LCD transmit descriptor follows the I2S descriptor region inside the
+/// descriptor allocation.
+pub const DMA_DESC_OFFSET: u64 = I2S_DESC_BYTES
+
+/// Asset blob location in flash: after the 1 MiB factory app partition.
+pub const ASSET_FLASH_OFFSET: u64 = 0x0020_0000u64
+
+pub struct MemoryLayout {
+    pub psram_base: u64
+    pub psram_size: u64
+    pub dma_base: u64
+    pub dma_size: u64
+    pub fb_addr: u64
+    pub vis_addr: u64
+    pub audio_state_addr: u64
+    pub bg_addr: u64
+    pub audio_ring_addr: u64
+    pub dma_addr: u64
+}
+
+/// Builds the root-owned memory map for every buffer the firmware may expose
+/// as slices: the linker-reserved framebuffer plus the PSRAM and DMA heap
+/// allocations. Returns None when any range is invalid or overlaps another.
+pub fn memory_map(layout: MemoryLayout) -> Option<std.mem.MemoryMap> {
+    let map = std.mem.MemoryMap.empty()
+    if !std.mem.MemoryMap.add(mut map, layout.fb_addr, FB_BYTES) { return .None }
+    if !std.mem.MemoryMap.add(mut map, layout.vis_addr, VIS_BYTES) { return .None }
+    if !std.mem.MemoryMap.add(mut map, layout.audio_state_addr, AU_STATE_BYTES) { return .None }
+    if !std.mem.MemoryMap.add(mut map, layout.bg_addr, BG_BYTES) { return .None }
+    if !std.mem.MemoryMap.add(mut map, layout.audio_ring_addr, I2S_RING_BYTES) { return .None }
+    if !std.mem.MemoryMap.add(mut map, layout.dma_addr, DMA_BUF_BYTES) { return .None }
+    .Some(map)
+}
+
+/// Initializes octal PSRAM and maps it into the data-bus MMU window, then
+/// allocates the Blood demo buffers from the PSRAM and DMA heaps.
+pub fn init_memory() -> Option<MemoryLayout> needs { soc.Mmio } {
+    if DMA_DESC_OFFSET + drivers.SPI_DMA_DESC_BYTES > DMA_BUF_BYTES { return .None }
+    // 64 bytes of slack cover alignment rounding for the two DMA allocations.
+    if I2S_RING_BYTES + DMA_BUF_BYTES + 64u64 > DMA_WINDOW_BYTES { return .None }
+    if !esp32s3.psram_init_and_map(PSRAM_BASE, PSRAM_PAGES) { return .None }
+    let psram_heap = match runtime.Heap.init(PSRAM_BASE, PSRAM_BYTES) {
+        .Some(h) => h,
+        .None => return .None,
+    }
+    let dma_heap = match runtime.Heap.init(DMA_WINDOW_BASE, DMA_WINDOW_BYTES) {
+        .Some(h) => h,
+        .None => return .None,
+    }
+    // Fixed internal-SRAM framebuffer; must match the .fb_sram reservation in linker.ld.
+    let fb_addr: u64 = INTERNAL_FB_BASE
+    let vis_addr = match runtime.Heap.alloc(mut psram_heap, VIS_BYTES, 16u64) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let audio_state_addr = match runtime.Heap.alloc(mut psram_heap, AU_STATE_BYTES, 16u64) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let bg_addr = match runtime.Heap.alloc(mut psram_heap, BG_BYTES, 16u64) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let audio_ring_addr = match runtime.Heap.alloc(mut dma_heap, I2S_RING_BYTES, 16u64) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let dma_addr = match runtime.Heap.alloc(mut dma_heap, DMA_BUF_BYTES, 16u64) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    .Some(MemoryLayout {
+        psram_base: PSRAM_BASE
+        psram_size: PSRAM_BYTES
+        dma_base: DMA_WINDOW_BASE
+        dma_size: DMA_WINDOW_BYTES
+        fb_addr
+        vis_addr
+        audio_state_addr
+        bg_addr
+        audio_ring_addr
+        dma_addr
+    })
+}

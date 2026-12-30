@@ -1,0 +1,225 @@
+/// Pure-Blood ESP32-C6 Wi-Fi TX gain table routines from libphy
+/// phy_tx_gain.o: `wifi_get_tx_gain_new` and `wifi_get_tx_tab`.
+namespace esp32c6
+
+pub const C6_PHY_WIFI_TX_TAB1: [i16; 16] = [
+    63i16, 63i16, 47i16, 39i16, 31i16, 23i16, 14i16, 13i16,
+    12i16, 7i16, 5i16, 3i16, 2i16, 1i16, 0i16, 0i16,
+]
+pub const C6_PHY_WIFI_TX_TAB2: [i16; 16] = [
+    128i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16,
+    0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 128i16, 0i16,
+]
+pub const C6_PHY_WIFI_TX_TAB3: [i16; 16] = [
+    34i16, 26i16, 20i16, 15i16, 9i16, 0i16, -16i16, -22i16,
+    -28i16, -35i16, -45i16, -59i16, -69i16, -83i16, -99i16, -107i16,
+]
+
+@derive(Eq, Show)
+pub struct WifiTxGainTabs {
+    pub out1: [i8; 32],
+    pub out2: [u16; 32],
+    pub out3: [u16; 32],
+}
+
+/// `wifi_get_tx_gain_new(channel, cal_ptr, target, offset, table1, table2,
+/// table3, out1, out2, out3, debug)` from phy_tx_gain.o. interp =
+/// set_chan_cal_interp(cal, channel) (signed byte); bias = sign16(-u16(interp))
+/// = -interp; s1 = (interp & 0xFF) as u16 used only for out1 low-byte delta;
+/// t4=0; for s2=0..31: t3=sign8(pp_6 - 4*s2);
+/// value = t3 - target + offset; r=get_tx_gain_value_new(t4, value,
+/// table1/2/3, bias, count=16, limit=-8); out1[s2]=low8(r.out_step - s1)
+/// signed; out2[s2]=r.out_tab2; out3[s2]=r.out_tab1; t4=r.index. Debug
+/// prints omitted.
+pub fn c6_rom_wifi_get_tx_gain_new(
+        channel: u32,
+        cal: [i8; 3],
+        target: i32,
+        offset: i32,
+        pp_6: u8,
+        table1: [i16; 16],
+        table2: [i16; 16],
+        table3: [i16; 16],
+        debug: bool) -> WifiTxGainTabs {
+    let _ = debug
+    let out1: [i8; 32] = [
+        0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8,
+        0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8,
+    ]
+    let out2: [u16; 32] = [
+        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+    ]
+    let out3: [u16; 32] = [
+        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+    ]
+    let interp: i32 = c6_rom_set_chan_cal_interp(cal, channel).to_i32()
+    let s1_u: u32 = (interp & 0xFF).to_u32() & 0xFFFFu32
+    let bias: i32 = -interp
+    let idx: u32 = 0u32
+    let i: u32 = 0u32
+    while i < 32u32 {
+        let t3: i32 = c6_phy_sign8(pp_6.to_i32() - (i * 4u32).to_i32())
+        let value: i32 = t3 - target + offset
+        let r = c6_rom_get_tx_gain_value_new(idx, value, table1, table2, table3, bias, 16u32, -8i32)
+        let delta: i32 = (r.out_step.to_i32() - s1_u.to_i32()) & 0xFFi32
+        out1[i.to_u64()] = c6_phy_sign8(delta).to_i8()
+        out2[i.to_u64()] = r.out_tab2
+        out3[i.to_u64()] = r.out_tab1
+        idx = r.index
+        i += 1u32
+    }
+    WifiTxGainTabs { out1: out1, out2: out2, out3: out3 }
+}
+
+/// `wifi_get_tx_tab(channel, out1, out2, out3, debug)` from phy_tx_gain.o:
+/// copies rodata tables (placed in C6_PHY_WIFI_TX_TAB1/2/3), derives
+/// target=sign8(param_f7), offset=sign8(u8(p123)-u8(p8)), and calls
+/// wifi_get_tx_gain_new. `cal` (phy_param+0xF1..0xF3) and `pp_6`
+/// (phy_param+6) are caller arguments because Blood has no global phy_param.
+/// Returns generated tables (ROM writes through output pointers).
+pub fn c6_rom_wifi_get_tx_tab(
+        channel: u32,
+        cal: [i8; 3],
+        param_f7: i8,
+        param_123: u8,
+        param_8: u8,
+        pp_6: u8,
+        debug: bool) -> WifiTxGainTabs {
+    let diff: u32 = (param_123.to_u32().wrapping_sub(param_8.to_u32())) & 0xFFu32
+    let offset: i32 = c6_phy_sign8(diff.to_i32())
+    c6_rom_wifi_get_tx_gain_new(channel, cal, param_f7.to_i32(), offset, pp_6, C6_PHY_WIFI_TX_TAB1, C6_PHY_WIFI_TX_TAB2, C6_PHY_WIFI_TX_TAB3, debug)
+}
+
+test "C6 ROM wifi_get_tx_gain_new and wifi_get_tx_tab first entry" {
+    let cal: [i8; 3] = [10i8, 20i8, -30i8]
+    let r = c6_rom_wifi_get_tx_gain_new(1u32, cal, 0i32, 0i32, 0u8, C6_PHY_WIFI_TX_TAB1, C6_PHY_WIFI_TX_TAB2, C6_PHY_WIFI_TX_TAB3, false)
+    assert r.out1[0] == -10i8
+    assert r.out2[0] == 0u16
+    assert r.out3[0] == 23u16
+    let t = c6_rom_wifi_get_tx_tab(1u32, cal, 0i8, 0u8, 0u8, 0u8, false)
+    assert t.out1[0] == -10i8
+    assert t.out2[0] == 0u16
+    assert t.out3[0] == 23u16
+}
+
+@derive(Eq, Show)
+pub struct WifiSetTxGainResult {
+    pub ran: bool,
+    pub tables: WifiTxGainTabs,
+}
+
+/// `wifi_set_tx_gain(channel, debug)` from phy_tx_gain.o: builds local dco
+/// pair [[phy18e,phy190,0x0100,0x0100],[phy192,phy194,0x0100,0x0100]] plus 3
+/// unused zero entries; calls wifi_get_tx_tab(channel,cal,param_f7,param_123,
+/// param_8,pp_6,debug); if pp_7 (phy_param+7) ==0 calls set_tx_gain_mem(
+/// sel=0,count=32, tab_c=out3, tab_b=out2, tab_a=out1, dco, param_d0). Returns
+/// ran=false with generated tables when pp_7!=0.
+pub fn c6_rom_wifi_set_tx_gain(
+        channel: u32,
+        cal: [i8; 3],
+        param_f7: i8,
+        param_123: u8,
+        param_8: u8,
+        pp_6: u8,
+        pp_7: u8,
+        phy_18e: u16,
+        phy_190: u16,
+        phy_192: u16,
+        phy_194: u16,
+        param_d0: u16,
+        debug: bool,
+        delay_us: fn(u32) -> ()) -> WifiSetTxGainResult needs { soc.Mmio } {
+    let tables = c6_rom_wifi_get_tx_tab(channel, cal, param_f7, param_123, param_8, pp_6, debug)
+    if pp_7 != 0u8 {
+        return WifiSetTxGainResult { ran: false, tables: tables }
+    }
+    let dco: [[u16; 4]; 5] = [
+        [phy_18e, phy_190, 0x0100u16, 0x0100u16],
+        [phy_192, phy_194, 0x0100u16, 0x0100u16],
+        [0u16, 0u16, 0u16, 0u16],
+        [0u16, 0u16, 0u16, 0u16],
+        [0u16, 0u16, 0u16, 0u16],
+    ]
+    c6_rom_set_tx_gain_mem(0u32, 32u32, tables.out3, tables.out2, tables.out1, dco, param_d0, delay_us)
+    WifiSetTxGainResult { ran: true, tables: tables }
+}
+
+@derive(Copy)
+priv struct WifiSetGainMockState {
+    g0: u32,
+    g1: u32,
+    g2: u32,
+    ctrl: u32,
+    txrx: u32,
+    writes: u32,
+}
+
+priv service WifiSetGainMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer WifiSetGainMockMmio: soc.Mmio, WifiSetGainMock {
+    let state: std.sync.Shared<std.sync.Mutex<WifiSetGainMockState>> =
+        std.sync.Shared.new_mutex<WifiSetGainMockState>(WifiSetGainMockState {
+            g0: 0u32, g1: 0u32, g2: 0u32, ctrl: 0xABC0_0123u32, txrx: 0xFFFF_FFFFu32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<WifiSetGainMockState, u32>(state, |mut s: WifiSetGainMockState| -> u32 {
+            if addr == C6_PHY_GAIN_MEM0_REG { return s.g0 }
+            if addr == C6_PHY_GAIN_MEM1_REG { return s.g1 }
+            if addr == C6_PHY_GAIN_MEM2_REG { return s.g2 }
+            if addr == C6_PHY_GAIN_CTRL_REG { return s.ctrl }
+            if addr == C6_PHY_RF_TXRX_CTRL_REG { return s.txrx }
+            if addr == 0x600A_0410u64 { return 5u32 << 24u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<WifiSetGainMockState, ()>(state, |mut s: WifiSetGainMockState| {
+            if addr == C6_PHY_GAIN_MEM0_REG { s.g0 = value }
+            if addr == C6_PHY_GAIN_MEM1_REG { s.g1 = value }
+            if addr == C6_PHY_GAIN_MEM2_REG { s.g2 = value }
+            if addr == C6_PHY_GAIN_CTRL_REG { s.ctrl = value }
+            if addr == C6_PHY_RF_TXRX_CTRL_REG { s.txrx = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<WifiSetGainMockState, ()>(state, |mut s: WifiSetGainMockState| {
+            s.g0 = 0u32; s.g1 = 0u32; s.g2 = 0u32; s.ctrl = 0xABC0_0123u32; s.txrx = 0xFFFF_FFFFu32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<WifiSetGainMockState, u32>(state, |mut s: WifiSetGainMockState| -> u32 {
+            if kind == 0u32 { return s.g0 }
+            if kind == 1u32 { return s.g1 }
+            if kind == 2u32 { return s.g2 }
+            if kind == 3u32 { return s.ctrl }
+            s.writes
+        })
+    }
+}
+
+priv fn wifi_set_gain_no_delay(_us: u32) {}
+
+test "C6 ROM wifi_set_tx_gain skip and run paths" {
+    let cal: [i8; 3] = [10i8, 20i8, -30i8]
+    provide { WifiSetGainMockMmio } {
+        WifiSetGainMock.reset()
+        let r0 = c6_rom_wifi_set_tx_gain(1u32, cal, 0i8, 0u8, 0u8, 0u8, 1u8, 0x0101u16, 0x0202u16, 0x0303u16, 0x0404u16, 0u16, false, wifi_set_gain_no_delay)
+        assert !r0.ran
+        assert r0.tables.out1[0] == -10i8
+        assert WifiSetGainMock.get(4u32) == 0u32
+        WifiSetGainMock.reset()
+        let r1 = c6_rom_wifi_set_tx_gain(1u32, cal, 0i8, 0u8, 0u8, 0u8, 0u8, 0x0101u16, 0x0202u16, 0x0303u16, 0x0404u16, 0u16, false, wifi_set_gain_no_delay)
+        assert r1.ran
+        assert r1.tables.out1[0] == -10i8
+        assert r1.tables.out2[0] == 0u16
+        assert r1.tables.out3[0] == 23u16
+        assert WifiSetGainMock.get(4u32) > 0u32
+    }
+}

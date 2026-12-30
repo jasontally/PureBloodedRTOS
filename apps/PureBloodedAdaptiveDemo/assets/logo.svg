@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="PureBloodedAdaptiveDemo logo: one display frame reflowing from a square 360 panel to a tall 368x448 panel with header, footer, water band and a red content drop">
+  <title>PureBloodedAdaptiveDemo — Reflow Frame</title>
+  <desc>One display frame stretches from the square 360x360 shape to the taller 368x448 shape. The title bar and its button stay anchored at the top, a two-button footer (outlined secondary and cream primary with a red accent dot) stays anchored at the bottom, the cream water band flexes, and the red drop content token reflows with the body. A touch ripple spreads where the drop meets the water.</desc>
+
+  <!-- shared platform furniture -->
+  <rect x="0" y="0" width="256" height="256" rx="36" fill="#0b0a0a"/>
+  <rect x="14" y="14" width="228" height="228" rx="22" fill="none" stroke="#f2ebde" stroke-width="4" opacity="0.78"/>
+  <rect x="180" y="216" width="34" height="8" rx="4" fill="#dc1f3a"/>
+
+  <!-- display frame: square 88x88 pose at rest, tall 88x108 pose mid-loop, bottom anchored -->
+  <rect x="84" y="104" width="88" height="88" rx="16" fill="#2a1014" stroke="#f2ebde" stroke-width="10">
+    <animate attributeName="y" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="104;104;84;84;104;104" keyTimes="0;0.125;0.25;0.54167;0.70833;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    <animate attributeName="height" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="88;88;108;108;88;88" keyTimes="0;0.125;0.25;0.54167;0.70833;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+  </rect>
+
+  <!-- cream water band: lifts 4 with the tall pose and stretches to scaleY 1.2 about (128,170) -->
+  <g>
+    <animateTransform attributeName="transform" type="translate" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="0 0;0 0;0 -4;0 -4;0 0;0 0" keyTimes="0;0.125;0.25;0.54167;0.70833;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    <g transform="translate(128,170)"><g>
+      <animateTransform attributeName="transform" type="scale" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+        values="1 1;1 1;1 1.2;1 1.2;1 1;1 1" keyTimes="0;0.125;0.25;0.54167;0.70833;1"
+        keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+      <g transform="translate(-128,-170)">
+        <path d="M98 154 C106 144 114 144 122 154 S138 164 146 154 S156 144 160 150"
+          fill="none" stroke="#f2ebde" stroke-width="12" stroke-linecap="round"/>
+      </g>
+    </g></g>
+  </g>
+
+  <!-- touch ripple: translate-only wrapper, capped radius stays inside the frame, drawn beneath UI and drop -->
+  <g>
+    <animateTransform attributeName="transform" type="translate" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="0 0;0 0;0 -4;0 -4;0 0;0 0" keyTimes="0;0.125;0.25;0.54167;0.70833;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    <circle cx="128" cy="158" r="10" fill="none" stroke="#f2ebde" stroke-width="8" opacity="0">
+      <animate attributeName="r" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+        values="10;10;24;24;10;10;24;24;10;10"
+        keyTimes="0;0.26042;0.33333;0.35417;0.41667;0.58333;0.65625;0.67708;0.72917;1"
+        keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+      <animate attributeName="opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+        values="0;0;0.85;0.85;0;0;0.85;0.85;0;0"
+        keyTimes="0;0.26042;0.27083;0.32292;0.3375;0.58333;0.59375;0.64583;0.66667;1"
+        keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    </circle>
+  </g>
+
+  <!-- header: title bar and adaptive button rise with the tall pose -->
+  <g>
+    <animateTransform attributeName="transform" type="translate" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="0 0;0 0;0 -20;0 -20;0 0;0 0" keyTimes="0;0.125;0.25;0.54167;0.70833;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    <rect x="96" y="116" width="44" height="10" rx="5" fill="#f2ebde"/>
+    <rect x="146" y="115" width="16" height="12" rx="4" fill="#f2ebde"/>
+  </g>
+
+  <!-- footer: two rounded responsive buttons anchored at both poses; secondary reset outline (left) and primary cream button with a red accent dot (right) -->
+  <rect x="96" y="170" width="28" height="14" rx="7" fill="#0b0a0a" stroke="#f2ebde" stroke-width="3"/>
+  <rect x="106.5" y="173.5" width="7" height="7" rx="1.5" fill="#f2ebde"/>
+  <rect x="130" y="170" width="30" height="14" rx="7" fill="#f2ebde"/>
+  <circle cx="145" cy="177" r="4" fill="#dc1f3a"/>
+
+  <!-- red drop content token: lowered 4 clear of the title bar, pulse pivot moves with it -->
+  <g>
+    <animateTransform attributeName="transform" type="translate" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="0 0;0 0;0 -6;0 -6;0 0;0 0" keyTimes="0;0.125;0.25;0.54167;0.70833;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    <g transform="translate(128,148)"><g>
+      <animateTransform attributeName="transform" type="scale" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+        values="1;1;1.03;1;1;1.05;1;1;1.03;1;1"
+        keyTimes="0;0.03125;0.0625;0.08333;0.27083;0.29688;0.32292;0.79167;0.8125;0.83333;1"
+        keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+      <g transform="translate(-128,-148)">
+        <path transform="translate(114,130) scale(0.28)"
+          d="M50 0 C76 32 100 60 100 86 C100 112 78 130 50 130 C22 130 0 112 0 86 C0 60 24 32 50 0 Z" fill="#dc1f3a"/>
+      </g>
+    </g></g>
+  </g>
+</svg>

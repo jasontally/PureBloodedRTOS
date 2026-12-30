@@ -1,0 +1,180 @@
+/// ESP32-S3 CPU clock bring-up for standalone pure-Blood applications.
+///
+/// The ROM leaves the CPU on the XTAL/RC path. `configure_cpu_clock_240` mirrors
+/// the ESP-IDF BBPLL 480 MHz bring-up (analog I2C register writes, calibration,
+/// 1.20 V DBias, LDO slave release) and then switches the CPU mux to PLL/2.
+namespace esp32s3
+
+/// Analog I2C master command/data register (host 0) from the S3 ROM.
+///
+/// Register layout decodes from ROM `rom_chip_i2c_writeReg`/`rom_chip_i2c_readReg_org`:
+/// bits 7:0 block, 15:8 register, 23:16 data, 24 write pulse, 25 busy, 26 read.
+priv const ANALOG_I2C_MASTER_REG: u64 = 0x6000_E000u64
+priv const ANALOG_I2C_BUSY: u32 = 1u32 << 25u32
+priv const ANALOG_I2C_WRITE: u32 = (1u32 << 24u32) | (1u32 << 26u32)
+priv const ANALOG_I2C_READ: u32 = 1u32 << 26u32
+priv const ANA_CONFIG_REG: u64 = 0x6000_E044u64
+priv const I2C_MST_ANA_CONF0_REG: u64 = 0x6000_E040u64
+priv const I2C_MST_BBPLL_STOP_FORCE_HIGH: u32 = 1u32 << 2u32
+priv const I2C_MST_BBPLL_STOP_FORCE_LOW: u32 = 1u32 << 3u32
+priv const I2C_MST_BBPLL_CAL_DONE: u32 = 1u32 << 24u32
+priv const ANA_CONFIG_RESET_MASK: u32 = 0x3FFu32 << 8u32
+priv const I2C_BBPLL_MASK: u32 = 1u32 << 17u32
+priv const I2C_DIG_REG_MASK: u32 = 1u32 << 14u32
+
+priv const I2C_BBPLL: u32 = 0x66u32
+priv const I2C_DIG_REG: u32 = 0x6Du32
+priv const BBPLL_REG_MODE_HF: u32 = 4u32
+priv const BBPLL_REG_OC_REF_DIV: u32 = 2u32
+priv const BBPLL_REG_OC_DIV_7_0: u32 = 3u32
+priv const BBPLL_REG_OC_DR1: u32 = 5u32
+priv const BBPLL_REG_OC_DR3: u32 = 5u32
+priv const BBPLL_REG_OC_DCUR: u32 = 6u32
+priv const BBPLL_REG_OC_VCO_DBIAS: u32 = 9u32
+priv const DIG_REG_EXT_RTC_DREG: u32 = 4u32
+priv const DIG_REG_EXT_DIG_DREG: u32 = 6u32
+priv const DBias_240M: u32 = 28u32
+
+priv const RTC_CNTL_OPTIONS0_REG: u64 = soc.RTC_CNTL_BASE + 0x00u64
+// ESP-IDF soc/rtc_cntl_reg.h: RTC_CNTL_DATE_REG offset 0x1FC, SLAVE_PD bits 18:13.
+priv const RTC_CNTL_DATE_REG: u64 = soc.RTC_CNTL_BASE + 0x1FCu64
+priv const RTC_CNTL_BBPLL_FORCE_PD_BITS: u32 =
+    (1u32 << 6u32) | (1u32 << 8u32) | (1u32 << 10u32)
+priv const RTC_CNTL_SLAVE_PD_MASK: u32 = 0x3Fu32 << 13u32
+
+@section(".iram1.text")
+priv fn analog_i2c_idle() -> bool needs { soc.Mmio } {
+    soc.reg_wait_mask(ANALOG_I2C_MASTER_REG, ANALOG_I2C_BUSY, false, 100_000u64)
+}
+
+@section(".iram1.text")
+priv fn analog_i2c_write(block: u32, reg: u32, value: u32) -> bool needs { soc.Mmio } {
+    if !analog_i2c_idle() { return false }
+    let word: u32 = ANALOG_I2C_WRITE
+        | ((value & 0xFFu32) << 16u32)
+        | ((reg & 0xFFu32) << 8u32)
+        | (block & 0xFFu32)
+    soc.reg_write32(ANALOG_I2C_MASTER_REG, word)
+    analog_i2c_idle()
+}
+
+@section(".iram1.text")
+priv fn analog_i2c_read(block: u32, reg: u32) -> Option<u32> needs { soc.Mmio } {
+    if !analog_i2c_idle() { return .None }
+    let word: u32 = ANALOG_I2C_READ
+        | ((reg & 0xFFu32) << 8u32)
+        | (block & 0xFFu32)
+    soc.reg_write32(ANALOG_I2C_MASTER_REG, word)
+    if !analog_i2c_idle() { return .None }
+    let got: u32 = soc.reg_read32(ANALOG_I2C_MASTER_REG)
+    .Some((got >> 16u32) & 0xFFu32)
+}
+
+@section(".iram1.text")
+priv fn analog_i2c_write_mask(block: u32, reg: u32, lsb: u32, width: u32, value: u32) -> bool needs { soc.Mmio } {
+    let Some(old) = analog_i2c_read(block, reg) else { return false }
+    let field_mask: u32 = ((1u32 << width) - 1u32) << lsb
+    let merged: u32 = (old & ~field_mask) | ((value & ((1u32 << width) - 1u32)) << lsb)
+    analog_i2c_write(block, reg, merged)
+}
+
+@section(".iram1.text")
+priv fn spin_delay_short() needs { soc.Mmio } {
+    // Ceiling: a short MMIO-read spin instead of a timer service, so clock
+    // bring-up stays available before runtime.Time layers exist. Upgrade path:
+    // take runtime.Time once boot's clock service exists.
+    let i: u32 = 0u32
+    while i < 256u32 {
+        let _ = soc.reg_read32(I2C_MST_ANA_CONF0_REG)
+        i += 1u32
+    }
+}
+
+@section(".iram1.text")
+priv fn configure_bbpll_480() -> bool needs { soc.Mmio } {
+    // Match rtc_clk_init: reset analog I2C gates, then enable BBPLL and DIG_REG.
+    let ana: u32 = soc.reg_read32(ANA_CONFIG_REG)
+    soc.reg_write32(ANA_CONFIG_REG,
+        (ana | ANA_CONFIG_RESET_MASK) & ~(I2C_BBPLL_MASK | I2C_DIG_REG_MASK))
+    soc.reg_clear_bits(RTC_CNTL_OPTIONS0_REG, RTC_CNTL_BBPLL_FORCE_PD_BITS)
+    // Select 480 MHz PLL source (SYSTEM_PLL_FREQ_SEL = 1).
+    soc.FIELD_PLL_FREQ_SEL.write(soc.SYSTEM_CPU_PER_CONF_REG, 1u32)
+
+    soc.reg_clear_bits(I2C_MST_ANA_CONF0_REG, I2C_MST_BBPLL_STOP_FORCE_HIGH)
+    soc.reg_set_bits(I2C_MST_ANA_CONF0_REG, I2C_MST_BBPLL_STOP_FORCE_LOW)
+
+    // 40 MHz XTAL -> 480 MHz BBPLL (ESP-IDF clk_ll_bbpll_set_config, 40M column).
+    if !analog_i2c_write(I2C_BBPLL, BBPLL_REG_MODE_HF, 0x6Bu32) { return false }
+    if !analog_i2c_write(I2C_BBPLL, BBPLL_REG_OC_REF_DIV, 0x50u32) { return false }
+    if !analog_i2c_write(I2C_BBPLL, BBPLL_REG_OC_DIV_7_0, 0x08u32) { return false }
+    if !analog_i2c_write_mask(I2C_BBPLL, BBPLL_REG_OC_DR1, 0u32, 3u32, 0u32) { return false }
+    if !analog_i2c_write_mask(I2C_BBPLL, BBPLL_REG_OC_DR3, 4u32, 3u32, 0u32) { return false }
+    if !analog_i2c_write(I2C_BBPLL, BBPLL_REG_OC_DCUR, 0x73u32) { return false }
+    if !analog_i2c_write_mask(I2C_BBPLL, BBPLL_REG_OC_VCO_DBIAS, 0u32, 2u32, 3u32) { return false }
+
+    let cal_ok: bool = soc.reg_wait_mask(I2C_MST_ANA_CONF0_REG,
+        I2C_MST_BBPLL_CAL_DONE, true, 100_000u64)
+    if cal_ok {
+        spin_delay_short()
+    }
+    soc.reg_clear_bits(I2C_MST_ANA_CONF0_REG, I2C_MST_BBPLL_STOP_FORCE_LOW)
+    soc.reg_set_bits(I2C_MST_ANA_CONF0_REG, I2C_MST_BBPLL_STOP_FORCE_HIGH)
+    cal_ok
+}
+
+@section(".iram1.text")
+priv fn raise_core_voltage_240() -> bool needs { soc.Mmio } {
+    if !analog_i2c_write_mask(I2C_DIG_REG, DIG_REG_EXT_RTC_DREG, 0u32, 5u32, DBias_240M) { return false }
+    if !analog_i2c_write_mask(I2C_DIG_REG, DIG_REG_EXT_DIG_DREG, 0u32, 5u32, DBias_240M) { return false }
+    // Enable all LDO slaves before raising the CPU clock (RTC_CNTL_SLAVE_PD = 0).
+    soc.reg_update_bits(RTC_CNTL_DATE_REG, RTC_CNTL_SLAVE_PD_MASK, 0u32)
+    true
+}
+
+/// Brings a cold-start standalone app up on the 480 MHz BBPLL / 240 MHz CPU clock.
+///
+/// Safe to call when the CPU is still on XTAL/RC. If it is already on the PLL,
+/// only the CPU divider/period fields are updated (the PLL is not reprogrammed).
+/// Returns false without switching sources when analog I2C or PLL calibration
+/// fails; analog I2C gates, PLL power/selection, and DBias writes already made
+/// before the failure are not rolled back.
+///
+/// Side effects: APB rises to 80 MHz and MSPI core clock selection becomes valid
+/// for the 160 MHz core used by PSRAM/flash timing. Peripheral timing generators
+/// configured for a 40 MHz APB must be reconfigured for 80 MHz after this call.
+/// Ceiling: fixed 40 MHz XTAL and default DBias 28 (PVC/eFuse DBias tuning is not
+/// ported yet). Upgrade path: read efuse DBias fields like rtc_set_stored_dbias.
+@section(".iram1.text")
+pub fn configure_cpu_clock_240() -> bool needs { soc.Mmio } {
+    // Match the enum tag directly instead of using derived Eq, which could
+    // place a comparison helper in flash while this IRAM path changes clocks.
+    let pll_on: bool = match soc.cpu_clock_source() {
+        .Some(.Pll) => true,
+        _ => false,
+    }
+    if pll_on {
+        if soc.FIELD_PLL_FREQ_SEL.read(soc.SYSTEM_CPU_PER_CONF_REG) != 1u32 {
+            return false
+        }
+        soc.set_cpu_pre_divider(1u32)
+        soc.set_cpu_pll_freq(.Mhz240)
+        return true
+    }
+    // PSRAM/flash timing may already be running from the 480 MHz BBPLL. Only
+    // reprogram and calibrate BBPLL when it is not already actively in use.
+    // SPI_MEM_CORE_CLK_SEL != 0 selects a PLL-derived MSPI core clock on S3
+    // (spi_mem_struct.h); CAL_DONE is the other active-PLL indicator.
+    let bbpll_active: bool =
+        soc.FIELD_PLL_FREQ_SEL.read(soc.SYSTEM_CPU_PER_CONF_REG) == 1u32
+        && (soc.reg_read32(RTC_CNTL_OPTIONS0_REG) & RTC_CNTL_BBPLL_FORCE_PD_BITS) == 0u32
+        && (((soc.reg_read32(SPI_MEM_CORE_CLK_SEL_REG) & 3u32) != 0u32)
+            || (soc.reg_read32(I2C_MST_ANA_CONF0_REG) & I2C_MST_BBPLL_CAL_DONE) != 0u32)
+    if !bbpll_active {
+        if !configure_bbpll_480() { return false }
+    }
+    if !raise_core_voltage_240() { return false }
+    soc.set_cpu_pre_divider(1u32)
+    soc.set_cpu_pll_freq(.Mhz240)
+    soc.set_cpu_clock_source(.Pll)
+    true
+}

@@ -1,0 +1,163 @@
+/// Pure-Blood ESP32-C6 calibration leaf helpers from ROM/libphy used by the
+/// `bb_init` TX/RX calibration chain: `abs_temp`, `bt_bb_to_index`,
+/// `set_rxclk_en`, `txiq_set_reg`, and `rxiq_set_reg`.
+namespace esp32c6
+
+pub const C6_PHY_IQ_SWAP_REG: u64 = 0x600A_0450u64
+
+/// `abs_temp(a0)` from ROM: arithmetic-shift sign mask, XOR, then subtract
+/// mask. Matches wrapping abs semantics for all i32 inputs.
+pub fn c6_rom_abs_temp(v: i32) -> i32 {
+    let mask: i32 = v >> 31i32
+    (v ^ mask).wrapping_sub(mask)
+}
+
+/// `bt_bb_to_index(gain)` from ROM: 128 -> 1, 256 -> 2, anything else 0.
+pub fn c6_rom_bt_bb_to_index(gain: u32) -> u32 {
+    if gain == 128u32 { return 1u32 }
+    if gain == 256u32 { return 2u32 }
+    0u32
+}
+
+/// `set_rxclk_en(enable)` from ROM: clear bits 15:14 of 0x600A0910, then set
+/// them to 3 when enabled or leave 0 when disabled.
+pub fn c6_rom_set_rxclk_en(enable: bool) needs { soc.Mmio } {
+    let r = soc.reg_read32(C6_PHY_PBUS_FORCE_STATUS_REG)
+    let cleared: u32 = r & 0xFFFF_3FFFu32
+    if enable {
+        soc.reg_write32(C6_PHY_PBUS_FORCE_STATUS_REG, cleared | 0x0000_C000u32)
+    } else {
+        soc.reg_write32(C6_PHY_PBUS_FORCE_STATUS_REG, cleared)
+    }
+}
+
+/// `txiq_set_reg(a0, a1)` from ROM: clamp a0 to ±31 when a1 != 0 or ±63 when
+/// a1 == 0 via `get_data_sat`; write low 6 bits into 0x600A0450 bits 0..5 for
+/// a1 != 0, or bits 6..12 for a1 == 0; return sign-extended low byte of the
+/// clamped value.
+pub fn c6_rom_txiq_set_reg(v: i32, small_range: bool) -> i32 needs { soc.Mmio } {
+    let limit: i32 = if small_range { 31i32 } else { 63i32 }
+    let clamped: i32 = phy_get_data_sat(v, limit, 0i32 - limit)
+    let bytes: u32 = clamped.to_u32()
+    if small_range {
+        let old = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+        soc.reg_write32(C6_PHY_IQ_SWAP_REG, (old & 0xFFFF_FFC0u32) | (bytes & 0x3Fu32))
+    } else {
+        let old = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+        let field: u32 = (bytes << 6u32) & 0x0000_1FC0u32
+        soc.reg_write32(C6_PHY_IQ_SWAP_REG, (old & 0xFFFF_E03Fu32) | field)
+    }
+    let low: u32 = bytes & 0xFFu32
+    if low >= 0x80u32 { low.to_i32() - 256i32 } else { low.to_i32() }
+}
+
+/// `rxiq_set_reg(a0, a1)` from ROM: clamp a0 to ±31 when a1 != 0 or ±63 when
+/// a1 == 0 via `get_data_sat`; write low 6 bits into 0x600A0450 bits 16..21
+/// for a1 != 0, or bits 22..28 for a1 == 0; return sign-extended low byte.
+pub fn c6_rom_rxiq_set_reg(v: i32, small_range: bool) -> i32 needs { soc.Mmio } {
+    let limit: i32 = if small_range { 31i32 } else { 63i32 }
+    let clamped: i32 = phy_get_data_sat(v, limit, 0i32 - limit)
+    let bytes: u32 = clamped.to_u32()
+    if small_range {
+        let old = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+        let field: u32 = (bytes << 16u32) & 0x003F_0000u32
+        soc.reg_write32(C6_PHY_IQ_SWAP_REG, (old & 0xFFC0_FFFFu32) | field)
+    } else {
+        let old = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+        let field: u32 = (bytes << 22u32) & 0x1FC0_0000u32
+        soc.reg_write32(C6_PHY_IQ_SWAP_REG, (old & 0xE03F_FFFFu32) | field)
+    }
+    let low: u32 = bytes & 0xFFu32
+    if low >= 0x80u32 { low.to_i32() - 256i32 } else { low.to_i32() }
+}
+
+@derive(Copy)
+priv struct CalLeafMockState {
+    status: u32,
+    iq: u32,
+}
+
+priv service CalLeafMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer CalLeafMockMmio: soc.Mmio, CalLeafMock {
+    let state: std.sync.Shared<std.sync.Mutex<CalLeafMockState>> =
+        std.sync.Shared.new_mutex<CalLeafMockState>(CalLeafMockState { status: 0u32, iq: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<CalLeafMockState, u32>(state, |mut s: CalLeafMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.status }
+            if addr == C6_PHY_IQ_SWAP_REG { return s.iq }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<CalLeafMockState, ()>(state, |mut s: CalLeafMockState| {
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.status = value }
+            if addr == C6_PHY_IQ_SWAP_REG { s.iq = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<CalLeafMockState, ()>(state, |mut s: CalLeafMockState| {
+            s.status = 0u32; s.iq = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<CalLeafMockState, ()>(state, |mut s: CalLeafMockState| {
+            if kind == 0u32 { s.status = v }
+            if kind == 1u32 { s.iq = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<CalLeafMockState, u32>(state, |mut s: CalLeafMockState| -> u32 {
+            if kind == 0u32 { return s.status }
+            s.iq
+        })
+    }
+}
+
+test "C6 ROM calibration leaf helpers match disassembly" {
+    assert c6_rom_abs_temp(-5i32) == 5i32
+    assert c6_rom_abs_temp(7i32) == 7i32
+    assert c6_rom_abs_temp(0i32) == 0i32
+    let min_i32: i32 = 0x8000_0000u32.to_i32()
+    assert c6_rom_abs_temp(min_i32) == min_i32
+    assert c6_rom_bt_bb_to_index(128u32) == 1u32
+    assert c6_rom_bt_bb_to_index(256u32) == 2u32
+    assert c6_rom_bt_bb_to_index(64u32) == 0u32
+}
+
+test "C6 ROM calibration leaf register helpers with fake Mmio" {
+    provide { CalLeafMockMmio } {
+        CalLeafMock.reset()
+        CalLeafMock.set(0u32, 0xFFFF_FFFFu32)
+        c6_rom_set_rxclk_en(true)
+        assert CalLeafMock.get(0u32) == 0xFFFF_FFFFu32
+        c6_rom_set_rxclk_en(false)
+        assert CalLeafMock.get(0u32) == 0xFFFF_3FFFu32
+        CalLeafMock.set(1u32, 0xFFFF_FFFFu32)
+        assert c6_rom_txiq_set_reg(100i32, false) == 63i32
+        assert CalLeafMock.get(1u32) == 0xFFFF_EFFFu32
+        CalLeafMock.set(1u32, 0xFFFF_FFFFu32)
+        assert c6_rom_txiq_set_reg(100i32, true) == 31i32
+        assert CalLeafMock.get(1u32) == 0xFFFF_FFDFu32
+        CalLeafMock.set(1u32, 0xFFFF_FFFFu32)
+        assert c6_rom_txiq_set_reg(-100i32, false) == -63i32
+        assert CalLeafMock.get(1u32) == 0xFFFF_F07Fu32
+        CalLeafMock.set(1u32, 0xFFFF_FFFFu32)
+        assert c6_rom_txiq_set_reg(-100i32, true) == -31i32
+        assert CalLeafMock.get(1u32) == 0xFFFF_FFE1u32
+        CalLeafMock.set(1u32, 0xFFFF_FFFFu32)
+        assert c6_rom_rxiq_set_reg(-100i32, true) == -31i32
+        assert CalLeafMock.get(1u32) == 0xFFE1_FFFFu32
+        CalLeafMock.set(1u32, 0xFFFF_FFFFu32)
+        assert c6_rom_rxiq_set_reg(100i32, true) == 31i32
+        assert CalLeafMock.get(1u32) == 0xFFDF_FFFFu32
+        CalLeafMock.set(1u32, 0xFFFF_FFFFu32)
+        assert c6_rom_rxiq_set_reg(100i32, false) == 63i32
+        assert CalLeafMock.get(1u32) == 0xEFFF_FFFFu32
+    }
+}

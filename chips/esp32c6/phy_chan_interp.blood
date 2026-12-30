@@ -1,0 +1,36 @@
+/// Pure-Blood ESP32-C6 ROM `rom_set_chan_cal_interp` helper.
+namespace esp32c6
+
+/// `rom_set_chan_cal_interp(cal_ptr, channel)` from C6 ROM (0x40002e2e):
+/// a1 = (channel-1) as u16. If <=5: out = b0 + (b1-b0)*a1/5 (signed byte
+/// divide trunc toward zero). Else load b2; if >10: out=b2; else out =
+/// b1 + (b2-b1)*(a1-5)/5. All results sign-extended from 8 bits.
+pub fn c6_rom_set_chan_cal_interp(cal: [i8; 3], channel: u32) -> i8 {
+    let a1: u32 = (channel.wrapping_sub(1u32)) & 0xFFFFu32
+    let b0: i32 = cal[0u64].to_i32()
+    let b1: i32 = cal[1u64].to_i32()
+    let b2: i32 = cal[2u64].to_i32()
+    let v: i32 = if a1 <= 5u32 {
+        b0 + ((b1 - b0).wrapping_mul(a1.to_i32())) / 5i32
+    } else if a1 > 10u32 {
+        b2
+    } else {
+        b1 + ((b2 - b1).wrapping_mul((a1 - 5u32).to_i32())) / 5i32
+    }
+    let u: u32 = v.to_u32() & 0xFFu32
+    let s: i32 = if u >= 0x80u32 { u.to_i32() - 256i32 } else { u.to_i32() }
+    s.to_i8()
+}
+
+test "C6 ROM set_chan_cal_interp interpolates channel segments" {
+    let cal: [i8; 3] = [10i8, 20i8, -30i8]
+    assert c6_rom_set_chan_cal_interp(cal, 1u32) == 10i8
+    assert c6_rom_set_chan_cal_interp(cal, 6u32) == 20i8
+    assert c6_rom_set_chan_cal_interp(cal, 11u32) == -30i8
+    // channel 3 -> a1=2: 10 + 10*2/5 = 14
+    assert c6_rom_set_chan_cal_interp(cal, 3u32) == 14i8
+    // channel 8 -> a1=7: 20 + (-50)*2/5 = 0
+    assert c6_rom_set_chan_cal_interp(cal, 8u32) == 0i8
+    assert c6_rom_set_chan_cal_interp(cal, 0u32) == -30i8
+    assert c6_rom_set_chan_cal_interp(cal, 99u32) == -30i8
+}

@@ -1,0 +1,81 @@
+=== libphy rfrx_gain_index_new ===
+
+phy_rx_cal.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.rfrx_gain_index_new:
+
+00000000 <rfrx_gain_index_new>:
+   0:	7179                	addi	sp,sp,-48
+   2:	d422                	sw	s0,40(sp)
+   4:	00000437          	lui	s0,0x0
+			4: R_RISCV_HI20	.LANCHOR0
+			4: R_RISCV_RELAX	*ABS*
+   8:	00040413          	mv	s0,s0
+			8: R_RISCV_LO12_I	.LANCHOR0
+			8: R_RISCV_RELAX	*ABS*
+   c:	d226                	sw	s1,36(sp)
+   e:	d04a                	sw	s2,32(sp)
+  10:	84aa                	mv	s1,a0
+  12:	4641                	li	a2,16
+  14:	892e                	mv	s2,a1
+  16:	0808                	addi	a0,sp,16
+  18:	00840593          	addi	a1,s0,8 # 8 <rfrx_gain_index_new+0x8>
+  1c:	d606                	sw	ra,44(sp)
+  1e:	00000097          	auipc	ra,0x0
+			1e: R_RISCV_CALL	memcpy
+			1e: R_RISCV_RELAX	*ABS*
+  22:	000080e7          	jalr	ra # 1e <rfrx_gain_index_new+0x1e>
+  26:	4639                	li	a2,14
+  28:	01840593          	addi	a1,s0,24
+  2c:	850a                	mv	a0,sp
+  2e:	00000097          	auipc	ra,0x0
+			2e: R_RISCV_CALL	memcpy
+			2e: R_RISCV_RELAX	*ABS*
+  32:	000080e7          	jalr	ra # 2e <rfrx_gain_index_new+0x2e>
+  36:	0014b613          	seqz	a2,s1
+  3a:	061d                	addi	a2,a2,7
+  3c:	4701                	li	a4,0
+
+0000003e <.L256>:
+  3e:	0ff77693          	zext.b	a3,a4
+  42:	8536                	mv	a0,a3
+  44:	00171793          	slli	a5,a4,0x1
+  48:	c485                	beqz	s1,70 <.L253>
+			48: R_RISCV_RVC_BRANCH	.L253
+  4a:	978a                	add	a5,a5,sp
+
+0000004c <.L260>:
+  4c:	0007d783          	lhu	a5,0(a5)
+  50:	01278a63          	beq	a5,s2,64 <.L255>
+			50: R_RISCV_BRANCH	.L255
+  54:	0705                	addi	a4,a4,1
+  56:	0685                	addi	a3,a3,1
+  58:	0ff77793          	zext.b	a5,a4
+  5c:	0ff6f513          	zext.b	a0,a3
+  60:	fcc7efe3          	bltu	a5,a2,3e <.L256>
+			60: R_RISCV_BRANCH	.L256
+
+00000064 <.L255>:
+  64:	50b2                	lw	ra,44(sp)
+  66:	5422                	lw	s0,40(sp)
+  68:	5492                	lw	s1,36(sp)
+  6a:	5902                	lw	s2,32(sp)
+  6c:	6145                	addi	sp,sp,48
+  6e:	8082                	ret
+
+00000070 <.L253>:
+  70:	080c                	addi	a1,sp,16
+  72:	97ae                	add	a5,a5,a1
+  74:	bfe1                	j	4c <.L260>
+			74: R_RISCV_RVC_JUMP	.L260
+=== phy_rx_cal.o .rodata (LANCHOR0+8 16 bytes table0; +24 14 bytes table1) ===
+
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_rx_cal.o:     file format elf32-littleriscv
+
+Contents of section .rodata:
+ 0000 00010001 00010001 40004100 43006b00  ........@.A.C.k.
+ 0010 77007900 7b007f00 41004300 6b007700  w.y.{...A.C.k.w.
+ 0020 79007b00 7f000000 01000300 05000700  y.{.............
+ 0030 09000b00 0d000000 00002000 30003800  .......... .0.8.
+ 0040 3c003e00 3f00                        <.>.?.          

@@ -1,0 +1,134 @@
+/// Pure-Blood ESP32-C6 `rfcal_rxiq_new` from libphy phy_rx_cal.o: sets IQ
+/// swap bits, starts a tone, runs the two-iteration RX IQ cover loop, stops
+/// the tone, and returns the calibrated pair.
+namespace esp32c6
+
+/// `rfcal_rxiq_new(a0, a1, a2, a3=out2, a4=do_print)` from phy_rx_cal.o: RMW
+/// 0x600A0450 sets bit29 (lui 0x20000) then clears bit30 (two read-back
+/// writes); starts `ram_start_tx_tone_step(1, a1, a2, 0, 0, 0)` with the
+/// function's incoming a1/a2 (vendor never sets them before slot152); calls
+/// `rxiq_cover_mg_mp_new(a0, out2, do_print)`; calls `ram_stop_tx_tone(1)`
+/// (wrapper takes no argument; RAM routine ignores a0); stores the two i8
+/// outputs through out pointer a3. Blood returns the pair.
+/// Debug print omitted in rxiq_get_mis_new.
+/// Blood propagates the bounded-enable timeout as None and still stops the
+/// tone (ROM cover waits unbounded).
+pub fn c6_phy_rfcal_rxiq_new(a0_init: u32, a1_tone: u32, a2_tone: u32, delay_us: fn(u32) -> (), max_polls: u64) -> Option<[i8; 2]> needs { soc.Mmio } {
+    let s0 = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+    soc.reg_write32(C6_PHY_IQ_SWAP_REG, s0 | 0x2000_0000u32)
+    let s1 = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+    soc.reg_write32(C6_PHY_IQ_SWAP_REG, s1 & 0xBFFF_FFFFu32)
+    c6_rom_ram_start_tx_tone_step(1u32, a1_tone, a2_tone, 0u32, 0u32, 0u32)
+    let pair = c6_rom_rxiq_cover_mg_mp_new(a0_init, delay_us, max_polls)
+    c6_phy_ram_stop_tx_tone()
+    pair
+}
+
+@derive(Copy)
+priv struct RfcalRxiqMockState {
+    swap: u32,
+    iq470: u32,
+    iq474: u32,
+    iq4a0: u32,
+    r478: u32,
+    r47c: u32,
+    r480: u32,
+    r484: u32,
+    c414: u32,
+    c420: u32,
+    c424: u32,
+    c42c: u32,
+    writes: u32,
+}
+
+priv service RfcalRxiqMock {
+    fn reset()
+    fn set_status(v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer RfcalRxiqMockMmio: soc.Mmio, RfcalRxiqMock {
+    let state: std.sync.Shared<std.sync.Mutex<RfcalRxiqMockState>> =
+        std.sync.Shared.new_mutex<RfcalRxiqMockState>(RfcalRxiqMockState {
+            swap: 0u32, iq470: 0u32, iq474: 0xFFFF_FFFFu32, iq4a0: 0x0001_0000u32,
+            r478: 0x0000_1000u32, r47c: 0x0000_2000u32, r480: 0x0000_3000u32, r484: 0x0000_4000u32,
+            c414: 0u32, c420: 0u32, c424: 0u32, c42c: 0u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RfcalRxiqMockState, u32>(state, |mut s: RfcalRxiqMockState| -> u32 {
+            if addr == C6_PHY_IQ_SWAP_REG { return s.swap }
+            if addr == C6_PHY_IQ_EST_CFG0_REG { return s.iq470 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { return s.iq474 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG { return s.iq4a0 }
+            if addr == C6_PHY_IQ_MISC_QR_REG { return s.r478 }
+            if addr == C6_PHY_IQ_MISC_QI_REG { return s.r47c }
+            if addr == C6_PHY_IQ_MISC_II_REG { return s.r480 }
+            if addr == C6_PHY_IQ_MISC_IR_REG { return s.r484 }
+            if addr == C6_PHY_TONE_CFG0_REG { return s.c414 }
+            if addr == C6_PHY_TONE_CFG1_REG { return s.c420 }
+            if addr == C6_PHY_TONE_CFG2_REG { return s.c424 }
+            if addr == C6_PHY_TONE_CFG3_REG { return s.c42c }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RfcalRxiqMockState, ()>(state, |mut s: RfcalRxiqMockState| {
+            if addr == C6_PHY_IQ_SWAP_REG { s.swap = value }
+            if addr == C6_PHY_IQ_EST_CFG0_REG { s.iq470 = value }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { s.iq474 = value }
+            if addr == C6_PHY_TONE_CFG0_REG { s.c414 = value }
+            if addr == C6_PHY_TONE_CFG1_REG { s.c420 = value }
+            if addr == C6_PHY_TONE_CFG2_REG { s.c424 = value }
+            if addr == C6_PHY_TONE_CFG3_REG { s.c42c = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RfcalRxiqMockState, ()>(state, |mut s: RfcalRxiqMockState| {
+            s.swap = 0u32; s.iq470 = 0u32; s.iq474 = 0xFFFF_FFFFu32; s.iq4a0 = 0x0001_0000u32
+            s.r478 = 0x0000_1000u32; s.r47c = 0x0000_2000u32; s.r480 = 0x0000_3000u32; s.r484 = 0x0000_4000u32
+            s.c414 = 0u32; s.c420 = 0u32; s.c424 = 0u32; s.c42c = 0u32; s.writes = 0u32
+        })
+    }
+    fn set_status(v: u32) {
+        std.sync.Shared.with_mutex<RfcalRxiqMockState, ()>(state, |mut s: RfcalRxiqMockState| {
+            s.iq4a0 = v
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<RfcalRxiqMockState, u32>(state, |mut s: RfcalRxiqMockState| -> u32 {
+            if kind == 0u32 { return s.swap }
+            if kind == 1u32 { return s.c414 }
+            if kind == 2u32 { return s.c420 }
+            if kind == 3u32 { return s.c424 }
+            if kind == 4u32 { return s.c42c }
+            s.writes
+        })
+    }
+}
+
+priv fn rfcalrxiq_no_delay(_us: u32) {}
+
+test "C6 rfcal_rxiq_new sets swap bits, drives tone, calibrates and stops" {
+    provide { RfcalRxiqMockMmio } {
+        RfcalRxiqMock.reset()
+        let r = c6_phy_rfcal_rxiq_new(14u32, 0u32, 0u32, rfcalrxiq_no_delay, 4u64)
+        let v = r ?? [0i8, 0i8]
+        assert v[0u64] == 31i8
+        assert v[1u64] == -63i8
+        assert RfcalRxiqMock.get(0u32) == 0x305F_0000u32
+        assert RfcalRxiqMock.get(1u32) == 3u32
+        assert RfcalRxiqMock.get(2u32) == 0u32
+        assert RfcalRxiqMock.get(3u32) == 0u32
+        assert RfcalRxiqMock.get(4u32) == 0u32
+        assert RfcalRxiqMock.get(5u32) == 30u32
+        RfcalRxiqMock.reset()
+        RfcalRxiqMock.set_status(0u32)
+        assert c6_phy_rfcal_rxiq_new(14u32, 0u32, 0u32, rfcalrxiq_no_delay, 2u64) is .None
+        assert RfcalRxiqMock.get(0u32) == 0x2000_0000u32
+        assert RfcalRxiqMock.get(1u32) == 3u32
+        assert RfcalRxiqMock.get(2u32) == 0u32
+        assert RfcalRxiqMock.get(5u32) == 19u32
+    }
+}

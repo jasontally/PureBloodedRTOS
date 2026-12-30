@@ -1,0 +1,105 @@
+/// ESP32-C6 GDMA channel-pair helpers shared by SPI2 display and I2S audio.
+///
+/// C6 has three channel pairs (0..2); pair 0 is reserved for I2S0 audio and
+/// pair 1 for SPI2 display DMA. Descriptors are 12 bytes (size/owner word,
+/// buffer address, next descriptor).
+namespace esp32c6
+
+pub const C6_GDMA_BASE: u64 = 0x6008_0000u64
+pub const C6_PCR_GDMA_CONF_REG: u64 = C6_PCR_BASE + 0xBCu64
+pub const C6_GDMA_MISC_CONF_REG: u64 = C6_GDMA_BASE + 0x64u64
+pub const C6_INTERNAL_RAM_LOW: u64 = 0x4080_0000u64
+pub const C6_INTERNAL_RAM_HIGH: u64 = 0x4088_0000u64
+/// Fixed internal-SRAM display DMA window reserved by linker/esp32c6.ld:
+/// 96-byte descriptor buffer at the base, then row pixel buffer.
+pub const C6_DISPLAY_DMA_BASE: u64 = 0x4085_6000u64
+pub const C6_DISPLAY_DMA_BYTES: u64 = 0x4000u64
+
+// C6 GDMA channel pair layout: pair base = 0xC0 * channel. IN registers start
+// at +0x00/+0x70, OUT at +0x30/+0xD0.
+pub const GDMA_PAIR_STRIDE: u64 = 0xC0u64
+pub const GDMA_IN_INT_RAW: u64 = 0x00u64
+pub const GDMA_IN_INT_ENA: u64 = 0x08u64
+pub const GDMA_IN_INT_CLR: u64 = 0x0Cu64
+pub const GDMA_IN_CONF0: u64 = 0x70u64
+pub const GDMA_IN_LINK: u64 = 0x80u64
+pub const GDMA_IN_PERI_SEL: u64 = 0xA0u64
+pub const GDMA_OUT_INT_RAW: u64 = 0x30u64
+pub const GDMA_OUT_INT_ENA: u64 = 0x38u64
+pub const GDMA_OUT_INT_CLR: u64 = 0x3Cu64
+pub const GDMA_OUT_CONF0: u64 = 0xD0u64
+pub const GDMA_OUT_CONF1: u64 = 0xD4u64
+pub const GDMA_OUT_LINK: u64 = 0xE0u64
+pub const GDMA_OUT_EOF_DESC: u64 = 0xE8u64
+pub const GDMA_OUT_PERI_SEL: u64 = 0x100u64
+
+pub const GDMA_PERIPH_SPI2: u32 = 0u32
+pub const GDMA_PERIPH_I2S0: u32 = 3u32
+pub const GDMA_DESC_BYTES: u64 = 12u64
+pub const GDMA_OUT_RST: u32 = 1u32 << 0u32
+pub const GDMA_OUT_EOF_MODE: u32 = 1u32 << 3u32
+pub const GDMA_OUT_DSCR_BURST: u32 = 1u32 << 4u32
+pub const GDMA_OUT_DATA_BURST: u32 = 1u32 << 5u32
+pub const GDMA_IN_RST: u32 = 1u32 << 0u32
+pub const GDMA_IN_DSCR_BURST: u32 = 1u32 << 2u32
+pub const GDMA_IN_DATA_BURST: u32 = 1u32 << 3u32
+pub const GDMA_OUT_LINK_STOP: u32 = 1u32 << 20u32
+pub const GDMA_OUT_LINK_START: u32 = 1u32 << 21u32
+pub const GDMA_IN_LINK_STOP: u32 = 1u32 << 21u32
+pub const GDMA_IN_LINK_START: u32 = 1u32 << 22u32
+pub const GDMA_EOF_INT: u32 = 1u32 << 1u32
+
+/// I2S owns pair 0; SPI2 display DMA owns pair 1; pair 2 is spare.
+pub const GDMA_CH_SPI2: u8 = 1u8
+
+pub fn gdma_pair_base(ch: u8) -> u64 { C6_GDMA_BASE + ch.to_u64() * GDMA_PAIR_STRIDE }
+
+pub fn gdma_in_reg(ch: u8, off: u64) -> u64 { gdma_pair_base(ch) + off }
+
+pub fn gdma_out_reg(ch: u8, off: u64) -> u64 { gdma_pair_base(ch) + off }
+
+/// OUT interrupt register address for channel `ch`; the three 16-byte
+/// interrupt blocks sit at 0x30..0x5F, not inside the 0xC0-byte channel pair.
+pub fn gdma_out_int_reg(ch: u8, off: u64) -> u64 { C6_GDMA_BASE + off + ch.to_u64() * 0x10u64 }
+
+/// Enables the GDMA module clock and clears APM control filters. Idempotent;
+/// callers may enable before each transfer without disturbing another pair.
+pub fn c6_gdma_enable() needs { soc.Mmio } {
+    // GDMA is a non-TEE bus master; clear the reset-default APM control
+    // filters before it reads descriptors or buffers from SRAM.
+    c6_disable_apm_filters()
+    soc.reg_set_bits(C6_PCR_GDMA_CONF_REG, 1u32)
+    soc.reg_set_bits(C6_PCR_GDMA_CONF_REG, 1u32 << 1u32)
+    soc.reg_clear_bits(C6_PCR_GDMA_CONF_REG, 1u32 << 1u32)
+    // C6 GDMA_MISC_CONF.CLK_EN is bit 3 (S3 uses bit 4).
+    soc.reg_set_bits(C6_GDMA_MISC_CONF_REG, 1u32 << 3u32)
+}
+
+/// Descriptor word 0: size (bytes), duplicated size field, EOF flag, owner bit.
+pub fn gdma_desc_word0(bytes: u64, eof: bool) -> u32 {
+    let b: u32 = (bytes & 0xFFFu64).to_u32()
+    let e: u32 = if eof { 1u32 << 30u32 } else { 0u32 }
+    b | (b << 12u32) | e | (1u32 << 31u32)
+}
+
+pub fn gdma_write_desc(desc_addr: u64, data_addr: u64, bytes: u64, eof: bool, next_addr: u64) needs { soc.Mmio } {
+    soc.reg_write32(desc_addr, gdma_desc_word0(bytes, eof))
+    soc.reg_write32(desc_addr + 4u64, (data_addr & 0xFFFF_FFFFu64).to_u32())
+    soc.reg_write32(desc_addr + 8u64, (next_addr & 0xFFFF_FFFFu64).to_u32())
+}
+
+test "GDMA OUT interrupt registers are packed per channel" {
+    assert gdma_out_int_reg(0u8, GDMA_OUT_INT_RAW) == C6_GDMA_BASE + 0x30u64
+    assert gdma_out_int_reg(1u8, GDMA_OUT_INT_CLR) == C6_GDMA_BASE + 0x4Cu64
+    assert gdma_out_int_reg(2u8, GDMA_OUT_INT_ENA) == C6_GDMA_BASE + 0x58u64
+}
+
+test "GDMA descriptor word carries size, EOF and owner" {
+    let w = gdma_desc_word0(4092u64, true)
+    assert (w & 0xFFFu32) == 4092u32
+    assert ((w >> 12u32) & 0xFFFu32) == 4092u32
+    assert ((w >> 30u32) & 1u32) == 1u32
+    assert (w >> 31u32) == 1u32
+    let no_eof = gdma_desc_word0(64u64, false)
+    assert ((no_eof >> 30u32) & 1u32) == 0u32
+}

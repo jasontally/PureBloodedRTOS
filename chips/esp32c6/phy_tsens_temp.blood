@@ -1,0 +1,275 @@
+/// Pure-Blood ESP32-C6 temperature-sensor readout from `libphy.a`
+/// phy_tsens.o and ROM `tsens_code_read`/`code_to_temp`:
+/// `tsens_dac_to_index`, `tsens_dac_cal_new`, `ram_tsens_temp_read_new`, and
+/// `tsens_temp_read_new`. Vendor `phy_param` fields are returned explicitly.
+namespace esp32c6
+
+pub const C6_TSENS_CODE_REG: u64 = 0x6000_E058u64
+
+/// One `.rodata.phy_tsens_attribute` entry (6 bytes in vendor table): signed
+/// calibration bias, DAC range code, and signed min/max temperature window.
+@derive(Copy, Eq, Show)
+pub struct TsensAttr {
+    pub bias: i8,
+    pub dac: u8,
+    pub min_temp: i16,
+    pub max_temp: i16,
+}
+
+/// Five vendor attribute entries (indices 0..4) decoded from the 30-byte
+/// `.rodata.phy_tsens_attribute` table in phy_tsens.o.
+pub fn c6_tsens_attr(index: u32) -> Option<TsensAttr> {
+    if index == 0u32 { return .Some(TsensAttr { bias: -2i8, dac: 5u8, min_temp: 50i16, max_temp: 125i16 }) }
+    if index == 1u32 { return .Some(TsensAttr { bias: -1i8, dac: 7u8, min_temp: 20i16, max_temp: 100i16 }) }
+    if index == 2u32 { return .Some(TsensAttr { bias: 0i8, dac: 15u8, min_temp: -10i16, max_temp: 80i16 }) }
+    if index == 3u32 { return .Some(TsensAttr { bias: 1i8, dac: 11u8, min_temp: -30i16, max_temp: 50i16 }) }
+    if index == 4u32 { return .Some(TsensAttr { bias: 2i8, dac: 10u8, min_temp: -40i16, max_temp: 20i16 }) }
+    .None
+}
+
+/// `tsens_dac_to_index(code)` from phy_tsens.o: maps an already-masked 4-bit
+/// code to table index 0..4 (5->0, 7->1, 15->2, 11->3, 10->4). The caller
+/// masks the raw I2C byte with `& 0xF` as the ROM read path does. Unlike the
+/// ROM's index 5 out-of-range result, any other value returns None (stricter,
+/// avoids OOB table reads).
+pub fn c6_tsens_dac_to_index(code: u32) -> Option<u32> {
+    match code {
+        5u32 => .Some(0u32),
+        7u32 => .Some(1u32),
+        15u32 => .Some(2u32),
+        11u32 => .Some(3u32),
+        10u32 => .Some(4u32),
+        _ => .None,
+    }
+}
+
+/// `code_to_temp(a0=code8, a1=bias)` from C6 ROM: wrapping
+/// `code*44 + bias*(-2788)`; if > 27151 returns 250; else add -2052, signed
+/// divide by 100, sign-extend the low 16 bits, clamp below at -200, and
+/// return the sign-extended low 16 bits.
+pub fn c6_rom_code_to_temp(code: i32, bias: i32) -> i32 {
+    let raw: i64 = (code.to_i64() * 44i64 + bias.to_i64() * (-2788i64)) & 0xFFFF_FFFFi64
+    let sum: i32 = raw.to_u32().to_i32()
+    if sum > 27151i32 { return 250i32 }
+    let shifted: i32 = sum.to_u32().wrapping_add(0xFFFF_F7FCu32).to_i32()
+    let q: i32 = shifted / 100i32
+    let low_q: u32 = q.to_u32() & 0xFFFFu32
+    let q16: i32 = if low_q >= 0x8000u32 { low_q.to_i32() - 65536i32 } else { low_q.to_i32() }
+    let clamped: i32 = if q16 < -200i32 { -200i32 } else { q16 }
+    clamped
+}
+
+/// `tsens_code_read()` from C6 ROM: low byte of 0x6000E058.
+pub fn c6_tsens_code_read() -> u32 needs { soc.Mmio } {
+    soc.reg_read32(C6_TSENS_CODE_REG) & 0xFFu32
+}
+
+/// `tsens_dac_cal_new(temp, index)` from phy_tsens.o: if index is valid and
+/// temp is inside that entry's [min,max] window, select its DAC byte; else
+/// choose fallback DAC: temp>99 -> 5, temp>79 -> 7, temp>=-9 -> 15,
+/// temp<-29 -> 10, else 11. An invalid index uses the fallback DAC (stricter
+/// than ROM, which would read the table out of range). Writes the 4-bit DAC
+/// to block 0x69 reg 6 and returns it; returns None on I2C failure (stricter
+/// than ROM, which ignores the write result).
+pub fn c6_tsens_dac_cal_new(temp: i32, index: u32, max_polls: u64) -> Option<u32> needs { soc.Mmio } {
+    let dac: u32 = match c6_tsens_attr(index) {
+        .Some(attr) => {
+            let t: i32 = temp
+            let lo: i32 = attr.min_temp.to_i32()
+            let hi: i32 = attr.max_temp.to_i32()
+            if t >= lo && t <= hi { attr.dac.to_u32() } else { tsens_fallback_dac(temp) }
+        },
+        .None => tsens_fallback_dac(temp),
+    }
+    if !c6_phy_i2c_write_reg_mask(0x69u32, 6u32, 3u32, 0u32, dac, max_polls) { return .None }
+    .Some(dac)
+}
+
+priv fn tsens_fallback_dac(temp: i32) -> u32 {
+    if temp > 99i32 { return 5u32 }
+    if temp > 79i32 { return 7u32 }
+    if temp >= -9i32 { return 15u32 }
+    if temp < -29i32 { return 10u32 }
+    11u32
+}
+
+/// `phy_set_tsens_range(temp)` from phy_tsens.o: calls `tsens_dac_cal_new`
+/// with the stored index passed explicitly.
+pub fn c6_tsens_set_range(temp: i32, index: u32, max_polls: u64) -> Option<u32> needs { soc.Mmio } {
+    c6_tsens_dac_cal_new(temp, index, max_polls)
+}
+
+/// Result of `tsens_temp_read_new`: vendor stores `temp` at phy_param+0,
+/// `index` at phy_param+0x16, and sends `dac` to the sensor.
+@derive(Copy, Eq, Show)
+pub struct TsensReading {
+    pub temp: i32,
+    pub index: u32,
+    pub dac: u32,
+}
+
+/// `ram_tsens_temp_read_new` / `phy_get_tsens_value` from phy_tsens.o:
+/// reads block 0x69 reg 6 low nibble for the calibration index, reads the
+/// temperature code from `tsens_code_read`, converts with the entry bias,
+/// then runs DAC calibration. The ROM returns the temperature; Blood returns
+/// the reading (temp/index/dac) or None on invalid raw code or I2C failure.
+pub fn c6_tsens_temp_read_new(max_polls: u64) -> Option<TsensReading> needs { soc.Mmio } {
+    let raw = match c6_phy_i2c_read_reg(0x69u32, 6u32, max_polls) {
+        .Some(v) => v & 0xFu32,
+        .None => return .None,
+    }
+    let index = match c6_tsens_dac_to_index(raw) {
+        .Some(i) => i,
+        .None => return .None,
+    }
+    let attr = match c6_tsens_attr(index) {
+        .Some(a) => a,
+        .None => return .None,
+    }
+    let code: i32 = c6_tsens_code_read().to_i32()
+    let temp: i32 = c6_rom_code_to_temp(code, attr.bias.to_i32())
+    let dac = match c6_tsens_dac_cal_new(temp, index, max_polls) {
+        .Some(d) => d,
+        .None => return .None,
+    }
+    .Some(TsensReading { temp: temp, index: index, dac: dac })
+}
+
+@derive(Copy)
+priv struct TsensMockState {
+    old_byte: u32,
+    code: u32,
+    last_write: u32,
+    writes: u32,
+    resp: u32,
+    fail: bool,
+    fail_write: bool,
+}
+
+priv service TsensMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn set_fail(v: bool)
+    fn set_fail_write(v: bool)
+    fn get(kind: u32) -> u32
+}
+
+priv layer TsensMockMmio: soc.Mmio, TsensMock {
+    let state: std.sync.Shared<std.sync.Mutex<TsensMockState>> =
+        std.sync.Shared.new_mutex<TsensMockState>(TsensMockState {
+            old_byte: 0u32, code: 0u32, last_write: 0u32, writes: 0u32, resp: 0u32,
+            fail: false, fail_write: false,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TsensMockState, u32>(state, |mut s: TsensMockState| -> u32 {
+            if addr == C6_TSENS_CODE_REG { return s.code }
+            if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
+            if addr == C6_PHY_I2C_CTRL_REG { return 0u32 }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                if s.fail { return C6_PHY_I2C_BUSY_BIT }
+                return s.resp
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<TsensMockState, ()>(state, |mut s: TsensMockState| {
+            if addr == C6_PHY_I2C_CTRL_REG { return }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                if (value & 0x0100_0000u32) == 0u32 {
+                    s.resp = s.old_byte << 16u32
+                } else {
+                    s.last_write = value
+                    s.writes += 1u32
+                    if s.fail_write { s.resp = C6_PHY_I2C_BUSY_BIT } else { s.resp = 0u32 }
+                }
+            }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<TsensMockState, ()>(state, |mut s: TsensMockState| {
+            s.old_byte = 0u32; s.code = 0u32; s.last_write = 0u32; s.writes = 0u32; s.resp = 0u32
+            s.fail = false; s.fail_write = false
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<TsensMockState, ()>(state, |mut s: TsensMockState| {
+            if kind == 0u32 { s.old_byte = v }
+            if kind == 1u32 { s.code = v }
+        })
+    }
+    fn set_fail(v: bool) {
+        std.sync.Shared.with_mutex<TsensMockState, ()>(state, |mut s: TsensMockState| { s.fail = v })
+    }
+    fn set_fail_write(v: bool) {
+        std.sync.Shared.with_mutex<TsensMockState, ()>(state, |mut s: TsensMockState| { s.fail_write = v })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<TsensMockState, u32>(state, |mut s: TsensMockState| -> u32 {
+            if kind == 0u32 { return s.last_write }
+            if kind == 1u32 { return s.writes }
+            if kind == 2u32 { return s.resp }
+            0u32
+        })
+    }
+}
+
+test "C6 tsens codes, attributes, and code_to_temp match libphy/ROM" {
+    assert c6_tsens_dac_to_index(5u32) == .Some(0u32)
+    assert c6_tsens_dac_to_index(7u32) == .Some(1u32)
+    assert c6_tsens_dac_to_index(15u32) == .Some(2u32)
+    assert c6_tsens_dac_to_index(11u32) == .Some(3u32)
+    assert c6_tsens_dac_to_index(10u32) == .Some(4u32)
+    assert c6_tsens_dac_to_index(6u32) == .None
+    assert c6_tsens_dac_to_index(21u32) == .None
+    if c6_tsens_attr(0u32) is .Some(a0) {
+        assert a0.bias == -2i8
+        assert a0.dac == 5u8
+        assert a0.min_temp == 50i16
+        assert a0.max_temp == 125i16
+    }
+    if c6_tsens_attr(4u32) is .Some(a4) {
+        assert a4.bias == 2i8
+        assert a4.dac == 10u8
+        assert a4.min_temp == -40i16
+        assert a4.max_temp == 20i16
+    }
+    assert c6_tsens_attr(5u32) is .None
+    assert c6_rom_code_to_temp(0i32, 0i32) == -20i32
+    assert c6_rom_code_to_temp(100i32, -2i32) == 79i32
+    assert c6_rom_code_to_temp(255i32, 2i32) == 35i32
+    assert c6_rom_code_to_temp(1000i32, 0i32) == 250i32
+    assert c6_rom_code_to_temp(0i32, 100i32) == -200i32
+    assert c6_rom_code_to_temp(-100000i32, 0i32) == 21516i32
+}
+
+test "C6 tsens temp read and DAC calibration with fake Mmio" {
+    provide { TsensMockMmio } {
+        TsensMock.reset()
+        TsensMock.set(0u32, 5u32)
+        TsensMock.set(1u32, 100u32)
+        if c6_tsens_temp_read_new(4u64) is .Some(r) {
+            assert r.temp == 79i32
+            assert r.index == 0u32
+            assert r.dac == 5u32
+        } else {
+            assert false
+        }
+        assert TsensMock.get(1u32) == 1u32
+        // write command: 0x05 | data(5)<<16 | reg(6)<<8 | host(0x69)
+        assert TsensMock.get(0u32) == 0x0505_0669u32
+        TsensMock.reset()
+        TsensMock.set(0u32, 7u32)
+        TsensMock.set(1u32, 20u32)
+        assert c6_tsens_set_range(200i32, 1u32, 4u64) == .Some(5u32)
+        TsensMock.set(0u32, 6u32)
+        assert c6_tsens_temp_read_new(4u64) is .None
+        TsensMock.set(0u32, 5u32)
+        TsensMock.set_fail_write(true)
+        assert c6_tsens_dac_cal_new(79i32, 0u32, 2u64) is .None
+        TsensMock.set_fail_write(false)
+        TsensMock.set_fail(true)
+        assert c6_tsens_temp_read_new(2u64) is .None
+    }
+}

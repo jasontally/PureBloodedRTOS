@@ -1,0 +1,82 @@
+/// Reusable CST816 capacitive touch controller component (single point).
+///
+/// Reads the 6-byte report starting at register `0x01` and exposes the parsed
+/// coordinates/event plus a board-neutral `bsp.TouchSample`.
+namespace cst816
+
+/// Default 7-bit I2C address.
+pub const DEFAULT_ADDR: u8 = 0x15u8
+
+pub const REG_REPORT: u8 = 0x01u8
+pub const REG_CHIP_ID: u8 = 0xA7u8
+pub const REG_DISABLE_AUTO_SLEEP: u8 = 0xFEu8
+pub const INVALID_COORD: i32 = 0x0FFFi32
+
+/// I2C port and device address selection.
+@derive(Copy, Eq, Show)
+pub struct Config {
+    pub port: u8 = 0u8
+    pub addr: u8 = DEFAULT_ADDR
+}
+
+/// CST816 component failures.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    I2c
+}
+
+/// Raw decoded 6-byte CST816 touch report.
+@derive(Copy, Eq, Show)
+pub struct Report {
+    pub gesture: u8
+    pub points: u8
+    pub event: u8
+    pub x: i32
+    pub y: i32
+}
+
+/// Reads the chip identification register (`0xA7`).
+pub fn chip_id(cfg: Config) -> u8 needs { drivers.I2c } fails { Error } {
+    try { drivers.read_reg(cfg.port, cfg.addr, REG_CHIP_ID)? } catch { _ => fail .I2c }
+}
+
+/// Probes the controller and disables auto-sleep.
+///
+/// The board owns the reset line (for example TCA9554 EXIO1) and pulses it
+/// before calling this function.
+pub fn init(cfg: Config) needs { drivers.I2c } fails { Error } {
+    let _ = chip_id(cfg)?
+    let _ = try { drivers.write_reg(cfg.port, cfg.addr, REG_DISABLE_AUTO_SLEEP, 1u8)? } catch { _ => fail .I2c }
+}
+
+/// Reads and decodes one touch report.
+pub fn read_report(cfg: Config) -> Report needs { drivers.I2c } fails { Error } {
+    let write_buf: [u8; 1] = [REG_REPORT]
+    let buf: [u8; 6] = [0u8; 6]
+    let _ = try { drivers.I2c.write_read(cfg.port, cfg.addr, write_buf, mut buf)? } catch { _ => fail .I2c }
+    let d: [u8; 6] = buf
+    Report {
+        gesture: d[0]
+        points: d[1] & 0x0Fu8
+        event: (d[2] >> 6u8) & 0x03u8
+        x: ((d[2] & 0x0Fu8).to_i32() << 8i32) | d[3].to_i32()
+        y: ((d[4] & 0x0Fu8).to_i32() << 8i32) | d[5].to_i32()
+    }
+}
+
+/// Converts a raw report into the board-neutral sample shape.
+pub fn report_sample(r: Report) -> bsp.TouchSample {
+    let valid_xy: bool = r.x != INVALID_COORD && r.y != INVALID_COORD
+    let pressed: bool = r.points != 0u8 && r.event != 1u8 && r.event != 3u8 && valid_xy
+    bsp.TouchSample {
+        pressed
+        lift_only: r.event == 1u8 && r.points == 0u8
+        x: r.x
+        y: r.y
+    }
+}
+
+/// Reads the controller and returns a board-neutral sample.
+pub fn read_sample(cfg: Config) -> bsp.TouchSample needs { drivers.I2c } fails { Error } {
+    report_sample(read_report(cfg)?)
+}

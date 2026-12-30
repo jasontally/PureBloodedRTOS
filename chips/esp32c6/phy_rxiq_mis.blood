@@ -1,0 +1,156 @@
+/// Pure-Blood ESP32-C6 RX IQ mismatch estimator `rxiq_get_mis_new` from
+/// libphy phy_rx_cal.o. Uses reviewed ROM IQ estimator enable/disable.
+namespace esp32c6
+
+pub const C6_PHY_IQ_MISC_QR_REG: u64 = 0x600A_0478u64
+pub const C6_PHY_IQ_MISC_QI_REG: u64 = 0x600A_047Cu64
+pub const C6_PHY_IQ_MISC_II_REG: u64 = 0x600A_0480u64
+pub const C6_PHY_IQ_MISC_IR_REG: u64 = 0x600A_0484u64
+
+priv fn rxiq_sext32(v: u32) -> i64 {
+    let s: i32 = v.to_i32()
+    s.to_i64()
+}
+
+/// `rxiq_get_mis_new(a0, out2, do_print)` from phy_rx_cal.o: enables IQ
+/// estimator with mask `(1<<a0)&0xFFFF`; reads QR/QI/II/IR registers shifted
+/// right by `a0-2` (RISC-V masks shift to 5 bits); computes signed 64-bit
+/// `P=(qi-ii)^2+(qr+ir)^2` (0 replaced by 1),
+/// `N1=(qr+ir)(qr-ir)-(qi-ii)(ii+qi)`, `N2=(qr+ir)(ii+qi)+(qi-ii)(qr-ir)`;
+/// divides `N1<<9` and `N2<<10` by P via `__divdi3`; returns
+/// `[((sign8(q1)+1)>>1), ((sign8(q2)+1)>>1)]` as i8 pair. Debug print
+/// (a2 != 0, register 0x600A0490) is omitted: ceiling is no phy_printf
+/// binding yet; upgrade path is adding phy_printf to the ROM helper owner.
+/// Blood bounds the enable wait with max_polls and returns None on timeout
+/// (ROM wait is unbounded); disable always runs. Signed division uses Blood
+/// i64 `/`; P is a sum of squares, which is never -1 (2^64-1 is 3 mod 4), so
+/// the only trapping case MIN/-1 cannot occur.
+pub fn c6_rom_rxiq_get_mis_new(a0: u32, delay_us: fn(u32) -> (), max_polls: u64) -> Option<[i8; 2]> needs { soc.Mmio } {
+    let mask: u32 = (1u32 << (a0 & 31u32)) & 0xFFFFu32
+    let ok = c6_rom_iq_est_enable(mask, delay_us, max_polls)
+    let sh: i32 = ((a0.wrapping_sub(2u32)) & 31u32).to_i32()
+    let qr: i64 = rxiq_sext32(soc.reg_read32(C6_PHY_IQ_MISC_QR_REG))
+    let qi: i64 = rxiq_sext32(soc.reg_read32(C6_PHY_IQ_MISC_QI_REG))
+    let ii: i64 = rxiq_sext32(soc.reg_read32(C6_PHY_IQ_MISC_II_REG))
+    let ir: i64 = rxiq_sext32(soc.reg_read32(C6_PHY_IQ_MISC_IR_REG))
+    let qr_s: i64 = rxiq_sext32((qr.to_i32() >> sh).to_u32())
+    let qi_s: i64 = rxiq_sext32((qi.to_i32() >> sh).to_u32())
+    let ii_s: i64 = rxiq_sext32((ii.to_i32() >> sh).to_u32())
+    let ir_s: i64 = rxiq_sext32((ir.to_i32() >> sh).to_u32())
+    let a6: i64 = qr_s.wrapping_sub(ir_s)
+    let a1v: i64 = ii_s.wrapping_add(qi_s)
+    let ra: i64 = qr_s.wrapping_add(ir_s)
+    let rb: i64 = qi_s.wrapping_sub(ii_s)
+    let mut_p: i64 = rb.wrapping_mul(rb).wrapping_add(ra.wrapping_mul(ra))
+    let p_num: i64 = if mut_p == 0i64 { 1i64 } else { mut_p }
+    let n1: i64 = ra.wrapping_mul(a6).wrapping_sub(rb.wrapping_mul(a1v))
+    let n2: i64 = ra.wrapping_mul(a1v).wrapping_add(rb.wrapping_mul(a6))
+    let num1: i64 = n1 << 9i64
+    let num2: i64 = n2 << 10i64
+    let q1: i64 = num1 / p_num
+    let q2: i64 = num2 / p_num
+    let b1: i32 = (q1.to_i32() & 0xFFi32)
+    let s1: i32 = if b1 >= 0x80i32 { b1 - 256i32 } else { b1 }
+    let o1: i32 = (s1 + 1i32) >> 1i32
+    let b2: i32 = (q2.to_i32() & 0xFFi32)
+    let s2: i32 = if b2 >= 0x80i32 { b2 - 256i32 } else { b2 }
+    let o2: i32 = (s2 + 1i32) >> 1i32
+    c6_rom_iq_est_disable(delay_us)
+    if !ok { return .None }
+    .Some([o1.to_i8(), o2.to_i8()])
+}
+
+@derive(Copy)
+priv struct RxiqMisMockState {
+    iq470: u32,
+    iq474: u32,
+    iq4a0: u32,
+    r478: u32,
+    r47c: u32,
+    r480: u32,
+    r484: u32,
+}
+
+priv service RxiqMisMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer RxiqMisMockMmio: soc.Mmio, RxiqMisMock {
+    let state: std.sync.Shared<std.sync.Mutex<RxiqMisMockState>> =
+        std.sync.Shared.new_mutex<RxiqMisMockState>(RxiqMisMockState {
+            iq470: 0u32, iq474: 0xFFFF_FFFFu32, iq4a0: 0x0001_0000u32,
+            r478: 0x0000_1000u32, r47c: 0x0000_2000u32, r480: 0x0000_3000u32, r484: 0x0000_4000u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RxiqMisMockState, u32>(state, |mut s: RxiqMisMockState| -> u32 {
+            if addr == C6_PHY_IQ_EST_CFG0_REG { return s.iq470 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { return s.iq474 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG { return s.iq4a0 }
+            if addr == C6_PHY_IQ_MISC_QR_REG { return s.r478 }
+            if addr == C6_PHY_IQ_MISC_QI_REG { return s.r47c }
+            if addr == C6_PHY_IQ_MISC_II_REG { return s.r480 }
+            if addr == C6_PHY_IQ_MISC_IR_REG { return s.r484 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RxiqMisMockState, ()>(state, |mut s: RxiqMisMockState| {
+            if addr == C6_PHY_IQ_EST_CFG0_REG { s.iq470 = value }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { s.iq474 = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RxiqMisMockState, ()>(state, |mut s: RxiqMisMockState| {
+            s.iq470 = 0u32; s.iq474 = 0xFFFF_FFFFu32; s.iq4a0 = 0x0001_0000u32
+            s.r478 = 0x0000_1000u32; s.r47c = 0x0000_2000u32; s.r480 = 0x0000_3000u32; s.r484 = 0x0000_4000u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<RxiqMisMockState, ()>(state, |mut s: RxiqMisMockState| {
+            if kind == 0u32 { s.iq4a0 = v }
+            if kind == 1u32 { s.r478 = v }
+            if kind == 2u32 { s.r47c = v }
+            if kind == 3u32 { s.r480 = v }
+            if kind == 4u32 { s.r484 = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<RxiqMisMockState, u32>(state, |mut s: RxiqMisMockState| -> u32 {
+            if kind == 0u32 { return s.iq4a0 }
+            if kind == 1u32 { return s.r478 }
+            if kind == 2u32 { return s.r47c }
+            if kind == 3u32 { return s.r480 }
+            if kind == 4u32 { return s.r484 }
+            s.iq474
+        })
+    }
+}
+
+priv fn rxiqmis_no_delay(_us: u32) {}
+
+test "C6 ROM rxiq_get_mis_new computes mismatch pair and bounds wait" {
+    provide { RxiqMisMockMmio } {
+        RxiqMisMock.reset()
+        let r = c6_rom_rxiq_get_mis_new(14u32, rxiqmis_no_delay, 4u64)
+        assert r is .Some
+        let v = r ?? [0i8, 0i8]
+        assert v[0u64] == 30i8
+        assert v[1u64] == 39i8
+        assert (RxiqMisMock.get(5u32) & 3u32) == 0u32
+        RxiqMisMock.reset()
+        RxiqMisMock.set(1u32, 0xFFFF_F000u32)
+        RxiqMisMock.set(2u32, 0xFFFF_E000u32)
+        RxiqMisMock.set(3u32, 0x0000_3000u32)
+        RxiqMisMock.set(4u32, 0xFFFF_C000u32)
+        let rn = c6_rom_rxiq_get_mis_new(14u32, rxiqmis_no_delay, 4u64) ?? [0i8, 0i8]
+        assert rn[0u64] == -51i8
+        assert rn[1u64] == 52i8
+        RxiqMisMock.reset()
+        RxiqMisMock.set(0u32, 0u32)
+        assert c6_rom_rxiq_get_mis_new(14u32, rxiqmis_no_delay, 2u64) is .None
+        assert (RxiqMisMock.get(5u32) & 3u32) == 0u32
+    }
+}

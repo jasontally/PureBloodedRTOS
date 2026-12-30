@@ -1,0 +1,41 @@
+/// Pure-Blood ESP32-C6 `rfrx_gain_index_new` from libphy phy_rx_cal.o.
+namespace esp32c6
+
+pub const C6_PHY_RFRX_INDEX_TAB0: [u16; 8] = [
+    0x0040u16, 0x0041u16, 0x0043u16, 0x006Bu16, 0x0077u16, 0x0079u16, 0x007Bu16, 0x007Fu16,
+]
+pub const C6_PHY_RFRX_INDEX_TAB1: [u16; 7] = [
+    0x0041u16, 0x0043u16, 0x006Bu16, 0x0077u16, 0x0079u16, 0x007Bu16, 0x007Fu16,
+]
+
+/// `rfrx_gain_index_new(mode, gain)` from phy_rx_cal.o: copies rodata+8
+/// (8-entry table C6_PHY_RFRX_INDEX_TAB0) and rodata+24 (7-entry table
+/// C6_PHY_RFRX_INDEX_TAB1); mode==0 scans table0 (8 entries), else table1
+/// (7 entries), comparing lhu table[i] with gain (u32). Returns matching index
+/// or the entry count when absent.
+pub fn c6_rom_rfrx_gain_index_new(mode: u32, gain: u32) -> u32 {
+    if mode == 0u32 {
+        let i: u32 = 0u32
+        while i < 8u32 {
+            if C6_PHY_RFRX_INDEX_TAB0[i.to_u64()].to_u32() == gain { return i }
+            i += 1u32
+        }
+        return 8u32
+    }
+    let i: u32 = 0u32
+    while i < 7u32 {
+        if C6_PHY_RFRX_INDEX_TAB1[i.to_u64()].to_u32() == gain { return i }
+        i += 1u32
+    }
+    7u32
+}
+
+test "C6 ROM rfrx_gain_index_new scans mode tables" {
+    assert c6_rom_rfrx_gain_index_new(0u32, 0x0040u32) == 0u32
+    assert c6_rom_rfrx_gain_index_new(0u32, 0x007Fu32) == 7u32
+    assert c6_rom_rfrx_gain_index_new(0u32, 0u32) == 8u32
+    assert c6_rom_rfrx_gain_index_new(1u32, 0x0041u32) == 0u32
+    assert c6_rom_rfrx_gain_index_new(1u32, 0x007Fu32) == 6u32
+    assert c6_rom_rfrx_gain_index_new(1u32, 0x0040u32) == 7u32
+    assert c6_rom_rfrx_gain_index_new(5u32, 0x0043u32) == 1u32
+}

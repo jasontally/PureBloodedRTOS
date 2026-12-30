@@ -1,0 +1,242 @@
+/// Fixed-region heap allocator over 32-bit addressable memory.
+///
+/// The allocator manages a caller-supplied region (internal SRAM or mapped
+/// PSRAM) through `soc.Mmio` volatile 32-bit accesses, so both host tests and
+/// the device live `soc.Mmio` layer exercise the same code. It is intended for
+/// DMA buffers and platform state whose addresses must be shared with hardware;
+/// ordinary Blood values still use the compiler heap.
+///
+/// Layout: each physical block is a 64-byte header followed by a 64-byte aligned
+/// payload (matching the ESP32-S3 64-byte DCache line). Blocks tile the region
+/// contiguously. A free block links to the next free block at header offset 4;
+/// allocated blocks leave that word zero.
+///
+/// Every payload is 64-byte aligned, so `align` (1..=64) is accepted for caller
+/// intent and is always satisfied. `Heap` is single-owner (not `Copy`).
+namespace runtime
+
+pub const HEAP_HEADER_BYTES: u64 = 64u64
+pub const HEAP_ALIGN: u64 = 64u64
+pub const HEAP_MIN_BLOCK_BYTES: u64 = 128u64
+
+priv const HEAP_MAGIC: u32 = 0x4845_4150u32
+priv const OFF_SIZE: u64 = 0u64
+priv const OFF_NEXT: u64 = 4u64
+priv const OFF_MAGIC: u64 = 8u64
+priv const OFF_FLAGS: u64 = 12u64
+priv const FLAG_USED: u32 = 1u32
+priv const NO_ADDR: u32 = 0u32
+
+/// Heap accounting returned by `Heap.stats`.
+@derive(Copy, Eq, Show)
+pub struct HeapStats {
+    pub total_bytes: u64
+    pub used_bytes: u64
+    pub free_bytes: u64
+    pub blocks: u64
+    pub free_blocks: u64
+}
+
+/// A first-fit free-list heap over a fixed memory region.
+pub struct Heap {
+    priv base: u64
+    priv size: u64
+    priv free_head: u64
+    /// Makes the handle affine (single-owner, not `Copy`).
+    priv marker: std.sync.Atomic<u32>
+}
+
+/// Rounds `value` up to a multiple of `align` (power of two), saturating at u64.MAX.
+pub fn align_up(value: u64, align: u64) -> u64 requires align > 0u64 && (align & (align - 1u64)) == 0u64 {
+    let mask: u64 = align - 1u64
+    if value > std.u64.MAX - mask { std.u64.MAX } else { (value + mask) & ~mask }
+}
+
+/// Whether `align` is a supported allocation alignment (`1..=64` power of two).
+pub fn heap_align_valid(align: u64) -> bool {
+    align == 1u64 || align == 2u64 || align == 4u64 || align == 8u64
+        || align == 16u64 || align == 32u64 || align == 64u64
+}
+
+priv fn write_header(addr: u64, size: u64, next: u64, magic: u32, flags: u32) needs { soc.Mmio } {
+    soc.Mmio.write32(addr + OFF_SIZE, size.to_u32())
+    soc.Mmio.write32(addr + OFF_NEXT, next.to_u32())
+    soc.Mmio.write32(addr + OFF_MAGIC, magic)
+    soc.Mmio.write32(addr + OFF_FLAGS, flags)
+}
+
+priv fn read_u32(addr: u64) -> u32 needs { soc.Mmio } {
+    soc.Mmio.read32(addr)
+}
+
+/// Creates a heap over `[base, base + size)`. The region must be 64-byte aligned,
+/// at least one minimum block, and below the 32-bit address limit. Returns
+/// `None` for an invalid geometry and writes nothing in that case.
+pub fn Heap.init(base: u64, size: u64) -> Option<Heap> needs { soc.Mmio } {
+    if base == 0u64 || (base & (HEAP_ALIGN - 1u64)) != 0u64 { return .None }
+    if size < HEAP_MIN_BLOCK_BYTES { return .None }
+    let rounded: u64 = size & ~(HEAP_ALIGN - 1u64)
+    if rounded < HEAP_MIN_BLOCK_BYTES { return .None }
+    let end: u64 = base.saturating_add(rounded)
+    if end <= base || end > 0xFFFF_FFFFu64 { return .None }
+    write_header(base, rounded, NO_ADDR.to_u64(), HEAP_MAGIC, 0u32)
+    .Some(Heap { base: base, size: rounded, free_head: base, marker: std.sync.Atomic.new<u32>(0u32) })
+}
+
+/// Base address of the managed region.
+pub fn Heap.base(h: Heap) -> u64 { h.base }
+
+/// Total size of the managed region in bytes.
+pub fn Heap.size(h: Heap) -> u64 { h.size }
+
+/// End address (exclusive) of the managed region.
+pub fn Heap.end(h: Heap) -> u64 { h.base + h.size }
+
+/// Allocates `bytes` with `align` alignment (1..=64 power of two) and returns
+/// the 64-byte aligned payload address, or `None` when the heap cannot fit it.
+pub fn Heap.alloc(mut h: Heap, bytes: u64, align: u64) -> Option<u64> needs { soc.Mmio }
+    requires bytes > 0u64 && heap_align_valid(align)
+{
+    let need: u64 = align_up(bytes, HEAP_ALIGN)
+    let total: u64 = need + HEAP_HEADER_BYTES
+    if total < need || total < HEAP_MIN_BLOCK_BYTES { return .None }
+    let total_aligned: u64 = align_up(total, HEAP_ALIGN)
+    let prev: u64 = 0u64
+    let cur: u64 = h.free_head
+    let end: u64 = h.end()
+    let max_steps: u64 = h.size / HEAP_MIN_BLOCK_BYTES
+    let steps: u64 = 0u64
+    while cur != 0u64 && cur < end && steps <= max_steps {
+        steps += 1u64
+        if read_u32(cur + OFF_MAGIC) != HEAP_MAGIC { return .None }
+        if (read_u32(cur + OFF_FLAGS) & FLAG_USED) != 0u32 { return .None }
+        let block_size: u64 = read_u32(cur + OFF_SIZE).to_u64()
+        if block_size < HEAP_MIN_BLOCK_BYTES || (cur + block_size) > end { return .None }
+        let next: u64 = read_u32(cur + OFF_NEXT).to_u64()
+        if block_size >= total_aligned {
+            let used_size: u64 = total_aligned
+            if block_size - used_size >= HEAP_MIN_BLOCK_BYTES {
+                let rest: u64 = cur + used_size
+                write_header(rest, block_size - used_size, next, HEAP_MAGIC, 0u32)
+                write_header(cur, used_size, NO_ADDR.to_u64(), HEAP_MAGIC, FLAG_USED)
+                if prev == 0u64 { h.free_head = rest } else { soc.Mmio.write32(prev + OFF_NEXT, rest.to_u32()) }
+            } else {
+                write_header(cur, block_size, NO_ADDR.to_u64(), HEAP_MAGIC, FLAG_USED)
+                if prev == 0u64 { h.free_head = next } else { soc.Mmio.write32(prev + OFF_NEXT, next.to_u32()) }
+            }
+            return .Some(cur + HEAP_HEADER_BYTES)
+        }
+        prev = cur
+        cur = next
+    }
+    .None
+}
+
+/// Frees a payload address returned by `Heap.alloc`. Returns false for an
+/// unknown, misaligned, already-free, or corrupt address and leaves the heap
+/// unchanged on false.
+pub fn Heap.free(mut h: Heap, ptr: u64) -> bool needs { soc.Mmio } {
+    if ptr < h.base + HEAP_HEADER_BYTES || ptr >= h.end() { return false }
+    if (ptr & (HEAP_ALIGN - 1u64)) != 0u64 { return false }
+    let block: u64 = ptr - HEAP_HEADER_BYTES
+    let end: u64 = h.end()
+    // Validate the whole physical chain and locate the block before writing.
+    let cur: u64 = h.base
+    let found: bool = false
+    while cur < end {
+        if read_u32(cur + OFF_MAGIC) != HEAP_MAGIC { return false }
+        let size: u64 = read_u32(cur + OFF_SIZE).to_u64()
+        if size < HEAP_MIN_BLOCK_BYTES || (cur + size) > end || (size & (HEAP_ALIGN - 1u64)) != 0u64 {
+            return false
+        }
+        if cur == block {
+            if (read_u32(cur + OFF_FLAGS) & FLAG_USED) == 0u32 { return false }
+            found = true
+        }
+        cur += size
+    }
+    if !found || cur != end { return false }
+    // Mark free, then rebuild the free list with adjacent free blocks merged.
+    write_header(block, read_u32(block + OFF_SIZE).to_u64(), NO_ADDR.to_u64(), HEAP_MAGIC, 0u32)
+    let head: u64 = 0u64
+    cur = h.base
+    while cur < end {
+        let size: u64 = read_u32(cur + OFF_SIZE).to_u64()
+        let used: bool = (read_u32(cur + OFF_FLAGS) & FLAG_USED) != 0u32
+        if !used {
+            let span: u64 = size
+            while cur + span < end {
+                let nxt: u64 = cur + span
+                if (read_u32(nxt + OFF_FLAGS) & FLAG_USED) != 0u32 { break }
+                span += read_u32(nxt + OFF_SIZE).to_u64()
+            }
+            write_header(cur, span, head, HEAP_MAGIC, 0u32)
+            head = cur
+            cur += span
+        } else {
+            cur += size
+        }
+    }
+    h.free_head = head
+    true
+}
+
+/// Walks all physical blocks and returns accounting for the region. Stops at a
+/// corrupt block, so the result is only meaningful after `Heap.check` is true.
+pub fn Heap.stats(h: Heap) -> HeapStats needs { soc.Mmio } {
+    let end: u64 = h.end()
+    let cur: u64 = h.base
+    let used: u64 = 0u64
+    let free: u64 = 0u64
+    let blocks: u64 = 0u64
+    let free_blocks: u64 = 0u64
+    while cur < end {
+        let size: u64 = read_u32(cur + OFF_SIZE).to_u64()
+        if size < HEAP_MIN_BLOCK_BYTES || (cur + size) > end { break }
+        let is_used: bool = (read_u32(cur + OFF_FLAGS) & FLAG_USED) != 0u32
+        if is_used {
+            used += size - HEAP_HEADER_BYTES
+        } else {
+            free += size - HEAP_HEADER_BYTES
+            free_blocks += 1u64
+        }
+        blocks += 1u64
+        cur += size
+    }
+    HeapStats {
+        total_bytes: h.size
+        used_bytes: used
+        free_bytes: free
+        blocks: blocks
+        free_blocks: free_blocks
+    }
+}
+
+/// Whether the physical block walk is consistent with the free list and region.
+pub fn Heap.check(h: Heap) -> bool needs { soc.Mmio } {
+    let end: u64 = h.end()
+    let cur: u64 = h.base
+    let total: u64 = 0u64
+    let free_blocks: u64 = 0u64
+    while cur < end {
+        if read_u32(cur + OFF_MAGIC) != HEAP_MAGIC { return false }
+        let size: u64 = read_u32(cur + OFF_SIZE).to_u64()
+        if size < HEAP_MIN_BLOCK_BYTES || (cur + size) > end || (size & (HEAP_ALIGN - 1u64)) != 0u64 {
+            return false
+        }
+        if (read_u32(cur + OFF_FLAGS) & FLAG_USED) == 0u32 { free_blocks += 1u64 }
+        total += size
+        cur += size
+    }
+    if cur != end || total != h.size { return false }
+    let f: u64 = h.free_head
+    let seen: u64 = 0u64
+    while f != 0u64 && seen <= free_blocks {
+        if f < h.base || f >= end || (f & (HEAP_ALIGN - 1u64)) != 0u64 { return false }
+        if read_u32(f + OFF_MAGIC) != HEAP_MAGIC { return false }
+        if (read_u32(f + OFF_FLAGS) & FLAG_USED) != 0u32 { return false }
+        f = read_u32(f + OFF_NEXT).to_u64()
+        seen += 1u64
+    }
+    f == 0u64 && seen == free_blocks
+}

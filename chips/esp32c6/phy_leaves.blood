@@ -1,0 +1,129 @@
+/// Pure-Blood ESP32-C6 PHY leaf helpers shared by the calibration chain:
+/// ROM `set_txclk_en`, `txbbgain_to_index`, `index_to_txbbgain`, `mhz2ieee`.
+namespace esp32c6
+
+/// `set_txclk_en(enable)` from ROM: clear bits 17:16 of 0x600A0910, then set
+/// them to 3 when `enable` is true or leave 0 when false.
+pub fn c6_phy_set_txclk_en(enable: bool) needs { soc.Mmio } {
+    let r = soc.reg_read32(C6_PHY_PBUS_FORCE_STATUS_REG)
+    let cleared: u32 = r & 0xFFFC_FFFFu32
+    if enable {
+        soc.reg_write32(C6_PHY_PBUS_FORCE_STATUS_REG, cleared | 0x0003_0000u32)
+    } else {
+        soc.reg_write32(C6_PHY_PBUS_FORCE_STATUS_REG, cleared)
+    }
+}
+
+/// `txbbgain_to_index(gain)` from ROM: 32->3, 128->1, 160->4, 256->2, else 0.
+pub fn c6_phy_txbbgain_to_index(gain: u32) -> u32 {
+    if gain == 128u32 { return 1u32 }
+    if gain == 32u32 { return 3u32 }
+    if gain == 160u32 { return 4u32 }
+    if gain == 256u32 { return 2u32 }
+    0u32
+}
+
+/// `index_to_txbbgain(index)` from ROM: index 0..4 maps to the constant table
+/// `[0, 128, 256, 32, 160]`; any other index returns 128.
+pub fn c6_phy_index_to_txbbgain(index: u32) -> u32 {
+    if index == 0u32 { return 0u32 }
+    if index == 1u32 { return 128u32 }
+    if index == 2u32 { return 256u32 }
+    if index == 3u32 { return 32u32 }
+    if index == 4u32 { return 160u32 }
+    128u32
+}
+
+/// `mhz2ieee(freq)` from ROM: 2484 -> 14; freq <= 2483 -> (freq-2407)/5;
+/// freq > 2484 -> (freq-2512)/20 + 15. Signed division then sign-extends the
+/// low byte (`slli 24; srai 24`), so results stay in -128..127.
+pub fn c6_phy_mhz2ieee(freq: u32) -> i32 {
+    if freq == 2484u32 { return 14i32 }
+    let raw: i32 = if freq <= 2483u32 {
+        (freq.to_i64() - 2407i64).to_i32() / 5i32
+    } else {
+        (freq.to_i64() - 2512i64).to_i32() / 20i32 + 15i32
+    }
+    let byte: i32 = raw & 0xFFi32
+    if byte >= 128i32 { byte - 256i32 } else { byte }
+}
+
+@derive(Copy)
+priv struct LeafMockState {
+    status: u32,
+    writes: u32,
+}
+
+priv service LeafMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer LeafMockMmio: soc.Mmio, LeafMock {
+    let state: std.sync.Shared<std.sync.Mutex<LeafMockState>> =
+        std.sync.Shared.new_mutex<LeafMockState>(LeafMockState { status: 0u32, writes: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<LeafMockState, u32>(state, |mut s: LeafMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.status }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<LeafMockState, ()>(state, |mut s: LeafMockState| {
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.status = value; s.writes += 1u32 }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<LeafMockState, ()>(state, |mut s: LeafMockState| {
+            s.status = 0u32; s.writes = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<LeafMockState, ()>(state, |mut s: LeafMockState| {
+            if kind == 0u32 { s.status = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<LeafMockState, u32>(state, |mut s: LeafMockState| -> u32 {
+            if kind == 0u32 { return s.status }
+            s.writes
+        })
+    }
+}
+
+test "PHY leaf gain tables and mhz2ieee match ROM" {
+    assert c6_phy_txbbgain_to_index(32u32) == 3u32
+    assert c6_phy_txbbgain_to_index(128u32) == 1u32
+    assert c6_phy_txbbgain_to_index(160u32) == 4u32
+    assert c6_phy_txbbgain_to_index(256u32) == 2u32
+    assert c6_phy_txbbgain_to_index(8u32) == 0u32
+    assert c6_phy_index_to_txbbgain(0u32) == 0u32
+    assert c6_phy_index_to_txbbgain(1u32) == 128u32
+    assert c6_phy_index_to_txbbgain(2u32) == 256u32
+    assert c6_phy_index_to_txbbgain(3u32) == 32u32
+    assert c6_phy_index_to_txbbgain(4u32) == 160u32
+    assert c6_phy_index_to_txbbgain(5u32) == 128u32
+    assert c6_phy_mhz2ieee(2484u32) == 14i32
+    assert c6_phy_mhz2ieee(2412u32) == 1i32
+    assert c6_phy_mhz2ieee(2437u32) == 6i32
+    assert c6_phy_mhz2ieee(2472u32) == 13i32
+    assert c6_phy_mhz2ieee(2467u32) == 12i32
+    assert c6_phy_mhz2ieee(2400u32) == -1i32
+    assert c6_phy_mhz2ieee(2512u32) == 15i32
+    assert c6_phy_mhz2ieee(2500u32) == 15i32
+    assert c6_phy_mhz2ieee(2532u32) == 16i32
+}
+
+test "PHY leaf register helpers with fake Mmio" {
+    provide { LeafMockMmio } {
+        LeafMock.reset()
+        LeafMock.set(0u32, 0x0001_0000u32)
+        c6_phy_set_txclk_en(true)
+        assert LeafMock.get(0u32) == 0x0003_0000u32
+        LeafMock.set(0u32, 0xFFFF_FFFFu32)
+        c6_phy_set_txclk_en(false)
+        assert LeafMock.get(0u32) == 0xFFFC_FFFFu32
+    }
+}

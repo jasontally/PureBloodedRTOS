@@ -1,0 +1,174 @@
+/// Hardware timer service and its ESP32-S3 TIMG implementation.
+///
+/// Exposes the two general-purpose 54-bit timer counters in TIMG0/TIMG1 as a
+/// free-running counter with alarm compare. Delays use `runtime.Time`; this
+/// service is for hardware timebases and scheduled events.
+namespace drivers
+
+/// Number of hardware timer groups (TIMG0, TIMG1).
+pub const HW_TIMER_GROUPS: u8 = 2u8
+/// Number of timers per group (T0, T1).
+pub const HW_TIMERS_PER_GROUP: u8 = 2u8
+/// Default TIMG source clock (APB).
+pub const HW_TIMER_APB_HZ: u32 = 80_000_000u32
+
+/// Identifies one TIMG hardware timer.
+@derive(Copy, Eq, Show)
+pub struct HwTimerId {
+    pub group: u8 = 0u8
+    pub timer: u8 = 0u8
+}
+
+/// Counter configuration. `divider` divides APB to the counter clock (2..65536).
+@derive(Copy, Eq, Show)
+pub struct HwTimerConfig {
+    pub divider: u32 = 80u32
+    pub auto_reload: bool = false
+    /// Use XTAL instead of APB as the timer clock source.
+    pub use_xtal: bool = false
+}
+
+/// Hardware timer failures.
+@derive(Copy, Eq, Show)
+pub enum HwTimerError {
+    InvalidGroup { group: u8 }
+    InvalidTimer { timer: u8 }
+    InvalidConfig
+}
+
+/// 54-bit hardware timer service.
+pub service HwTimer {
+    /// Stops and configures `id` with the given divider and mode.
+    fn configure(id: HwTimerId, cfg: HwTimerConfig) fails { HwTimerError };
+    /// Loads the 54-bit counter and starts the timer.
+    fn start(id: HwTimerId, value: u64) fails { HwTimerError };
+    /// Stops the timer counter.
+    fn stop(id: HwTimerId) fails { HwTimerError };
+    /// Reads the 54-bit counter value (0 for an invalid id).
+    fn read(id: HwTimerId) -> u64;
+    /// Writes the 54-bit alarm compare value and enables the alarm.
+    fn set_alarm(id: HwTimerId, value: u64) fails { HwTimerError };
+    /// Disables the alarm.
+    fn disable_alarm(id: HwTimerId) fails { HwTimerError };
+    /// Clears the latched alarm status bit for `id`.
+    fn clear_alarm(id: HwTimerId) fails { HwTimerError };
+}
+
+priv const REG_T0CONFIG: u64 = 0x00u64
+priv const REG_T0LO: u64 = 0x04u64
+priv const REG_T0HI: u64 = 0x08u64
+priv const REG_T0UPDATE: u64 = 0x0Cu64
+priv const REG_T0ALARMLO: u64 = 0x10u64
+priv const REG_T0ALARMHI: u64 = 0x14u64
+priv const REG_T0LOADLO: u64 = 0x18u64
+priv const REG_T0LOADHI: u64 = 0x1Cu64
+priv const REG_T0LOAD: u64 = 0x20u64
+priv const REG_INT_CLR_TIMERS: u64 = 0x7Cu64
+priv const T_STRIDE: u64 = 0x24u64
+
+priv const T_EN: u32 = 1u32 << 31u32
+priv const T_INCREASE: u32 = 1u32 << 30u32
+priv const T_AUTORELOAD: u32 = 1u32 << 29u32
+priv const T_DIVIDER_SHIFT: u32 = 13u32
+priv const T_ALARM_EN: u32 = 1u32 << 10u32
+priv const T_USE_XTAL: u32 = 1u32 << 9u32
+priv const T_UPDATE: u32 = 1u32 << 31u32
+priv const COUNTER_MASK: u64 = 0x003F_FFFF_FFFF_FFFFu64
+
+/// Base address of timer group `group`, or None when invalid.
+pub fn hw_timer_base(group: u8) -> Option<u64> {
+    match group {
+        0u8 => .Some(soc.TIMERG0_BASE),
+        1u8 => .Some(soc.TIMERG1_BASE),
+        _ => .None,
+    }
+}
+
+/// Whether `id` selects a real TIMG timer.
+pub fn hw_timer_valid(id: HwTimerId) -> bool {
+    id.group < HW_TIMER_GROUPS && id.timer < HW_TIMERS_PER_GROUP
+}
+
+priv fn timer_reg(id: HwTimerId, off: u64) -> u64 {
+    let base: u64 = match hw_timer_base(id.group) {
+        .Some(b) => b,
+        .None => 0u64,
+    }
+    base + off + id.timer.to_u64() * T_STRIDE
+}
+
+/// Encodes a TIMG timer configuration register value.
+priv fn hw_timer_config_word(divider: u32, auto_reload: bool, use_xtal: bool) -> u32 {
+    // 65536 is encoded as 0 in the 16-bit divider field.
+    let div_field: u32 = if divider >= 65536u32 { 0u32 } else { divider & 0xFFFFu32 }
+    T_INCREASE
+        | (div_field << T_DIVIDER_SHIFT)
+        | (if auto_reload { T_AUTORELOAD } else { 0u32 })
+        | (if use_xtal { T_USE_XTAL } else { 0u32 })
+}
+
+/// ESP32-S3 TIMG implementation over `soc.Mmio`.
+pub layer HwTimer.Esp32: HwTimer needs { soc.Mmio } {
+    fn configure(id: HwTimerId, cfg: HwTimerConfig) fails { HwTimerError } {
+        if id.group >= HW_TIMER_GROUPS { fail .InvalidGroup(id.group) }
+        if id.timer >= HW_TIMERS_PER_GROUP { fail .InvalidTimer(id.timer) }
+        if cfg.divider < 2u32 || cfg.divider > 65536u32 { fail .InvalidConfig }
+        soc.periph_clk_enable(.Timerg)
+        soc.periph_reset_pulse(.Timerg)
+        if id.group == 1u8 {
+            soc.periph_clk_enable(.Timerg1)
+            soc.periph_reset_pulse(.Timerg1)
+        }
+        let word: u32 = hw_timer_config_word(cfg.divider, cfg.auto_reload, cfg.use_xtal)
+        soc.reg_write32(timer_reg(id, REG_T0CONFIG), word)
+    }
+
+    fn start(id: HwTimerId, value: u64) fails { HwTimerError } {
+        if !hw_timer_valid(id) { fail .InvalidGroup(id.group) }
+        let v: u64 = value & COUNTER_MASK
+        soc.reg_write32(timer_reg(id, REG_T0LOADLO), (v & 0xFFFF_FFFFu64).to_u32())
+        soc.reg_write32(timer_reg(id, REG_T0LOADHI), (v >> 32u64).to_u32())
+        soc.reg_set_bits(timer_reg(id, REG_T0LOAD), 1u32)
+        let cfg_addr: u64 = timer_reg(id, REG_T0CONFIG)
+        let old: u32 = soc.reg_read32(cfg_addr)
+        soc.reg_write32(cfg_addr, old | T_EN)
+    }
+
+    fn stop(id: HwTimerId) fails { HwTimerError } {
+        if !hw_timer_valid(id) { fail .InvalidGroup(id.group) }
+        let cfg_addr: u64 = timer_reg(id, REG_T0CONFIG)
+        let old: u32 = soc.reg_read32(cfg_addr)
+        soc.reg_write32(cfg_addr, old & ~T_EN)
+    }
+
+    fn read(id: HwTimerId) -> u64 {
+        if !hw_timer_valid(id) { return 0u64 }
+        // Latch the counter into LO/HI through the UPDATE register.
+        soc.reg_set_bits(timer_reg(id, REG_T0UPDATE), T_UPDATE)
+        let lo: u32 = soc.reg_read32(timer_reg(id, REG_T0LO))
+        let hi: u32 = soc.reg_read32(timer_reg(id, REG_T0HI))
+        ((hi.to_u64() & 0x3F_FFFFu64) << 32u64) | lo.to_u64()
+    }
+
+    fn set_alarm(id: HwTimerId, value: u64) fails { HwTimerError } {
+        if !hw_timer_valid(id) { fail .InvalidGroup(id.group) }
+        let v: u64 = value & COUNTER_MASK
+        soc.reg_write32(timer_reg(id, REG_T0ALARMLO), (v & 0xFFFF_FFFFu64).to_u32())
+        soc.reg_write32(timer_reg(id, REG_T0ALARMHI), (v >> 32u64).to_u32())
+        soc.reg_set_bits(timer_reg(id, REG_T0CONFIG), T_ALARM_EN)
+    }
+
+    fn disable_alarm(id: HwTimerId) fails { HwTimerError } {
+        if !hw_timer_valid(id) { fail .InvalidGroup(id.group) }
+        soc.reg_clear_bits(timer_reg(id, REG_T0CONFIG), T_ALARM_EN)
+    }
+
+    fn clear_alarm(id: HwTimerId) fails { HwTimerError } {
+        if !hw_timer_valid(id) { fail .InvalidGroup(id.group) }
+        let base: u64 = match hw_timer_base(id.group) {
+            .Some(b) => b,
+            .None => 0u64,
+        }
+        soc.reg_write32(base + REG_INT_CLR_TIMERS, 1u32 << id.timer.to_u32())
+    }
+}

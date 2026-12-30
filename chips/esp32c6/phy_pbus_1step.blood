@@ -1,0 +1,309 @@
+/// Pure-Blood ESP32-C6 `pbus_rx_dco_cal_1step_new` from libphy phy_rx_cal.o.
+/// Uses reviewed pbus_rd, force_test, rxdc_est_min_new, abs_temp and
+/// get_data_sat helpers.
+namespace esp32c6
+
+@derive(Copy, Eq, Show)
+pub struct PbusRxDco1StepResult {
+    pub buf: [i16; 2],
+    pub done: bool,
+    pub param_1a2: u16,
+}
+
+priv fn p1_sign16(v: i32) -> i32 {
+    let b: i32 = v & 0xFFFFi32
+    if b >= 0x8000i32 { b - 65536i32 } else { b }
+}
+
+priv fn p1_fallback_i(prev_i: i32, est_i: i32, shift: i32) -> i32 {
+    if c6_rom_abs_temp(prev_i) > 49i32 {
+        return p1_sign16(prev_i >> shift)
+    }
+    let s: i32 = if est_i > 0i32 { 1i32 } else if est_i < 0i32 { -1i32 } else { 0i32 }
+    p1_sign16(s)
+}
+
+priv fn p1_fallback_q(prev_q: i32, est_q: i32, shift: i32) -> i32 {
+    if c6_rom_abs_temp(prev_q) > 49i32 {
+        return p1_sign16(prev_q >> shift)
+    }
+    let s: i32 = if est_q > 0i32 { 1i32 } else if est_q < 0i32 { -1i32 } else { 0i32 }
+    p1_sign16(s)
+}
+
+/// `pbus_rx_dco_cal_1step_new(a0, a1, a2, a3=buf2, a4=flag)`: mode `a1==1`
+/// uses one rxdc_est_min_new(high=false) per iteration, max 8 iterations,
+/// threshold=max(pc,2)-1, shift=max(pc,2)-2; other modes use two high=true
+/// rxdc calls (force_test(1,2,0)/delay/rxdc then force_test(1,2,32)/delay/
+/// rxdc), diff est2-est1, power=max, max 12 iterations, threshold=24 if
+/// a0!=0 else 4, shift=5 if a0!=0 else 2. `pc` is popcount of low6 bits of
+/// pbus_rd(1,2). Each iteration drives buf through force_test(2,s10)/(3,s10)
+/// with s10=2 if mode1 else1, obtains est, applies threshold truncation and
+/// ±1/0 fallback when zero (using prev_i/prev_q est1 values or 0 for mode1),
+/// mode!=1 clamps correction to ±5 when mode==2 and zeroes both when power>44,
+/// converges when abs(est_i)<=threshold and abs(est_q)<=threshold and
+/// power<=45 (sets done=true and finalizes), else adjusts cur_i=sign16(
+/// zext16 cur_i - s1), cur_q=sign16(cur_q - s0), clamps [0,511], repeats.
+/// On exhausted iterations mode!=1 restores original buf. Final clamps buf
+/// [0,511] and writes force_test(2,s10),(3,s10). Debug print block gated by
+/// phy_param+0x10 bit3 is omitted (do_print accepted for API fidelity; reads
+/// pbus_rd and phy_printf only; upgrade path adds phy_printf binding).
+/// Returns None if any bounded wait fails (ROM ignores; busy flag tracked).
+pub fn c6_phy_pbus_rx_dco_cal_1step_new(
+        a0_sel: u32,
+        mode: u32,
+        samples: u32,
+        buf_in: [i16; 2],
+        param_1a2_in: u16,
+        param_1a4: u8,
+        do_print: bool,
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<PbusRxDco1StepResult> needs { soc.Mmio } {
+    let _ = do_print
+    let ok: bool = true
+    let rd: u32 = c6_rom_pbus_rd(1u32, 2u32).to_u32()
+    let low6: u32 = rd & 0x3Fu32
+    let pc: u32 = 0u32
+    let bits: u32 = low6
+    while bits != 0u32 {
+        pc += bits & 1u32
+        bits = bits >> 1u32
+    }
+    let mode1: bool = mode == 1u32
+    let max_iter: u8 = if mode1 { 8u8 } else { 12u8 }
+    let s10: u32 = if mode1 { 2u32 } else { 1u32 }
+    let pcm: u32 = if pc >= 2u32 { pc } else { 2u32 }
+    let thresh: i32 = if mode1 {
+        (pcm - 1u32).to_i32()
+    } else if a0_sel != 0u32 {
+        24i32
+    } else {
+        4i32
+    }
+    let i_in: i32 = buf_in[0u64].to_i32()
+    let q_in: i32 = buf_in[1u64].to_i32()
+    let buf: [i16; 2] = buf_in
+    let cur_i: i32 = i_in
+    let cur_q: i32 = q_in
+    let p1a2: u16 = param_1a2_in
+    let converged: bool = false
+    let finished: bool = false
+    let iter: u8 = 0u8
+    let zero_est: DcIqEstimate = DcIqEstimate { i: 0i32, q: 0i32, power: 0i32 }
+    while !finished {
+        if !c6_phy_pbus_force_test(2u32, s10, cur_i.to_u32() & 0xFFFFu32, max_polls) { ok = false }
+        buf[0u64] = cur_i.to_i16()
+        buf[1u64] = cur_q.to_i16()
+        if !c6_phy_pbus_force_test(3u32, s10, cur_q.to_u32() & 0xFFFFu32, max_polls) { ok = false }
+        let saved_i16: i32 = cur_i & 0xFFFFi32
+        let est_i: i32 = 0i32
+        let est_q: i32 = 0i32
+        let est_power: i32 = 0i32
+        let prev_i: i32 = 0i32
+        let prev_q: i32 = 0i32
+        let shift: i32 = if mode1 { (pcm - 2u32).to_i32() } else if a0_sel != 0u32 { 5i32 } else { 2i32 }
+        if mode1 {
+            delay_us(10u32)
+            let r = c6_phy_rxdc_est_min_new(samples, false, p1a2, param_1a4, zero_est, delay_us, max_polls)
+            let rv: IqEstNewResult = match r {
+                .Some(v) => v,
+                .None => { ok = false; IqEstNewResult { est: zero_est, param_1a2: p1a2 } },
+            }
+            p1a2 = rv.param_1a2
+            est_i = rv.est.i
+            est_q = rv.est.q
+            est_power = rv.est.power
+        } else {
+            if !c6_phy_pbus_force_test(1u32, 2u32, 0u32, max_polls) { ok = false }
+            delay_us(10u32)
+            let r1 = c6_phy_rxdc_est_min_new(samples, true, p1a2, param_1a4, zero_est, delay_us, max_polls)
+            let rv1: IqEstNewResult = match r1 {
+                .Some(v) => v,
+                .None => { ok = false; IqEstNewResult { est: zero_est, param_1a2: p1a2 } },
+            }
+            p1a2 = rv1.param_1a2
+            if !c6_phy_pbus_force_test(1u32, 2u32, 32u32, max_polls) { ok = false }
+            delay_us(10u32)
+            let r2 = c6_phy_rxdc_est_min_new(samples, true, p1a2, param_1a4, zero_est, delay_us, max_polls)
+            let rv2: IqEstNewResult = match r2 {
+                .Some(v) => v,
+                .None => { ok = false; IqEstNewResult { est: zero_est, param_1a2: p1a2 } },
+            }
+            p1a2 = rv2.param_1a2
+            est_i = rv2.est.i - rv1.est.i
+            est_q = rv2.est.q - rv1.est.q
+            let p1: i32 = rv1.est.power
+            let p2: i32 = rv2.est.power
+            est_power = if p1 > p2 { p1 } else { p2 }
+            prev_i = rv1.est.i
+            prev_q = rv1.est.q
+        }
+        let mut_s1: i32 = 0i32
+        let mut_s0: i32 = 0i32
+        if c6_rom_abs_temp(est_i) >= thresh {
+            mut_s1 = p1_sign16(est_i >> shift)
+        }
+        if c6_rom_abs_temp(est_q) >= thresh {
+            mut_s0 = p1_sign16(est_q >> shift)
+        }
+        if mut_s1 == 0i32 { mut_s1 = p1_fallback_i(prev_i, est_i, shift) }
+        if mut_s0 == 0i32 { mut_s0 = p1_fallback_q(prev_q, est_q, shift) }
+        if !mode1 {
+            if est_power > 44i32 {
+                mut_s1 = 0i32
+                mut_s0 = 0i32
+            }
+            if mode == 2u32 {
+                mut_s1 = p1_sign16(phy_get_data_sat(mut_s1, 5i32, -5i32))
+                mut_s0 = p1_sign16(phy_get_data_sat(mut_s0, 5i32, -5i32))
+            }
+        }
+        let abs_i: i32 = c6_rom_abs_temp(est_i)
+        let abs_q: i32 = c6_rom_abs_temp(est_q)
+        if abs_i > thresh || abs_q > thresh || est_power > 45i32 {
+            if abs_i > thresh {
+                cur_i = p1_sign16(saved_i16 - mut_s1)
+            }
+            if abs_q > thresh {
+                cur_q = p1_sign16(cur_q - mut_s0)
+            }
+            let ci: i32 = if cur_i > 511i32 { 511i32 } else if cur_i < 0i32 { 0i32 } else { cur_i }
+            let cq: i32 = if cur_q > 511i32 { 511i32 } else if cur_q < 0i32 { 0i32 } else { cur_q }
+            cur_i = p1_sign16(ci)
+            cur_q = p1_sign16(cq)
+            iter = iter + 1u8
+            if iter >= max_iter { finished = true }
+        } else {
+            converged = true
+            finished = true
+        }
+    }
+    let _ = converged
+    if !converged && !mode1 {
+        buf[0u64] = i_in.to_i16()
+        buf[1u64] = q_in.to_i16()
+    }
+    let bi: i32 = buf[0u64].to_i32()
+    if bi < 0i32 {
+        buf[0u64] = 0i16
+    } else if bi > 511i32 {
+        buf[0u64] = 511i16
+    }
+    let bq: i32 = buf[1u64].to_i32()
+    if bq < 0i32 {
+        buf[1u64] = 0i16
+    } else if bq > 511i32 {
+        buf[1u64] = 511i16
+    }
+    if !c6_phy_pbus_force_test(2u32, s10, buf[0u64].to_u32() & 0xFFFFu32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(3u32, s10, buf[1u64].to_u32() & 0xFFFFu32, max_polls) { ok = false }
+    if !ok { return .None }
+    .Some(PbusRxDco1StepResult { buf: buf, done: converged, param_1a2: p1a2 })
+}
+
+@derive(Copy)
+priv struct Pbus1MockState {
+    iq470: u32,
+    iq474: u32,
+    r488: u32,
+    r48c: u32,
+    r490: u32,
+    r708c: u32,
+    r914: u32,
+    polls: u32,
+    ready_after: u32,
+    status_checks: u32,
+}
+
+priv service Pbus1Mock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer Pbus1MockMmio: soc.Mmio, Pbus1Mock {
+    let state: std.sync.Shared<std.sync.Mutex<Pbus1MockState>> =
+        std.sync.Shared.new_mutex<Pbus1MockState>(Pbus1MockState {
+            iq470: 0u32, iq474: 0u32, r488: 2048u32, r48c: 1536u32, r490: 160u32,
+            r708c: 0u32, r914: 0u32, polls: 0u32, ready_after: 0u32, status_checks: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<Pbus1MockState, u32>(state, |mut s: Pbus1MockState| -> u32 {
+            if addr == C6_PHY_IQ_EST_CFG0_REG { return s.iq470 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { return s.iq474 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG {
+                s.status_checks += 1u32
+                if s.polls < s.ready_after {
+                    s.polls += 1u32
+                    return 0u32
+                }
+                return 0x0001_0000u32
+            }
+            if addr == C6_PHY_IQ_EST_0_REG { return s.r488 }
+            if addr == C6_PHY_IQ_EST_1_REG { return s.r48c }
+            if addr == C6_PHY_IQ_EST_2_REG { return s.r490 }
+            if addr == C6_PHY_RX_SAT_REG { return s.r708c }
+            if addr == 0x600A_0914u64 { return s.r914 }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return 0u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<Pbus1MockState, ()>(state, |mut s: Pbus1MockState| {
+            if addr == C6_PHY_IQ_EST_CFG0_REG { s.iq470 = value; s.polls = 0u32 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { s.iq474 = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<Pbus1MockState, ()>(state, |mut s: Pbus1MockState| {
+            s.iq470 = 0u32; s.iq474 = 0u32; s.r488 = 2048u32; s.r48c = 1536u32; s.r490 = 160u32
+            s.r708c = 0u32; s.r914 = 0u32; s.polls = 0u32; s.ready_after = 0u32; s.status_checks = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<Pbus1MockState, ()>(state, |mut s: Pbus1MockState| {
+            if kind == 0u32 { s.r488 = v }
+            if kind == 1u32 { s.r48c = v }
+            if kind == 2u32 { s.r490 = v }
+            if kind == 3u32 { s.ready_after = v }
+            if kind == 4u32 { s.r708c = v }
+            if kind == 5u32 { s.r914 = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<Pbus1MockState, u32>(state, |mut s: Pbus1MockState| -> u32 {
+            if kind == 0u32 { return s.status_checks }
+            s.polls
+        })
+    }
+}
+
+priv fn pbus1_no_delay(_us: u32) {}
+
+test "C6 pbus_rx_dco_cal_1step_new paths" {
+    provide { Pbus1MockMmio } {
+        Pbus1Mock.reset()
+        let r0 = c6_phy_pbus_rx_dco_cal_1step_new(0u32, 1u32, 3u32, [100i16, 200i16], 0u16, 0u8, false, pbus1_no_delay, 4u64)
+        assert r0 == .Some(PbusRxDco1StepResult { buf: [44i16, 158i16], done: false, param_1a2: 0u16 })
+        assert Pbus1Mock.get(0u32) == 8u32
+        Pbus1Mock.reset()
+        Pbus1Mock.set(0u32, 0u32)
+        Pbus1Mock.set(1u32, 0u32)
+        Pbus1Mock.set(2u32, 0u32)
+        let r1 = c6_phy_pbus_rx_dco_cal_1step_new(0u32, 1u32, 3u32, [100i16, 200i16], 0u16, 0u8, false, pbus1_no_delay, 4u64)
+        assert r1 == .Some(PbusRxDco1StepResult { buf: [100i16, 200i16], done: true, param_1a2: 0u16 })
+        assert Pbus1Mock.get(0u32) == 1u32
+        Pbus1Mock.reset()
+        let r2 = c6_phy_pbus_rx_dco_cal_1step_new(1u32, 2u32, 3u32, [100i16, 200i16], 0u16, 0u8, false, pbus1_no_delay, 4u64)
+        assert r2 == .Some(PbusRxDco1StepResult { buf: [100i16, 200i16], done: true, param_1a2: 0u16 })
+        assert Pbus1Mock.get(0u32) == 2u32
+        Pbus1Mock.reset()
+        Pbus1Mock.set(0u32, 0u32)
+        Pbus1Mock.set(1u32, 0u32)
+        Pbus1Mock.set(2u32, 100000u32)
+        let r3 = c6_phy_pbus_rx_dco_cal_1step_new(1u32, 2u32, 3u32, [100i16, 200i16], 0u16, 0u8, false, pbus1_no_delay, 4u64)
+        assert r3 == .Some(PbusRxDco1StepResult { buf: [100i16, 200i16], done: false, param_1a2: 0u16 })
+        assert Pbus1Mock.get(0u32) == 192u32
+    }
+}

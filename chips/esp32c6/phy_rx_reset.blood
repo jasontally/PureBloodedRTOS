@@ -1,0 +1,98 @@
+/// Pure-Blood ESP32-C6 `rx_pbus_reset` (phy_pbus.o) and ROM
+/// `chip_v7_set_chan_ana`.
+namespace esp32c6
+
+/// `rx_pbus_reset(flag)` from phy_pbus.o: three bounded force_test writes on
+/// (block1, reg1): 0, then 459 if flag else 457, then 395 if flag else 393.
+/// Returns true only if all waits succeed (ROM ignores).
+pub fn c6_rom_rx_pbus_reset(flag: bool, max_polls: u64) -> bool needs { soc.Mmio } {
+    let ok: bool = true
+    if !c6_phy_pbus_force_test(1u32, 1u32, 0u32, max_polls) { ok = false }
+    let v2: u32 = if flag { 459u32 } else { 457u32 }
+    if !c6_phy_pbus_force_test(1u32, 1u32, v2, max_polls) { ok = false }
+    let v3: u32 = if flag { 395u32 } else { 393u32 }
+    if !c6_phy_pbus_force_test(1u32, 1u32, v3, max_polls) { ok = false }
+    ok
+}
+
+/// `chip_v7_set_chan_ana(channel)` ROM (0x40005cdc): calls
+/// set_channel_rfpll_freq(channel, band=phy_param+0x4F, offset=0), then stores
+/// u16 channel at phy_param+0x11C (returned as Option<u16>; caller persists).
+/// Returns None if the bounded channel switch fails (ROM ignores).
+pub fn c6_rom_chip_v7_set_chan_ana(
+        channel: u32,
+        param_4f: u8,
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<u16> needs { soc.Mmio } {
+    let ok: bool = c6_rfpll_set_channel(channel, param_4f.to_u32(), 0i32, 1u32, delay_us, max_polls)
+    if !ok { return .None }
+    .Some(channel.to_u16())
+}
+
+@derive(Copy)
+priv struct RxResetMockState {
+    force_test: u32,
+    force_status: u32,
+    freq_ctrl: u32,
+    nrx: u32,
+    writes: u32,
+}
+
+priv service RxResetMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer RxResetMockMmio: soc.Mmio, RxResetMock {
+    let state: std.sync.Shared<std.sync.Mutex<RxResetMockState>> =
+        std.sync.Shared.new_mutex<RxResetMockState>(RxResetMockState {
+            force_test: 0u32, force_status: 0u32, freq_ctrl: 0u32, nrx: 0u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RxResetMockState, u32>(state, |mut s: RxResetMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.force_test }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.force_status }
+            if addr == C6_PHY_FREQ_BUSY_REG { return 0x100u32 }
+            if addr == C6_PHY_FREQ_CTRL_REG { return s.freq_ctrl }
+            if addr == C6_PHY_NRX_FREQ_REG { return s.nrx }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RxResetMockState, ()>(state, |mut s: RxResetMockState| {
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.force_test = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.force_status = value }
+            if addr == C6_PHY_FREQ_CTRL_REG { s.freq_ctrl = value }
+            if addr == C6_PHY_NRX_FREQ_REG { s.nrx = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RxResetMockState, ()>(state, |mut s: RxResetMockState| {
+            s.force_test = 0u32; s.force_status = 0u32; s.freq_ctrl = 0u32; s.nrx = 0u32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<RxResetMockState, u32>(state, |mut s: RxResetMockState| -> u32 {
+            if kind == 0u32 { return s.force_test }
+            s.writes
+        })
+    }
+}
+
+priv fn rx_reset_no_delay(_us: u32) {}
+
+test "C6 ROM rx_pbus_reset and chip_v7_set_chan_ana" {
+    provide { RxResetMockMmio } {
+        RxResetMock.reset()
+        assert c6_rom_rx_pbus_reset(false, 4u64)
+        assert RxResetMock.get(0u32) == 0x0000_E244u32
+        RxResetMock.reset()
+        assert c6_rom_rx_pbus_reset(true, 4u64)
+        assert RxResetMock.get(0u32) == 0x0000_E2C4u32
+        RxResetMock.reset()
+        assert c6_rom_chip_v7_set_chan_ana(1u32, 0u8, rx_reset_no_delay, 4u64) == .Some(1u16)
+        assert RxResetMock.get(1u32) > 0u32
+    }
+}

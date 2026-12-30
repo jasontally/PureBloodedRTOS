@@ -1,0 +1,478 @@
+/// ESP32-C6 GPSPI2 (SPI2) master driver implementing the shared `drivers.Spi`
+/// service. Polled CPU-FIFO transfers cover panel commands and small test
+/// patterns; synchronous TX pixel DMA uses GDMA pair 1 (SPI2 trigger 0) with
+/// caller-provided internal-SRAM descriptors. Async IRQ-stepped DMA remains
+/// unsupported until C6 interrupt routing is wired.
+namespace esp32c6
+
+pub const C6_SPI2_BASE: u64 = 0x6008_1000u64
+pub const C6_PCR_SPI2_CONF_REG: u64 = 0x6009_60C0u64
+pub const C6_PCR_SPI2_CLKM_CONF_REG: u64 = 0x6009_60C4u64
+
+priv const REG_CMD: u64 = 0x00u64
+priv const REG_CTRL: u64 = 0x08u64
+priv const REG_CLOCK: u64 = 0x0Cu64
+priv const REG_USER: u64 = 0x10u64
+priv const REG_USER1: u64 = 0x14u64
+priv const REG_USER2: u64 = 0x18u64
+priv const REG_MS_DLEN: u64 = 0x1Cu64
+priv const REG_MISC: u64 = 0x20u64
+priv const REG_DMA_CONF: u64 = 0x30u64
+priv const REG_W0: u64 = 0x98u64
+priv const REG_DMA_INT_ENA: u64 = 0x34u64
+priv const REG_DMA_INT_CLR: u64 = 0x38u64
+priv const REG_DMA_INT_RAW: u64 = 0x3Cu64
+priv const REG_SLAVE: u64 = 0xE0u64
+
+priv const CMD_UPDATE: u32 = 1u32 << 23u32
+priv const CMD_USR: u32 = 1u32 << 24u32
+priv const CTRL_FREAD_QUAD: u32 = 1u32 << 15u32
+priv const USER_CS_HOLD: u32 = 1u32 << 6u32
+priv const USER_CK_OUT_EDGE: u32 = 1u32 << 9u32
+priv const USER_FWRITE_QUAD: u32 = 1u32 << 13u32
+priv const USER_USR_MOSI: u32 = 1u32 << 27u32
+priv const USER_USR_MISO: u32 = 1u32 << 28u32
+priv const USER_USR_DUMMY: u32 = 1u32 << 29u32
+// Reset values used by ESP-IDF's spi_ll_master_init: address/mst_wfull/CS
+// timing bits in USER1 and command bitlen/mst_rempty in USER2.
+priv const USER1_TX_BASE: u32 = 0xF87F_0007u32
+priv const USER2_TX_BASE: u32 = 0xF800_0000u32
+// MISC CS_DIS bits: CS0 is enabled when the bus configured a CS pin.
+priv const MISC_CS_DIS_1_5: u32 = 0x3Eu32
+priv const MISC_CS_DIS_ALL: u32 = 0x3Fu32
+// Keep hardware CS0 low after the current user phase.
+priv const MISC_CS_KEEP_ACTIVE: u32 = 1u32 << 30u32
+priv const MISC_CK_IDLE_EDGE: u32 = 1u32 << 29u32
+priv const SLAVE_CLK_MODE_IDLE_OFF: u32 = 0u32
+priv const DMA_RX_FIFO_RST: u32 = 1u32 << 29u32
+priv const DMA_TX_ENA: u32 = 1u32 << 28u32
+priv const DMA_BUF_FIFO_RST: u32 = 1u32 << 30u32
+priv const DMA_AFIFO_RST: u32 = 1u32 << 31u32
+priv const DMA_TRANS_DONE: u32 = 1u32 << 12u32
+priv const DMA_OUTFIFO_EMPTY: u32 = 1u32 << 1u32
+priv const DMA_INT_CLEAR_MASK: u32 = DMA_TRANS_DONE | DMA_OUTFIFO_EMPTY
+priv const SPI_DMA_WAIT_POLLS: u64 = 1_000_000u64
+// Slave segment-transfer clear enables, matching ESP-IDF's post-init value.
+priv const DMA_SLV_TX_SEG_CLR: u32 = 1u32 << 19u32
+priv const DMA_SLV_RX_SEG_CLR: u32 = 1u32 << 20u32
+
+priv const SIG_SPI2_CLK: u8 = 63u8
+priv const SIG_SPI2_Q: u8 = 64u8
+priv const SIG_SPI2_D: u8 = 65u8
+priv const SIG_SPI2_HD: u8 = 66u8
+priv const SIG_SPI2_WP: u8 = 67u8
+priv const SIG_SPI2_CS0: u8 = 68u8
+
+priv fn spi_reg(off: u64) -> u64 { C6_SPI2_BASE + off }
+
+priv fn c6_spi_route_out(pin: u8, sig: u8, input_too: bool) needs { soc.Mmio } {
+    c6_gpio_pad_select_gpio(pin)
+    c6_gpio_set_input_enable(pin, true)
+    c6_gpio_set_output_enable(pin, true)
+    c6_gpio_matrix_out_select(pin, sig, false)
+    if input_too { c6_gpio_matrix_in_connect(sig, pin, false) }
+}
+
+priv fn c6_spi_route_in(pin: u8, sig: u8) needs { soc.Mmio } {
+    c6_gpio_pad_select_gpio(pin)
+    c6_gpio_set_input_enable(pin, true)
+    c6_gpio_set_output_enable(pin, false)
+    c6_gpio_matrix_in_connect(sig, pin, false)
+}
+
+priv fn c6_spi_route_pins(cfg: drivers.SpiConfig) needs { soc.Mmio } fails { drivers.SpiError } {
+    if !c6_gpio_pin_valid(cfg.sclk) { fail .InvalidPin(cfg.sclk) }
+    if !c6_gpio_pin_valid(cfg.mosi) { fail .InvalidPin(cfg.mosi) }
+    c6_spi_route_out(cfg.sclk, SIG_SPI2_CLK, false)
+    c6_spi_route_out(cfg.mosi, SIG_SPI2_D, false)
+    match cfg.miso {
+        .Some(pin) => {
+            if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            if cfg.data2 is .Some(_) || cfg.data3 is .Some(_) {
+                c6_spi_route_out(pin, SIG_SPI2_Q, true)
+            } else {
+                c6_spi_route_in(pin, SIG_SPI2_Q)
+            }
+        }
+        .None => ()
+    }
+    match cfg.data2 {
+        .Some(pin) => {
+            if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            c6_spi_route_out(pin, SIG_SPI2_WP, true)
+        }
+        .None => ()
+    }
+    match cfg.data3 {
+        .Some(pin) => {
+            if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            c6_spi_route_out(pin, SIG_SPI2_HD, true)
+        }
+        .None => ()
+    }
+    match cfg.cs {
+        .Some(pin) => {
+            if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            c6_gpio_pad_select_gpio(pin)
+            c6_gpio_set_input_enable(pin, true)
+            c6_gpio_set_output_enable(pin, true)
+            c6_gpio_matrix_out_select(pin, SIG_SPI2_CS0, false)
+        }
+        .None => ()
+    }
+}
+
+priv fn spi_cs_low(cs: Option<u8>) needs { soc.Mmio } {
+    if cs is .Some(pin) { c6_gpio_set_level(pin, false) }
+}
+
+priv fn spi_cs_high(cs: Option<u8>) needs { soc.Mmio } {
+    if cs is .Some(pin) { c6_gpio_set_level(pin, true) }
+}
+
+priv fn spi_wait_idle(max_polls: u64) -> bool needs { soc.Mmio } {
+    soc.reg_wait_mask(spi_reg(REG_CMD), CMD_USR, false, max_polls)
+}
+
+priv fn spi_write_buffer(data: [u8], start: u64, len: u64) needs { soc.Mmio } {
+    let words: u64 = (len + 3u64) / 4u64
+    for w in 0..words {
+        let word: u32 = 0u32
+        for j in 0..4u64 {
+            let idx = start + w * 4u64 + j
+            if idx < start + len { word |= data[idx].to_u32() << (j.to_u32() * 8u32) }
+        }
+        soc.reg_write32(spi_reg(REG_W0 + w * 4u64), word)
+    }
+}
+
+priv fn spi_read_buffer(mut out: [u8], start: u64, len: u64) needs { soc.Mmio } {
+    let words: u64 = (len + 3u64) / 4u64
+    for w in 0..words {
+        let word = soc.reg_read32(spi_reg(REG_W0 + w * 4u64))
+        for j in 0..4u64 {
+            let idx = start + w * 4u64 + j
+            if idx < start + len { out[idx] = ((word >> (j.to_u32() * 8u32)) & 0xFFu32).to_u8() }
+        }
+    }
+}
+
+priv fn spi_begin_config() needs { soc.Mmio } fails { drivers.SpiError } {
+    soc.reg_write32(spi_reg(REG_SLAVE), SLAVE_CLK_MODE_IDLE_OFF | (1u32 << 27u32))
+    soc.reg_write32(spi_reg(REG_SLAVE), SLAVE_CLK_MODE_IDLE_OFF)
+    soc.reg_write32(spi_reg(REG_DMA_CONF), DMA_BUF_FIFO_RST | DMA_RX_FIFO_RST)
+    soc.reg_write32(spi_reg(REG_DMA_CONF), DMA_SLV_TX_SEG_CLR | DMA_SLV_RX_SEG_CLR)
+    soc.reg_set_bits(spi_reg(REG_CMD), CMD_UPDATE)
+    if !soc.reg_wait_mask(spi_reg(REG_CMD), CMD_UPDATE, false, 10_000u64) { fail .Timeout }
+}
+
+priv fn spi_exec_ext(write_data: [u8], mut read_data: [u8], quad_read: bool, dummy_bits: u8, quad_write: bool, keep_between: bool, keep_after: bool) needs { soc.Mmio } fails { drivers.SpiError } {
+    let total: u64 = if read_data.len() > 0u64 { read_data.len() } else { write_data.len() }
+    if total == 0u64 { return }
+    let chunks: u64 = (total + drivers.SPI_POLL_BYTES - 1u64) / drivers.SPI_POLL_BYTES
+    for c in 0..chunks {
+        let start: u64 = c * drivers.SPI_POLL_BYTES
+        let len: u64 = if total - start > drivers.SPI_POLL_BYTES { drivers.SPI_POLL_BYTES } else { total - start }
+        let bits: u32 = (len * 8u64).to_u32()
+        for w in 0..16u64 { soc.reg_write32(spi_reg(REG_W0 + w * 4u64), 0u32) }
+        let has_tx: bool = write_data.len() >= start + len
+        if has_tx { spi_write_buffer(write_data, start, len) }
+        soc.reg_write32(spi_reg(REG_MS_DLEN), (bits - 1u32) & 0x3_FFFFu32)
+        let user: u32 = USER_CS_HOLD | (if has_tx {
+            USER_USR_MOSI | (if quad_write { USER_FWRITE_QUAD } else { 0u32 })
+        } else {
+            USER_USR_MISO
+        })
+        if dummy_bits > 0u8 && c == 0u64 {
+            soc.reg_write32(spi_reg(REG_USER1), USER1_TX_BASE | ((dummy_bits.to_u32() - 1u32) & 0xFFu32))
+            let prev = soc.reg_read32(spi_reg(REG_USER))
+            soc.reg_write32(spi_reg(REG_USER), user | USER_USR_DUMMY | (prev & USER_CK_OUT_EDGE))
+        } else {
+            soc.reg_write32(spi_reg(REG_USER1), USER1_TX_BASE)
+            let prev = soc.reg_read32(spi_reg(REG_USER))
+            soc.reg_write32(spi_reg(REG_USER), user | (prev & USER_CK_OUT_EDGE))
+        }
+        let prev_ctrl: u32 = soc.reg_read32(spi_reg(REG_CTRL))
+        let ctrl: u32 = if quad_write || (quad_read && read_data.len() >= start + len) { prev_ctrl | CTRL_FREAD_QUAD } else { prev_ctrl & ~CTRL_FREAD_QUAD }
+        soc.reg_write32(spi_reg(REG_CTRL), ctrl)
+        let keep: bool = keep_after || (keep_between && c + 1u64 < chunks)
+        let misc_now: u32 = soc.reg_read32(spi_reg(REG_MISC))
+        if keep {
+            soc.reg_write32(spi_reg(REG_MISC), misc_now | MISC_CS_KEEP_ACTIVE)
+        } else {
+            soc.reg_write32(spi_reg(REG_MISC), misc_now & ~MISC_CS_KEEP_ACTIVE)
+        }
+        soc.reg_set_bits(spi_reg(REG_CMD), CMD_UPDATE)
+        if !soc.reg_wait_mask(spi_reg(REG_CMD), CMD_UPDATE, false, 10_000u64) { fail .Timeout }
+        soc.reg_set_bits(spi_reg(REG_CMD), CMD_USR)
+        if !spi_wait_idle(200_000u64) { fail .Timeout }
+        if read_data.len() >= start + len { spi_read_buffer(mut read_data, start, len) }
+    }
+}
+
+priv fn spi_exec(write_data: [u8], mut read_data: [u8], quad_read: bool, dummy_bits: u8, quad_write: bool) needs { soc.Mmio } fails { drivers.SpiError } {
+    spi_exec_ext(write_data, mut read_data, quad_read, dummy_bits, quad_write, true, false)?
+}
+
+priv fn spi_release_cs() needs { soc.Mmio } {
+    let misc: u32 = soc.reg_read32(spi_reg(REG_MISC))
+    soc.reg_write32(spi_reg(REG_MISC), misc & ~MISC_CS_KEEP_ACTIVE)
+}
+
+priv fn spi_dma_valid(data_addr: u64, bytes: u64, desc_addr: u64) -> bool {
+    if bytes == 0u64 || bytes > drivers.SPI_DMA_CHUNK_BYTES { return false }
+    if (data_addr % 4u64) != 0u64 || (desc_addr % 4u64) != 0u64 { return false }
+    if data_addr < C6_INTERNAL_RAM_LOW || data_addr >= C6_INTERNAL_RAM_HIGH { return false }
+    if bytes > C6_INTERNAL_RAM_HIGH - data_addr { return false }
+    if desc_addr < C6_INTERNAL_RAM_LOW || desc_addr > C6_INTERNAL_RAM_HIGH - drivers.SPI_DMA_DESC_BYTES { return false }
+    true
+}
+
+priv fn spi_dma_prepare_descs(desc_addr: u64, data_addr: u64, len: u64) needs { soc.Mmio } {
+    let count: u64 = (len + drivers.GDMA_DESC_MAX_BYTES - 1u64) / drivers.GDMA_DESC_MAX_BYTES
+    for i in 0..count {
+        let off: u64 = i * drivers.GDMA_DESC_MAX_BYTES
+        let left: u64 = len - off
+        let sz: u64 = if left > drivers.GDMA_DESC_MAX_BYTES { drivers.GDMA_DESC_MAX_BYTES } else { left }
+        let last: bool = i + 1u64 == count
+        let next: u64 = if last { 0u64 } else { desc_addr + (i + 1u64) * GDMA_DESC_BYTES }
+        gdma_write_desc(desc_addr + i * GDMA_DESC_BYTES, data_addr + off, sz, last, next)
+    }
+}
+
+priv fn spi_dma_abort(ch: u8) needs { soc.Mmio } {
+    soc.reg_set_bits(gdma_out_reg(ch, GDMA_OUT_LINK), GDMA_OUT_LINK_STOP)
+    soc.reg_set_bits(gdma_out_reg(ch, GDMA_OUT_CONF0), GDMA_OUT_RST)
+    soc.reg_clear_bits(gdma_out_reg(ch, GDMA_OUT_CONF0), GDMA_OUT_RST)
+    soc.reg_write32(spi_reg(REG_DMA_CONF), 0u32)
+    soc.reg_write32(spi_reg(REG_DMA_INT_CLR), DMA_INT_CLEAR_MASK)
+    soc.reg_write32(gdma_out_int_reg(ch, GDMA_OUT_INT_CLR), 0xFFu32)
+}
+
+/// Programs SPI2 + GDMA pair 1 for one synchronous chunk and starts the user
+/// phase. Returns false on a register timeout.
+priv fn spi_dma_start(host: u8, data_addr: u64, chunk: u64, desc_addr: u64, quad: bool) -> bool needs { soc.Mmio } {
+    let ch: u8 = GDMA_CH_SPI2
+    spi_dma_prepare_descs(desc_addr, data_addr, chunk)
+    c6_gdma_enable()
+    soc.reg_write32(spi_reg(REG_DMA_CONF), DMA_AFIFO_RST)
+    soc.reg_write32(spi_reg(REG_DMA_CONF), 0u32)
+    soc.reg_write32(spi_reg(REG_DMA_CONF), DMA_TX_ENA)
+    soc.reg_write32(spi_reg(REG_DMA_INT_CLR), DMA_INT_CLEAR_MASK)
+    let prev_user: u32 = soc.reg_read32(spi_reg(REG_USER))
+    let user0: u32 = USER_CS_HOLD | USER_USR_MOSI | (prev_user & USER_CK_OUT_EDGE)
+    let user: u32 = if quad { user0 | USER_FWRITE_QUAD } else { user0 }
+    soc.reg_write32(spi_reg(REG_USER), user)
+    soc.reg_write32(spi_reg(REG_USER1), USER1_TX_BASE)
+    let prev_ctrl: u32 = soc.reg_read32(spi_reg(REG_CTRL))
+    let ctrl: u32 = if quad { prev_ctrl | CTRL_FREAD_QUAD } else { prev_ctrl & ~CTRL_FREAD_QUAD }
+    soc.reg_write32(spi_reg(REG_CTRL), ctrl)
+    let bits: u32 = (chunk * 8u64).to_u32()
+    soc.reg_write32(spi_reg(REG_MS_DLEN), (bits - 1u32) & 0x3_FFFFu32)
+    soc.reg_set_bits(spi_reg(REG_CMD), CMD_UPDATE)
+    if !soc.reg_wait_mask(spi_reg(REG_CMD), CMD_UPDATE, false, 10_000u64) { return false }
+    let out_conf0 = gdma_out_reg(ch, GDMA_OUT_CONF0)
+    soc.reg_set_bits(out_conf0, GDMA_OUT_RST)
+    soc.reg_clear_bits(out_conf0, GDMA_OUT_RST)
+    soc.reg_write32(out_conf0, GDMA_OUT_EOF_MODE | GDMA_OUT_DSCR_BURST | GDMA_OUT_DATA_BURST)
+    soc.reg_write32(gdma_out_reg(ch, GDMA_OUT_CONF1), 0u32)
+    soc.reg_write32(gdma_out_int_reg(ch, GDMA_OUT_INT_CLR), 0xFFu32)
+    soc.reg_write32(gdma_out_reg(ch, GDMA_OUT_PERI_SEL), GDMA_PERIPH_SPI2)
+    let link = gdma_out_reg(ch, GDMA_OUT_LINK)
+    let link_base: u32 = (soc.reg_read32(link) & ~0x000F_FFFFu32) | (desc_addr & 0x000F_FFFFu64).to_u32()
+    soc.reg_write32(link, link_base | GDMA_OUT_LINK_START)
+    soc.reg_fence()
+    soc.reg_set_bits(spi_reg(REG_DMA_INT_ENA), DMA_TRANS_DONE)
+    soc.reg_set_bits(spi_reg(REG_CMD), CMD_USR)
+    true
+}
+
+/// Runs one synchronous GDMA TX DMA user phase. The caller owns SPI DMA
+/// configuration and CS state; this helper starts, waits, clears status,
+/// disables SPI DMA mode, and aborts on timeout.
+priv fn spi_dma_run(host: u8, data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) -> Result<(), drivers.SpiError> needs { soc.Mmio } {
+    let ch: u8 = GDMA_CH_SPI2
+    if !spi_dma_start(host, data_addr, bytes, desc_addr, quad) {
+        spi_dma_abort(ch)
+        return .Err(.Timeout)
+    }
+    let done = soc.reg_wait_mask(spi_reg(REG_DMA_INT_RAW), DMA_TRANS_DONE, true, SPI_DMA_WAIT_POLLS)
+    soc.reg_write32(spi_reg(REG_DMA_CONF), 0u32)
+    soc.reg_clear_bits(spi_reg(REG_DMA_INT_ENA), DMA_TRANS_DONE)
+    soc.reg_write32(spi_reg(REG_DMA_INT_CLR), DMA_INT_CLEAR_MASK)
+    soc.reg_write32(gdma_out_int_reg(ch, GDMA_OUT_INT_CLR), 0xFFu32)
+    if !done {
+        spi_dma_abort(ch)
+        return .Err(.Timeout)
+    }
+    let _ = spi_wait_idle(10_000u64)
+    .Ok(())
+}
+
+/// Synchronous GDMA pixel write for SPI2. `data_addr` must be 4-byte aligned
+/// internal SRAM and `desc_addr` must point to 96 bytes of internal SRAM for
+/// the descriptor chain. CS ownership stays with the caller (hardware CS0 is
+/// held across the chunk).
+priv fn spi_dma_write(host: u8, data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) -> Result<(), drivers.SpiError> needs { soc.Mmio } {
+    if host != drivers.SPI2_HOST { return .Err(.InvalidHost { host: host }) }
+    if !spi_dma_valid(data_addr, bytes, desc_addr) { return .Err(.InvalidConfig) }
+    let misc_now: u32 = soc.reg_read32(spi_reg(REG_MISC))
+    soc.reg_write32(spi_reg(REG_MISC), misc_now | MISC_CS_KEEP_ACTIVE)
+    let result = spi_dma_run(host, data_addr, bytes, desc_addr, quad)
+    soc.reg_write32(spi_reg(REG_MISC), misc_now)
+    result
+}
+
+/// Sends `cmd` on one line, then streams `bytes` from internal SRAM through
+/// GDMA in one continuous CS-held transaction. With hardware CS (cs `.None`),
+/// the command phase leaves CS low and the DMA phase releases it at EOF.
+priv fn spi_command_dma(host: u8, cs: Option<u8>, cmd: [u8], data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) -> Result<(), drivers.SpiError> needs { soc.Mmio } {
+    if host != drivers.SPI2_HOST { return .Err(.InvalidHost { host: host }) }
+    if !spi_dma_valid(data_addr, bytes, desc_addr) { return .Err(.InvalidConfig) }
+    spi_cs_low(cs)
+    let empty: [u8; 0] = []
+    let ok1 = try { spi_exec_ext(cmd, mut empty, false, 0u8, false, false, true)?; true } catch { drivers.SpiError.InvalidHost { .. } | drivers.SpiError.InvalidPin { .. } | drivers.SpiError.InvalidConfig | drivers.SpiError.Timeout => false }
+    if !ok1 {
+        spi_release_cs()
+        spi_cs_high(cs)
+        return .Err(.Timeout)
+    }
+    let misc_now: u32 = soc.reg_read32(spi_reg(REG_MISC))
+    soc.reg_write32(spi_reg(REG_MISC), misc_now & ~MISC_CS_KEEP_ACTIVE)
+    let result = spi_dma_run(host, data_addr, bytes, desc_addr, quad)
+    if result is .Err(_) { spi_release_cs() }
+    spi_cs_high(cs)
+    result
+}
+
+/// ESP32-C6 SPI2 implementation of `drivers.Spi` (polled transfers only).
+pub layer Spi.C6: drivers.Spi needs { soc.Mmio } {
+    fn configure(host: u8, cfg: drivers.SpiConfig) fails { drivers.SpiError } {
+        if host != drivers.SPI2_HOST { fail .InvalidHost(host) }
+        if cfg.freq_hz == 0u32 || cfg.freq_hz > cfg.source_hz { fail .InvalidConfig }
+        let clk_reg = drivers.spi_clock_reg(cfg.source_hz, cfg.freq_hz) ?? fail .InvalidConfig
+        // PCR: enable bus clock, pulse active-high reset, select PLL 80 MHz source.
+        soc.reg_set_bits(C6_PCR_SPI2_CONF_REG, 1u32)
+        soc.reg_set_bits(C6_PCR_SPI2_CONF_REG, 1u32 << 1u32)
+        soc.reg_clear_bits(C6_PCR_SPI2_CONF_REG, 1u32 << 1u32)
+        let clkm = soc.reg_read32(C6_PCR_SPI2_CLKM_CONF_REG) & ~(0x3u32 << 20u32)
+        soc.reg_write32(C6_PCR_SPI2_CLKM_CONF_REG, clkm | (1u32 << 20u32) | (1u32 << 22u32))
+        c6_spi_route_pins(cfg)?
+        soc.reg_write32(spi_reg(REG_CLOCK), clk_reg)
+        soc.reg_write32(spi_reg(REG_SLAVE), SLAVE_CLK_MODE_IDLE_OFF)
+        soc.reg_write32(spi_reg(REG_USER), 0u32)
+        soc.reg_write32(spi_reg(REG_USER1), USER1_TX_BASE)
+        soc.reg_write32(spi_reg(REG_USER2), USER2_TX_BASE)
+        let cs_dis: u32 = if cfg.cs is .Some(_) { MISC_CS_DIS_1_5 } else { MISC_CS_DIS_ALL }
+        let misc = cs_dis | (if cfg.mode is .Mode2 | .Mode3 { MISC_CK_IDLE_EDGE } else { 0u32 })
+        soc.reg_write32(spi_reg(REG_MISC), misc)
+        soc.reg_write32(spi_reg(REG_CTRL), 0u32)
+        let out_edge = cfg.mode is .Mode1 | .Mode2
+        soc.reg_write32(spi_reg(REG_USER), if out_edge { USER_CK_OUT_EDGE } else { 0u32 })
+        spi_begin_config()?
+    }
+
+    fn write(host: u8, cs: Option<u8>, data: [u8], quad: bool) fails { drivers.SpiError } {
+        if host != drivers.SPI2_HOST { fail .InvalidHost(host) }
+        spi_cs_low(cs)
+        let empty: [u8; 0] = []
+        let ok = try { spi_exec(data, mut empty, false, 0u8, quad)?; true } catch { drivers.SpiError.InvalidHost { .. } | drivers.SpiError.InvalidPin { .. } | drivers.SpiError.InvalidConfig | drivers.SpiError.Timeout => false }
+        spi_cs_high(cs)
+        if !ok { fail .Timeout }
+    }
+
+    fn write_dma(host: u8, cs: Option<u8>, data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) fails { drivers.SpiError } {
+        spi_cs_low(cs)
+        let result: Result<(), drivers.SpiError> = try { spi_dma_write(host, data_addr, bytes, desc_addr, quad)?; .Ok(()) } catch {
+            e => .Err(e)
+        }
+        spi_cs_high(cs)
+        match result {
+            .Ok(()) => (),
+            .Err(e) => fail e,
+        }
+    }
+
+    fn write_dma_begin(host: u8, cs: Option<u8>, data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) -> drivers.SpiDmaTransfer fails { drivers.SpiError } {
+        // Async IRQ-stepped DMA stays unsupported until C6 interrupt routing
+        // and the platform step helper are moved behind the Spi service.
+        let _ = (host, cs, data_addr, bytes, desc_addr, quad)
+        fail .InvalidConfig
+    }
+
+    fn read(host: u8, cs: Option<u8>, mut out: [u8], dummy_bits: u8, quad: bool) fails { drivers.SpiError } {
+        if host != drivers.SPI2_HOST { fail .InvalidHost(host) }
+        spi_cs_low(cs)
+        let empty: [u8; 0] = []
+        let ok = try { spi_exec(empty, mut out, quad, dummy_bits, false)?; true } catch { drivers.SpiError.InvalidHost { .. } | drivers.SpiError.InvalidPin { .. } | drivers.SpiError.InvalidConfig | drivers.SpiError.Timeout => false }
+        spi_cs_high(cs)
+        if !ok { fail .Timeout }
+    }
+
+    fn write_command(host: u8, cs: Option<u8>, cmd: [u8], data: [u8], quad: bool) fails { drivers.SpiError } {
+        if host != drivers.SPI2_HOST { fail .InvalidHost(host) }
+        spi_cs_low(cs)
+        let empty: [u8; 0] = []
+        let keep: bool = data.len() > 0u64
+        let ok1 = try { spi_exec_ext(cmd, mut empty, false, 0u8, false, false, keep)?; true } catch { drivers.SpiError.InvalidHost { .. } | drivers.SpiError.InvalidPin { .. } | drivers.SpiError.InvalidConfig | drivers.SpiError.Timeout => false }
+        if !ok1 {
+            spi_release_cs()
+            spi_cs_high(cs)
+            fail .Timeout
+        }
+        if keep {
+            let ok2 = try { spi_exec(data, mut empty, false, 0u8, quad)?; true } catch { drivers.SpiError.InvalidHost { .. } | drivers.SpiError.InvalidPin { .. } | drivers.SpiError.InvalidConfig | drivers.SpiError.Timeout => false }
+            spi_cs_high(cs)
+            if !ok2 { fail .Timeout }
+        } else {
+            spi_cs_high(cs)
+        }
+    }
+
+    fn write_command_dma(host: u8, cs: Option<u8>, cmd: [u8], data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) fails { drivers.SpiError } {
+        let result: Result<(), drivers.SpiError> = try { spi_command_dma(host, cs, cmd, data_addr, bytes, desc_addr, quad)?; .Ok(()) } catch {
+            e => .Err(e)
+        }
+        match result {
+            .Ok(()) => (),
+            .Err(e) => fail e,
+        }
+    }
+
+    fn read_command(host: u8, cs: Option<u8>, cmd: [u8], dummy_bits: u8, mut out: [u8], quad: bool) fails { drivers.SpiError } {
+        if host != drivers.SPI2_HOST { fail .InvalidHost(host) }
+        spi_cs_low(cs)
+        let empty: [u8; 0] = []
+        let keep: bool = out.len() > 0u64
+        let ok1 = try { spi_exec_ext(cmd, mut empty, false, 0u8, false, false, keep)?; true } catch { drivers.SpiError.InvalidHost { .. } | drivers.SpiError.InvalidPin { .. } | drivers.SpiError.InvalidConfig | drivers.SpiError.Timeout => false }
+        if !ok1 {
+            spi_release_cs()
+            spi_cs_high(cs)
+            fail .Timeout
+        }
+        if keep {
+            let ok2 = try { spi_exec(empty, mut out, quad, dummy_bits, false)?; true } catch { drivers.SpiError.InvalidHost { .. } | drivers.SpiError.InvalidPin { .. } | drivers.SpiError.InvalidConfig | drivers.SpiError.Timeout => false }
+            spi_cs_high(cs)
+            if !ok2 { fail .Timeout }
+        } else {
+            spi_cs_high(cs)
+        }
+    }
+}
+
+
+test "C6 SPI poll chunk fits the 16-word CPU FIFO" {
+    assert drivers.SPI_POLL_BYTES <= 64u64
+}
+
+test "C6 SPI DMA validation accepts aligned internal RAM and rejects bad buffers" {
+    let data: u64 = C6_INTERNAL_RAM_LOW + 0x1000u64
+    let desc: u64 = C6_INTERNAL_RAM_LOW + 0x2000u64
+    assert spi_dma_valid(data, 5888u64, desc)
+    assert !spi_dma_valid(data, 0u64, desc)
+    assert !spi_dma_valid(data + 1u64, 64u64, desc)
+    assert !spi_dma_valid(0x4200_0000u64, 64u64, desc)
+    assert !spi_dma_valid(data, drivers.SPI_DMA_CHUNK_BYTES + 1u64, desc)
+    assert !spi_dma_valid(data, 64u64, desc + 1u64)
+    assert !spi_dma_valid(data, 64u64, C6_INTERNAL_RAM_HIGH - 32u64)
+}

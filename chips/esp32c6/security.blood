@@ -1,0 +1,32 @@
+/// ESP32-C6 APM control-filter and LP/RTC watchdog setup.
+///
+/// After reset the HP/LP APM control filters are enabled and deny non-TEE
+/// masters (including GDMA) memory access. ESP-IDF's application startup calls
+/// `bootloader_init_mem()` to clear these filters when TEE is disabled; bare
+/// Blood apps must do the same before using any DMA master.
+namespace esp32c6
+
+pub const C6_HP_APM_FUNC_CTRL_REG: u64 = 0x6009_90C4u64
+pub const C6_LP_APM0_FUNC_CTRL_REG: u64 = 0x6009_98C4u64
+pub const C6_LP_APM_FUNC_CTRL_REG: u64 = 0x600B_38C4u64
+
+/// Disables all HP/LP APM control filters (matching IDF
+/// `apm_hal_enable_ctrl_filter_all(false)`).
+pub fn c6_disable_apm_filters() needs { soc.Mmio } {
+    soc.reg_write32(C6_HP_APM_FUNC_CTRL_REG, 0u32)
+    soc.reg_write32(C6_LP_APM0_FUNC_CTRL_REG, 0u32)
+    soc.reg_write32(C6_LP_APM_FUNC_CTRL_REG, 0u32)
+}
+
+pub const C6_LP_WDT_CONFIG0_REG: u64 = 0x600B_1C00u64
+pub const C6_LP_WDT_WPROTECT_REG: u64 = 0x600B_1C18u64
+priv const C6_LP_WDT_WKEY: u32 = 0x50D8_3AA1u32
+
+/// Disables the LP/RTC watchdog that the stock ESP-IDF bootloader leaves in
+/// flashboot mode (about 9 s timeout). Bare Blood apps have no idle task to
+/// feed it, so startup must unlock WPROTECT, clear CONFIG0, and lock again.
+pub fn c6_disable_rwdt() needs { soc.Mmio } {
+    soc.reg_write32(C6_LP_WDT_WPROTECT_REG, C6_LP_WDT_WKEY)
+    soc.reg_write32(C6_LP_WDT_CONFIG0_REG, 0u32)
+    soc.reg_write32(C6_LP_WDT_WPROTECT_REG, 0u32)
+}

@@ -1,0 +1,994 @@
+namespace blooddemo
+
+// Platform drivers re-implemented in Blood over tiny IDF transport shims:
+// TCA9554 expander, CST816 touch, PCF85063 RTC init/decode, ES8311 codec,
+// ST77916 panel protocol, battery/backlight policy, and the touch UI state machine.
+
+pub service Bsp {
+    fn i2c_read(addr: u8, reg: u8, mut buf: [u8]) -> i32;
+    fn i2c_write(addr: u8, reg: u8, val: u8) -> i32;
+    fn i2c_write_raw(addr: u8, buf: [u8]) -> i32;
+    fn i2c_probe(addr: u8) -> i32;
+    fn adc_cali_mv() -> i32;
+    fn panel_tx_param(cmd: u32, data: [u8], n: u32) -> i32;
+    fn panel_tx_color(cmd: u32, y0: u32, y1: u32) -> i32;
+    fn backlight_duty(duty: u32);
+    fn delay_ms(ms: u32);
+    fn display_wait();
+    fn now_us() -> u32;
+    fn audio_read(mut buf: [i16], n: u32) -> i32;
+    fn mic_publish(level: i32);
+    fn mic_level() -> i32;
+}
+
+// UI-owned state offsets in the shared visual state (must match demo.blood / main.c).
+const P_UI_LASTX: u64 = 662
+const P_UI_LASTY: u64 = 663
+const P_UI_LASTDOWN: u64 = 664
+pub const P_UI_DRAGGED: u64 = 674
+// Volume/BOOT-button state (free gap after the touch/ripple UI fields).
+const P_BTN_STABLE: u64 = 679
+const P_BTN_TICKS: u64 = 680
+const P_BTN_REPEAT: u64 = 681
+const P_BTN_LONG: u64 = 682
+const P_BTN_RAWCNT: u64 = 683
+const P_BTN_RAW: u64 = 684
+const P_IDLE_TICKS: u64 = 685      // frames since last touch/BOOT activity
+const P_DIM_ACTIVE: u64 = 686      // 1 = ambient dim backlight
+const P_UI_ANCHORX: u64 = 666
+const P_UI_ANCHORY: u64 = 667
+const P_UI_TICKS: u64 = 668
+
+@inline(always)
+@overflow(wrap)
+priv fn clamp_coord(v: i32) -> i32 {
+    if v < 0 { 0 } else if v > 359 { 359 } else { v }
+}
+
+// Pure UI/touch state machine: returns bit flags
+// 1 = touch down, 2 = touch move, 4 = touch up, 8 = long press started the game.
+// Short taps in demo mode spawn a drip (above waterline) or ripple (below);
+// in game mode a tap jumps and the game reverts to demo after ~10 s idle.
+@overflow(wrap)
+@inline(always)
+pub fn ui_step(mut st: [i32], raw_x: i32, raw_y: i32, raw_down: u32) -> u32 {
+    if st.len() < 700 { return 0 }
+    let ev: u32 = 0u32
+    let lastdown = st[P_UI_LASTDOWN]
+    if raw_down != 0u32 {
+        let tx = clamp_coord(raw_x)
+        let ty = clamp_coord(raw_y)
+        if lastdown == 0 {
+            ev |= 1u32
+            st[P_UI_LASTX] = tx
+            st[P_UI_LASTY] = ty
+            st[P_UI_TICKS] = 0
+            st[P_UI_DRAGGED] = 0
+            st[blooddemocore.P_UI_TOUCHSEQ] = st[blooddemocore.P_UI_TOUCHSEQ] + 1
+            st[P_UI_ANCHORX] = tx
+            st[P_UI_ANCHORY] = ty
+        } else {
+            let dx = tx - st[P_UI_ANCHORX]
+            let dy = ty - st[P_UI_ANCHORY]
+            if dx * dx + dy * dy > 900 {
+                st[blooddemocore.P_UI_TOUCHSEQ] = st[blooddemocore.P_UI_TOUCHSEQ] + 1
+                st[P_UI_ANCHORX] = tx
+                st[P_UI_ANCHORY] = ty
+                st[P_UI_DRAGGED] = 1
+                st[P_UI_TICKS] = 0
+            }
+            if tx != st[P_UI_LASTX] || ty != st[P_UI_LASTY] {
+                ev |= 2u32
+                st[P_UI_LASTX] = tx
+                st[P_UI_LASTY] = ty
+            }
+        }
+        st[P_UI_TICKS] = st[P_UI_TICKS] + 1
+        st[blooddemocore.P_TX] = tx
+        st[blooddemocore.P_TY] = ty
+        st[blooddemocore.P_DOWN] = 1
+    } else {
+        if lastdown != 0 {
+            ev |= 4u32
+            let adx = st[P_UI_ANCHORX] - st[blooddemocore.P_TX]
+            let ady = st[P_UI_ANCHORY] - st[blooddemocore.P_TY]
+            if st[P_UI_TICKS] >= 48 && st[P_UI_DRAGGED] == 0 && adx * adx + ady * ady < 144 {
+                // Long press starts the game from the ambient demo; the game
+                // returns to the demo automatically after a long idle period.
+                if (st[blooddemocore.P_MODE] & 1) == 0 {
+                    st[blooddemocore.P_MODE] = 1
+                    ev |= 8u32
+                }
+            }
+            st[P_UI_LASTX] = -1
+            st[P_UI_LASTY] = -1
+        }
+        st[blooddemocore.P_DOWN] = 0
+        st[blooddemocore.P_TX] = 180
+        st[blooddemocore.P_TY] = 180
+    }
+    st[P_UI_LASTDOWN] = raw_down.to_i32()
+    ev
+}
+
+pub fn ui_frame(mut st: [i32], raw_x: i32, raw_y: i32, raw_down: u32) -> u32 {
+    ui_step(mut st, raw_x, raw_y, raw_down)
+}
+
+// ---------------------------------------------------------------------------
+// TCA9554PWR I/O expander (address 0x20, one byte per register).
+// ---------------------------------------------------------------------------
+
+const TCA_ADDR: u8 = 0x20
+
+@inline(always)
+@overflow(wrap)
+priv fn tca_read_reg(reg: u8) -> i32 needs { Bsp } {
+    let b: [u8; 1] = [0u8; 1]
+    if Bsp.i2c_read(TCA_ADDR, reg, mut b) != 0 { return -1 }
+    b[0].to_i32()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn tca_set_exio(pin: u32, level: u32) -> i32 needs { Bsp } {
+    let cur = tca_read_reg(0x01u8)
+    if cur < 0 { return 1 }
+    let bit = 1u32 << (pin - 1u32)
+    let v = (cur & 0xFF).to_u32()
+    if level != 0u32 { v |= bit } else { v &= 0xFFu32 ^ bit }
+    Bsp.i2c_write(TCA_ADDR, 0x01u8, (v & 0xFFu32).to_u8())
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn tca_read_exio(pin: u32) -> i32 needs { Bsp } {
+    let v = tca_read_reg(0x00u8)
+    if v < 0 { return 0 }
+    (((v.to_u32()) >> (pin - 1u32)) & 1u32).to_i32()
+}
+
+// Probes the five known board devices and returns bitmask 0x15,0x18,0x20,0x40,0x51.
+@overflow(wrap)
+pub fn i2c_scan() -> u32 needs { Bsp } {
+    let addrs: [u8; 5] = [0x15u8, 0x18u8, 0x20u8, 0x40u8, 0x51u8]
+    let mask: u32 = 0u32
+    for i in 0..5u64 {
+        if Bsp.i2c_probe(addrs[i]) != 0 { mask |= 1u32 << i.to_u32() }
+    }
+    mask
+}
+
+// Configures TCA9554 outputs and pulses the LCD reset line (EXIO2).
+@overflow(wrap)
+pub fn display_reset() -> i32 needs { Bsp } {
+    let r0 = Bsp.i2c_write(TCA_ADDR, 0x03u8, 0x00u8)
+    if r0 != 0 { return r0 }
+    let _ = Bsp.i2c_write(TCA_ADDR, 0x01u8, 0x00u8)
+    let _ = tca_set_exio(2u32, 0u32)
+    Bsp.delay_ms(10u32)
+    let rc = tca_set_exio(2u32, 1u32)
+    Bsp.delay_ms(50u32)
+    rc
+}
+
+// ---------------------------------------------------------------------------
+// CST816 capacitive touch over the generic I2C transport.
+// ---------------------------------------------------------------------------
+
+// Reads [down, x, y] into out and returns down.
+@overflow(wrap)
+@inline(always)
+pub fn touch_poll(mut out: [i32]) -> i32 needs { Bsp } {
+    if out.len < 3 { return 0 }
+    out[0] = 0
+    out[1] = 180
+    out[2] = 180
+    let d: [u8; 6] = [0u8; 6]
+    if Bsp.i2c_read(0x15u8, 0x01u8, mut d) != 0 { return 0 }
+    if d[1] == 0u8 { return 0 }
+    out[0] = 1
+    out[1] = (((d[2] & 0x0Fu8).to_i32()) << 8) | d[3].to_i32()
+    out[2] = (((d[4] & 0x0Fu8).to_i32()) << 8) | d[5].to_i32()
+    1
+}
+
+@overflow(wrap)
+pub fn touch_read(mut out: [i32]) -> i32 needs { Bsp } {
+    touch_poll(mut out)
+}
+
+@overflow(wrap)
+pub fn touch_init() -> i32 needs { Bsp } {
+    let _ = tca_set_exio(1u32, 0u32)
+    Bsp.delay_ms(10u32)
+    let _ = tca_set_exio(1u32, 1u32)
+    Bsp.delay_ms(50u32)
+    let id: [u8; 1] = [0u8; 1]
+    let rc = Bsp.i2c_read(0x15u8, 0xA7u8, mut id)
+    if rc == 0 {
+        let _ = Bsp.i2c_write(0x15u8, 0xFEu8, 1u8)
+    }
+    rc
+}
+
+// ---------------------------------------------------------------------------
+// PCF85063 RTC: init from epoch, BCD decode, timezone parser.
+// ---------------------------------------------------------------------------
+
+@inline(always)
+@overflow(wrap)
+priv fn bcd(v: u8) -> i32 {
+    (((v >> 4) & 0x0Fu8).to_i32()) * 10 + (v & 0x0Fu8).to_i32()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn to_bcd(v: i32) -> u8 {
+    ((((v / 10) << 4) | (v % 10)) & 0xFF).to_u8()
+}
+
+// Parses "+HHMM"/"-HHMM" into signed seconds east of UTC.
+@inline(always)
+@overflow(wrap)
+priv fn parse_tz(tz: [u8]) -> i32 {
+    if tz.len < 5 { return 0 }
+    let sign = if tz[0] == '-' { -1 } else if tz[0] == '+' { 1 } else { return 0 }
+    let hh = (tz[1].to_i32() - 48) * 10 + (tz[2].to_i32() - 48)
+    let mm = (tz[3].to_i32() - 48) * 10 + (tz[4].to_i32() - 48)
+    sign * (hh * 3600 + mm * 60)
+}
+
+// Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+@inline(always)
+@overflow(wrap)
+priv fn civil_from_days(days: i32) -> [i32; 3] {
+    let z = days + 719468
+    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = mp + (if mp < 10 { 3 } else { -9 })
+    let yy = y + (if m <= 2 { 1 } else { 0 })
+    [yy, m, d]
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn rtc_init_impl(epoch_utc: u32) -> i32 needs { Bsp } {
+    let b: [u8; 7] = [0u8; 7]
+    if Bsp.i2c_read(0x51u8, 0x04u8, mut b) != 0 { return 1 }
+    let stopped = (b[0] & 0x80u8) != 0u8
+    let zero = true
+    for i in 0..7u64 {
+        if (b[i] & 0x7Fu8) != 0u8 { zero = false }
+    }
+    if !stopped && !zero { return 0 }
+    let days = (epoch_utc / 86400u32).to_i32()
+    let tod = (epoch_utc % 86400u32).to_i32()
+    let hour = tod / 3600
+    let min = (tod % 3600) / 60
+    let sec = tod % 60
+    let ymd = civil_from_days(days)
+    let wday = ((days + 4) % 7 + 7) % 7
+    let buf: [u8; 8] = [
+        0x04u8,
+        to_bcd(sec),
+        to_bcd(min),
+        to_bcd(hour),
+        to_bcd(ymd[2]),
+        (wday & 0xFF).to_u8(),
+        to_bcd(ymd[1]),
+        to_bcd(ymd[0] - 2000),
+    ]
+    if Bsp.i2c_write_raw(0x51u8, buf) != 0 { return 2 }
+    let _ = Bsp.i2c_write(0x51u8, 0x00u8, 0x01u8)
+    let _ = ymd
+    0
+}
+
+@overflow(wrap)
+pub fn rtc_init(epoch_utc: u32) -> i32 needs { Bsp } {
+    rtc_init_impl(epoch_utc)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn rtc_utc_seconds() -> i32 needs { Bsp } {
+    let b: [u8; 7] = [0u8; 7]
+    if Bsp.i2c_read(0x51u8, 0x04u8, mut b) != 0 { return -1 }
+    if (b[0] & 0x80u8) != 0u8 { return -1 }
+    let sec = bcd(b[0] & 0x7Fu8)
+    let min = bcd(b[1] & 0x7Fu8)
+    let hour = bcd(b[2] & 0x3Fu8)
+    hour * 3600 + min * 60 + sec
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn rtc_apply_tz(tz_offset: i32) -> u32 needs { Bsp } {
+    let utc = rtc_utc_seconds()
+    if utc < 0 { return 0u32 }
+    let total = utc + tz_offset
+    let day = ((total % 86400) + 86400) % 86400
+    day.to_u32()
+}
+
+@overflow(wrap)
+pub fn rtc_local_seconds(tz: [u8]) -> u32 needs { Bsp } {
+    rtc_apply_tz(parse_tz(tz))
+}
+
+// ---------------------------------------------------------------------------
+// ES8311 DAC codec over the generic I2C transport.
+// ---------------------------------------------------------------------------
+
+@inline(always)
+@overflow(wrap)
+priv fn codec_read(reg: u8) -> i32 needs { Bsp } {
+    let b: [u8; 1] = [0u8; 1]
+    if Bsp.i2c_read(0x18u8, reg, mut b) != 0 { return -1 }
+    b[0].to_i32()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn codec_write(reg: u8, val: u8) -> i32 needs { Bsp } {
+    Bsp.i2c_write(0x18u8, reg, val)
+}
+
+// ES8311 register sequence, MCLK 8.192 MHz (256 x 32 kHz), 16-bit I2S slave
+// (regs 0x09/0x0A = 0x0C; in 32-bit I2S slots the MSB-first 16-bit sample sits
+// in the first 16 BCLKs, which is what the codec latches), initial register 0x32 at
+// 45/100, PA unmuted. app_init then writes 0/100 to mute while keeping the PA enabled.
+@overflow(wrap)
+pub fn audio_codec_init() -> i32 needs { Bsp } {
+    let _ = codec_write(0x00u8, 0x1Fu8)
+    Bsp.delay_ms(20u32)
+    let _ = codec_write(0x00u8, 0x00u8)
+    let _ = codec_write(0x00u8, 0x80u8)
+    let _ = codec_write(0x01u8, 0x3Fu8)
+    let r06 = codec_read(0x06u8) & (0 - 1 - 0x20)
+    let _ = codec_write(0x06u8, (r06 & 0xFF).to_u8())
+    let r02 = codec_read(0x02u8) & 0x07
+    let _ = codec_write(0x02u8, (r02 & 0xFF).to_u8())
+    let _ = codec_write(0x03u8, 0x10u8)
+    let _ = codec_write(0x04u8, 0x10u8)
+    let _ = codec_write(0x05u8, 0x00u8)
+    let r06b = codec_read(0x06u8) & 0xE0
+    let _ = codec_write(0x06u8, ((r06b | 3) & 0xFF).to_u8())
+    let r07 = codec_read(0x07u8) & 0xC0
+    let _ = codec_write(0x07u8, (r07 & 0xFF).to_u8())
+    let _ = codec_write(0x08u8, 0xFFu8)
+    let r00 = codec_read(0x00u8) & (0 - 1 - 0x40)
+    let _ = codec_write(0x00u8, (r00 & 0xFF).to_u8())
+    let _ = codec_write(0x09u8, 0x0Cu8)
+    let _ = codec_write(0x0Au8, 0x0Cu8)
+    let _ = codec_write(0x0Du8, 0x01u8)
+    let _ = codec_write(0x0Eu8, 0x02u8)
+    let _ = codec_write(0x12u8, 0x00u8)
+    let _ = codec_write(0x13u8, 0x10u8)
+    let _ = codec_write(0x1Cu8, 0x6Au8)
+    let _ = codec_write(0x37u8, 0x08u8)
+    let r31 = codec_read(0x31u8) & (0 - 1 - 0x60)
+    let _ = codec_write(0x31u8, (r31 & 0xFF).to_u8())
+    let _ = codec_write(0x32u8, 0x72u8)
+    0
+}
+
+// ES7210 dual-mic ADC (I2C 0x40), 16-bit I2S stereo slave on the shared MCLK/BCLK/WS.
+// Non-TDM SDOUT1 carries ADC1/ADC2 = the two analog microphones.
+priv fn es7210_write(reg: u8, val: u8) -> i32 needs { Bsp } {
+    Bsp.i2c_write(0x40u8, reg, val)
+}
+
+pub fn mic_init() -> i32 needs { Bsp } {
+    let _ = es7210_write(0x00u8, 0xFFu8)
+    Bsp.delay_ms(10u32)
+    let _ = es7210_write(0x00u8, 0x32u8)
+    let _ = es7210_write(0x09u8, 0x30u8)
+    let _ = es7210_write(0x0Au8, 0x30u8)
+    let _ = es7210_write(0x23u8, 0x2Au8)
+    let _ = es7210_write(0x22u8, 0x0Au8)
+    let _ = es7210_write(0x21u8, 0x2Au8)
+    let _ = es7210_write(0x20u8, 0x0Au8)
+    let _ = es7210_write(0x11u8, 0x60u8) // 16-bit, I2S
+    let _ = es7210_write(0x12u8, 0x00u8) // non-TDM: ADC12 on SDOUT1
+    let _ = es7210_write(0x40u8, 0xC3u8)
+    let _ = es7210_write(0x41u8, 0x70u8) // mic bias 2.87 V
+    let _ = es7210_write(0x42u8, 0x70u8)
+    let _ = es7210_write(0x43u8, 0x1Du8) // select MIC1 + 36 dB
+    let _ = es7210_write(0x44u8, 0x1Du8)
+    let _ = es7210_write(0x45u8, 0x1Du8)
+    let _ = es7210_write(0x46u8, 0x1Du8)
+    let _ = es7210_write(0x47u8, 0x08u8)
+    let _ = es7210_write(0x48u8, 0x08u8)
+    let _ = es7210_write(0x49u8, 0x08u8)
+    let _ = es7210_write(0x4Au8, 0x08u8)
+    let _ = es7210_write(0x06u8, 0x04u8)
+    let _ = es7210_write(0x4Bu8, 0x0Fu8)
+    let _ = es7210_write(0x4Cu8, 0x0Fu8)
+    // 8.192 MHz MCLK / 32 kHz LRCK = 256Fs: same divider ratios as the 4.096 MHz / 16 kHz row.
+    let _ = es7210_write(0x07u8, 0x20u8)
+    let _ = es7210_write(0x02u8, 0xC1u8)
+    let _ = es7210_write(0x04u8, 0x01u8)
+    let _ = es7210_write(0x05u8, 0x00u8)
+    let _ = es7210_write(0x00u8, 0x71u8)
+    let _ = es7210_write(0x00u8, 0x41u8)
+    let _ = es7210_write(0x1Bu8, 0xBFu8) // ADC digital gain 0 dB
+    let _ = es7210_write(0x1Cu8, 0xBFu8)
+    let _ = es7210_write(0x1Du8, 0xBFu8)
+    let _ = es7210_write(0x1Eu8, 0xBFu8)
+    // Verify chip identity (ES7210 chip ID1=0x72, chip ID0=0x10) and that the
+    // power-on write took effect (reg 0x00 reads back 0x41).
+    let id1: [u8; 1] = [0u8; 1]
+    let id0: [u8; 1] = [0u8; 1]
+    if Bsp.i2c_read(0x40u8, 0x3Du8, mut id1) != 0 { return -1 }
+    if Bsp.i2c_read(0x40u8, 0x3Eu8, mut id0) != 0 { return -1 }
+    if id1[0] != 0x72u8 || id0[0] != 0x10u8 { return -2 }
+    let rb: [u8; 1] = [0u8; 1]
+    if Bsp.i2c_read(0x40u8, 0x00u8, mut rb) != 0 { return -1 }
+    if rb[0] != 0x41u8 { return -3 }
+    0
+}
+
+@overflow(wrap)
+pub fn mic_block() -> i32 needs { Bsp } {
+    // 4 chunks x 256 i16 = 512 stereo frames (one 16 ms audio period); the small
+    // stack buffer keeps the audio task inside its 8 KiB stack.
+    let buf: [i16; 256] = [0i16; 256]
+    let peak: i32 = 0
+    let total: i32 = 0
+    for _ in 0..4u32 {
+        let n = Bsp.audio_read(mut buf, 256u32)
+        if n <= 0 { continue }
+        for i in 0..n.to_u64() {
+            let v = buf[i].to_i32()
+            let av = if v < 0 { 0 - v } else { v }
+            if av > peak { peak = av }
+        }
+        total += n
+    }
+    if total <= 0 { Bsp.mic_publish(0); return 0 }
+    Bsp.mic_publish(peak)
+    peak
+}
+
+// ---------------------------------------------------------------------------
+// Battery divider math and backlight policy.
+// ---------------------------------------------------------------------------
+
+// IDF returns calibrated ADC millivolts; Blood applies the 3.0 / 0.9945 divider.
+@overflow(wrap)
+@inline(always)
+pub fn battery_read_mv() -> u32 needs { Bsp } {
+    let mv = Bsp.adc_cali_mv()
+    if mv <= 0 { return 0u32 }
+    ((mv * 30000) / 9945).to_u32()
+}
+
+@overflow(wrap)
+pub fn battery_mv() -> u32 needs { Bsp } {
+    battery_read_mv()
+}
+
+@overflow(wrap)
+pub fn backlight_set(percent: u32) needs { Bsp } {
+    let p = percent
+    if p > 100u32 { p = 100u32 }
+    let duty = if p == 0u32 { 0u32 } else { (p * 8191u32) / 100u32 }
+    if duty < 64u32 && p > 0u32 { duty = 64u32 }
+    Bsp.backlight_duty(duty)
+}
+
+// ---------------------------------------------------------------------------
+// ST77916 QSPI panel protocol: MADCTL/COLMOD + V2 init table + window commands.
+// C only owns the ESP-IDF SPI/QSPI DMA transport and framebuffer memory.
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+pub fn panel_init() -> i32 needs { Bsp } {
+    let buf: [u8; 16] = [0u8; 16]
+    // MADCTL = 0x00 (RGB order), COLMOD = 0x55 (RGB565).
+    buf[0] = 0x00u8
+    if Bsp.panel_tx_param(0x36u32, buf, 1u32) != 0 { return 1 }
+    buf[0] = 0x55u8
+    if Bsp.panel_tx_param(0x3Au32, buf, 1u32) != 0 { return 2 }
+    for i in 0..184u64 {
+        let h = LCD_INIT_HDR[i]
+        let cmd = h & 0xFFu32
+        let len = (h >> 8u32) & 0xFFu32
+        let off = (h >> 16u32) & 0xFFu32
+        let delay = (h >> 24u32) & 0xFFu32
+        for j in 0..len {
+            buf[j.to_u64()] = LCD_INIT_DATA[(off + j).to_u64()]
+        }
+        if Bsp.panel_tx_param(cmd, buf, len) != 0 { return 3 }
+        if delay > 0u32 { Bsp.delay_ms(delay) }
+    }
+    let _ = Bsp.panel_tx_param(0x29u32, buf, 0u32)
+    0
+}
+
+@overflow(wrap)
+@inline(always)
+pub fn panel_draw_impl(y0: u32, y1: u32) -> i32 needs { Bsp } {
+    if y0 >= y1 || y1 > 360u32 { return 1 }
+    let b: [u8; 16] = [0u8; 16]
+    // CASET: columns 0..359 (0x0167).
+    b[0] = 0x00u8
+    b[1] = 0x00u8
+    b[2] = 0x01u8
+    b[3] = 0x67u8
+    if Bsp.panel_tx_param(0x2Au32, b, 4u32) != 0 { return 2 }
+    // RASET: rows y0..y1-1.
+    let ye = y1 - 1u32
+    b[0] = ((y0 >> 8u32) & 0xFFu32).to_u8()
+    b[1] = (y0 & 0xFFu32).to_u8()
+    b[2] = ((ye >> 8u32) & 0xFFu32).to_u8()
+    b[3] = (ye & 0xFFu32).to_u8()
+    if Bsp.panel_tx_param(0x2Bu32, b, 4u32) != 0 { return 3 }
+    Bsp.panel_tx_color(0x2Cu32, y0, y1)
+}
+
+@overflow(wrap)
+pub fn panel_draw(y0: u32, y1: u32) -> i32 needs { Bsp } {
+    panel_draw_impl(y0, y1)
+}
+
+// ---------------------------------------------------------------------------
+// Application frame state machine: touch/UI, board poll, split render, sync,
+// async DMA submit and 60-frame profiler. C is only the scheduler shim.
+// ---------------------------------------------------------------------------
+
+// Visual state occupies 0..8191 (ST_WORDS in demo.blood); app fields follow it.
+const APP_BASE: u64 = 8192
+const APP_WORDS: u64 = 8256
+const P_APP_TZ: u64 = APP_BASE + 0u64
+const P_PROF_COUNT: u64 = APP_BASE + 1u64
+const P_PROF_RENDER: u64 = APP_BASE + 2u64
+const P_PROF_WAIT: u64 = APP_BASE + 3u64
+const P_PROF_SUBMIT: u64 = APP_BASE + 4u64
+const P_PROF_TOUCH: u64 = APP_BASE + 5u64
+const P_PROF_BOARD: u64 = APP_BASE + 6u64
+const P_PROF_WORK: u64 = APP_BASE + 7u64
+const P_PROF_WINSTART: u64 = APP_BASE + 8u64
+const P_STAT_AVG: u64 = APP_BASE + 9u64
+const P_STAT_TOTAL: u64 = APP_BASE + 10u64
+const P_STAT_RENDER: u64 = APP_BASE + 11u64
+const P_STAT_WAIT: u64 = APP_BASE + 12u64
+const P_STAT_SUBMIT: u64 = APP_BASE + 13u64
+const P_STAT_TOUCH: u64 = APP_BASE + 14u64
+const P_STAT_BOARD: u64 = APP_BASE + 15u64
+const P_STAT_FPS10: u64 = APP_BASE + 16u64
+const P_APP_HASH: u64 = APP_BASE + 17u64
+const P_APP_MV: u64 = APP_BASE + 18u64
+const P_APP_RTC: u64 = APP_BASE + 19u64
+const P_APP_SHOWN_FPS: u64 = APP_BASE + 20u64
+
+/// ESP32-S3-Touch-LCD-1.85C capability profile: full detail (PSRAM,
+/// FPU, SIMD and dual-core 240 MHz).
+pub fn s3_capabilities() -> blooddemocore.Capabilities {
+    blooddemocore.Capabilities {
+        width: 360u32, height: 360u32, cpu_mhz: 240u32, dual_core: true,
+        has_psram: true, has_fpu: true, has_simd: true,
+    }
+}
+
+@overflow(wrap)
+pub fn app_init(mut vis: [i32], tz: [u8], epoch_utc: u32) -> i32 needs { Bsp } {
+    if vis.len() < APP_WORDS { return 1 }
+    blooddemocore.palette_impl(mut vis)
+    let _ = blooddemocore.apply_capabilities(mut vis, s3_capabilities())
+    vis[blooddemocore.P_VOL_LEVEL] = 0
+    // Start muted and let the user or test harness raise volume; audio_codec_init
+    // leaves register 0x32 at 45%, so explicitly write the zero level here.
+    let _ = codec_write(0x32u8, volume_to_reg(vis[blooddemocore.P_VOL_LEVEL]))
+    vis[blooddemocore.P_VOL_SHOW] = 90
+    vis[blooddemocore.P_VOL_DIR] = 0
+    vis[blooddemocore.P_VOL_OVERLAY] = 0
+    vis[P_BTN_STABLE] = 0
+    vis[P_BTN_TICKS] = 0
+    vis[P_BTN_REPEAT] = 0
+    vis[P_BTN_LONG] = 0
+    vis[P_BTN_RAWCNT] = 0
+    vis[P_BTN_RAW] = 0
+    vis[P_IDLE_TICKS] = 0
+    vis[P_DIM_ACTIVE] = 0
+    vis[blooddemocore.P_MIC_LEVEL] = 0
+    button_init()
+    vis[P_APP_TZ] = parse_tz(tz)
+    vis[blooddemocore.P_FRAME] = 0
+    vis[blooddemocore.P_FPS] = 0
+    vis[blooddemocore.P_MV] = 0
+    vis[blooddemocore.P_RTC] = 0
+    vis[P_PROF_COUNT] = 0
+    vis[P_PROF_RENDER] = 0
+    vis[P_PROF_WAIT] = 0
+    vis[P_PROF_SUBMIT] = 0
+    vis[P_PROF_TOUCH] = 0
+    vis[P_PROF_BOARD] = 0
+    vis[P_PROF_WORK] = 0
+    vis[P_PROF_WINSTART] = Bsp.now_us().to_i32()
+    vis[P_STAT_AVG] = 0
+    vis[P_STAT_TOTAL] = 0
+    vis[P_STAT_RENDER] = 0
+    vis[P_STAT_WAIT] = 0
+    vis[P_STAT_SUBMIT] = 0
+    vis[P_STAT_TOUCH] = 0
+    vis[P_STAT_BOARD] = 0
+    vis[P_STAT_FPS10] = 0
+    vis[P_APP_HASH] = 0
+    vis[P_APP_MV] = 0
+    vis[P_APP_RTC] = 0
+    vis[P_APP_SHOWN_FPS] = 0
+    rtc_init_impl(epoch_utc)
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn idle_step(idle: i32, dim: i32, active: bool) -> [i32; 2] {
+    // Returns [new_idle, action]: 0 = none, 1 = dim now, 2 = wake to normal.
+    if active {
+        if dim != 0 { [0, 2] } else { [0, 0] }
+    } else {
+        let n = idle + 1
+        if n >= 420 && dim == 0 { [n, 1] } else { [n, 0] }
+    }
+}
+
+@overflow(wrap)
+pub fn app_step(mut fb: [u32], mut vis: [i32], mut bg: [u32]) -> u32 needs { Bsp } {
+    if fb.len() < 64800 || vis.len() < APP_WORDS || bg.len() < blooddemocore.BG_WORDS { return 0u32 }
+    let tt0 = Bsp.now_us()
+    let tout: [i32; 3] = [0i32, 180i32, 180i32]
+    let raw_down = touch_poll(mut tout)
+    let raw_x = if raw_down != 0 { tout[1] } else { 180 }
+    let raw_y = if raw_down != 0 { tout[2] } else { 180 }
+    let ev = ui_step(mut vis, raw_x, raw_y, raw_down.to_u32())
+    if button_step(mut vis) != 0 { ev |= 512u32 }
+    // Ambient dim: after ~6 s without touch/BOOT activity lower the backlight;
+    // any touch or BOOT press immediately restores the normal level.
+    let active = raw_down != 0 || vis[P_BTN_STABLE] != 0
+    let dimres = idle_step(vis[P_IDLE_TICKS], vis[P_DIM_ACTIVE], active)
+    vis[P_IDLE_TICKS] = dimres[0]
+    if dimres[1] == 1 {
+        backlight_set(26u32)
+        vis[P_DIM_ACTIVE] = 1
+    } else if dimres[1] == 2 {
+        backlight_set(80u32)
+        vis[P_DIM_ACTIVE] = 0
+    }
+    let tt1 = Bsp.now_us()
+    let touch_us = (tt1 - tt0).to_i32()
+
+    let frame = vis[blooddemocore.P_FRAME].to_u32()
+    vis[blooddemocore.P_MIC_LEVEL] = Bsp.mic_level()
+    if frame == 0u32 { vis[P_PROF_WINSTART] = Bsp.now_us().to_i32() }
+    let board_us: i32 = 0
+    if (frame % 30u32) == 0u32 {
+        let bt0 = Bsp.now_us()
+        let mv = battery_read_mv()
+        let rtc = rtc_apply_tz(vis[P_APP_TZ])
+        vis[P_APP_MV] = mv.to_i32()
+        vis[P_APP_RTC] = rtc.to_i32()
+        board_us = (Bsp.now_us() - bt0).to_i32()
+    }
+    vis[blooddemocore.P_MV] = vis[P_APP_MV]
+    vis[blooddemocore.P_RTC] = vis[P_APP_RTC]
+    vis[blooddemocore.P_FPS] = vis[P_APP_SHOWN_FPS]
+
+    let t0 = Bsp.now_us()
+    let _ = blooddemocore.frame_impl(mut fb, mut vis, mut bg, 0u32)
+    let t1 = Bsp.now_us()
+    Bsp.display_wait()
+    let t2 = Bsp.now_us()
+    let _ = panel_draw_impl(0u32, 180u32)
+    let hash = blooddemocore.frame_impl(mut fb, mut vis, mut bg, 1u32)
+    let t3 = Bsp.now_us()
+    Bsp.display_wait()
+    let t4 = Bsp.now_us()
+    let _ = panel_draw_impl(180u32, 360u32)
+    let t5 = Bsp.now_us()
+
+    let render_us = ((t1 - t0) + (t3 - t2)).to_i32()
+    let wait_us = ((t2 - t1) + (t4 - t3)).to_i32()
+    let submit_us = (t5 - t4).to_i32()
+    let work_us = (t5 - t0).to_i32()
+    vis[P_APP_HASH] = hash.to_i32()
+    vis[P_PROF_RENDER] = vis[P_PROF_RENDER] + render_us
+    vis[P_PROF_WAIT] = vis[P_PROF_WAIT] + wait_us
+    vis[P_PROF_SUBMIT] = vis[P_PROF_SUBMIT] + submit_us
+    vis[P_PROF_TOUCH] = vis[P_PROF_TOUCH] + touch_us
+    vis[P_PROF_BOARD] = vis[P_PROF_BOARD] + board_us
+    vis[P_PROF_WORK] = vis[P_PROF_WORK] + work_us
+    let count = vis[P_PROF_COUNT] + 1
+    vis[P_PROF_COUNT] = count
+    vis[blooddemocore.P_FRAME] = vis[blooddemocore.P_FRAME] + 1
+    let due: u32 = 0u32
+    if count >= 60 {
+        let now = Bsp.now_us()
+        let window = (now - vis[P_PROF_WINSTART].to_u32()).to_i32()
+        let w = if window > 0 { window.to_u32() } else { 1u32 }
+        let fps10 = 600_000_000u32 / w
+        vis[P_STAT_FPS10] = fps10.to_i32()
+        vis[P_STAT_AVG] = vis[P_PROF_WORK] / 60
+        vis[P_STAT_TOTAL] = window / 60
+        vis[P_STAT_RENDER] = vis[P_PROF_RENDER] / 60
+        vis[P_STAT_WAIT] = vis[P_PROF_WAIT] / 60
+        vis[P_STAT_SUBMIT] = vis[P_PROF_SUBMIT] / 60
+        vis[P_STAT_TOUCH] = vis[P_PROF_TOUCH] / 60
+        vis[P_STAT_BOARD] = vis[P_PROF_BOARD] / 60
+        vis[P_APP_SHOWN_FPS] = ((fps10 + 5u32) / 10u32).to_i32()
+        vis[blooddemocore.P_FPS] = vis[P_APP_SHOWN_FPS]
+        vis[P_PROF_WINSTART] = now.to_i32()
+        vis[P_PROF_COUNT] = 0
+        vis[P_PROF_RENDER] = 0
+        vis[P_PROF_WAIT] = 0
+        vis[P_PROF_SUBMIT] = 0
+        vis[P_PROF_TOUCH] = 0
+        vis[P_PROF_BOARD] = 0
+        vis[P_PROF_WORK] = 0
+        due = 256u32
+    }
+    ev | due
+}
+
+pub fn app_info(vis: [i32], idx: u32) -> i32 {
+    if vis.len() < APP_WORDS { return 0 }
+    if idx == 0u32 { return vis[blooddemocore.P_FRAME] }
+    if idx == 1u32 { return vis[blooddemocore.P_MODE] & 1 }
+    if idx == 2u32 { return vis[P_STAT_FPS10] }
+    if idx == 3u32 { return vis[blooddemocore.P_MV] }
+    if idx == 4u32 { return vis[blooddemocore.P_RTC] }
+    if idx == 5u32 { return vis[blooddemocore.P_DRIP_EVENT] }
+    if idx == 6u32 { return vis[P_STAT_AVG] }
+    if idx == 7u32 { return vis[P_STAT_TOTAL] }
+    if idx == 8u32 { return vis[P_STAT_RENDER] }
+    if idx == 9u32 { return vis[P_STAT_WAIT] }
+    if idx == 10u32 { return vis[P_STAT_SUBMIT] }
+    if idx == 11u32 { return vis[P_STAT_TOUCH] }
+    if idx == 12u32 { return vis[P_STAT_BOARD] }
+    if idx == 13u32 { return vis[P_APP_HASH] }
+    if idx == 14u32 { return vis[blooddemocore.P_TX] }
+    if idx == 15u32 { return vis[blooddemocore.P_TY] }
+    if idx == 16u32 { return vis[P_UI_TICKS] }
+    if idx == 17u32 { return vis[blooddemocore.P_DOWN] }
+    if idx == 18u32 { return vis[blooddemocore.P_VOL_LEVEL] }
+    if idx == 19u32 { return vis[blooddemocore.P_VOL_OVERLAY] }
+    if idx == 20u32 { return vis[P_DIM_ACTIVE] }
+    if idx == 21u32 { return vis[P_IDLE_TICKS] }
+    if idx == 22u32 { return vis[P_BTN_STABLE] }
+    if idx == 23u32 { return vis[blooddemocore.P_MIC_LEVEL] }
+    if idx == 24u32 { return vis[blooddemocore.P_GAME_SCORE] }
+    if idx == 25u32 { return vis[blooddemocore.P_GAME_BEST] }
+    0
+}
+
+@overflow(wrap)
+pub fn sync_audio_export(vis: [i32], mut audio: [i32]) {
+    blooddemocore.sync_audio(vis, mut audio)
+}
+
+// ---------------------------------------------------------------------------
+// IRAM display-DMA ISR callback and GPIO15 PA enable through native MMIO.
+// ---------------------------------------------------------------------------
+
+// ESP32-S3 GPIO / IO_MUX addresses for PA_CTRL on GPIO15.
+const GPIO_OUT_W1TC: u64 = 0x6000400Cu64
+const GPIO_OUT_W1TS: u64 = 0x60004008u64
+const GPIO_ENABLE_W1TS: u64 = 0x60004024u64
+const IO_MUX_GPIO15: u64 = 0x60009040u64
+const PA_BIT: u32 = 1u32 << 15u32
+// BOOT button on GPIO0: active low, external 10K pull-up; RESET is hardwired to CHIP_PU.
+const IO_MUX_GPIO0: u64 = 0x60009004u64
+const GPIO_IN_REG: u64 = 0x6000403Cu64
+const BTN_BIT: u32 = 1u32 << 0u32
+const VOL_STEP: i32 = 5
+const BTN_HOLD_TICKS: i32 = 40
+
+@inline(always)
+priv fn button_init() {
+    // GPIO0: GPIO function (MCU_SEL=1), input enable, pull-up.
+    let v = std.hw.mmio_read32(IO_MUX_GPIO0)
+    v = (v & (0xFFFFFFFFu32 ^ (7u32 << 12u32) ^ (1u32 << 7u32) ^ (1u32 << 8u32) ^ (1u32 << 9u32))) | (1u32 << 12u32) | (1u32 << 8u32) | (1u32 << 9u32)
+    std.hw.mmio_write32(IO_MUX_GPIO0, v)
+    std.hw.mmio_fence()
+}
+
+@inline(always)
+priv fn button_pressed() -> u32 {
+    if (std.hw.mmio_read32(GPIO_IN_REG) & BTN_BIT) == 0u32 { 1u32 } else { 0u32 }
+}
+
+@inline(always)
+priv fn volume_to_reg(vol: i32) -> u8 {
+    // ES8311 DACREG32: 0 = mute, 1..255 maps linearly over 0..100%.
+    if vol <= 0 { 0u8 }
+    else if vol >= 100 { 255u8 }
+    else { ((vol * 256 / 100 - 1) & 0xFF).to_u8() }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn volume_step(mut vis: [i32], delta: i32) -> i32 needs { Bsp } {
+    let cur = vis[blooddemocore.P_VOL_LEVEL]
+    let raw = cur + delta
+    let nxt = if raw < 0 { 0 } else if raw > 100 { 100 } else { raw }
+    if nxt != cur {
+        let rc = codec_write(0x32u8, volume_to_reg(nxt))
+        if rc != 0 { return 0 }
+        vis[blooddemocore.P_VOL_LEVEL] = nxt
+        return 1
+    }
+    0
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn button_step(mut vis: [i32]) -> i32 needs { Bsp } {
+    // Debounce BOOT (GPIO0) with 3 stable frames.
+    let raw = button_pressed()
+    if raw != vis[P_BTN_RAW].to_u32() {
+        vis[P_BTN_RAW] = raw.to_i32()
+        vis[P_BTN_RAWCNT] = 0
+    } else if vis[P_BTN_RAWCNT] < 4 {
+        vis[P_BTN_RAWCNT] = vis[P_BTN_RAWCNT] + 1
+    }
+    let stable = vis[P_BTN_STABLE].to_u32()
+    let next = if vis[P_BTN_RAWCNT] >= 3 { raw } else { stable }
+    let changed: i32 = 0
+    if next != stable {
+        vis[P_BTN_STABLE] = next.to_i32()
+        if next == 1u32 {
+            vis[P_BTN_TICKS] = 0
+            vis[P_BTN_LONG] = 0
+            vis[P_BTN_REPEAT] = 0
+            vis[blooddemocore.P_VOL_OVERLAY] = 180
+            vis[blooddemocore.P_VOL_DIR] = 0
+        } else {
+            // Short tap = volume up (applied on release).
+            if vis[P_BTN_LONG] == 0 {
+                if volume_step(mut vis, VOL_STEP) != 0 {
+                    changed |= 1
+                    vis[blooddemocore.P_VOL_DIR] = 1
+                }
+            }
+            vis[blooddemocore.P_VOL_OVERLAY] = 160
+            vis[P_BTN_TICKS] = 0
+        }
+    }
+    if next == 1u32 {
+        vis[P_BTN_TICKS] = vis[P_BTN_TICKS] + 1
+        vis[blooddemocore.P_VOL_OVERLAY] = 180
+        if vis[P_BTN_TICKS] >= BTN_HOLD_TICKS {
+            if vis[P_BTN_LONG] == 0 {
+                // Hold = volume down, then repeat while held.
+                vis[P_BTN_LONG] = 1
+                if volume_step(mut vis, 0 - VOL_STEP) != 0 {
+                    changed |= 1
+                    vis[blooddemocore.P_VOL_DIR] = 0 - 1
+                }
+                vis[P_BTN_REPEAT] = 10
+            } else {
+                let rt = vis[P_BTN_REPEAT] - 1
+                if rt <= 0 {
+                    changed |= volume_step(mut vis, 0 - VOL_STEP)
+                    vis[P_BTN_REPEAT] = 10
+                } else {
+                    vis[P_BTN_REPEAT] = rt
+                }
+            }
+        }
+    }
+    // Smoothly move the overlay marker line toward the current level.
+    let target = vis[blooddemocore.P_VOL_LEVEL] * 2
+    let show = vis[blooddemocore.P_VOL_SHOW]
+    if show < target {
+        let n = show + 6
+        vis[blooddemocore.P_VOL_SHOW] = if n > target { target } else { n }
+    } else if show > target {
+        let n = show - 6
+        vis[blooddemocore.P_VOL_SHOW] = if n < target { target } else { n }
+    }
+    if vis[blooddemocore.P_VOL_OVERLAY] > 0 && next == 0u32 {
+        vis[blooddemocore.P_VOL_OVERLAY] = vis[blooddemocore.P_VOL_OVERLAY] - 1
+    }
+    changed
+}
+
+/// Configure GPIO15 (PA_CTRL) as a GPIO output with pulldown, initially low, using volatile
+/// MMIO stores instead of the ESP-IDF GPIO driver.
+pub fn audio_pa_init() {
+    let v = std.hw.mmio_read32(IO_MUX_GPIO15)
+    v = (v & (0xFFFFFFFFu32 ^ (7u32 << 12u32) ^ (1u32 << 8u32) ^ (1u32 << 9u32))) | (1u32 << 12u32) | (1u32 << 7u32)
+    std.hw.mmio_write32(IO_MUX_GPIO15, v)
+    std.hw.mmio_write32(GPIO_OUT_W1TC, PA_BIT)
+    std.hw.mmio_write32(GPIO_ENABLE_W1TS, PA_BIT)
+    std.hw.mmio_fence()
+}
+
+/// Drive GPIO15 (PA_CTRL) high to unmute the NS4150B power amplifier.
+pub fn audio_pa_enable() {
+    std.hw.mmio_write32(GPIO_OUT_W1TS, PA_BIT)
+    std.hw.mmio_fence()
+}
+
+test "ui short tap leaves demo, long press starts game, drag advances touch sequence" {
+    let st = std.Vec.filled<i32>(1792, 0)
+    st[blooddemocore.P_MODE] = 0
+    st[blooddemocore.P_TX] = 180
+    st[blooddemocore.P_TY] = 180
+    // Short tap down for 3 frames at (100, 120): down then up, stays in demo.
+    let e0 = ui_step(mut st, 100, 120, 1u32)
+    assert (e0 & 1u32) != 0u32
+    assert st[blooddemocore.P_TX] == 100 && st[blooddemocore.P_TY] == 120 && st[blooddemocore.P_DOWN] == 1
+    let _ = ui_step(mut st, 100, 120, 1u32)
+    let e2 = ui_step(mut st, 100, 120, 0u32)
+    assert (e2 & 4u32) != 0u32
+    assert (e2 & 8u32) == 0u32
+    assert st[blooddemocore.P_MODE] == 0
+    assert st[blooddemocore.P_DOWN] == 0 && st[blooddemocore.P_TX] == 180
+    // Long press (>48 ticks, stationary) starts the game on release.
+    let _ = ui_step(mut st, 200, 100, 1u32)
+    for _ in 0..50u32 { let _ = ui_step(mut st, 200, 100, 1u32) }
+    let e3 = ui_step(mut st, 200, 100, 0u32)
+    assert (e3 & 8u32) != 0u32
+    assert st[blooddemocore.P_MODE] == 1
+    // Long drag: hold 20 frames with a large move increments the sequence twice.
+    let seq0 = st[blooddemocore.P_UI_TOUCHSEQ]
+    let _ = ui_step(mut st, 120, 200, 1u32)
+    let e4 = ui_step(mut st, 160, 200, 1u32)
+    assert (e4 & 2u32) != 0u32
+    for _ in 0..18u32 { let _ = ui_step(mut st, 160, 200, 1u32) }
+    let e5 = ui_step(mut st, 160, 200, 0u32)
+    assert (e5 & 8u32) == 0u32
+    assert st[blooddemocore.P_MODE] == 1
+    assert st[blooddemocore.P_UI_TOUCHSEQ] == seq0 + 2
+    // Drag >30 px, pause 50 ticks at the new anchor, release: still no mode toggle.
+    let _ = ui_step(mut st, 250, 300, 1u32)
+    let _ = ui_step(mut st, 290, 300, 1u32)
+    for _ in 0..50u32 { let _ = ui_step(mut st, 290, 300, 1u32) }
+    let e6 = ui_step(mut st, 290, 300, 0u32)
+    assert (e6 & 8u32) == 0u32
+    assert (e6 & 4u32) != 0u32
+    assert st[blooddemocore.P_MODE] == 1
+}
+
+test "timezone parse and civil date helpers" {
+    let tz_p: [u8; 5] = ['+', '0', '2', '3', '0']
+    assert parse_tz(tz_p) == 2 * 3600 + 30 * 60
+    let tz_n: [u8; 5] = ['-', '0', '5', '0', '0']
+    assert parse_tz(tz_n) == 0 - 5 * 3600
+    // 2024-02-29 (leap day) is day 19782 since epoch.
+    let d = civil_from_days(19782)
+    assert d[0] == 2024 && d[1] == 2 && d[2] == 29
+    // 1970-01-01.
+    let d0 = civil_from_days(0)
+    assert d0[0] == 1970 && d0[1] == 1 && d0[2] == 1
+}
+
+
+test "volume register mapping matches ES8311 DACREG32" {
+    assert volume_to_reg(0) == 0u8
+    assert volume_to_reg(45) == 0x72u8
+    assert volume_to_reg(100) == 255u8
+    assert volume_to_reg(50) == 127u8
+}
+
+
+test "ambient dim step engages once and wakes on activity" {
+    let r0 = idle_step(0, 0, false)
+    assert r0[0] == 1 && r0[1] == 0
+    let r1 = idle_step(419, 0, false)
+    assert r1[0] == 420 && r1[1] == 1
+    let r2 = idle_step(500, 1, false)
+    assert r2[0] == 501 && r2[1] == 0
+    let r3 = idle_step(500, 1, true)
+    assert r3[0] == 0 && r3[1] == 2
+    let r4 = idle_step(50, 0, true)
+    assert r4[0] == 0 && r4[1] == 0
+}

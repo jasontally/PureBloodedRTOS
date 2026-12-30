@@ -1,0 +1,154 @@
+/// ESP32-S3 address map and peripheral base addresses.
+///
+/// Values follow ESP-IDF `soc/esp32s3/include/soc/soc.h`,
+/// `register/soc/reg_base.h`, and `ld/esp32s3.peripherals.ld`.
+namespace soc
+
+/// CPU core identifiers used by soc registers.
+pub const PRO_CPU: u8 = 0u8
+pub const APP_CPU: u8 = 1u8
+
+/// External-flash instruction/data cache-mapped windows.
+pub const DROM_LOW: u64 = 0x3C00_0000
+pub const DROM_HIGH: u64 = 0x3E00_0000
+pub const IROM_LOW: u64 = 0x4200_0000
+pub const IROM_HIGH: u64 = 0x4400_0000
+
+/// Mask ROM and internal SRAM windows.
+pub const IROM_MASK_LOW: u64 = 0x4000_0000
+pub const IROM_MASK_HIGH: u64 = 0x4006_0000
+pub const IRAM_LOW: u64 = 0x4037_0000
+pub const IRAM_HIGH: u64 = 0x403E_0000
+pub const DRAM_LOW: u64 = 0x3FC8_8000
+pub const DRAM_HIGH: u64 = 0x3FD0_0000
+
+/// D/IRAM aliases: the DRAM and IRAM windows that address the same SRAM.
+pub const DIRAM_DRAM_LOW: u64 = 0x3FC8_8000
+pub const DIRAM_DRAM_HIGH: u64 = 0x3FCF_0000
+pub const DIRAM_IRAM_LOW: u64 = 0x4037_8000
+pub const DIRAM_IRAM_HIGH: u64 = 0x403E_0000
+pub const I_D_OFFSET: u64 = DIRAM_IRAM_LOW - DIRAM_DRAM_LOW
+
+/// RTC slow and fast memory windows.
+pub const RTC_DATA_LOW: u64 = 0x5000_0000
+pub const RTC_DATA_HIGH: u64 = 0x5000_2000
+pub const RTC_IRAM_LOW: u64 = 0x600F_E000
+pub const RTC_IRAM_HIGH: u64 = 0x6010_0000
+pub const RTC_DRAM_LOW: u64 = 0x600F_E000
+pub const RTC_DRAM_HIGH: u64 = 0x6010_0000
+
+/// External RAM/PSRAM data window (shared with the DROM mapping).
+pub const EXTRAM_DATA_LOW: u64 = 0x3C00_0000
+pub const EXTRAM_DATA_HIGH: u64 = 0x3E00_0000
+
+/// DMA-capable internal and external memory windows.
+pub const DMA_LOW: u64 = 0x3FC8_8000
+pub const DMA_HIGH: u64 = 0x3FD0_0000
+pub const DMA_EXT_LOW: u64 = EXTRAM_DATA_LOW
+pub const DMA_EXT_HIGH: u64 = EXTRAM_DATA_HIGH
+
+/// MMIO peripheral register window (RTC fast memory starts at `RTC_IRAM_LOW`).
+pub const PERIPHERAL_LOW: u64 = 0x6000_0000
+pub const PERIPHERAL_HIGH: u64 = 0x600F_E000
+
+/// Peripheral and memory-controller base addresses.
+pub const UART0_BASE: u64 = 0x6000_0000
+pub const UART1_BASE: u64 = 0x6001_0000
+pub const UART2_BASE: u64 = 0x6002_E000
+pub const SPI1_BASE: u64 = 0x6000_2000
+pub const SPI0_BASE: u64 = 0x6000_3000
+pub const SPI2_BASE: u64 = 0x6002_4000
+pub const SPI3_BASE: u64 = 0x6002_5000
+pub const GPIO_BASE: u64 = 0x6000_4000
+pub const GPIO_SD_BASE: u64 = 0x6000_4F00
+pub const EFUSE_BASE: u64 = 0x6000_7000
+pub const RTC_CNTL_BASE: u64 = 0x6000_8000
+pub const RTC_IO_BASE: u64 = 0x6000_8400
+pub const SENS_BASE: u64 = 0x6000_8800
+pub const RTC_I2C_BASE: u64 = 0x6000_8C00
+pub const IO_MUX_BASE: u64 = 0x6000_9000
+pub const HINF_BASE: u64 = 0x6000_B000
+pub const UHCI1_BASE: u64 = 0x6000_C000
+pub const I2S0_BASE: u64 = 0x6000_F000
+pub const I2S1_BASE: u64 = 0x6002_D000
+pub const I2C0_BASE: u64 = 0x6001_3000
+pub const I2C1_BASE: u64 = 0x6002_7000
+pub const UHCI0_BASE: u64 = 0x6001_4000
+pub const SLCHOST_BASE: u64 = 0x6001_5000
+pub const RMT_BASE: u64 = 0x6001_6000
+pub const PCNT_BASE: u64 = 0x6001_7000
+pub const SLC_BASE: u64 = 0x6001_8000
+pub const LEDC_BASE: u64 = 0x6001_9000
+pub const MCPWM0_BASE: u64 = 0x6001_E000
+pub const MCPWM1_BASE: u64 = 0x6002_C000
+pub const TIMERG0_BASE: u64 = 0x6001_F000
+pub const TIMERG1_BASE: u64 = 0x6002_0000
+pub const SYSTIMER_BASE: u64 = 0x6002_3000
+pub const SYSCON_BASE: u64 = 0x6002_6000
+pub const SDMMC_BASE: u64 = 0x6002_8000
+pub const PERI_BACKUP_BASE: u64 = 0x6002_A000
+pub const TWAI_BASE: u64 = 0x6002_B000
+pub const USB_SERIAL_JTAG_BASE: u64 = 0x6003_8000
+pub const USB_WRAP_BASE: u64 = 0x6003_9000
+pub const AES_BASE: u64 = 0x6003_A000
+pub const SHA_BASE: u64 = 0x6003_B000
+pub const RSA_BASE: u64 = 0x6003_C000
+pub const DIGITAL_SIGNATURE_BASE: u64 = 0x6003_D000
+pub const HMAC_BASE: u64 = 0x6003_E000
+pub const GDMA_BASE: u64 = 0x6003_F000
+pub const APB_SARADC_BASE: u64 = 0x6004_0000
+pub const LCD_CAM_BASE: u64 = 0x6004_1000
+pub const USB_DWC_BASE: u64 = 0x6008_0000
+pub const SYSTEM_BASE: u64 = 0x600C_0000
+pub const SENSITIVE_BASE: u64 = 0x600C_1000
+pub const INTERRUPT_BASE: u64 = 0x600C_2000
+pub const EXTMEM_BASE: u64 = 0x600C_4000
+pub const MMU_TABLE_BASE: u64 = 0x600C_5000
+pub const ITAG_TABLE_BASE: u64 = 0x600C_6000
+pub const DTAG_TABLE_BASE: u64 = 0x600C_8000
+pub const EXT_MEM_ENC_BASE: u64 = 0x600C_C000
+pub const ASSIST_DEBUG_BASE: u64 = 0x600C_E000
+pub const WORLD_CONTROLLER_BASE: u64 = 0x600D_0000
+
+/// Whether `addr` is in the DROM (external flash data) window.
+pub fn is_drom(addr: u64) -> bool { addr >= DROM_LOW && addr < DROM_HIGH }
+
+/// Whether `addr` is in the IROM (external flash instruction) window.
+pub fn is_irom(addr: u64) -> bool { addr >= IROM_LOW && addr < IROM_HIGH }
+
+/// Whether `addr` is in a cache-mapped external flash window.
+pub fn is_flash_mapped(addr: u64) -> bool { is_drom(addr) || is_irom(addr) }
+
+/// Whether `addr` is in the internal IRAM window.
+pub fn is_iram(addr: u64) -> bool { addr >= IRAM_LOW && addr < IRAM_HIGH }
+
+/// Whether `addr` is in the internal DRAM window.
+pub fn is_dram(addr: u64) -> bool { addr >= DRAM_LOW && addr < DRAM_HIGH }
+
+/// Whether `addr` is in internal SRAM (IRAM or DRAM).
+pub fn is_internal_ram(addr: u64) -> bool { is_iram(addr) || is_dram(addr) }
+
+/// Whether `addr` is in the RTC data or RTC fast memory window.
+pub fn is_rtc_ram(addr: u64) -> bool {
+    (addr >= RTC_DATA_LOW && addr < RTC_DATA_HIGH)
+        || (addr >= RTC_IRAM_LOW && addr < RTC_IRAM_HIGH)
+}
+
+/// Whether `addr` is in the external RAM/PSRAM window.
+pub fn is_extram(addr: u64) -> bool { addr >= EXTRAM_DATA_LOW && addr < EXTRAM_DATA_HIGH }
+
+/// Whether `addr` is in the MMIO peripheral register window.
+pub fn is_peripheral(addr: u64) -> bool { addr >= PERIPHERAL_LOW && addr < PERIPHERAL_HIGH }
+
+/// Whether `addr` is in the DMA-capable internal memory window.
+pub fn is_dma_capable(addr: u64) -> bool { addr >= DMA_LOW && addr < DMA_HIGH }
+
+/// Converts a D/IRAM DRAM alias address to its IRAM alias.
+pub fn dram_to_iram(addr: u64) -> Option<u64> {
+    if addr >= DIRAM_DRAM_LOW && addr < DIRAM_DRAM_HIGH { .Some(addr + I_D_OFFSET) } else { .None }
+}
+
+/// Converts a D/IRAM IRAM alias address to its DRAM alias.
+pub fn iram_to_dram(addr: u64) -> Option<u64> {
+    if addr >= DIRAM_IRAM_LOW && addr < DIRAM_IRAM_HIGH { .Some(addr - I_D_OFFSET) } else { .None }
+}

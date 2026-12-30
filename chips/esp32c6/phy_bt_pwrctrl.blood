@@ -1,0 +1,206 @@
+/// Pure-Blood ESP32-C6 BT TX power-control init from libphy phy_tx_cal.o:
+/// `bt_tx_pwctrl_init_new`.
+namespace esp32c6
+
+@derive(Copy, Eq, Show)
+pub struct BtPwrctrlResult {
+    pub ran: bool,
+    pub flags: u32,
+    pub reg28: u32,
+    pub reg30: u32,
+    pub cal: TxPwrctrlCalResult,
+    pub param_100: u16,
+}
+
+/// `bt_tx_pwctrl_init_new()` from phy_tx_cal.o: flags bit15 (0x8000) skips
+/// (ran=false, flags unchanged). Else: s3=i2c_read_reg(0x67,28),
+/// s2=i2c_read_reg_mask(0x67,30,5,0); i2c_write_reg(0x67,28,2),
+/// (0x67,29,2), write_reg_mask(0x67,30,5,0,2),(0x67,31,5,0,2);
+/// txcal_debuge_mode(param_12, dco_a104); force_test(5,1,param_13+448);
+/// force_test(1,2,0); pbus_rd(1,1)->force_test(1,1,(rd|2)&0xFFFF);
+/// force_test(4,2,param_14<<3); pbus_set_dco(dco_a104) (bt_bb_to_index(0)=0);
+/// tx_pwctrl_init_cal_new(flag=true, s1/out/workspace arrays at +0xfb/+0xfe/
+/// +0xf8, refs explicit); write s3 back reg28/29; write s2 back reg30/31
+/// bits5:0; phy_param+0x100=0; txcal_work_mode(param_2); flags |= 0x8000.
+/// Returns None if any bounded step fails (ROM ignores). Temporary params
+/// param_2/12/13/14/2b/51/0e/10/18/3 and txcap6/dco_a104 are explicit.
+pub fn c6_rom_bt_tx_pwctrl_init_new(
+        flags: u32,
+        param_2: u8,
+        param_3: u8,
+        param_12: u8,
+        param_13: u8,
+        param_14: u8,
+        param_2b: u8,
+        param_51: u8,
+        param_0e: u16,
+        param_10: u16,
+        param_18: i8,
+        txcap6: [u8; 6],
+        dco_a104: [u16; 4],
+        s1_in: [u8; 3],
+        out_in: u8,
+        workspace_in: [u8; 3],
+        ref_a: u16,
+        ref_b: u16,
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<BtPwrctrlResult> needs { soc.Mmio } {
+    let dummy = TxPwrctrlCalResult {
+        s1: [0u8, 0u8, 0u8], out_s8: 0u8, workspace: [0u8, 0u8, 0u8], param_18: 0i8,
+    }
+    if (flags & 0x0000_8000u32) != 0u32 {
+        return .Some(BtPwrctrlResult { ran: false, flags: flags, reg28: 0u32, reg30: 0u32, cal: dummy, param_100: 0u16 })
+    }
+    let ok: bool = true
+    let reg28: u32 = match c6_phy_i2c_read_reg(0x67u32, 28u32, max_polls) {
+        .Some(v) => v,
+        .None => { ok = false; 0u32 },
+    }
+    let reg30: u32 = match c6_phy_i2c_read_reg_mask(0x67u32, 30u32, 5u32, 0u32, max_polls) {
+        .Some(v) => v,
+        .None => { ok = false; 0u32 },
+    }
+    if !c6_phy_i2c_write_reg(0x67u32, 28u32, 2u32, max_polls) { ok = false }
+    if !c6_phy_i2c_write_reg(0x67u32, 29u32, 2u32, max_polls) { ok = false }
+    if !c6_phy_i2c_write_reg_mask(0x67u32, 30u32, 5u32, 0u32, 2u32, max_polls) { ok = false }
+    if !c6_phy_i2c_write_reg_mask(0x67u32, 31u32, 5u32, 0u32, 2u32, max_polls) { ok = false }
+    if !c6_rom_ram_txcal_debuge_mode(param_12, dco_a104, delay_us, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(5u32, 1u32, param_13.to_u32().wrapping_add(448u32), max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 2u32, 0u32, max_polls) { ok = false }
+    let rd: u16 = c6_rom_pbus_rd(1u32, 1u32)
+    let v: u32 = (rd.to_u32() | 2u32) & 0xFFFFu32
+    if !c6_phy_pbus_force_test(1u32, 1u32, v, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(4u32, 2u32, param_14.to_u32() << 3u32, max_polls) { ok = false }
+    if !c6_phy_pbus_set_dco(dco_a104, max_polls) { ok = false }
+    let cal = match c6_rom_tx_pwctrl_init_cal_new(true, param_3, param_2b, param_51, param_0e, param_10, param_18, txcap6, s1_in, out_in, workspace_in, ref_a, ref_b, delay_us, max_polls) {
+        .Some(c) => c,
+        .None => { ok = false; dummy },
+    }
+    if !c6_phy_i2c_write_reg(0x67u32, 28u32, reg28, max_polls) { ok = false }
+    if !c6_phy_i2c_write_reg(0x67u32, 29u32, reg28, max_polls) { ok = false }
+    if !c6_phy_i2c_write_reg_mask(0x67u32, 30u32, 5u32, 0u32, reg30, max_polls) { ok = false }
+    if !c6_phy_i2c_write_reg_mask(0x67u32, 31u32, 5u32, 0u32, reg30, max_polls) { ok = false }
+    if !c6_rom_txcal_work_mode(param_2, delay_us, max_polls) { ok = false }
+    if !ok { return .None }
+    .Some(BtPwrctrlResult {
+        ran: true,
+        flags: flags | 0x0000_8000u32,
+        reg28: reg28,
+        reg30: reg30,
+        cal: cal,
+        param_100: 0u16,
+    })
+}
+
+@derive(Copy)
+priv struct BtPwrctrlMockState {
+    pbus_mode: u32,
+    pbus_test: u32,
+    pbus_status: u32,
+    clk1: u32,
+    top2c: u32,
+    tone0: u32,
+    tone1: u32,
+    tone2: u32,
+    tone3: u32,
+    i2c_ctrl: u32,
+    i2c_old: u32,
+    i2c_resp: u32,
+    writes: u32,
+}
+
+priv service BtPwrctrlMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer BtPwrctrlMockMmio: soc.Mmio, BtPwrctrlMock {
+    let state: std.sync.Shared<std.sync.Mutex<BtPwrctrlMockState>> =
+        std.sync.Shared.new_mutex<BtPwrctrlMockState>(BtPwrctrlMockState {
+            pbus_mode: 0u32, pbus_test: 0u32, pbus_status: 0u32, clk1: 0u32, top2c: 0u32,
+            tone0: 0u32, tone1: 0u32, tone2: 0u32, tone3: 0u32, i2c_ctrl: 0u32,
+            i2c_old: 0u32, i2c_resp: 0u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<BtPwrctrlMockState, u32>(state, |mut s: BtPwrctrlMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.pbus_mode }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.pbus_test }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.pbus_status }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { return s.clk1 }
+            if addr == C6_PHY_TOP_REG_2C { return s.top2c }
+            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0700_0000u32 }
+            if addr == C6_PHY_SAR_DOUT_BASE_REG + 4u64 { return 100u32 }
+            if addr == C6_PHY_FREQ_BUSY_REG { return 0x100u32 }
+            if addr == C6_PHY_TONE_CFG0_REG { return s.tone0 }
+            if addr == C6_PHY_TONE_CFG1_REG { return s.tone1 }
+            if addr == C6_PHY_TONE_CFG2_REG { return s.tone2 }
+            if addr == C6_PHY_TONE_CFG3_REG { return s.tone3 }
+            if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
+            if addr == C6_PHY_I2C_CTRL_REG { return s.i2c_ctrl }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 { return s.i2c_resp }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<BtPwrctrlMockState, ()>(state, |mut s: BtPwrctrlMockState| {
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { s.pbus_mode = value }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.pbus_test = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.pbus_status = value }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { s.clk1 = value }
+            if addr == C6_PHY_TOP_REG_2C { s.top2c = value }
+            if addr == C6_PHY_TONE_CFG0_REG { s.tone0 = value }
+            if addr == C6_PHY_TONE_CFG1_REG { s.tone1 = value }
+            if addr == C6_PHY_TONE_CFG2_REG { s.tone2 = value }
+            if addr == C6_PHY_TONE_CFG3_REG { s.tone3 = value }
+            if addr == C6_PHY_I2C_CTRL_REG { s.i2c_ctrl = value }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                if (value & 0x0100_0000u32) == 0u32 {
+                    s.i2c_resp = s.i2c_old << 16u32
+                } else {
+                    s.i2c_resp = 0u32
+                }
+            }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<BtPwrctrlMockState, ()>(state, |mut s: BtPwrctrlMockState| {
+            s.pbus_mode = 0u32; s.pbus_test = 0u32; s.pbus_status = 0u32; s.clk1 = 0u32; s.top2c = 0u32
+            s.tone0 = 0u32; s.tone1 = 0u32; s.tone2 = 0u32; s.tone3 = 0u32
+            s.i2c_ctrl = 0u32; s.i2c_old = 0u32; s.i2c_resp = 0u32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<BtPwrctrlMockState, u32>(state, |mut s: BtPwrctrlMockState| -> u32 {
+            if kind == 0u32 { return s.pbus_mode }
+            s.writes
+        })
+    }
+}
+
+priv fn bt_pwrctrl_no_delay(_us: u32) {}
+
+test "C6 ROM bt_tx_pwctrl_init_new skip and ran paths" {
+    provide { BtPwrctrlMockMmio } {
+        BtPwrctrlMock.reset()
+        let r0 = c6_rom_bt_tx_pwctrl_init_new(0x0000_8000u32, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 50u16, 0u16, 20i8, [0u8; 6], [256u16, 256u16, 256u16, 256u16], [0u8; 3], 0u8, [0u8; 3], 50u16, 60u16, bt_pwrctrl_no_delay, 4u64)
+        match r0 {
+            .Some(v) => { assert !v.ran; assert v.flags == 0x0000_8000u32 }
+            .None => assert false,
+        }
+        BtPwrctrlMock.reset()
+        let r1 = c6_rom_bt_tx_pwctrl_init_new(0u32, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 50u16, 0u16, 20i8, [0u8; 6], [256u16, 256u16, 256u16, 256u16], [0u8; 3], 0u8, [0u8; 3], 50u16, 60u16, bt_pwrctrl_no_delay, 4u64)
+        match r1 {
+            .Some(v) => {
+                assert v.ran
+                assert v.flags == 0x0000_8000u32
+                assert v.param_100 == 0u16
+                assert v.reg28 == 0u32
+                assert v.reg30 == 0u32
+            }
+            .None => assert false,
+        }
+        assert BtPwrctrlMock.get(1u32) > 0u32
+    }
+}

@@ -1,0 +1,855 @@
+namespace boot
+
+/// Test-only control and inspection surface for `Fake`.
+priv service TestEnv {
+    fn reset();
+    fn load(offset: u64, data: [u8]);
+    fn peek(addr: u64) -> u32;
+    fn entered() -> Option<u32>;
+    fn recovered() -> bool;
+}
+
+@derive(Copy, Eq)
+priv struct FakeReg {
+    addr: u64
+    value: u32
+}
+
+priv struct FakeState {
+    flash: Vec<u8>
+    regs: Vec<FakeReg>
+    entered_addr: Option<u32>
+    recovered_flag: bool
+}
+
+priv fn fake_empty() -> FakeState {
+    FakeState {
+        flash: Vec.new<u8>()
+        regs: Vec.new<FakeReg>()
+        entered_addr: .None
+        recovered_flag: false
+    }
+}
+
+/// In-memory flash, register/RAM file, and boot target recorder.
+priv layer Fake: Flash, soc.Mmio, BootTarget, TestEnv {
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> =
+        std.sync.Shared.new_mutex<FakeState>(fake_empty())
+
+    fn read_u32(offset: u64) -> u32 {
+        std.sync.Shared.with_mutex<FakeState, u32>(state, |mut st: FakeState| -> u32 {
+            if offset + 4u64 > st.flash.len() { return 0xFFFF_FFFFu32 }
+            let raw: [u8; 4] = [
+                st.flash[offset],
+                st.flash[offset + 1u64],
+                st.flash[offset + 2u64],
+                st.flash[offset + 3u64],
+            ]
+            u32_at(raw, 0u64)
+        })
+    }
+
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<FakeState, u32>(state, |mut st: FakeState| -> u32 {
+            let value: u32 = 0u32
+            for r in st.regs {
+                if r.addr == addr { value = r.value }
+            }
+            value
+        })
+    }
+
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            let found: bool = false
+            for r in mut st.regs {
+                if r.addr == addr {
+                    r.value = value
+                    found = true
+                }
+            }
+            if !found { st.regs.push(FakeReg { addr, value }) }
+        })
+    }
+
+    fn fence() {}
+
+    fn enter(entry_addr: u32) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            st.entered_addr = .Some(entry_addr)
+        })
+    }
+
+    fn recover() {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            st.recovered_flag = true
+        })
+    }
+
+    fn reset() {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            st.flash.clear()
+            st.regs.clear()
+            st.entered_addr = .None
+            st.recovered_flag = false
+        })
+    }
+
+    fn load(offset: u64, data: [u8]) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| {
+            let end: u64 = offset + data.len()
+            while st.flash.len() < end { st.flash.push(0xFFu8) }
+            let i: u64 = 0u64
+            while i < data.len() {
+                st.flash[offset + i] = data[i]
+                i += 1u64
+            }
+        })
+    }
+
+    fn peek(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<FakeState, u32>(state, |mut st: FakeState| -> u32 {
+            let value: u32 = 0u32
+            for r in st.regs {
+                if r.addr == addr { value = r.value }
+            }
+            value
+        })
+    }
+
+    fn entered() -> Option<u32> {
+        std.sync.Shared.with_mutex<FakeState, Option<u32>>(state, |mut st: FakeState| -> Option<u32> {
+            st.entered_addr
+        })
+    }
+
+    fn recovered() -> bool {
+        std.sync.Shared.with_mutex<FakeState, bool>(state, |mut st: FakeState| -> bool {
+            st.recovered_flag
+        })
+    }
+}
+
+@derive(Copy)
+priv struct FixtureSegment {
+    load_addr: u32
+    word: u32
+}
+
+priv fn make_partition(type_id: u8, subtype: u8, offset: u32, size: u32, label: str) -> Partition
+    requires label.len() <= 16u64
+{
+    let bytes: [u8; 16] = [0u8; 16]
+    let i: u64 = 0u64
+    while i < label.len() {
+        bytes[i] = label.byte(i)
+        i += 1u64
+    }
+    Partition {
+        type_id
+        subtype
+        offset
+        size
+        label: bytes
+        flags: 0u32
+    }
+}
+
+priv fn append_entry(mut b: std.bytes.Bytes, p: Partition) {
+    let raw: [u8; 32] = [0u8; 32]
+    encode_partition_entry(p, mut raw)
+    b.push_bytes(raw)
+}
+
+priv fn write_table(at: u64, parts: Vec<Partition>, with_md5: bool) needs { TestEnv } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for p in parts {
+        append_entry(mut b, p)
+    }
+    if with_md5 {
+        let digest: [u8; 16] = std.crypto.md5(b.view_of())
+        let rec: [u8; 32] = [0u8; 32]
+        put_u16_at(mut rec, 0u64, PARTITION_MAGIC_MD5)
+        let i: u64 = 0u64
+        while i < 16u64 {
+            rec[PARTITION_MD5_OFFSET + i] = digest[i]
+            i += 1u64
+        }
+        b.push_bytes(rec)
+    }
+    let end: [u8; 32] = [0xFFu8; 32]
+    b.push_bytes(end)
+    TestEnv.load(at, b.view_of())
+}
+
+/// Builds a one-or-more-segment ESP image. Each fixture segment carries one
+/// 32-bit data word (length 4).
+priv fn build_image(entry_addr: u32, segs: Vec<FixtureSegment>, with_hash: bool) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_byte(IMAGE_HEADER_MAGIC)
+    b.push_byte(segs.len().to_u8())
+    b.push_byte(IMAGE_SPI_MODE_DIO)
+    b.push_byte(0x22u8) // speed div4 (low nibble 2), 4MB (high nibble 2)
+    b.push_u32_le(entry_addr)
+    b.push_byte(0xEEu8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_u16_le(IMAGE_CHIP_ID_ESP32S3)
+    b.push_byte(0u8)
+    b.push_u16_le(0u16)
+    b.push_u16_le(0u16)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(if with_hash { 1u8 } else { 0u8 })
+
+    let checksum_word: u32 = IMAGE_CHECKSUM_INITIAL
+    for seg in segs {
+        b.push_u32_le(seg.load_addr)
+        b.push_u32_le(4u32)
+        b.push_u32_le(seg.word)
+        checksum_word ^= seg.word
+    }
+    let unpadded: u64 = b.len()
+    let padded_len: u64 = ((unpadded + 1u64 + 15u64) & ~15u64) - unpadded
+    let i: u64 = 0u64
+    while i < padded_len {
+        b.push_byte(0u8)
+        i += 1u64
+    }
+    let checksum: u8 = ((checksum_word & 0xFFu32).to_u8())
+        ^ (((checksum_word >> 8u32) & 0xFFu32).to_u8())
+        ^ (((checksum_word >> 16u32) & 0xFFu32).to_u8())
+        ^ (((checksum_word >> 24u32) & 0xFFu32).to_u8())
+    b.set(unpadded + padded_len - 1u64, checksum)
+    if with_hash {
+        let digest: [u8; 32] = std.crypto.sha256(b.view_of())
+        b.push_bytes(digest)
+    }
+    std.bytes.Bytes.into_vec(b)
+}
+
+priv fn write_image(at: u64, img: Vec<u8>) needs { TestEnv } {
+    TestEnv.load(at, img.view_of())
+}
+
+priv fn write_ota_entry(at: u64, seq: u32, state: u32, crc_ok: bool) needs { TestEnv } {
+    let rec: [u8; 32] = [0u8; 32]
+    put_u32_at(mut rec, 0u64, seq)
+    put_u32_at(mut rec, 24u64, state)
+    let crc: u32 = if crc_ok { ota_select_crc(seq) } else { ota_select_crc(seq) ^ 1u32 }
+    put_u32_at(mut rec, 28u64, crc)
+    TestEnv.load(at, rec)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn verify_hashed_budget() needs { Flash } fails { ImageError } {
+    let meta: ImageMetadata = verify_image(0x0001_0000u64, 0x0008_0000u64)?
+    assert meta.header.hash_appended
+}
+
+@budget(max_heap_allocs: 0)
+priv fn load_hashed_budget() needs { Flash, soc.Mmio } fails { ImageError } {
+    let meta: ImageMetadata = load_image(0x0001_0000u64, 0x0008_0000u64)?
+    assert meta.header.hash_appended
+}
+
+@budget(max_heap_allocs: 0)
+priv fn verify_table_budget() needs { Flash } fails { PartitionError } {
+    let count: u64 = verify_partition_table(PARTITION_TABLE_OFFSET, 0x0004_0000u64)?
+    assert count == 1u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn boot_budget() needs { Flash, soc.Mmio, BootTarget } {
+    let out: BootOutcome = boot(PARTITION_TABLE_OFFSET, 0x0004_0000u64)
+    assert out == .Booted { entry_addr: 0x4200_0000u32, partition_offset: 0x0001_0000u32 }
+}
+
+test "byte helpers and partition entry round trip" {
+    let raw: [u8; 8] = [0u8; 8]
+    put_u16_at(mut raw, 0u64, 0x1234u16)
+    put_u32_at(mut raw, 4u64, 0x89AB_CDEFu32)
+    assert u16_at(raw, 0u64) == 0x1234u16
+    assert u32_at(raw, 4u64) == 0x89AB_CDEFu32
+
+    let p: Partition = make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_FACTORY, 0x0001_0000u32, 0x0010_0000u32, "factory")
+    assert p.is_app() && p.is_factory_app() && !p.is_ota_app() && !p.is_ota_data()
+    assert partition_label_matches(p, "factory")
+    assert !partition_label_matches(p, "factor")
+    assert !partition_label_matches(p, "factory2")
+    let out: [u8; 32] = [0u8; 32]
+    encode_partition_entry(p, mut out)
+    let round: Partition = parse_partition_entry(out)?
+    assert round == p
+    let bad: [u8; 32] = [0u8; 32]
+    match try parse_partition_entry(bad) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == .BadMagic,
+    }
+}
+
+test "partition table verification, md5, bounds, and lookup" {
+    provide { Fake } {
+        TestEnv.reset()
+        let parts: Vec<Partition> = Vec.new<Partition>()
+        parts.push(make_partition(PART_TYPE_DATA, PART_SUBTYPE_DATA_OTA, 0x0000_D000u32, 0x0000_2000u32, "otadata"))
+        parts.push(make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_FACTORY, 0x0001_0000u32, 0x0010_0000u32, "factory"))
+        parts.push(make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_OTA_FLAG, 0x0011_0000u32, 0x0010_0000u32, "ota_0"))
+        write_table(PARTITION_TABLE_OFFSET, parts, true)
+        assert verify_partition_table(PARTITION_TABLE_OFFSET, 0x0040_0000u64)? == 3u64
+        let f: Partition = find_partition(PARTITION_TABLE_OFFSET, PART_TYPE_APP, PART_SUBTYPE_APP_FACTORY) ?? p_zero()
+        assert f.offset == 0x0001_0000u32
+        let by_label: Partition = find_partition_by_label(PARTITION_TABLE_OFFSET, "ota_0") ?? p_zero()
+        assert by_label.subtype == PART_SUBTYPE_APP_OTA_FLAG
+        assert find_partition_by_label(PARTITION_TABLE_OFFSET, "missing") is .None
+    }
+}
+
+priv fn p_zero() -> Partition {
+    let label: [u8; 16] = [0u8; 16]
+    Partition { type_id: 0xFFu8, subtype: 0xFFu8, offset: 0u32, size: 0u32, label, flags: 0u32 }
+}
+
+test "partition table rejects bad md5, bounds, and missing terminator" {
+    provide { Fake } {
+        TestEnv.reset()
+        let parts: Vec<Partition> = Vec.new<Partition>()
+        parts.push(make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_FACTORY, 0x0001_0000u32, 0x0010_0000u32, "factory"))
+        write_table(PARTITION_TABLE_OFFSET, parts, true)
+        // Corrupt one byte of the stored MD5 digest (MD5 record at entry index 1, byte 16).
+        let pos: u64 = PARTITION_TABLE_OFFSET + PARTITION_ENTRY_SIZE + PARTITION_MD5_OFFSET
+        let one: [u8; 1] = [0x00u8]
+        TestEnv.load(pos, one)
+        match try verify_partition_table(PARTITION_TABLE_OFFSET, 0x0040_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .Md5Mismatch,
+        }
+
+        TestEnv.reset()
+        let big: Vec<Partition> = Vec.new<Partition>()
+        big.push(make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_FACTORY, 0x003F_0000u32, 0x0002_0000u32, "big"))
+        write_table(PARTITION_TABLE_OFFSET, big, false)
+        match try verify_partition_table(PARTITION_TABLE_OFFSET, 0x0040_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .OutOfBounds,
+        }
+
+        // Missing terminator: first record valid, second is 0xFF? That is an end
+        // record; replace it with an invalid magic byte instead.
+        TestEnv.reset()
+        let one: Vec<Partition> = Vec.new<Partition>()
+        one.push(make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_FACTORY, 0x0001_0000u32, 0x0010_0000u32, "factory"))
+        let raw: [u8; 32] = [0u8; 32]
+        encode_partition_entry(one[0], mut raw)
+        TestEnv.load(PARTITION_TABLE_OFFSET, raw)
+        let badrec: [u8; 32] = [0x11u8; 32]
+        TestEnv.load(PARTITION_TABLE_OFFSET + PARTITION_ENTRY_SIZE, badrec)
+        match try verify_partition_table(PARTITION_TABLE_OFFSET, 0x0040_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .BadMagic,
+        }
+    }
+}
+
+test "image header parsing and validation" {
+    let segs: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+    segs.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 0x1122_3344u32 })
+    let img: Vec<u8> = build_image(0x4200_1000u32, segs, false)
+    let hdr: ImageHeader = parse_image_header(img.view_of())?
+    assert hdr.segment_count == 1u8
+    assert hdr.spi_mode == IMAGE_SPI_MODE_DIO
+    assert hdr.spi_speed == 2u8 && hdr.spi_size == 2u8
+    assert hdr.entry_addr == 0x4200_1000u32
+    assert hdr.wp_pin == 0xEEu8
+    assert hdr.chip_id == IMAGE_CHIP_ID_ESP32S3
+    assert !hdr.hash_appended
+
+    let bad_magic: [u8; 24] = [0u8; 24]
+    match try parse_image_header(bad_magic) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == .BadMagic,
+    }
+    // Unsupported chip id (ESP32 = 0x0000) with otherwise valid header fields.
+    let raw: [u8; 24] = [0u8; 24]
+    raw[0u64] = IMAGE_HEADER_MAGIC
+    raw[1u64] = 1u8
+    raw[2u64] = IMAGE_SPI_MODE_DIO
+    raw[3u64] = 0x22u8
+    put_u32_at(mut raw, 4u64, 0x4200_1000u32)
+    match try parse_image_header(raw) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == .UnsupportedChip,
+    }
+}
+
+test "segment action classification and entry validity" {
+    assert segment_action(soc.DROM_LOW.to_u32()) == .Map
+    assert segment_action(soc.IROM_LOW.to_u32()) == .Map
+    assert segment_action(soc.DRAM_LOW.to_u32()) == .Load
+    assert segment_action(soc.IRAM_LOW.to_u32()) == .Load
+    assert segment_action(soc.RTC_IRAM_LOW.to_u32()) == .Load
+    assert segment_action(0x100u32) == .Ignore
+    assert segment_action(soc.GPIO_BASE.to_u32()) == .Invalid
+    assert entry_addr_valid(soc.IROM_LOW.to_u32())
+    assert entry_addr_valid(soc.IRAM_LOW.to_u32())
+    assert !entry_addr_valid(soc.DRAM_LOW.to_u32())
+    assert !entry_addr_valid(0u32)
+}
+
+test "image verification with checksum and appended sha256" {
+    provide { Fake } {
+        TestEnv.reset()
+        let segs: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        segs.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 0xCAFE_BABEu32 })
+        let img: Vec<u8> = build_image(0x4200_1000u32, segs, true)
+        write_image(0x0001_0000u64, img)
+        let meta: ImageMetadata = verify_image(0x0001_0000u64, 0x0010_0000u64)?
+        assert meta.header.hash_appended
+        assert meta.image_len == img.len()
+        assert meta.checksum_offset == 47u64
+        assert meta.checksum == 0xDFu8
+
+        // Corrupt a data word -> checksum fails.
+        let corrupt: [u8; 4] = [0u8; 4]
+        TestEnv.load(0x0001_0000u64 + 32u64, corrupt)
+        match try verify_image(0x0001_0000u64, 0x0010_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .BadChecksum,
+        }
+
+        // Restore data, corrupt the appended hash -> hash fails.
+        TestEnv.reset()
+        let segs2: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        segs2.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 0xCAFE_BABEu32 })
+        let img2: Vec<u8> = build_image(0x4200_1000u32, segs2, true)
+        write_image(0x0001_0000u64, img2)
+        let hash_off: u64 = 0x0001_0000u64 + img2.len() - IMAGE_HASH_LEN
+        let flip: [u8; 1] = [0x00u8]
+        TestEnv.load(hash_off, flip)
+        match try verify_image(0x0001_0000u64, 0x0010_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .BadHash,
+        }
+    }
+}
+
+test "image load copies DRAM segment and maps DROM segment" {
+    provide { Fake } {
+        TestEnv.reset()
+        let segs: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        segs.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 0xDEAD_BEEFu32 })
+        let img: Vec<u8> = build_image(0x4200_1000u32, segs, false)
+        write_image(0x0001_0000u64, img)
+        let meta: ImageMetadata = load_image(0x0001_0000u64, 0x0010_0000u64)?
+        assert meta.header.entry_addr == 0x4200_1000u32
+        assert TestEnv.peek(soc.DRAM_LOW) == 0xDEAD_BEEFu32
+
+        // Mapped DROM segment: image at 0x20000, data offset 32, load address
+        // has matching page offset 32.
+        TestEnv.reset()
+        let msegs: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        let load_addr: u32 = (soc.DROM_LOW + 32u64).to_u32()
+        msegs.push(FixtureSegment { load_addr, word: 0x0102_0304u32 })
+        let mimg: Vec<u8> = build_image(0x4200_1000u32, msegs, false)
+        write_image(0x0002_0000u64, mimg)
+        let mapped_meta: ImageMetadata = load_image(0x0002_0000u64, 0x0010_0000u64)?
+        assert mapped_meta.header.entry_addr == 0x4200_1000u32
+        let entry: u32 = TestEnv.peek(soc.MMU_TABLE_BASE)
+        assert soc.mmu_entry_valid(entry)
+        assert soc.mmu_decode_page_addr(entry) == 0x0002_0000u64
+        assert !soc.is_internal_ram(soc.DROM_LOW)
+    }
+}
+
+test "image load rejects invalid image before writing memory" {
+    provide { Fake } {
+        TestEnv.reset()
+        let segs: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        segs.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 0x1234_5678u32 })
+        let img: Vec<u8> = build_image(0x4200_1000u32, segs, false)
+        write_image(0x0001_0000u64, img)
+        // Flip checksum byte (offset 47).
+        TestEnv.load(0x0001_0000u64 + 47u64, [0x00u8])
+        match try load_image(0x0001_0000u64, 0x0010_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .BadChecksum,
+        }
+        assert TestEnv.peek(soc.DRAM_LOW) == 0u32
+    }
+}
+
+test "image verifies rejects malformed headers, segments, bounds, and addresses" {
+    provide { Fake } {
+        // Too many segments.
+        TestEnv.reset()
+        let segs: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        segs.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 1u32 })
+        let base: Vec<u8> = build_image(0x4200_1000u32, segs, false)
+        write_image(0x0001_0000u64, base)
+        TestEnv.load(0x0001_0000u64 + 1u64, [17u8])
+        match try verify_image(0x0001_0000u64, 0x0010_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .TooManySegments,
+        }
+
+        // Bad SPI mode.
+        TestEnv.reset()
+        let s1: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        s1.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 1u32 })
+        write_image(0x0001_0000u64, build_image(0x4200_1000u32, s1, false))
+        TestEnv.load(0x0001_0000u64 + 2u64, [6u8])
+        match try verify_image(0x0001_0000u64, 0x0010_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .BadSpiConfig,
+        }
+
+        // Invalid entry address (DRAM is data, not code).
+        TestEnv.reset()
+        let s2: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        s2.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 1u32 })
+        write_image(0x0001_0000u64, build_image(soc.DRAM_LOW.to_u32(), s2, false))
+        match try verify_image(0x0001_0000u64, 0x0010_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .BadEntry,
+        }
+
+        // Unaligned segment length.
+        TestEnv.reset()
+        let s3: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        s3.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 1u32 })
+        write_image(0x0001_0000u64, build_image(0x4200_1000u32, s3, false))
+        let raw3: [u8; 4] = [0u8; 4]
+        put_u32_at(mut raw3, 0u64, 3u32)
+        TestEnv.load(0x0001_0000u64 + 28u64, raw3)
+        match try verify_image(0x0001_0000u64, 0x0010_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .BadSegment,
+        }
+
+        // Peripheral load address is invalid.
+        TestEnv.reset()
+        let s4: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        s4.push(FixtureSegment { load_addr: soc.GPIO_BASE.to_u32(), word: 1u32 })
+        write_image(0x0001_0000u64, build_image(0x4200_1000u32, s4, false))
+        match try verify_image(0x0001_0000u64, 0x0010_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .BadLoadAddress,
+        }
+
+        // Mapped segment page-offset mismatch: DROM address starts at page+0,
+        // while its data sits at image offset 0x10020 (page+32).
+        TestEnv.reset()
+        let s5: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        s5.push(FixtureSegment { load_addr: soc.DROM_LOW.to_u32(), word: 1u32 })
+        write_image(0x0001_0000u64, build_image(0x4200_1000u32, s5, false))
+        match try verify_image(0x0001_0000u64, 0x0010_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .UnalignedSegment,
+        }
+
+        // Partition size too small.
+        TestEnv.reset()
+        let s6: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        s6.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 1u32 })
+        write_image(0x0001_0000u64, build_image(0x4200_1000u32, s6, false))
+        match try verify_image(0x0001_0000u64, 16u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .Truncated,
+        }
+    }
+}
+
+test "multiple segments load in order" {
+    provide { Fake } {
+        TestEnv.reset()
+        let segs: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        segs.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 0xAAAA_0001u32 })
+        segs.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32() + 4u32, word: 0xBBBB_0002u32 })
+        write_image(0x0001_0000u64, build_image(0x4200_1000u32, segs, true))
+        let meta: ImageMetadata = load_image(0x0001_0000u64, 0x0010_0000u64)?
+        assert meta.header.segment_count == 2u8
+        assert TestEnv.peek(soc.DRAM_LOW) == 0xAAAA_0001u32
+        assert TestEnv.peek(soc.DRAM_LOW + 4u64) == 0xBBBB_0002u32
+    }
+}
+
+test "partition table with no terminator rejects" {
+    provide { Fake } {
+        TestEnv.reset()
+        let p: Partition = make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_FACTORY, 0x0001_0000u32, 0x0010_0000u32, "factory")
+        let raw: [u8; 32] = [0u8; 32]
+        encode_partition_entry(p, mut raw)
+        let i: u64 = 0u64
+        while i < PARTITION_TABLE_MAX_ENTRIES {
+            TestEnv.load(PARTITION_TABLE_OFFSET + i * PARTITION_ENTRY_SIZE, raw)
+            i += 1u64
+        }
+        match try verify_partition_table(PARTITION_TABLE_OFFSET, 0x0040_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .NoTerminator,
+        }
+
+        // End magic 0xFFFF with wrong type/subtype is not a valid end record.
+        TestEnv.reset()
+        let q: Partition = make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_FACTORY, 0x0001_0000u32, 0x0010_0000u32, "factory")
+        let qraw: [u8; 32] = [0u8; 32]
+        encode_partition_entry(q, mut qraw)
+        TestEnv.load(PARTITION_TABLE_OFFSET, qraw)
+        let bad_end: [u8; 32] = [0xFFu8; 32]
+        bad_end[2u64] = 0x00u8
+        TestEnv.load(PARTITION_TABLE_OFFSET + PARTITION_ENTRY_SIZE, bad_end)
+        match try verify_partition_table(PARTITION_TABLE_OFFSET, 0x0040_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .BadMagic,
+        }
+    }
+}
+
+test "ota select entry crc validation and active selection" {
+    assert ota_select_crc(1u32) == std.hash.crc32([1u8, 0u8, 0u8, 0u8])
+    provide { Fake } {
+        TestEnv.reset()
+        write_ota_entry(0x0000_D000u64, 1u32, OTA_IMG_VALID, true)
+        let e: OtaSelectEntry = read_ota_select_entry(0x0000_D000u64)
+        assert e.ota_seq == 1u32 && ota_select_valid(e)
+        write_ota_entry(0x0000_E000u64, 2u32, OTA_IMG_VALID, true)
+        assert active_ota_seq(0x0000_D000u64) == .Some(2u32)
+        // Invalid CRC on entry 1 falls back to entry 0.
+        write_ota_entry(0x0000_E000u64, 2u32, OTA_IMG_VALID, false)
+        assert active_ota_seq(0x0000_D000u64) == .Some(1u32)
+        // Aborted state is not selectable.
+        write_ota_entry(0x0000_D000u64, 1u32, OTA_IMG_ABORTED, true)
+        assert active_ota_seq(0x0000_D000u64) is .None
+        assert ota_seq_to_slot(1u32, 2u64) == .Some(0u64)
+        assert ota_seq_to_slot(2u32, 2u64) == .Some(1u64)
+        assert ota_seq_to_slot(3u32, 2u64) == .Some(0u64)
+        assert ota_seq_to_slot(0u32, 2u64) is .None
+    }
+}
+
+test "startup cache configuration and cpu clock sequencing" {
+    provide { Fake } {
+        TestEnv.reset()
+        enable_default_caches()
+        assert soc.cache_is_enabled(.Data)
+        assert soc.cache_is_enabled(.Instruction)
+        assert soc.FIELD_CACHE_SIZE_MODE.read(soc.EXTMEM_DCACHE_CTRL_REG) == 0u32
+        assert soc.FIELD_DCACHE_BLOCKSIZE_MODE.read(soc.EXTMEM_DCACHE_CTRL_REG) == 0u32
+        configure_caches(CacheConfig {
+            data_large: true
+            instruction_large: true
+            data_block_mode: 1u32
+            instruction_block_mode: 1u32
+        })
+        assert soc.cache_is_enabled(.Data) && soc.cache_is_enabled(.Instruction)
+        assert soc.FIELD_CACHE_SIZE_MODE.read(soc.EXTMEM_DCACHE_CTRL_REG) == 1u32
+        assert soc.FIELD_DCACHE_BLOCKSIZE_MODE.read(soc.EXTMEM_DCACHE_CTRL_REG) == 1u32
+        assert soc.FIELD_ICACHE_WAY_MODE.read(soc.EXTMEM_ICACHE_CTRL_REG) == 0u32
+
+        configure_cpu_clock(.Pll, .Mhz240, 2u32)
+        assert soc.cpu_clock_source() == .Some(.Pll)
+        assert soc.cpu_pll_freq() == .Some(.Mhz240)
+        assert soc.cpu_pre_divider() == 2u32
+    }
+}
+
+test "boot prefers OTA-selected slot, falls back to factory, then recovery" {
+    provide { Fake } {
+        TestEnv.reset()
+        let parts: Vec<Partition> = Vec.new<Partition>()
+        parts.push(make_partition(PART_TYPE_DATA, PART_SUBTYPE_DATA_OTA, 0x0000_D000u32, 0x0000_2000u32, "otadata"))
+        parts.push(make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_FACTORY, 0x0001_0000u32, 0x0010_0000u32, "factory"))
+        parts.push(make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_OTA_FLAG, 0x0011_0000u32, 0x0010_0000u32, "ota_0"))
+        parts.push(make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_OTA_FLAG + 1u8, 0x0021_0000u32, 0x0010_0000u32, "ota_1"))
+        write_table(PARTITION_TABLE_OFFSET, parts, true)
+
+        let fsegs: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        fsegs.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 0x10u32 })
+        write_image(0x0001_0000u64, build_image(0x4200_0000u32, fsegs, false))
+        let s0: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        s0.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32() + 4u32, word: 0x11u32 })
+        write_image(0x0011_0000u64, build_image(0x4200_0010u32, s0, false))
+        let s1: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        s1.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32() + 8u32, word: 0x12u32 })
+        write_image(0x0021_0000u64, build_image(0x4200_0020u32, s1, false))
+
+        // Valid OTA data selects slot 1 (seq 2).
+        write_ota_entry(0x0000_D000u64, 2u32, OTA_IMG_VALID, true)
+        let out1: BootOutcome = boot(PARTITION_TABLE_OFFSET, 0x0040_0000u64)
+        assert out1 == .Booted { entry_addr: 0x4200_0020u32, partition_offset: 0x0021_0000u32 }
+        assert TestEnv.entered() == .Some(0x4200_0020u32)
+        assert !TestEnv.recovered()
+
+        // Corrupt OTA slot 1 image -> selected slot invalid, falls back to factory.
+        TestEnv.reset()
+        write_table(PARTITION_TABLE_OFFSET, parts, true)
+        write_image(0x0001_0000u64, build_image(0x4200_0000u32, fsegs, false))
+        write_image(0x0011_0000u64, build_image(0x4200_0010u32, s0, false))
+        write_image(0x0021_0000u64, build_image(0x4200_0020u32, s1, false))
+        write_ota_entry(0x0000_D000u64, 2u32, OTA_IMG_VALID, true)
+        TestEnv.load(0x0021_0000u64, [0x00u8]) // bad magic
+        let out2: BootOutcome = boot(PARTITION_TABLE_OFFSET, 0x0040_0000u64)
+        assert out2 == .Booted { entry_addr: 0x4200_0000u32, partition_offset: 0x0001_0000u32 }
+
+        // No valid app (factory + ota0 corrupted) -> recovery.
+        TestEnv.reset()
+        write_table(PARTITION_TABLE_OFFSET, parts, true)
+        write_image(0x0001_0000u64, build_image(0x4200_0000u32, fsegs, false))
+        write_image(0x0011_0000u64, build_image(0x4200_0010u32, s0, false))
+        write_image(0x0021_0000u64, build_image(0x4200_0020u32, s1, false))
+        TestEnv.load(0x0001_0000u64, [0x00u8])
+        TestEnv.load(0x0011_0000u64, [0x00u8])
+        TestEnv.load(0x0021_0000u64, [0x00u8])
+        let out3: BootOutcome = boot(PARTITION_TABLE_OFFSET, 0x0040_0000u64)
+        assert out3 == .Recovery
+        assert TestEnv.recovered()
+        assert TestEnv.entered() is .None
+
+        // Invalid partition table -> recovery.
+        TestEnv.reset()
+        let out4: BootOutcome = boot(PARTITION_TABLE_OFFSET, 0x0040_0000u64)
+        assert out4 == .Recovery
+        assert TestEnv.recovered()
+    }
+}
+
+test "image rejects load segment crossing RAM window" {
+    provide { Fake } {
+        TestEnv.reset()
+        let segs: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        segs.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 0x1234_5678u32 })
+        write_image(0x0001_0000u64, build_image(0x4200_1000u32, segs, false))
+        // Start at the last DRAM word, then extend the segment to 8 bytes.
+        let load_addr: [u8; 4] = [0u8; 4]
+        put_u32_at(mut load_addr, 0u64, (soc.DRAM_HIGH - 4u64).to_u32())
+        TestEnv.load(0x0001_0000u64 + 24u64, load_addr)
+        let len: [u8; 4] = [0u8; 4]
+        put_u32_at(mut len, 0u64, 8u32)
+        TestEnv.load(0x0001_0000u64 + 28u64, len)
+        match try verify_image(0x0001_0000u64, 0x0010_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .BadLoadAddress,
+        }
+        match try load_image(0x0001_0000u64, 0x0010_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .BadLoadAddress,
+        }
+        assert TestEnv.peek(soc.DRAM_HIGH - 4u64) == 0u32
+    }
+}
+
+test "image ignores reserved low-address segment data" {
+    provide { Fake } {
+        TestEnv.reset()
+        let segs: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        segs.push(FixtureSegment { load_addr: 0x100u32, word: 0x55u32 })
+        write_image(0x0001_0000u64, build_image(0x4200_1000u32, segs, false))
+        match segment_action(0x100u32) {
+            .Ignore => (),
+            _ => assert false,
+        }
+        let meta: ImageMetadata = load_image(0x0001_0000u64, 0x0010_0000u64)?
+        assert meta.checksum == (IMAGE_CHECKSUM_INITIAL ^ 0x55u32).to_u8()
+        assert TestEnv.peek(0x100u64) == 0u32
+    }
+}
+
+test "verify and load of hashed image allocate zero heap blocks" {
+    provide { Fake } {
+        TestEnv.reset()
+        let segs: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        segs.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 0x00C0_FFEEu32 })
+        write_image(0x0001_0000u64, build_image(0x4200_1000u32, segs, true))
+        verify_hashed_budget()?
+        // Pre-create the test register entry so the recording layer does not
+        // grow its Vec during the zero-allocation load check.
+        soc.reg_write32(soc.DRAM_LOW, 0u32)
+        load_hashed_budget()?
+    }
+}
+
+test "partition table rejects misaligned, overlapping, and out-of-window tables" {
+    provide { Fake } {
+        TestEnv.reset()
+        let mis: Vec<Partition> = Vec.new<Partition>()
+        mis.push(make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_FACTORY, 0x0001_0100u32, 0x0010_0000u32, "mis"))
+        write_table(PARTITION_TABLE_OFFSET, mis, false)
+        match try verify_partition_table(PARTITION_TABLE_OFFSET, 0x0040_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .Misaligned,
+        }
+
+        TestEnv.reset()
+        let ov: Vec<Partition> = Vec.new<Partition>()
+        ov.push(make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_FACTORY, 0x0001_0000u32, 0x0002_0000u32, "a"))
+        ov.push(make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_OTA_FLAG, 0x0002_0000u32, 0x0001_0000u32, "ota_0"))
+        write_table(PARTITION_TABLE_OFFSET, ov, true)
+        match try verify_partition_table(PARTITION_TABLE_OFFSET, 0x0040_0000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .Overlap,
+        }
+
+        TestEnv.reset()
+        match try verify_partition_table(PARTITION_TABLE_OFFSET, 0x0000_8000u64) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e == .OutOfBounds,
+        }
+    }
+}
+
+test "ota selection does not alias test subtype when ota count exceeds 16" {
+    provide { Fake } {
+        TestEnv.reset()
+        let parts: Vec<Partition> = Vec.new<Partition>()
+        parts.push(make_partition(PART_TYPE_DATA, PART_SUBTYPE_DATA_OTA, 0x0000_D000u32, 0x0000_2000u32, "otadata"))
+        parts.push(make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_FACTORY, 0x0001_0000u32, 0x0000_1000u32, "factory"))
+        let i: u64 = 0u64
+        while i < 17u64 {
+            let subtype: u8 = PART_SUBTYPE_APP_OTA_FLAG + (i % 16u64).to_u8()
+            parts.push(make_partition(
+                PART_TYPE_APP,
+                subtype,
+                (0x0001_1000u32 + (i.to_u32() * 0x1000u32)),
+                0x0000_1000u32,
+                "ota_dup",
+            ))
+            i += 1u64
+        }
+        parts.push(make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_TEST, 0x0002_2000u32, 0x0000_1000u32, "test"))
+        write_table(PARTITION_TABLE_OFFSET, parts, true)
+
+        let fsegs: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        fsegs.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 0xA1u32 })
+        write_image(0x0001_0000u64, build_image(0x4200_0000u32, fsegs, false))
+        let tsegs: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        tsegs.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32() + 4u32, word: 0xB2u32 })
+        write_image(0x0002_2000u64, build_image(0x4200_00B0u32, tsegs, false))
+
+        // seq 17 -> slot (16 % 17) = 16; must not map to subtype 0x20 TEST.
+        write_ota_entry(0x0000_D000u64, 17u32, OTA_IMG_VALID, true)
+        let out: BootOutcome = boot(PARTITION_TABLE_OFFSET, 0x0004_0000u64)
+        assert out == .Booted { entry_addr: 0x4200_0000u32, partition_offset: 0x0001_0000u32 }
+        assert TestEnv.entered() == .Some(0x4200_0000u32)
+    }
+}
+
+test "partition verification and boot path allocate zero heap blocks" {
+    provide { Fake } {
+        TestEnv.reset()
+        let parts: Vec<Partition> = Vec.new<Partition>()
+        parts.push(make_partition(PART_TYPE_APP, PART_SUBTYPE_APP_FACTORY, 0x0001_0000u32, 0x0000_1000u32, "factory"))
+        write_table(PARTITION_TABLE_OFFSET, parts, true)
+        let segs: Vec<FixtureSegment> = Vec.new<FixtureSegment>()
+        segs.push(FixtureSegment { load_addr: soc.DRAM_LOW.to_u32(), word: 0x0BAD_F00Du32 })
+        write_image(0x0001_0000u64, build_image(0x4200_0000u32, segs, true))
+        verify_table_budget()?
+        // Pre-create the test register entry so the recording layer does not
+        // grow its Vec during the zero-allocation boot check.
+        soc.reg_write32(soc.DRAM_LOW, 0u32)
+        boot_budget()
+        assert TestEnv.entered() == .Some(0x4200_0000u32)
+    }
+}

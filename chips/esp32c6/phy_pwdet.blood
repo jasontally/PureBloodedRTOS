@@ -1,0 +1,98 @@
+/// Pure-Blood ESP32-C6 PHY power-detect enable helpers from ROM `rom.phy`
+/// (`rom_pwdet_sar2_init`, `rom_en_pwdet`, `tx_pwctrl_bg_init`).
+namespace esp32c6
+
+pub const C6_PHY_LP_WDT_54_REG: u64 = 0x600B_1C54u64
+
+/// `rom_pwdet_sar2_init` from ROM: sets PWDET CFG1 bits 12/13, clears bit 9,
+/// writes CFG4 = 0x16A, and sets bit 31 of LP_WDT+0x54 (clearing bits 29..31
+/// first).
+pub fn c6_phy_rom_pwdet_sar2_init() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_PWDET_CFG1_REG)
+    soc.reg_write32(C6_PHY_PWDET_CFG1_REG, a | 0x0000_3000u32)
+    let b = soc.reg_read32(C6_PHY_PWDET_CFG1_REG)
+    soc.reg_write32(C6_PHY_PWDET_CFG1_REG, b & 0xFFFF_FDFFu32)
+    soc.reg_write32(C6_PHY_PWDET_CFG4_REG, 0x0000_016Au32)
+    let c = soc.reg_read32(C6_PHY_LP_WDT_54_REG)
+    soc.reg_write32(C6_PHY_LP_WDT_54_REG, (c & 0x1FFF_FFFFu32) | 0x8000_0000u32)
+}
+
+/// `rom_en_pwdet` from ROM: clears PWDET CFG0 bits 2, 1, and 3 in that order,
+/// then calls `rom_pwdet_sar2_init`.
+pub fn c6_phy_rom_en_pwdet() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_PWDET_CFG0_REG)
+    soc.reg_write32(C6_PHY_PWDET_CFG0_REG, a & 0xFFFF_FFFBu32)
+    let b = soc.reg_read32(C6_PHY_PWDET_CFG0_REG)
+    soc.reg_write32(C6_PHY_PWDET_CFG0_REG, b & 0xFFFF_FFFDu32)
+    let c = soc.reg_read32(C6_PHY_PWDET_CFG0_REG)
+    soc.reg_write32(C6_PHY_PWDET_CFG0_REG, c & 0xFFFF_FFF7u32)
+    c6_phy_rom_pwdet_sar2_init()
+}
+
+/// `tx_pwctrl_bg_init` from ROM: calls `rom_en_pwdet`, then sets bit 16 of
+/// PWDET CFG0.
+pub fn c6_phy_tx_pwctrl_bg_init() needs { soc.Mmio } {
+    c6_phy_rom_en_pwdet()
+    let a = soc.reg_read32(C6_PHY_PWDET_CFG0_REG)
+    soc.reg_write32(C6_PHY_PWDET_CFG0_REG, a | 0x0001_0000u32)
+}
+
+@derive(Copy)
+priv struct PwdetMockState {
+    cfg0: u32,
+    cfg1: u32,
+    cfg4: u32,
+    wdt54: u32,
+}
+
+priv service PwdetMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer PwdetMockMmio: soc.Mmio, PwdetMock {
+    let state: std.sync.Shared<std.sync.Mutex<PwdetMockState>> =
+        std.sync.Shared.new_mutex<PwdetMockState>(PwdetMockState { cfg0: 0u32, cfg1: 0u32, cfg4: 0u32, wdt54: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PwdetMockState, u32>(state, |mut s: PwdetMockState| -> u32 {
+            if addr == C6_PHY_PWDET_CFG0_REG { return s.cfg0 }
+            if addr == C6_PHY_PWDET_CFG1_REG { return s.cfg1 }
+            if addr == C6_PHY_PWDET_CFG4_REG { return s.cfg4 }
+            if addr == C6_PHY_LP_WDT_54_REG { return s.wdt54 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PwdetMockState, ()>(state, |mut s: PwdetMockState| {
+            if addr == C6_PHY_PWDET_CFG0_REG { s.cfg0 = value }
+            if addr == C6_PHY_PWDET_CFG1_REG { s.cfg1 = value }
+            if addr == C6_PHY_PWDET_CFG4_REG { s.cfg4 = value }
+            if addr == C6_PHY_LP_WDT_54_REG { s.wdt54 = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PwdetMockState, ()>(state, |mut s: PwdetMockState| {
+            s.cfg0 = 0u32; s.cfg1 = 0u32; s.cfg4 = 0u32; s.wdt54 = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<PwdetMockState, u32>(state, |mut s: PwdetMockState| -> u32 {
+            if kind == 0u32 { return s.cfg0 }
+            if kind == 1u32 { return s.cfg1 }
+            if kind == 2u32 { return s.cfg4 }
+            s.wdt54
+        })
+    }
+}
+
+test "PHY power-detect enable sequence with fake Mmio" {
+    provide { PwdetMockMmio } {
+        PwdetMock.reset()
+        c6_phy_tx_pwctrl_bg_init()
+        assert PwdetMock.get(0u32) == 0x0001_0000u32
+        assert PwdetMock.get(1u32) == 0x0000_3000u32
+        assert PwdetMock.get(2u32) == 0x0000_016Au32
+        assert PwdetMock.get(3u32) == 0x8000_0000u32
+    }
+}

@@ -1,0 +1,191 @@
+/// ESP32-C6 PHY frequency-switch control bits (pure-Blood translation of the
+/// non-ROM wrappers in libphy.a phy_hw_freq.o and ROM freq_chan_en_sw).
+/// This toggles the PHY frequency-switch hardware; setting the actual RF
+/// synthesizer frequency still requires the ROM PLL/I2C routines.
+namespace esp32c6
+
+pub const C6_PHY_FREQ_CTRL_REG: u64 = 0x600A_00C0u64
+pub const C6_PHY_FREQ_BUSY_REG: u64 = 0x600A_00CCu64
+pub const C6_PHY_FREQ_BUSY_BIT: u32 = 0x100u32
+
+pub fn phy_freq_reg_init_value(old: u32) -> u32 { (old & 0x5BFF_BFFFu32) | 0x0200_0000u32 }
+// Both phy_en_hw_set_freq_new and phy_dis_hw_set_freq_new start by clearing
+// bits 27..28 (the en path returns here; the dis path's later bit-28 set and
+// busy wait are not ported yet).
+pub fn phy_freq_en_hw_value(old: u32) -> u32 { old & 0xE7FF_FFFFu32 }
+pub fn phy_freq_dis_hw_value(old: u32) -> u32 { old & 0xE7FF_FFFFu32 }
+pub fn phy_freq_chan_en_s0(old: u32, a0: u32) -> u32 { (old & 0xFFFC_000Fu32) | ((a0 << 7u32) & 0x0000_3FF0u32) }
+pub fn phy_freq_chan_en_s1(old: u32) -> u32 { old | 0x0000_4000u32 }
+pub fn phy_freq_chan_en_s2(old: u32) -> u32 { old & 0xFFFF_BFFFu32 }
+
+
+pub const C6_PHY_NRX_FREQ_REG: u64 = 0x600A_7848u64
+
+/// `chan_to_freq(channel)` from C6 ROM: 2.4 GHz channel to frequency in MHz
+/// (channel 0 gives 0x967; channels 1..13: 5*n + 0x967; channel 14: 0x9B4;
+/// values above 14 are returned unchanged).
+pub fn phy_chan_to_freq(channel: u32) -> u32 {
+    if channel > 14u32 { return channel }
+    if channel == 14u32 { return 0x9B4u32 }
+    (channel * 5u32 + 0x967u32) & 0xFFFFu32
+}
+
+/// `nrx_freq_set(freq)` register update: keeps the clock-select byte in bits
+/// 24..31 and replaces bits 0..23 with (0x50 << select) / freq. Shift count is
+/// masked to RV32's low 5 bits. The ROM uses signed `div`, so the numerator and
+/// divisor are divided as i32 before masking to 24 bits. A zero freq returns
+/// `old` unchanged instead of the ROM's divide trap.
+pub fn phy_nrx_freq_set_value(old: u32, freq: u32) -> u32 {
+    if freq == 0u32 { return old }
+    let shift: u32 = ((old >> 24u32) & 0xFFu32) & 31u32
+    let num: i32 = (0x50u32 << shift).to_i32()
+    let q: i32 = num / freq.to_i32()
+    let div: u32 = q.to_u32() & 0x00FF_FFFFu32
+    (old & 0xFF00_0000u32) | div
+}
+
+pub fn c6_phy_nrx_freq_set(freq: u32) needs { soc.Mmio } {
+    if freq == 0u32 { return }
+    let old = soc.reg_read32(C6_PHY_NRX_FREQ_REG)
+    soc.reg_write32(C6_PHY_NRX_FREQ_REG, phy_nrx_freq_set_value(old, freq))
+}
+
+/// `write_chan_freq(channel)` from C6 ROM: channel -> frequency word, minus
+/// 0x60 as the 8-bit channel field for the frequency-switch register.
+pub fn c6_phy_write_chan_freq(channel: u32, delay_us: fn(u32) -> ()) needs { soc.Mmio } {
+    let freq: u32 = phy_chan_to_freq(channel)
+    let field: u32 = (freq.wrapping_sub(0x60u32)) & 0xFFu32
+    c6_phy_freq_chan_en_sw(field, delay_us)
+}
+
+/// `freq_chan_en_sw(a0)` from C6 ROM: programs channel field bits 4..13,
+/// pulses bit 14, waits 1 us, then clears it.
+pub fn c6_phy_freq_chan_en_sw(a0: u32, delay_us: fn(u32) -> ()) needs { soc.Mmio } {
+    let v0 = soc.reg_read32(C6_PHY_FREQ_CTRL_REG)
+    soc.reg_write32(C6_PHY_FREQ_CTRL_REG, phy_freq_chan_en_s0(v0, a0))
+    let v1 = soc.reg_read32(C6_PHY_FREQ_CTRL_REG)
+    soc.reg_write32(C6_PHY_FREQ_CTRL_REG, phy_freq_chan_en_s1(v1))
+    delay_us(1u32)
+    let v2 = soc.reg_read32(C6_PHY_FREQ_CTRL_REG)
+    soc.reg_write32(C6_PHY_FREQ_CTRL_REG, phy_freq_chan_en_s2(v2))
+}
+
+/// `ram_set_chan_freq_sw_start(a0)` from phy_hw_freq.o: enables the channel
+/// switch, waits 10 us, then polls the PHY busy-done bit 8 at 0x600A00CC.
+/// ROM callers also pass a1=offset and a2=band, but the callee body forwards
+/// only a0 to freq_chan_en_sw and ignores a1/a2 (verified in
+/// docs/reviews/c6-bt-gain-wrap-evidence.txt).
+pub fn c6_phy_freq_set_chan_sw_start(a0: u32, delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    c6_phy_freq_chan_en_sw(a0, delay_us)
+    delay_us(10u32)
+    let polls: u64 = 0u64
+    while polls < max_polls {
+        if (soc.reg_read32(C6_PHY_FREQ_BUSY_REG) & C6_PHY_FREQ_BUSY_BIT) != 0u32 { return true }
+        polls += 1u64
+    }
+    false
+}
+
+test "PHY frequency switch masks match libphy/ROM stages" {
+    assert phy_freq_reg_init_value(0xFFFF_FFFFu32) == 0x5BFF_BFFFu32
+    assert phy_freq_reg_init_value(0u32) == 0x0200_0000u32
+    assert phy_freq_en_hw_value(0xFFFF_FFFFu32) == 0xE7FF_FFFFu32
+    assert phy_freq_chan_en_s0(0xFFFF_FFFFu32, 0x25u32) == 0xFFFC_128Fu32
+    assert phy_freq_chan_en_s1(0u32) == 0x0000_4000u32
+    assert phy_freq_chan_en_s2(0xFFFF_FFFFu32) == 0xFFFF_BFFFu32
+    assert phy_chan_to_freq(1u32) == 0x96Cu32
+    assert phy_chan_to_freq(6u32) == 0x985u32
+    assert phy_chan_to_freq(13u32) == 0x9A8u32
+    assert phy_chan_to_freq(14u32) == 0x9B4u32
+    assert phy_chan_to_freq(15u32) == 15u32
+    assert phy_nrx_freq_set_value(0x1000_0000u32, 0x985u32) == 0x1000_0867u32
+    assert phy_nrx_freq_set_value(0x1900_0000u32, 2437u32) == 0x19F5_EA5Du32
+    assert phy_nrx_freq_set_value(0x1000_1234u32, 0u32) == 0x1000_1234u32
+}
+
+@derive(Copy)
+priv struct FreqMockState { ctrl: u32, busy: u32, polls: u64 }
+
+priv service FreqMock {
+    fn set_busy(v: u32)
+    fn polls() -> u64
+    fn ctrl() -> u32
+}
+
+priv layer FreqMockMmio: soc.Mmio, FreqMock {
+    let state: std.sync.Shared<std.sync.Mutex<FreqMockState>> =
+        std.sync.Shared.new_mutex<FreqMockState>(FreqMockState { ctrl: 0u32, busy: 0u32, polls: 0u64 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<FreqMockState, u32>(state, |mut s: FreqMockState| -> u32 {
+            if addr == C6_PHY_FREQ_CTRL_REG { return s.ctrl }
+            if addr == C6_PHY_FREQ_BUSY_REG {
+                s.polls += 1u64
+                return s.busy
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<FreqMockState, ()>(state, |mut s: FreqMockState| {
+            if addr == C6_PHY_FREQ_CTRL_REG { s.ctrl = value }
+        })
+    }
+    fn fence() {}
+    fn set_busy(v: u32) {
+        std.sync.Shared.with_mutex<FreqMockState, ()>(state, |mut s: FreqMockState| { s.busy = v })
+    }
+    fn polls() -> u64 {
+        std.sync.Shared.with_mutex<FreqMockState, u64>(state, |mut s: FreqMockState| -> u64 { s.polls })
+    }
+    fn ctrl() -> u32 {
+        std.sync.Shared.with_mutex<FreqMockState, u32>(state, |mut s: FreqMockState| -> u32 { s.ctrl })
+    }
+}
+
+priv fn freq_no_delay(_us: u32) {}
+
+test "PHY freq switch busy poll covers success and timeout with fake Mmio" {
+    provide { FreqMockMmio } {
+        FreqMock.set_busy(C6_PHY_FREQ_BUSY_BIT)
+        assert c6_phy_freq_set_chan_sw_start(0x25u32, freq_no_delay, 10u64)
+        assert (FreqMock.ctrl() & 0x3FF0u32) == 0x1280u32
+        let before = FreqMock.polls()
+        FreqMock.set_busy(0u32)
+        assert !c6_phy_freq_set_chan_sw_start(0x25u32, freq_no_delay, 10u64)
+        assert FreqMock.polls() - before == 10u64
+    }
+}
+
+priv fn phy_signed_byte(v: u8) -> i32 {
+    if v >= 0x80u8 { v.to_i32() - 256i32 } else { v.to_i32() }
+}
+
+/// `rom_set_chan_cal_interp(table, channel)` from C6 ROM: interpolates signed
+/// calibration bytes table[0..2] across 14 channels (segments 1..6 and 6..11).
+pub fn phy_chan_cal_interp(table: [u8], channel: u32) -> i32 {
+    if table.len() < 3u64 { return 0i32 }
+    let idx: u32 = (channel.wrapping_sub(1u32)) & 0xFFFFu32
+    let b0: i32 = phy_signed_byte(table[0])
+    let b1: i32 = phy_signed_byte(table[1])
+    let b2: i32 = phy_signed_byte(table[2])
+    if idx <= 5u32 {
+        b0 + ((b1 - b0) * idx.to_i32()) / 5i32
+    } else if idx <= 10u32 {
+        b1 + ((b2 - b1) * (idx - 5u32).to_i32()) / 5i32
+    } else {
+        b2
+    }
+}
+
+test "PHY ROM channel calibration interpolation" {
+    let t: [u8; 3] = [10u8, 20u8, 40u8]
+    assert phy_chan_cal_interp(t[0..3u64], 1u32) == 10i32
+    assert phy_chan_cal_interp(t[0..3u64], 3u32) == 14i32
+    assert phy_chan_cal_interp(t[0..3u64], 6u32) == 20i32
+    assert phy_chan_cal_interp(t[0..3u64], 8u32) == 28i32
+    assert phy_chan_cal_interp(t[0..3u64], 12u32) == 40i32
+    let n: [u8; 3] = [246u8, 0u8, 10u8]
+    assert phy_chan_cal_interp(n[0..3u64], 1u32) == -10i32
+    assert phy_chan_cal_interp(n[0..3u64], 3u32) == -6i32
+    assert phy_chan_cal_interp(n[0..3u64], 12u32) == 10i32
+}

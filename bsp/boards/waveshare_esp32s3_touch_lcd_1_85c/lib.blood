@@ -1,0 +1,148 @@
+/// Waveshare ESP32-S3-Touch-LCD-1.85C board package.
+///
+/// Pin map, component composition, and board-level service layers over the
+/// generic platform driver services (`drivers.*`). No chip register code and no
+/// ESP-IDF/FreeRTOS dependencies live here.
+namespace waveshare_esp32s3_touch_lcd_1_85c
+
+// I2C bus and onboard devices.
+pub const I2C_PORT: u8 = 0u8
+pub const I2C_SDA: u8 = 11u8
+pub const I2C_SCL: u8 = 10u8
+pub const I2C_FREQ_HZ: u32 = 400_000u32
+
+pub const ADDR_CST816: u8 = 0x15u8
+pub const ADDR_ES8311: u8 = 0x18u8
+pub const ADDR_TCA9554: u8 = 0x20u8
+pub const ADDR_ES7210: u8 = 0x40u8
+pub const ADDR_PCF85063: u8 = 0x51u8
+
+pub const BIT_CST816: u32 = 1u32 << 0u32
+pub const BIT_ES8311: u32 = 1u32 << 1u32
+pub const BIT_TCA9554: u32 = 1u32 << 2u32
+pub const BIT_ES7210: u32 = 1u32 << 3u32
+pub const BIT_PCF85063: u32 = 1u32 << 4u32
+
+// TCA9554 expander outputs.
+pub const TCA_TP_RST_PIN: u8 = 1u8
+pub const TCA_LCD_RST_PIN: u8 = 2u8
+
+// QSPI display.
+pub const LCD_SPI_HOST: u8 = 0u8 // drivers.SPI2_HOST
+pub const LCD_SCLK: u8 = 40u8
+pub const LCD_SDA0: u8 = 46u8
+pub const LCD_SDA1: u8 = 45u8
+pub const LCD_SDA2: u8 = 42u8
+pub const LCD_SDA3: u8 = 41u8
+pub const LCD_CS: u8 = 21u8
+pub const LCD_TE: u8 = 18u8
+pub const LCD_WIDTH: u32 = 360u32
+pub const LCD_HEIGHT: u32 = 360u32
+pub const LCD_PROBE_HZ: u32 = 3_000_000u32
+pub const LCD_RUN_HZ: u32 = 80_000_000u32
+pub const LCD_SPI_SOURCE_HZ: u32 = 80_000_000u32
+
+// Touch interrupt.
+pub const TP_INT: u8 = 4u8
+
+// Backlight PWM.
+pub const BL_PWM_PIN: u8 = 5u8
+pub const BL_LEDC_TIMER: u8 = 0u8
+pub const BL_LEDC_CHANNEL: u8 = 0u8
+pub const BL_FREQ_HZ: u32 = 5000u32
+pub const BL_DUTY_BITS: u8 = bsp.BACKLIGHT_DUTY_BITS
+
+// Audio.
+pub const PA_CTRL_PIN: u8 = 15u8
+pub const I2S_MCLK_PIN: u8 = 2u8
+pub const I2S_BCK_PIN: u8 = 48u8
+pub const I2S_LRCK_PIN: u8 = 38u8
+pub const I2S_DOUT_PIN: u8 = 47u8
+pub const I2S_DIN_PIN: u8 = 39u8
+pub const AUDIO_PORT: u8 = 1u8 // drivers.I2S_PORT_1
+pub const AUDIO_SAMPLE_RATE_HZ: u32 = 32_000u32
+pub const AUDIO_DATA_BITS: u8 = 16u8
+pub const AUDIO_SLOT_BITS: u8 = 32u8
+pub const AUDIO_MCLK_MULTIPLE: u32 = 256u32
+
+/// I2C bus configuration for the onboard 400 kHz bus.
+///
+/// The ESP32-S3 I2C controller runs from the 40 MHz XTAL when CLK_SEL=0
+/// (`I2C_SCLK_SEL=0`, per ESP-IDF `i2c_reg.h`), independent of the 80 MHz
+/// APB clock after a 240 MHz CPU/APB switch; keep `source_hz` explicit so
+/// timing stays correct at either APB frequency.
+pub fn i2c_config() -> drivers.I2cConfig {
+    drivers.I2cConfig {
+        sda: I2C_SDA
+        scl: I2C_SCL
+        freq_hz: I2C_FREQ_HZ
+        source_hz: 40_000_000u32
+    }
+}
+
+/// SPI bus configuration for the QSPI panel at `freq_hz`.
+pub fn lcd_spi_config(freq_hz: u32) -> drivers.SpiConfig {
+    drivers.SpiConfig {
+        sclk: LCD_SCLK
+        mosi: LCD_SDA0
+        miso: .Some(LCD_SDA1)
+        data2: .Some(LCD_SDA2)
+        data3: .Some(LCD_SDA3)
+        cs: .Some(LCD_CS)
+        freq_hz
+        source_hz: LCD_SPI_SOURCE_HZ
+        mode: .Mode0
+    }
+}
+
+/// LCD panel transport configuration (4-byte commands, quad color phase).
+pub fn panel_config() -> drivers.LcdPanelConfig {
+    drivers.LcdPanelConfig {
+        host: LCD_SPI_HOST
+        cs: .Some(LCD_CS)
+        dc: .None
+        cmd_bytes: 4u8
+        dc_cmd_high: false
+        dc_data_high: true
+        quad_color: true
+    }
+}
+
+/// I2S TX transport configuration for the ES8311 playback path.
+pub fn audio_i2s_config() -> drivers.I2sConfig {
+    drivers.I2sConfig {
+        port: AUDIO_PORT
+        sample_rate_hz: AUDIO_SAMPLE_RATE_HZ
+        data_bits: AUDIO_DATA_BITS
+        slot_bits: AUDIO_SLOT_BITS
+        mclk_multiple: AUDIO_MCLK_MULTIPLE
+        ws_width: AUDIO_DATA_BITS
+        left_align: true
+        msb_shift: true
+        big_endian: false
+        ws_pol: false
+        mclk: .Some(I2S_MCLK_PIN)
+        bclk: .Some(I2S_BCK_PIN)
+        ws: .Some(I2S_LRCK_PIN)
+        dout: .Some(I2S_DOUT_PIN)
+        din: .Some(I2S_DIN_PIN)
+    }
+}
+
+/// Probes the five onboard I2C device addresses. Requires the I2C bus to be
+/// configured already (for example by `bsp.Board.init` or `Display.init`).
+/// Bits match `BIT_*`; a set bit means the device acknowledged.
+pub fn scan_devices() -> u32 needs { drivers.I2c } {
+    let addrs: [u8; 5] = [ADDR_CST816, ADDR_ES8311, ADDR_TCA9554, ADDR_ES7210, ADDR_PCF85063]
+    let mask: u32 = 0u32
+    for i in 0..5u64 {
+        let ok = try { drivers.I2c.probe(I2C_PORT, addrs[i])? } catch { drivers.I2cError.InvalidPort { .. } | drivers.I2cError.InvalidPin { .. } | drivers.I2cError.InvalidAddress { .. } | drivers.I2cError.InvalidConfig | drivers.I2cError.Nack { .. } | drivers.I2cError.Timeout | drivers.I2cError.TooLong { .. } => false }
+        if ok { mask |= 1u32 << i.to_u32() }
+    }
+    mask
+}
+
+/// Configures the shared I2C bus, mapping driver failures to `bsp.BoardError`.
+pub fn init_bus() needs { drivers.I2c } fails { bsp.BoardError } {
+    let _ = try { drivers.I2c.configure(I2C_PORT, i2c_config())? } catch { _ => fail .I2c }
+}

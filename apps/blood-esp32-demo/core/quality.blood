@@ -1,0 +1,108 @@
+/// Device capability profile and render-detail selection.
+///
+/// UI, game and synth behavior stay identical across devices; lower layers
+/// describe hardware limits here so the core can reduce optional visual
+/// detail on slower or smaller devices (for example, C6 without PSRAM/SIMD/FPU
+/// versus S3 with PSRAM and SIMD).
+namespace blooddemocore
+
+@derive(Copy, Eq, Show)
+pub struct Capabilities {
+    pub width: u32
+    pub height: u32
+    pub cpu_mhz: u32
+    pub dual_core: bool
+    pub has_psram: bool
+    pub has_fpu: bool
+    pub has_simd: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum Detail {
+    High
+    Medium
+    Low
+}
+
+/// Raw state encoding; zero (default state) is High so S3 behavior is
+/// unchanged when no profile is applied.
+pub fn Detail.raw(d: Detail) -> i32 {
+    match d {
+        .High => 0i32,
+        .Medium => 1i32,
+        .Low => 2i32,
+    }
+}
+
+pub fn detail_for(caps: Capabilities) -> Detail {
+    if caps.has_psram && caps.has_fpu && caps.has_simd && caps.cpu_mhz >= 200u32 && caps.dual_core {
+        .High
+    } else if caps.cpu_mhz >= 160u32 && (caps.has_psram || caps.has_fpu || caps.has_simd) {
+        .Medium
+    } else {
+        .Low
+    }
+}
+
+pub const P_DETAIL: u64 = 698u64
+
+/// Stores the selected detail level in visual state and returns it.
+pub fn apply_capabilities(mut st: [i32], caps: Capabilities) -> Detail {
+    let d = detail_for(caps)
+    if st.len() > P_DETAIL {
+        st[P_DETAIL] = d.raw()
+    }
+    d
+}
+
+pub fn detail_level(st: [i32]) -> Detail {
+    if st.len() <= P_DETAIL { return .High }
+    match st[P_DETAIL] {
+        1i32 => .Medium,
+        2i32 => .Low,
+        _ => .High,
+    }
+}
+
+/// Number of optional particle slots active at the current detail level.
+/// Low detail halves the pool; High/Medium keep all slots, so S3 behavior is
+/// unchanged.
+pub fn pool_count(st: [i32], base: u64) -> u64 {
+    match detail_level(st) {
+        .Low => base / 2u64,
+        _ => base,
+    }
+}
+
+test "low detail halves optional particle pools" {
+    let st = [0i32; 700]
+    assert pool_count(st, 20u64) == 20u64
+    let c6 = Capabilities {
+        width: 368u32, height: 448u32, cpu_mhz: 160u32, dual_core: false,
+        has_psram: false, has_fpu: false, has_simd: false,
+    }
+    let _ = apply_capabilities(mut st, c6)
+    assert pool_count(st, 20u64) == 10u64
+}
+
+test "capability profiles select High, Medium and Low detail" {
+    let s3 = Capabilities {
+        width: 360u32, height: 360u32, cpu_mhz: 240u32, dual_core: true,
+        has_psram: true, has_fpu: true, has_simd: true,
+    }
+    let c6 = Capabilities {
+        width: 368u32, height: 448u32, cpu_mhz: 160u32, dual_core: false,
+        has_psram: false, has_fpu: false, has_simd: false,
+    }
+    let mid = Capabilities {
+        width: 360u32, height: 360u32, cpu_mhz: 160u32, dual_core: false,
+        has_psram: false, has_fpu: true, has_simd: false,
+    }
+    assert detail_for(s3) is .High
+    assert detail_for(c6) is .Low
+    assert detail_for(mid) is .Medium
+    let st = [0i32; 700]
+    let d = apply_capabilities(mut st, c6)
+    assert d is .Low && detail_level(st) is .Low
+    assert st[P_DETAIL] == 2i32
+}

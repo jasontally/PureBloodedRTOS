@@ -1,0 +1,786 @@
+/// SPI master service and its ESP32-S3 GPSPI register implementation.
+///
+/// The service supports polled, half-duplex transfers on SPI2 and SPI3 with
+/// optional quad (4-line) data phases. Transfers are split into 64-byte chunks
+/// (the CPU-controlled W0..W15 buffer). Callers may manage CS themselves by
+/// passing `.None`, or pass a GPIO pin to be driven low for the transaction.
+namespace drivers
+
+/// SPI host selector (independent of ESP-IDF's numeric host ids).
+pub const SPI2_HOST: u8 = 0u8
+pub const SPI3_HOST: u8 = 1u8
+/// Bytes per CPU-controlled SPI chunk (16 x 32-bit words).
+pub const SPI_POLL_BYTES: u64 = 64u64
+/// Largest DMA transaction accepted in one SPI user phase (18-bit bitlen:
+/// 32767 bytes rounded down to 8 x 4092).
+pub const SPI_DMA_CHUNK_BYTES: u64 = 32736u64
+/// Descriptors needed for one `SPI_DMA_CHUNK_BYTES` chunk (8 x 12 bytes).
+pub const SPI_DMA_DESC_BYTES: u64 = 96u64
+
+/// SPI clock mode (CPOL/CPHA).
+@derive(Copy, Eq, Show)
+pub enum SpiMode {
+    Mode0
+    Mode1
+    Mode2
+    Mode3
+}
+
+/// SPI bus configuration.
+@derive(Copy, Eq, Show)
+pub struct SpiConfig {
+    pub sclk: u8
+    pub mosi: u8
+    pub miso: Option<u8> = .None
+    /// Optional third line (WP/IO2) for quad data writes/reads.
+    pub data2: Option<u8> = .None
+    /// Optional fourth line (HD/IO3) for quad data writes/reads.
+    pub data3: Option<u8> = .None
+    /// Optional chip-select GPIO driven low around each service call.
+    pub cs: Option<u8> = .None
+    pub freq_hz: u32 = 1_000_000u32
+    pub source_hz: u32 = 80_000_000u32
+    pub mode: SpiMode = .Mode0
+}
+
+/// SPI failures.
+@derive(Copy, Eq, Show)
+pub enum SpiError {
+    InvalidHost { host: u8 }
+    InvalidPin { pin: u8 }
+    InvalidConfig
+    Timeout
+}
+
+/// State for an asynchronous chunked SPI DMA write.
+///
+/// `write_dma_begin` starts the first chunk and returns this state. Each SPI
+/// transfer-done interrupt advances it with `spi_dma_irq_step` until the
+/// final chunk raises CS, disables the DMA interrupt, and sets `active` false.
+/// `failed` is true when a later chunk failed to start or update.
+@derive(Copy, Eq, Show)
+pub struct SpiDmaTransfer {
+    pub host: u8
+    pub cs: Option<u8>
+    pub data_addr: u64
+    pub bytes: u64
+    pub desc_addr: u64
+    pub quad: bool
+    /// Byte offset of the chunk currently in flight.
+    pub offset: u64
+    /// Byte length of the chunk currently in flight.
+    pub chunk_bytes: u64
+    pub active: bool
+    pub failed: bool
+}
+
+/// An inactive transfer state for callers that pin a root before use.
+pub fn spi_dma_idle() -> SpiDmaTransfer {
+    SpiDmaTransfer {
+        host: SPI2_HOST, cs: .None, data_addr: 0u64, bytes: 0u64, desc_addr: 0u64,
+        quad: false, offset: 0u64, chunk_bytes: 0u64, active: false, failed: false,
+    }
+}
+
+/// SPI master service.
+pub service Spi {
+    /// Enables and routes the bus pins for `host`.
+    fn configure(host: u8, cfg: SpiConfig) fails { SpiError };
+    /// Writes `data` to the bus, optionally over 4 data lines.
+    fn write(host: u8, cs: Option<u8>, data: [u8], quad: bool) fails { SpiError };
+    /// Writes `bytes` (non-zero) at `data_addr` through GDMA TX, optionally
+    /// over 4 data lines. `data_addr` must be in DMA-capable internal RAM
+    /// (4-byte aligned) or PSRAM (16-byte aligned); `desc_addr` must point to
+    /// `SPI_DMA_DESC_BYTES` (96) bytes of 4-byte aligned internal DMA RAM reused
+    /// as the link list. Invalid buffer arguments fail `InvalidConfig`.
+    fn write_dma(host: u8, cs: Option<u8>, data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) fails { SpiError };
+    /// Starts the first chunk of a continuous DMA write and returns state for
+    /// `spi_dma_irq_step` on each SPI transfer-done interrupt. CS is driven low
+    /// for the whole transfer and raised when the last chunk completes.
+    fn write_dma_begin(host: u8, cs: Option<u8>, data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) -> SpiDmaTransfer fails { SpiError };
+    /// Reads `out.len()` bytes after `dummy_bits` clock cycles.
+    fn read(host: u8, cs: Option<u8>, mut out: [u8], dummy_bits: u8, quad: bool) fails { SpiError };
+    /// Writes command bytes (single line), then data bytes (quad when set).
+    fn write_command(host: u8, cs: Option<u8>, cmd: [u8], data: [u8], quad: bool) fails { SpiError };
+    /// Writes command bytes (single line), then streams `bytes` from `data_addr`
+    /// through GDMA (quad when set) as one continuous CS-held transaction.
+    fn write_command_dma(host: u8, cs: Option<u8>, cmd: [u8], data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) fails { SpiError };
+    /// Writes command bytes, waits `dummy_bits` clocks, then reads `out`.
+    fn read_command(host: u8, cs: Option<u8>, cmd: [u8], dummy_bits: u8, mut out: [u8], quad: bool) fails { SpiError };
+}
+
+// Register offsets from the GPSPI base.
+priv const REG_CMD: u64 = 0x00u64
+priv const REG_CTRL: u64 = 0x08u64
+priv const REG_CLOCK: u64 = 0x0Cu64
+priv const REG_USER: u64 = 0x10u64
+priv const REG_USER1: u64 = 0x14u64
+priv const REG_USER2: u64 = 0x18u64
+priv const REG_MS_DLEN: u64 = 0x1Cu64
+priv const REG_MISC: u64 = 0x20u64
+priv const REG_DMA_CONF: u64 = 0x30u64
+priv const REG_DMA_INT_ENA: u64 = 0x34u64
+priv const REG_DMA_INT_CLR: u64 = 0x38u64
+priv const REG_DMA_INT_RAW: u64 = 0x3Cu64
+priv const REG_W0: u64 = 0x98u64
+priv const REG_SLAVE: u64 = 0xE0u64
+priv const REG_CLK_GATE: u64 = 0xE8u64
+
+// SPI_CMD_REG bits.
+priv const CMD_UPDATE: u32 = 1u32 << 23u32
+priv const CMD_USR: u32 = 1u32 << 24u32
+
+// SPI_CTRL_REG bits.
+priv const CTRL_FREAD_QUAD: u32 = 1u32 << 15u32
+priv const CTRL_FWRITE_QUAD: u32 = 1u32 << 13u32
+
+// SPI_USER_REG bits.
+priv const USER_CK_OUT_EDGE: u32 = 1u32 << 9u32
+priv const USER_FWRITE_QUAD: u32 = 1u32 << 13u32
+priv const USER_USR_MOSI: u32 = 1u32 << 27u32
+priv const USER_USR_MISO: u32 = 1u32 << 28u32
+priv const USER_USR_DUMMY: u32 = 1u32 << 29u32
+
+// SPI_MISC_REG bits.
+priv const MISC_CS_DIS_ALL: u32 = 0x3Fu32
+priv const MISC_CK_IDLE_EDGE: u32 = 1u32 << 29u32
+
+// SPI_SLAVE_REG CLK_MODE bits: 0 stops SCLK while CS is inactive, as in
+// spi_ll_master_init (slave.val = 0). Clock mode 3 leaves SCLK running and
+// prevents the ST77916 QSPI panel from accepting commands on this board.
+priv const SLAVE_CLK_MODE_IDLE_OFF: u32 = 0u32
+
+// SPI_DMA_CONF_REG bits.
+priv const DMA_AFIFO_RST: u32 = 1u32 << 31u32
+priv const DMA_TX_ENA: u32 = 1u32 << 28u32
+priv const DMA_RX_FIFO_RST: u32 = 1u32 << 29u32
+priv const DMA_BUF_FIFO_RST: u32 = 1u32 << 30u32
+
+// SPI_DMA_INT_*_REG bits.
+priv const DMA_TRANS_DONE: u32 = 1u32 << 12u32
+priv const DMA_OUTFIFO_EMPTY: u32 = 1u32 << 1u32
+priv const DMA_INT_CLEAR_MASK: u32 = DMA_TRANS_DONE | DMA_OUTFIFO_EMPTY
+
+// SPI DMA poll budget per chunk (~0.8 ms of wire time for 32736 bytes at
+// 80 MHz quad).
+priv const SPI_DMA_WAIT_POLLS: u64 = 1_000_000u64
+// GDMA TX channels used by SPI (I2S owns channels 0 and 1).
+priv fn spi_dma_channel(host: u8) -> u8 {
+    if host == SPI2_HOST { 2u8 } else { 3u8 }
+}
+
+/// Base address of SPI host `host`, or None when invalid.
+pub fn spi_base(host: u8) -> Option<u64> {
+    match host {
+        SPI2_HOST => .Some(soc.SPI2_BASE),
+        SPI3_HOST => .Some(soc.SPI3_BASE),
+        _ => .None,
+    }
+}
+
+/// Encodes the GPSPI clock divider register. Mirrors ESP-IDF
+/// `spi_ll_master_cal_clock` with a 50% duty cycle; `source_hz` and `freq_hz`
+/// must be non-zero.
+pub fn spi_clock_reg(source_hz: u32, freq_hz: u32) -> Option<u32> {
+    if source_hz == 0u32 || freq_hz == 0u32 { return .None }
+    let fapb: u64 = source_hz.to_u64()
+    let hz: u64 = freq_hz.to_u64()
+    if hz > (fapb / 4u64) * 3u64 {
+        // Use the source clock directly.
+        return .Some(1u32 << 31u32)
+    }
+    let best_n: u32 = 2u32
+    let best_pre: u32 = 1u32
+    let best_err: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+    let n: u32 = 2u32
+    while n <= 64u32 {
+        let n64: u64 = n.to_u64()
+        let pre_raw: u64 = (fapb / n64 + hz / 2u64) / hz
+        let pre64: u64 = if pre_raw < 1u64 { 1u64 } else if pre_raw > 16u64 { 16u64 } else { pre_raw }
+        let got: u64 = fapb / (pre64 * n64)
+        let err: u64 = if got >= hz { got - hz } else { hz - got }
+        if err <= best_err {
+            best_err = err
+            best_n = n
+            best_pre = pre64.to_u32()
+        }
+        n += 1u32
+    }
+    let h: u32 = (128u32 * best_n + 127u32) / 256u32
+    let h_clamped: u32 = if h < 1u32 { 1u32 } else { h }
+    let l: u32 = best_n
+    .Some(
+        ((l - 1u32) & 0x3Fu32)
+            | (((h_clamped - 1u32) & 0x3Fu32) << 6u32)
+            | (((best_n - 1u32) & 0x3Fu32) << 12u32)
+            | (((best_pre - 1u32) & 0xFu32) << 18u32),
+    )
+}
+
+@derive(Copy, Eq, Show)
+priv struct SpiSignals {
+    clk: u8
+    d: u8
+    q: u8
+    wp: u8
+    hd: u8
+}
+
+priv fn spi_signals(host: u8) -> Option<SpiSignals> {
+    match host {
+        // SPI2 maps to the FSPI signals (101..110).
+        SPI2_HOST => .Some(SpiSignals { clk: 101u8, d: 103u8, q: 102u8, wp: 105u8, hd: 104u8 }),
+        // SPI3 signals (66..71).
+        SPI3_HOST => .Some(SpiSignals { clk: 66u8, d: 68u8, q: 67u8, wp: 70u8, hd: 69u8 }),
+        _ => .None,
+    }
+}
+
+priv fn spi_reg(host: u8, off: u64) -> u64 {
+    match spi_base(host) {
+        .Some(base) => base + off,
+        .None => 0u64,
+    }
+}
+
+priv fn spi_route_out(pin: u8, sig: u8, input_too: bool) needs { soc.Mmio } {
+    soc.gpio_pad_select_gpio(pin)
+    soc.gpio_set_input_enable(pin, input_too)
+    soc.gpio_set_output_enable(pin, true)
+    match soc.gpio_matrix_out_addr(pin) {
+        .Some(addr) => soc.reg_write32(addr, sig.to_u32() | (1u32 << soc.FIELD_GPIO_FUNC_OEN_SEL.shift)),
+        .None => (),
+    }
+    if input_too {
+        soc.gpio_matrix_in_connect(sig, pin, false)
+    }
+}
+
+priv fn spi_route_in(pin: u8, sig: u8) needs { soc.Mmio } {
+    soc.gpio_pad_select_gpio(pin)
+    soc.gpio_set_input_enable(pin, true)
+    soc.gpio_set_output_enable(pin, false)
+    soc.gpio_matrix_in_connect(sig, pin, false)
+}
+
+priv fn spi_route_pins(host: u8, cfg: SpiConfig) needs { soc.Mmio } fails { SpiError } {
+    if !soc.gpio_pin_valid(cfg.sclk) { fail .InvalidPin(cfg.sclk) }
+    if !soc.gpio_pin_valid(cfg.mosi) { fail .InvalidPin(cfg.mosi) }
+    let sig = match spi_signals(host) {
+        .Some(s) => s,
+        .None => fail .InvalidHost(host),
+    }
+    spi_route_out(cfg.sclk, sig.clk, false)
+    spi_route_out(cfg.mosi, sig.d, false)
+    match cfg.miso {
+        .Some(pin) => {
+            if !soc.gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            // In quad mode IO1 (FSPIQ) is also an output line for color writes.
+            if cfg.data2.is_some() || cfg.data3.is_some() {
+                spi_route_out(pin, sig.q, true)
+            } else {
+                spi_route_in(pin, sig.q)
+            }
+        },
+        .None => (),
+    }
+    match cfg.data2 {
+        .Some(pin) => {
+            if !soc.gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            spi_route_out(pin, sig.wp, true)
+        },
+        .None => (),
+    }
+    match cfg.data3 {
+        .Some(pin) => {
+            if !soc.gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            spi_route_out(pin, sig.hd, true)
+        },
+        .None => (),
+    }
+    match cfg.cs {
+        .Some(pin) => {
+            if !soc.gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            soc.gpio_pad_select_gpio(pin)
+            soc.gpio_set_input_enable(pin, false)
+            soc.gpio_set_output_enable(pin, true)
+            soc.gpio_matrix_out_connect_gpio(pin)
+            soc.gpio_set_level(pin, true)
+        },
+        .None => (),
+    }
+}
+
+priv fn spi_cs_low(cs: Option<u8>) needs { soc.Mmio } {
+    match cs {
+        .Some(pin) => soc.gpio_set_level(pin, false),
+        .None => (),
+    }
+}
+
+priv fn spi_cs_high(cs: Option<u8>) needs { soc.Mmio } {
+    match cs {
+        .Some(pin) => soc.gpio_set_level(pin, true),
+        .None => (),
+    }
+}
+
+priv fn spi_wait_idle_n(host: u8, max_polls: u64) -> bool needs { soc.Mmio } {
+    soc.reg_wait_mask(spi_reg(host, REG_CMD), CMD_USR, false, max_polls)
+}
+
+priv fn spi_wait_idle(host: u8) -> bool needs { soc.Mmio } {
+    spi_wait_idle_n(host, 200_000u64)
+}
+
+priv fn spi_write_buffer(host: u8, data: [u8], start: u64, len: u64) needs { soc.Mmio } {
+    let words: u64 = (len + 3u64) / 4u64
+    for w in 0..words {
+        let word: u32 = 0u32
+        for j in 0..4u64 {
+            let idx: u64 = start + w * 4u64 + j
+            if idx < start + len {
+                word |= data[idx].to_u32() << (j.to_u32() * 8u32)
+            }
+        }
+        soc.reg_write32(spi_reg(host, REG_W0 + w * 4u64), word)
+    }
+}
+
+priv fn spi_read_buffer(host: u8, mut out: [u8], start: u64, len: u64) needs { soc.Mmio } {
+    let words: u64 = (len + 3u64) / 4u64
+    for w in 0..words {
+        let word: u32 = soc.reg_read32(spi_reg(host, REG_W0 + w * 4u64))
+        for j in 0..4u64 {
+            let idx: u64 = start + w * 4u64 + j
+            if idx < start + len {
+                out[idx] = ((word >> (j.to_u32() * 8u32)) & 0xFFu32).to_u8()
+            }
+        }
+    }
+}
+
+priv fn spi_begin_config(host: u8) needs { soc.Mmio } {
+    // Keep the clock running and reset the CPU-controlled FIFOs.
+    soc.reg_write32(spi_reg(host, REG_SLAVE), SLAVE_CLK_MODE_IDLE_OFF | (1u32 << 27u32))
+    soc.reg_write32(spi_reg(host, REG_SLAVE), SLAVE_CLK_MODE_IDLE_OFF)
+    soc.reg_write32(spi_reg(host, REG_DMA_CONF), DMA_BUF_FIFO_RST | DMA_RX_FIFO_RST)
+    soc.reg_write32(spi_reg(host, REG_DMA_CONF), 0u32)
+    soc.reg_set_bits(spi_reg(host, REG_CMD), CMD_UPDATE)
+    let _ = soc.reg_wait_mask(spi_reg(host, REG_CMD), CMD_UPDATE, false, 10_000u64)
+}
+
+priv fn spi_exec(host: u8, write_data: [u8], mut read_data: [u8], quad_read: bool, dummy_bits: u8, quad_write: bool) needs { soc.Mmio } fails { SpiError } {
+    let total: u64 = if read_data.len() > 0u64 { read_data.len() } else { write_data.len() }
+    if total == 0u64 { return }
+    let chunks: u64 = (total + SPI_POLL_BYTES - 1u64) / SPI_POLL_BYTES
+    for c in 0..chunks {
+        let start: u64 = c * SPI_POLL_BYTES
+        let len: u64 = if total - start > SPI_POLL_BYTES { SPI_POLL_BYTES } else { total - start }
+        let bits: u32 = (len * 8u64).to_u32()
+        // Load TX buffer (zero-padded by write_buffer).
+        if write_data.len() >= start + len {
+            for w in 0..16u64 {
+                soc.reg_write32(spi_reg(host, REG_W0 + w * 4u64), 0u32)
+            }
+            spi_write_buffer(host, write_data, start, len)
+        } else {
+            for w in 0..16u64 {
+                soc.reg_write32(spi_reg(host, REG_W0 + w * 4u64), 0u32)
+            }
+        }
+        soc.reg_write32(spi_reg(host, REG_MS_DLEN), (bits - 1u32) & 0x3_FFFFu32)
+        let user: u32 = 0u32
+        if write_data.len() >= start + len {
+            user |= USER_USR_MOSI
+            if quad_write { user |= USER_FWRITE_QUAD }
+        } else {
+            user |= USER_USR_MISO
+        }
+        let use_dummy: bool = dummy_bits > 0u8 && c == 0u64
+        if use_dummy {
+            user |= USER_USR_DUMMY
+            soc.reg_write32(spi_reg(host, REG_USER1), (dummy_bits.to_u32() - 1u32) & 0xFFu32)
+        } else {
+            soc.reg_write32(spi_reg(host, REG_USER1), 0u32)
+        }
+        // Preserve the clock output edge selected by configure (held in bit 9).
+        let prev_user: u32 = soc.reg_read32(spi_reg(host, REG_USER))
+        user |= prev_user & USER_CK_OUT_EDGE
+        soc.reg_write32(spi_reg(host, REG_USER), user)
+        let ctrl: u32 = 0u32
+        if quad_read && read_data.len() >= start + len { ctrl |= CTRL_FREAD_QUAD }
+        soc.reg_write32(spi_reg(host, REG_CTRL), ctrl)
+        soc.reg_set_bits(spi_reg(host, REG_CMD), CMD_UPDATE)
+        let _ = soc.reg_wait_mask(spi_reg(host, REG_CMD), CMD_UPDATE, false, 10_000u64)
+        soc.reg_set_bits(spi_reg(host, REG_CMD), CMD_USR)
+        if !soc.reg_wait_mask(spi_reg(host, REG_CMD), CMD_USR, false, 200_000u64) {
+            fail .Timeout
+        }
+        if read_data.len() >= start + len {
+            spi_read_buffer(host, mut read_data, start, len)
+        }
+    }
+}
+
+priv fn spi_dma_prepare_descs(desc_addr: u64, data_addr: u64, len: u64) needs { soc.Mmio } {
+    let count: u64 = (len + GDMA_DESC_MAX_BYTES - 1u64) / GDMA_DESC_MAX_BYTES
+    for i in 0..count {
+        let off: u64 = i * GDMA_DESC_MAX_BYTES
+        let left: u64 = len - off
+        let sz: u64 = if left > GDMA_DESC_MAX_BYTES { GDMA_DESC_MAX_BYTES } else { left }
+        let last: bool = i + 1u64 == count
+        let next: u64 = if last { 0u64 } else { desc_addr + (i + 1u64) * GDMA_DESC_BYTES }
+        gdma_write_desc(desc_addr + i * GDMA_DESC_BYTES, data_addr + off, sz, last, next)
+    }
+}
+
+priv fn spi_dma_abort(host: u8, ch: u8) needs { soc.Mmio } {
+    // Stop and reset the GDMA out channel, then disable SPI DMA mode.
+    soc.reg_set_bits(gdma_out_reg(ch, GDMA_LINK), 1u32 << 20u32)
+    soc.reg_set_bits(gdma_out_reg(ch, GDMA_CONF0), 1u32)
+    soc.reg_clear_bits(gdma_out_reg(ch, GDMA_CONF0), 1u32)
+    soc.reg_write32(spi_reg(host, REG_DMA_CONF), 0u32)
+    // Wait a bounded time for the SPI user phase to stop; if it is stalled on
+    // DMA data, reset the SPI FSM so CS can be released safely.
+    if !spi_wait_idle_n(host, 10_000u64) {
+        soc.reg_write32(spi_reg(host, REG_SLAVE), SLAVE_CLK_MODE_IDLE_OFF | (1u32 << 27u32))
+        soc.reg_write32(spi_reg(host, REG_SLAVE), SLAVE_CLK_MODE_IDLE_OFF)
+        let _ = spi_wait_idle_n(host, 10_000u64)
+    }
+    soc.reg_write32(spi_reg(host, REG_DMA_INT_CLR), DMA_INT_CLEAR_MASK)
+    soc.reg_write32(gdma_out_reg(ch, GDMA_INT_CLR), 0xFFu32)
+}
+
+priv fn spi_dma_valid(data_addr: u64, bytes: u64, desc_addr: u64) -> bool {
+    if bytes == 0u64 { return false }
+    if (desc_addr % 4u64) != 0u64 || (data_addr % 4u64) != 0u64 { return false }
+    // Descriptor OUTLINK_ADDR is 20 bits, so the whole DMA window must stay in
+    // one 1 MiB page.
+    if (soc.DMA_LOW & ~0x000F_FFFFu64) != ((soc.DMA_HIGH - 1u64) & ~0x000F_FFFFu64) { return false }
+    if desc_addr < soc.DMA_LOW || desc_addr > soc.DMA_HIGH - SPI_DMA_DESC_BYTES { return false }
+    if soc.is_extram(data_addr) {
+        if (data_addr % 16u64) != 0u64 { return false }
+        return data_addr <= soc.EXTRAM_DATA_HIGH && bytes <= soc.EXTRAM_DATA_HIGH - data_addr
+    }
+    if data_addr < soc.DMA_LOW || data_addr > soc.DMA_HIGH { return false }
+    bytes <= soc.DMA_HIGH - data_addr
+}
+
+priv fn spi_dma_setup_delay(host: u8) needs { soc.Mmio } {
+    // Conservative EDMA fetch latency before starting a PSRAM-backed transfer.
+    // IDF uses 1 + real_freq / 50000 / psram_speed (about 21 us at 80 MHz).
+    let i: u64 = 0u64
+    while i < 32u64 {
+        let _ = soc.reg_read32(spi_reg(host, REG_CMD))
+        i += 1u64
+    }
+}
+
+priv fn spi_dma_writeback(data_addr: u64, bytes: u64) -> Result<(), SpiError> needs { soc.Mmio } {
+    if !soc.is_extram(data_addr) { return .Ok(()) }
+    // PSRAM is read through DCache; write back every cache block covering the
+    // range using the configured DCache block size (0=16,1=32,2=64 B).
+    let mode: u32 = soc.FIELD_DCACHE_BLOCKSIZE_MODE.read(soc.EXTMEM_DCACHE_CTRL_REG)
+    if mode > 2u32 { return .Err(.InvalidConfig) }
+    let block_bytes: u64 = 16u64 << mode
+    let mask: u64 = block_bytes - 1u64
+    let start: u64 = data_addr & ~mask
+    let end: u64 = (data_addr + bytes + mask) & ~mask
+    let blocks: u64 = (end - start) / block_bytes
+    if blocks > soc.CACHE_SYNC_SIZE_MAX.to_u64() { return .Err(.InvalidConfig) }
+    if !soc.cache_sync(.Data, start.to_u32(), blocks.to_u32(), .Writeback, 100_000u64) {
+        return .Err(.Timeout)
+    }
+    .Ok(())
+}
+
+// Programs one SPI/GDMA chunk and starts the GDMA link. The caller starts the
+// SPI user phase with CMD_USR; CSPI software CS stays as the caller left it.
+priv fn spi_dma_prepare_chunk(host: u8, ch: u8, data_addr: u64, chunk: u64, desc_addr: u64, quad: bool) -> bool needs { soc.Mmio } {
+    spi_dma_prepare_descs(desc_addr, data_addr, chunk)
+    // SPI DMA configuration (CPU FIFO reset, DMA TX on, single-line or quad
+    // MOSI, no MISO/dummy phase).
+    soc.reg_write32(spi_reg(host, REG_DMA_CONF), DMA_AFIFO_RST)
+    soc.reg_write32(spi_reg(host, REG_DMA_CONF), 0u32)
+    soc.reg_write32(spi_reg(host, REG_DMA_CONF), DMA_TX_ENA)
+    soc.reg_write32(spi_reg(host, REG_DMA_INT_CLR), DMA_INT_CLEAR_MASK)
+    let prev_user: u32 = soc.reg_read32(spi_reg(host, REG_USER))
+    let user: u32 = USER_USR_MOSI | (prev_user & USER_CK_OUT_EDGE)
+    if quad { user |= USER_FWRITE_QUAD }
+    soc.reg_write32(spi_reg(host, REG_USER), user)
+    soc.reg_write32(spi_reg(host, REG_USER1), 0u32)
+    soc.reg_write32(spi_reg(host, REG_CTRL), 0u32)
+    let bits: u32 = (chunk * 8u64).to_u32()
+    soc.reg_write32(spi_reg(host, REG_MS_DLEN), (bits - 1u32) & 0x3_FFFFu32)
+    soc.reg_set_bits(spi_reg(host, REG_CMD), CMD_UPDATE)
+    if !soc.reg_wait_mask(spi_reg(host, REG_CMD), CMD_UPDATE, false, 10_000u64) {
+        return false
+    }
+    // GDMA TX channel: reset, burst mode, SPI peripheral select, start.
+    soc.reg_set_bits(gdma_out_reg(ch, GDMA_CONF0), 1u32)
+    soc.reg_clear_bits(gdma_out_reg(ch, GDMA_CONF0), 1u32)
+    soc.reg_write32(gdma_out_reg(ch, GDMA_CONF0), (1u32 << 3u32) | (1u32 << 4u32) | (1u32 << 5u32))
+    // CONF1 ext_mem_bk_size=0 selects 16-byte external-memory blocks, within
+    // the 64-byte PSRAM GDMA burst cap and matched to the 16-byte aligned
+    // PSRAM data range.
+    soc.reg_write32(gdma_out_reg(ch, GDMA_CONF1), 0u32)
+    soc.reg_write32(gdma_out_reg(ch, GDMA_INT_CLR), 0xFFu32)
+    let peri: u32 = if host == SPI2_HOST { 0u32 } else { 1u32 }
+    soc.reg_write32(gdma_out_reg(ch, GDMA_PERI_SEL), peri)
+    let link: u64 = gdma_out_reg(ch, GDMA_LINK)
+    soc.reg_write32(link, (desc_addr & 0x000F_FFFFu64).to_u32())
+    soc.reg_set_bits(link, 1u32 << 21u32)
+    soc.reg_fence()
+    spi_dma_setup_delay(host)
+    true
+}
+
+pub fn spi_dma_begin(host: u8, cs: Option<u8>, data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) -> Result<SpiDmaTransfer, SpiError> needs { soc.Mmio } {
+    match spi_base(host) { .Some(_) => (), .None => return .Err(.InvalidHost { host: host }) }
+    if bytes == 0u64 || !spi_dma_valid(data_addr, bytes, desc_addr) { return .Err(.InvalidConfig) }
+    match spi_dma_writeback(data_addr, bytes) {
+        .Ok(()) => (),
+        .Err(e) => return .Err(e),
+    }
+    gdma_enable()
+    let ch: u8 = spi_dma_channel(host)
+    let chunk: u64 = if bytes > SPI_DMA_CHUNK_BYTES { SPI_DMA_CHUNK_BYTES } else { bytes }
+    spi_cs_low(cs)
+    if !spi_dma_prepare_chunk(host, ch, data_addr, chunk, desc_addr, quad) {
+        spi_dma_abort(host, ch)
+        spi_cs_high(cs)
+        return .Err(.Timeout)
+    }
+    soc.reg_set_bits(spi_reg(host, REG_DMA_INT_ENA), DMA_TRANS_DONE)
+    soc.reg_set_bits(spi_reg(host, REG_CMD), CMD_USR)
+    .Ok(SpiDmaTransfer {
+        host: host, cs: cs, data_addr: data_addr, bytes: bytes, desc_addr: desc_addr,
+        quad: quad, offset: 0u64, chunk_bytes: chunk, active: true, failed: false,
+    })
+}
+
+/// Advances an asynchronous DMA write on its SPI transfer-done interrupt.
+/// Completes the current chunk; starts the next chunk, or raises CS and
+/// deactivates the transfer after the last chunk. Returns the updated state.
+pub fn spi_dma_irq_step(mut t: SpiDmaTransfer) -> SpiDmaTransfer needs { soc.Mmio } {
+    if !t.active { return t }
+    let raw: u32 = soc.reg_read32(spi_reg(t.host, REG_DMA_INT_RAW))
+    if (raw & DMA_TRANS_DONE) == 0u32 { return t }
+    let ch: u8 = spi_dma_channel(t.host)
+    soc.reg_write32(spi_reg(t.host, REG_DMA_INT_CLR), DMA_INT_CLEAR_MASK)
+    let next_offset: u64 = t.offset + t.chunk_bytes
+    if next_offset >= t.bytes {
+        soc.reg_write32(spi_reg(t.host, REG_DMA_CONF), 0u32)
+        soc.reg_clear_bits(spi_reg(t.host, REG_DMA_INT_ENA), DMA_TRANS_DONE)
+        soc.reg_write32(spi_reg(t.host, REG_DMA_INT_CLR), DMA_INT_CLEAR_MASK)
+        soc.reg_write32(gdma_out_reg(ch, GDMA_INT_CLR), 0xFFu32)
+        spi_cs_high(t.cs)
+        t.offset = t.bytes
+        t.chunk_bytes = 0u64
+        t.active = false
+        t.failed = false
+        return t
+    }
+    let left: u64 = t.bytes - next_offset
+    let chunk: u64 = if left > SPI_DMA_CHUNK_BYTES { SPI_DMA_CHUNK_BYTES } else { left }
+    if !spi_dma_prepare_chunk(t.host, ch, t.data_addr + next_offset, chunk, t.desc_addr, t.quad) {
+        spi_dma_abort(t.host, ch)
+        soc.reg_write32(spi_reg(t.host, REG_DMA_INT_CLR), DMA_INT_CLEAR_MASK)
+        soc.reg_clear_bits(spi_reg(t.host, REG_DMA_INT_ENA), DMA_TRANS_DONE)
+        spi_cs_high(t.cs)
+        t.active = false
+        t.failed = true
+        t.chunk_bytes = 0u64
+        return t
+    }
+    soc.reg_set_bits(spi_reg(t.host, REG_DMA_INT_ENA), DMA_TRANS_DONE)
+    soc.reg_set_bits(spi_reg(t.host, REG_CMD), CMD_USR)
+    t.offset = next_offset
+    t.chunk_bytes = chunk
+    t
+}
+
+/// Aborts an active asynchronous DMA write: stops/resets the channel, clears
+/// SPI DMA interrupt status/enable, raises CS, and returns inactive failed state.
+pub fn spi_dma_abort_transfer(mut t: SpiDmaTransfer) -> SpiDmaTransfer needs { soc.Mmio } {
+    if !t.active { return t }
+    let ch: u8 = spi_dma_channel(t.host)
+    spi_dma_abort(t.host, ch)
+    soc.reg_write32(spi_reg(t.host, REG_DMA_INT_CLR), DMA_INT_CLEAR_MASK)
+    soc.reg_clear_bits(spi_reg(t.host, REG_DMA_INT_ENA), DMA_TRANS_DONE)
+    spi_cs_high(t.cs)
+    t.active = false
+    t.failed = true
+    t.chunk_bytes = 0u64
+    t
+}
+
+/// Clears stale SPI DMA status and disables TRANS_DONE for `host` (guards the
+/// inactive ISR path against a level interrupt retriggering).
+pub fn spi_dma_clear_status(host: u8) needs { soc.Mmio } {
+    match spi_base(host) {
+        .Some(_) => {
+            soc.reg_write32(spi_reg(host, REG_DMA_INT_CLR), DMA_INT_CLEAR_MASK)
+            soc.reg_clear_bits(spi_reg(host, REG_DMA_INT_ENA), DMA_TRANS_DONE)
+        },
+        .None => (),
+    }
+}
+
+priv fn spi_exec_dma(host: u8, data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) needs { soc.Mmio } fails { SpiError } {
+    match spi_base(host) { .Some(_) => (), .None => fail .InvalidHost(host) }
+    if !spi_dma_valid(data_addr, bytes, desc_addr) { fail .InvalidConfig }
+    match spi_dma_writeback(data_addr, bytes) {
+        .Ok(()) => (),
+        .Err(e) => fail e,
+    }
+    gdma_enable()
+    let ch: u8 = spi_dma_channel(host)
+    let offset: u64 = 0u64
+    while offset < bytes {
+        let left: u64 = bytes - offset
+        let chunk: u64 = if left > SPI_DMA_CHUNK_BYTES { SPI_DMA_CHUNK_BYTES } else { left }
+        if !spi_dma_prepare_chunk(host, ch, data_addr + offset, chunk, desc_addr, quad) {
+            spi_dma_abort(host, ch)
+            fail .Timeout
+        }
+        soc.reg_set_bits(spi_reg(host, REG_CMD), CMD_USR)
+        if !soc.reg_wait_mask(spi_reg(host, REG_DMA_INT_RAW), DMA_TRANS_DONE, true, SPI_DMA_WAIT_POLLS) {
+            spi_dma_abort(host, ch)
+            fail .Timeout
+        }
+        if !spi_wait_idle(host) {
+            spi_dma_abort(host, ch)
+            fail .Timeout
+        }
+        soc.reg_write32(spi_reg(host, REG_DMA_INT_CLR), DMA_INT_CLEAR_MASK)
+        offset += chunk
+    }
+    soc.reg_write32(spi_reg(host, REG_DMA_CONF), 0u32)
+}
+
+/// ESP32-S3 GPSPI master implementation over `soc.Mmio`.
+pub layer Spi.Esp32: Spi needs { soc.Mmio } {
+    fn configure(host: u8, cfg: SpiConfig) fails { SpiError } {
+        match spi_base(host) {
+            .Some(_) => (),
+            .None => fail .InvalidHost(host),
+        }
+        if cfg.freq_hz == 0u32 || cfg.freq_hz > cfg.source_hz { fail .InvalidConfig }
+        let clk_reg = match spi_clock_reg(cfg.source_hz, cfg.freq_hz) {
+            .Some(v) => v,
+            .None => fail .InvalidConfig,
+        }
+        if host == SPI2_HOST {
+            soc.periph_clk_enable(.Spi2)
+            soc.periph_reset_pulse(.Spi2)
+            soc.periph_clk_enable(.Spi2Dma)
+            soc.periph_reset_pulse(.Spi2Dma)
+        } else {
+            soc.periph_clk_enable(.Spi3)
+            soc.periph_reset_pulse(.Spi3)
+            soc.periph_clk_enable(.Spi3Dma)
+            soc.periph_reset_pulse(.Spi3Dma)
+        }
+        spi_route_pins(host, cfg)?
+        // Clock gate: enable, master clock active, source PLL 80 MHz.
+        soc.reg_write32(spi_reg(host, REG_CLK_GATE), 0x7u32)
+        soc.reg_write32(spi_reg(host, REG_CLOCK), clk_reg)
+        // Normal (non-slave) mode, clock off while CS is inactive.
+        soc.reg_write32(spi_reg(host, REG_SLAVE), SLAVE_CLK_MODE_IDLE_OFF)
+        // No hardware command/address phase; MSB first; all hardware CS pins disabled.
+        soc.reg_write32(spi_reg(host, REG_USER), 0u32)
+        soc.reg_write32(spi_reg(host, REG_USER1), 0u32)
+        soc.reg_write32(spi_reg(host, REG_USER2), 0u32)
+        let misc: u32 = MISC_CS_DIS_ALL
+        let idle_high: bool = cfg.mode is .Mode2 | .Mode3
+        if idle_high { misc |= MISC_CK_IDLE_EDGE }
+        soc.reg_write32(spi_reg(host, REG_MISC), misc)
+        let out_edge: bool = cfg.mode is .Mode1 | .Mode2
+        soc.reg_write32(spi_reg(host, REG_USER), if out_edge { USER_CK_OUT_EDGE } else { 0u32 })
+        spi_begin_config(host)
+    }
+
+    fn write(host: u8, cs: Option<u8>, data: [u8], quad: bool) fails { SpiError } {
+        match spi_base(host) { .Some(_) => (), .None => fail .InvalidHost(host) }
+        spi_cs_low(cs)
+        let empty: [u8; 0] = []
+        let ok = try { spi_exec(host, data, mut empty, false, 0u8, quad)?; true } catch { SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.InvalidConfig | SpiError.Timeout => false }
+        spi_cs_high(cs)
+        if !ok { fail .Timeout }
+    }
+
+    fn write_dma(host: u8, cs: Option<u8>, data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) fails { SpiError } {
+        match spi_base(host) { .Some(_) => (), .None => fail .InvalidHost(host) }
+        if !spi_dma_valid(data_addr, bytes, desc_addr) { fail .InvalidConfig }
+        spi_cs_low(cs)
+        let result: Result<(), SpiError> = try { spi_exec_dma(host, data_addr, bytes, desc_addr, quad)?; .Ok(()) } catch {
+            e => .Err(e)
+        }
+        spi_cs_high(cs)
+        match result {
+            .Ok(()) => (),
+            .Err(e) => fail e,
+        }
+    }
+
+    fn write_dma_begin(host: u8, cs: Option<u8>, data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) -> SpiDmaTransfer fails { SpiError } {
+        match spi_dma_begin(host, cs, data_addr, bytes, desc_addr, quad) {
+            .Ok(t) => t,
+            .Err(e) => fail e,
+        }
+    }
+
+    fn read(host: u8, cs: Option<u8>, mut out: [u8], dummy_bits: u8, quad: bool) fails { SpiError } {
+        match spi_base(host) { .Some(_) => (), .None => fail .InvalidHost(host) }
+        spi_cs_low(cs)
+        let empty: [u8; 0] = []
+        let ok = try { spi_exec(host, empty, mut out, quad, dummy_bits, false)?; true } catch { SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.InvalidConfig | SpiError.Timeout => false }
+        spi_cs_high(cs)
+        if !ok { fail .Timeout }
+    }
+
+    fn write_command(host: u8, cs: Option<u8>, cmd: [u8], data: [u8], quad: bool) fails { SpiError } {
+        match spi_base(host) { .Some(_) => (), .None => fail .InvalidHost(host) }
+        spi_cs_low(cs)
+        let empty: [u8; 0] = []
+        let ok1 = try { spi_exec(host, cmd, mut empty, false, 0u8, false)?; true } catch { SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.InvalidConfig | SpiError.Timeout => false }
+        if !ok1 {
+            spi_cs_high(cs)
+            fail .Timeout
+        }
+        let ok2 = try { spi_exec(host, data, mut empty, false, 0u8, quad)?; true } catch { SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.InvalidConfig | SpiError.Timeout => false }
+        spi_cs_high(cs)
+        if !ok2 { fail .Timeout }
+    }
+
+    fn write_command_dma(host: u8, cs: Option<u8>, cmd: [u8], data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) fails { SpiError } {
+        match spi_base(host) { .Some(_) => (), .None => fail .InvalidHost(host) }
+        if !spi_dma_valid(data_addr, bytes, desc_addr) { fail .InvalidConfig }
+        spi_cs_low(cs)
+        let empty: [u8; 0] = []
+        let ok1 = try { spi_exec(host, cmd, mut empty, false, 0u8, false)?; true } catch { SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.InvalidConfig | SpiError.Timeout => false }
+        if !ok1 {
+            spi_cs_high(cs)
+            fail .Timeout
+        }
+        let ok2 = try { spi_exec_dma(host, data_addr, bytes, desc_addr, quad)?; true } catch { SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.InvalidConfig | SpiError.Timeout => false }
+        spi_cs_high(cs)
+        if !ok2 { fail .Timeout }
+    }
+
+    fn read_command(host: u8, cs: Option<u8>, cmd: [u8], dummy_bits: u8, mut out: [u8], quad: bool) fails { SpiError } {
+        match spi_base(host) { .Some(_) => (), .None => fail .InvalidHost(host) }
+        spi_cs_low(cs)
+        let empty: [u8; 0] = []
+        let ok1 = try { spi_exec(host, cmd, mut empty, false, 0u8, false)?; true } catch { SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.InvalidConfig | SpiError.Timeout => false }
+        if !ok1 {
+            spi_cs_high(cs)
+            fail .Timeout
+        }
+        let ok2 = try { spi_exec(host, empty, mut out, quad, dummy_bits, false)?; true } catch { SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.InvalidConfig | SpiError.Timeout => false }
+        spi_cs_high(cs)
+        if !ok2 { fail .Timeout }
+    }
+}

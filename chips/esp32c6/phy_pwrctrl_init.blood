@@ -1,0 +1,262 @@
+/// Pure-Blood ESP32-C6 TX power-control init chain from libphy phy_tx_cal.o:
+/// `tx_pwctrl_init_cal_new`, `tx_pwctrl_init_new` (uses reviewed
+/// c6_rom_set_txcap_reg in phy_rom_helpers.blood).
+namespace esp32c6
+
+/// Pure-Blood ESP32-C6 TX power-control init chain from libphy phy_tx_cal.o:
+@derive(Copy, Eq, Show)
+pub struct TxPwrctrlCalResult {
+    pub s1: [u8; 3],
+    pub out_s8: u8,
+    pub workspace: [u8; 3],
+    pub param_18: i8,
+}
+
+/// `tx_pwctrl_init_cal_new(flag, s1_ptr, s8_ptr, workspace_ptr)` from
+/// phy_tx_cal.o. `flag` false selects tone amp 128, decoys s6=18/s5=34/s2=40;
+/// true uses `param_3` (phy_param+3) amp and s6=20/s5=40/s2=18. Target byte =
+/// (56 - param_2b)&0xFF. Debug flag is phy_param+0x10 bit0. When flag is true,
+/// set_txcap_reg(txcap,6) runs once before the channel loop; when false,
+/// set_txcap_reg(txcap,channel) runs per channel after set_channel_rfpll_freq.
+/// set_channel_rfpll_freq passes pow=1, unused because channels 1/6/11 take the
+/// frequency-switch path (deltas 0x0C/0x25/0x3E <= 0x54; phy_rfpll.blood).
+/// Loops channels [1,6,11] at band param_51: set_channel_rfpll_freq; optional
+/// per-channel txcap; rfcal_pwrctrl_new(tone_amp, [target,0,0,0], count=1,
+/// offset=s2, out, power_offset=param_0e, sar_offset=sext8(param_18), debug,
+/// refs) -> delta byte stored to s1[i] and workspace[i], param_18 =
+/// sext8(delta + s2). After loop a0=sext8(s1[0]); when a0<=11 or a0>s5:
+/// adj=get_data_sat(sext8(a0-s6),40,-40); out_s8=(target+adj)&0xFF and
+/// s1[0..2] -= adj (byte wrap); else out_s8=target. ROM toggles phy_param+0x1A1
+/// to 1 then 0 around the body; not represented as a state field. Returns None
+/// if any bounded step fails (ROM ignores).
+pub fn c6_rom_tx_pwctrl_init_cal_new(
+        flag: bool,
+        param_3: u8,
+        param_2b: u8,
+        param_51: u8,
+        param_0e: u16,
+        param_10: u16,
+        param_18: i8,
+        txcap6: [u8; 6],
+        s1_in: [u8; 3],
+        out_in: u8,
+        workspace_in: [u8; 3],
+        ref_a: u16,
+        ref_b: u16,
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<TxPwrctrlCalResult> needs { soc.Mmio } {
+    let tone_amp: u32 = if flag { param_3.to_u32() } else { 128u32 }
+    let s6: i32 = if flag { 20i32 } else { 18i32 }
+    let s5: i32 = if flag { 40i32 } else { 34i32 }
+    let s2: i32 = if flag { 18i32 } else { 40i32 }
+    let target: u8 = ((56u32.wrapping_sub(param_2b.to_u32())) & 0xFFu32).to_u8()
+    let debug: bool = (param_10 & 1u16) != 0u16
+    let s1: [u8; 3] = s1_in
+    let workspace: [u8; 3] = workspace_in
+    let out_s8: u8 = out_in
+    let p18: i32 = param_18.to_i32()
+    let ok: bool = true
+    if flag {
+        if !c6_rom_set_txcap_reg(txcap6, 6u32, max_polls) { ok = false }
+    }
+    let channels: [u32; 3] = [1u32, 6u32, 11u32]
+    let i: u32 = 0u32
+    while i < 3u32 {
+        let ch: u32 = channels[i.to_u64()]
+        if !c6_rfpll_set_channel(ch, param_51.to_u32(), 0i32, 1u32, delay_us, max_polls) { ok = false }
+        if !flag {
+            if !c6_rom_set_txcap_reg(txcap6, ch, max_polls) { ok = false }
+        }
+        let tin: [u8; 4] = [target, 0u8, 0u8, 0u8]
+        let cal = match c6_rom_rfcal_pwrctrl_new(tone_amp, tin, 1u8, s2, [0u8, 0u8, 0u8, 0u8], param_0e.to_i32(), p18, debug, ref_a, ref_b, delay_us, max_polls) {
+            .Some(v) => v,
+            .None => { ok = false; PwrctrlCalResult { target: tin, out: [0u8, 0u8, 0u8, 0u8] } },
+        }
+        let delta: u8 = cal.out[0u64]
+        s1[i.to_u64()] = delta
+        workspace[i.to_u64()] = delta
+        p18 = c6_phy_sign8(delta.to_i32() + s2)
+        i += 1u32
+    }
+    let a0: i32 = c6_phy_sign8(s1[0u64].to_i32())
+    if a0 <= 11i32 || a0 > s5 {
+        let adj: i32 = phy_get_data_sat(c6_phy_sign8(a0 - s6), 40i32, -40i32)
+        out_s8 = ((target.to_i32() + adj) & 0xFFi32).to_u8()
+        s1[0u64] = ((s1[0u64].to_i32() - adj) & 0xFFi32).to_u8()
+        s1[1u64] = ((s1[1u64].to_i32() - adj) & 0xFFi32).to_u8()
+        s1[2u64] = ((s1[2u64].to_i32() - adj) & 0xFFi32).to_u8()
+    } else {
+        out_s8 = target
+    }
+    if !ok { return .None }
+    .Some(TxPwrctrlCalResult { s1: s1, out_s8: out_s8, workspace: workspace, param_18: p18.to_i8() })
+}
+
+@derive(Copy, Eq, Show)
+pub struct TxPwrctrlInitResult {
+    pub ran: bool,
+    pub flags: u32,
+    pub refs: [u16; 2],
+    pub cal: TxPwrctrlCalResult,
+    pub param_11c: u16,
+}
+
+/// `tx_pwctrl_init_new()` from phy_tx_cal.o: no-op if flags bit20 (0x100000)
+/// set (returns ran=false with unchanged flags and zeroed outputs). Else:
+/// txcal_debuge_mode(param_12, dco_a8); set_channel_rfpll_freq(1, param_51,
+/// 0); set_txcap_reg(txcap,1); pwdet_ref_code(80); tx_pwctrl_init_cal_new
+/// (flag=false); txcal_work_mode(param_2); flags |= 0x100000; set
+/// phy_param+0x11C = 11. Returns None if any bounded step fails.
+pub fn c6_rom_tx_pwctrl_init_new(
+        flags: u32,
+        param_2: u8,
+        param_12: u8,
+        dco_a8: [u16; 4],
+        param_3: u8,
+        param_2b: u8,
+        param_51: u8,
+        param_0e: u16,
+        param_10: u16,
+        param_18: i8,
+        txcap6: [u8; 6],
+        s1_in: [u8; 3],
+        out_in: u8,
+        workspace_in: [u8; 3],
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<TxPwrctrlInitResult> needs { soc.Mmio } {
+    let dummy = TxPwrctrlCalResult {
+        s1: [0u8, 0u8, 0u8], out_s8: 0u8, workspace: [0u8, 0u8, 0u8], param_18: 0i8,
+    }
+    if (flags & 0x0010_0000u32) != 0u32 {
+        return .Some(TxPwrctrlInitResult { ran: false, flags: flags, refs: [0u16, 0u16], cal: dummy, param_11c: 0u16 })
+    }
+    let ok: bool = true
+    if !c6_rom_ram_txcal_debuge_mode(param_12, dco_a8, delay_us, max_polls) { ok = false }
+    if !c6_rfpll_set_channel(1u32, param_51.to_u32(), 0i32, 1u32, delay_us, max_polls) { ok = false }
+    if !c6_rom_set_txcap_reg(txcap6, 1u32, max_polls) { ok = false }
+    let refs: [u16; 2] = match c6_rom_pwdet_ref_code(80u32, delay_us, max_polls) {
+        .Some(v) => v,
+        .None => { ok = false; [0u16, 0u16] },
+    }
+    let cal = match c6_rom_tx_pwctrl_init_cal_new(false, param_3, param_2b, param_51, param_0e, param_10, param_18, txcap6, s1_in, out_in, workspace_in, refs[0u64], refs[1u64], delay_us, max_polls) {
+        .Some(v) => v,
+        .None => { ok = false; dummy },
+    }
+    if !c6_rom_txcal_work_mode(param_2, delay_us, max_polls) { ok = false }
+    if !ok { return .None }
+    .Some(TxPwrctrlInitResult {
+        ran: true,
+        flags: flags | 0x0010_0000u32,
+        refs: refs,
+        cal: cal,
+        param_11c: 11u16,
+    })
+}
+
+@derive(Copy)
+priv struct PwrctrlInitMockState {
+    pbus_mode: u32,
+    pbus_test: u32,
+    pbus_status: u32,
+    clk1: u32,
+    top2c: u32,
+    pwdet0: u32,
+    pwdet1: u32,
+    pwdet2: u32,
+    pwdet3: u32,
+    tone0: u32,
+    tone1: u32,
+    tone2: u32,
+    tone3: u32,
+    i2c_ctrl: u32,
+    writes: u32,
+}
+
+priv service PwrctrlInitMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer PwrctrlInitMockMmio: soc.Mmio, PwrctrlInitMock {
+    let state: std.sync.Shared<std.sync.Mutex<PwrctrlInitMockState>> =
+        std.sync.Shared.new_mutex<PwrctrlInitMockState>(PwrctrlInitMockState {
+            pbus_mode: 0u32, pbus_test: 0u32, pbus_status: 0u32, clk1: 0u32, top2c: 0u32,
+            pwdet0: 0u32, pwdet1: 0u32, pwdet2: 0u32, pwdet3: 0u32,
+            tone0: 0u32, tone1: 0u32, tone2: 0u32, tone3: 0u32, i2c_ctrl: 0u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PwrctrlInitMockState, u32>(state, |mut s: PwrctrlInitMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.pbus_mode }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.pbus_test }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.pbus_status }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { return s.clk1 }
+            if addr == C6_PHY_TOP_REG_2C { return s.top2c }
+            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0700_0000u32 }
+            if addr == C6_PHY_SAR_DOUT_BASE_REG + 4u64 { return 100u32 }
+            if addr == C6_PHY_FREQ_BUSY_REG { return 0x100u32 }
+            if addr == C6_PHY_TONE_CFG0_REG { return s.tone0 }
+            if addr == C6_PHY_TONE_CFG1_REG { return s.tone1 }
+            if addr == C6_PHY_TONE_CFG2_REG { return s.tone2 }
+            if addr == C6_PHY_TONE_CFG3_REG { return s.tone3 }
+            if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
+            if addr == C6_PHY_I2C_CTRL_REG { return s.i2c_ctrl }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 { return 0u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PwrctrlInitMockState, ()>(state, |mut s: PwrctrlInitMockState| {
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { s.pbus_mode = value }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.pbus_test = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.pbus_status = value }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { s.clk1 = value }
+            if addr == C6_PHY_TOP_REG_2C { s.top2c = value }
+            if addr == C6_PHY_TONE_CFG0_REG { s.tone0 = value }
+            if addr == C6_PHY_TONE_CFG1_REG { s.tone1 = value }
+            if addr == C6_PHY_TONE_CFG2_REG { s.tone2 = value }
+            if addr == C6_PHY_TONE_CFG3_REG { s.tone3 = value }
+            if addr == C6_PHY_I2C_CTRL_REG { s.i2c_ctrl = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PwrctrlInitMockState, ()>(state, |mut s: PwrctrlInitMockState| {
+            s.pbus_mode = 0u32; s.pbus_test = 0u32; s.pbus_status = 0u32; s.clk1 = 0u32; s.top2c = 0u32
+            s.pwdet0 = 0u32; s.pwdet1 = 0u32; s.pwdet2 = 0u32; s.pwdet3 = 0u32
+            s.tone0 = 0u32; s.tone1 = 0u32; s.tone2 = 0u32; s.tone3 = 0u32
+            s.i2c_ctrl = 0u32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<PwrctrlInitMockState, u32>(state, |mut s: PwrctrlInitMockState| -> u32 {
+            if kind == 0u32 { return s.pbus_mode }
+            s.writes
+        })
+    }
+}
+
+priv fn pwrctrl_init_no_delay(_us: u32) {}
+
+test "C6 ROM tx_pwctrl_init_new skip and ran paths with fake Mmio" {
+    provide { PwrctrlInitMockMmio } {
+        PwrctrlInitMock.reset()
+        let r0 = c6_rom_tx_pwctrl_init_new(0x0010_0000u32, 0u8, 0u8, [256u16, 256u16, 256u16, 256u16], 0u8, 0u8, 0u8, 50u16, 0u16, 20i8, [0u8; 6], [0u8; 3], 0u8, [0u8; 3], pwrctrl_init_no_delay, 4u64)
+        match r0 {
+            .Some(v) => { assert !v.ran; assert v.flags == 0x0010_0000u32 }
+            .None => assert false,
+        }
+        PwrctrlInitMock.reset()
+        let r1 = c6_rom_tx_pwctrl_init_new(0u32, 0u8, 0u8, [256u16, 256u16, 256u16, 256u16], 0u8, 0u8, 0u8, 50u16, 0u16, 20i8, [0u8; 6], [0u8; 3], 0u8, [0u8; 3], pwrctrl_init_no_delay, 4u64)
+        match r1 {
+            .Some(v) => {
+                assert v.ran
+                assert v.flags == 0x0010_0000u32
+                assert v.refs == [100u16, 100u16]
+                assert v.param_11c == 11u16
+            }
+            .None => assert false,
+        }
+        assert PwrctrlInitMock.get(0u32) > 0u32 || PwrctrlInitMock.get(1u32) > 0u32
+    }
+}

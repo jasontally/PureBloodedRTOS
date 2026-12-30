@@ -1,0 +1,124 @@
+/// On-device self-probes for the live ESP32-S3 layers.
+///
+/// Each probe is callable from an application or bootloader entry with the live layers provided;
+/// `probe_main` wires the default live layers and reports PASS/FAIL over USB-Serial-JTAG.
+namespace esp32s3
+
+/// Checks core id, cycle counter progress, thread pointer round-trip, and critical save/restore.
+pub fn probe_cpu() -> bool needs { runtime.Cpu } {
+    let core: u32 = runtime.core()
+    if !runtime.core_valid(core) { return false }
+    let c0: u32 = runtime.cycles()
+    runtime.fence()
+    let c1: u32 = runtime.cycles()
+    if c0 == c1 { return false }
+    let previous: u32 = runtime.thread_ptr()
+    runtime.set_thread_ptr(0x1234_5678u32)
+    let tp: u32 = runtime.thread_ptr()
+    runtime.set_thread_ptr(previous)
+    if tp != 0x1234_5678u32 { return false }
+    let saved: u32 = runtime.critical_enter()
+    runtime.critical_exit(saved)
+    !runtime.in_isr()
+}
+
+/// Checks monotonic time and a 1 ms blocking delay.
+pub fn probe_time() -> bool needs { runtime.Time } {
+    let t0: u64 = runtime.now_ns()
+    runtime.delay_us(1000u64)
+    let t1: u64 = runtime.now_ns()
+    t1 >= t0.saturating_add(1_000_000u64)
+}
+
+/// Checks that the main flash partition table starts with magic 0x50AA at 0x8000.
+pub fn probe_flash() -> bool needs { boot.Flash } {
+    let word: u32 = boot.Flash.read_u32(boot.PARTITION_TABLE_OFFSET)
+    (word & 0xFFFFu32) == 0x50AAu32
+}
+
+/// Reads a mapped SoC register through `soc.Mmio` and orders device accesses.
+pub fn probe_mmio() -> bool needs { soc.Mmio } {
+    let _ = soc.reg_read32(soc.RTC_CNTL_RESET_STATE_REG)
+    let _ = soc.reg_read32(soc.SYSTIMER_BASE + 0x0u64)
+    soc.reg_fence()
+    true
+}
+
+/// Prints the probe summary line to `runtime.Console`.
+pub fn report(label: str, ok: bool) needs { runtime.Console } {
+    runtime.Console.write("PROBE ")
+    runtime.Console.write(label)
+    runtime.Console.write_line(if ok { " PASS" } else { " FAIL" })
+}
+
+/// Runs all live-layer probes with default layers and returns true when all pass.
+///
+/// Waits 2 s before emitting output so a host serial reader can attach after reset.
+pub fn run_all() -> bool {
+    provide { Mmio.Live, Cpu.Live, Time.Live, Console.UsbSerialJtag, Flash.Live } {
+        let _ = bring_up_default_peripherals()
+        disable_watchdogs()
+        runtime.delay_us(2_000_000u64)
+        let mmio_ok: bool = probe_mmio()
+        report("mmio", mmio_ok)
+        let cpu_ok: bool = probe_cpu()
+        report("cpu", cpu_ok)
+        let time_ok: bool = probe_time()
+        report("time", time_ok)
+        let flash_ok: bool = probe_flash()
+        report("flash", flash_ok)
+        runtime.Console.write_line("PROBE STATUS PASS/FAIL: esp32s3 console")
+        mmio_ok && cpu_ok && time_ok && flash_ok
+    }
+}
+
+/// Probe entry point returning exit status 0 on success and 1 on failure.
+pub fn probe_main() -> u8 {
+    disable_watchdogs_direct()
+    let ok: bool = run_all()
+    if ok { 0u8 } else { 1u8 }
+}
+
+/// Cold-start octal PSRAM hardware probe: initializes and maps all default
+/// pages, writes a distinct word to every 64 KiB page, reads them back, and
+/// runs the MMU presence probe.
+pub fn psram_probe_main() -> u8 {
+    disable_watchdogs_direct()
+    provide { Mmio.Live, Time.Live, Console.UsbSerialJtag } {
+        let _ = bring_up_default_peripherals()
+        disable_watchdogs()
+        runtime.delay_us(2_000_000u64)
+        runtime.Console.write_line("PROBE PSRAM start")
+        let base: u64 = PSRAM_VADDR_BASE
+        let pages: u64 = PSRAM_DEFAULT_PAGES
+        let init_ok: bool = psram_init_and_map(base, pages)
+        report("psram_init", init_ok)
+        let pages_ok: bool = false
+        if init_ok {
+            let i: u64 = 0u64
+            while i < pages {
+                soc.reg_write32(base + i * PSRAM_PAGE_BYTES, 0xA500_0000u32 | i.to_u32())
+                i += 1u64
+            }
+            soc.reg_fence()
+            let read_ok: bool = true
+            i = 0u64
+            while i < pages {
+                let got: u32 = soc.reg_read32(base + i * PSRAM_PAGE_BYTES)
+                if got != (0xA500_0000u32 | i.to_u32()) { read_ok = false }
+                i += 1u64
+            }
+            report("psram_pages", read_ok)
+            let probe_ok: bool = psram_probe_mapped(base)
+            report("psram_probe", probe_ok)
+            pages_ok = read_ok && probe_ok
+        }
+        if pages_ok {
+            runtime.Console.write_line("PROBE PSRAM PASS")
+            0u8
+        } else {
+            runtime.Console.write_line("PROBE PSRAM FAIL")
+            1u8
+        }
+    }
+}

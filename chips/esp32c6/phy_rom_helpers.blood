@@ -1,0 +1,205 @@
+/// Pure-Blood ESP32-C6 ROM helpers used by TX/RX IQ and power calibration:
+/// `rom_set_txcap_reg`, `rom_iq_est_enable`, `rom_iq_est_disable`, and
+/// `rom_get_sar_sig_ref`.
+namespace esp32c6
+
+pub const C6_PHY_IQ_EST_CFG0_REG: u64 = 0x600A_0470u64
+pub const C6_PHY_IQ_EST_CFG1_REG: u64 = 0x600A_0474u64
+pub const C6_PHY_IQ_EST_STATUS_REG: u64 = 0x600A_04A0u64
+
+/// `rom_set_txcap_reg(buf, selector)` from ROM: picks an even/odd byte pair
+/// from the 6-byte buffer based on selector category (<=3 -> bytes 0/1,
+/// <=8 -> bytes 2/3, >8 -> bytes 4/5), combines `even | (signed_odd << 4)` as
+/// an 8-bit value, and writes block 0x6b register 2 via `rom_i2c_writeReg`.
+/// ROM passes a1=1, but `rom_chip_i2c_writeReg` (0x400040b4) never reads a1:
+/// it calls `rom_get_i2c_hostid(a0=block)` and puts a0 (0x6B) in the command
+/// low byte. `c6_phy_i2c_write_reg` uses the block 0x6B as that byte and
+/// selects the master from APB conf2. Known gap: ROM `rom_get_i2c_hostid` also
+/// RMWs CONF2 0x600AF820 (mask 0xFFFC000F, OR 0x1FE00) before each I2C write;
+/// Blood does not perform that write (ceiling: conf2 is read-only input to
+/// master selection here). Upgrade path: model the CONF2 RMW in the
+/// phy_i2c.blood owner after hardware verification. Returns false for a short
+/// buffer or failed I2C write.
+pub fn c6_rom_set_txcap_reg(buf: [u8], selector: u32, max_polls: u64) -> bool needs { soc.Mmio } {
+    if buf.len() < 6u64 { return false }
+    let idx: u64 = if selector <= 3u32 { 0u64 } else if selector > 8u32 { 2u64 } else { 1u64 }
+    let even_byte: u8 = buf[idx * 2u64]
+    let odd_byte: u8 = buf[idx * 2u64 + 1u64]
+    let even_i: i32 = even_byte.to_i32()
+    let odd_i: i32 = if odd_byte >= 0x80u8 { odd_byte.to_i32() - 256i32 } else { odd_byte.to_i32() }
+    let merged: u32 = (even_i | (odd_i << 4i32)).to_u32() & 0xFFu32
+    c6_phy_i2c_write_reg(0x6Bu32, 2u32, merged, max_polls)
+}
+
+/// `rom_iq_est_enable(a1)` from ROM: RMW 0x600A0470 mask 0xF3FFFFFF | 0x04000000;
+/// RMW 0x600A0474 mask 0xFFE7FFFF | 0x00100000; then set
+/// ((a1<<2)&0x1FFFC) preserving 0xFFFE0003; set bits 0 and 1 with a 1us delay
+/// between; then wait (bounded) for bit16 of 0x600A04A0 to set. Returns true
+/// when the status bit sets.
+pub fn c6_rom_iq_est_enable(a1: u32, delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_IQ_EST_CFG0_REG)
+    soc.reg_write32(C6_PHY_IQ_EST_CFG0_REG, (a & 0xF3FF_FFFFu32) | 0x0400_0000u32)
+    let b = soc.reg_read32(C6_PHY_IQ_EST_CFG1_REG)
+    soc.reg_write32(C6_PHY_IQ_EST_CFG1_REG, (b & 0xFFE7_FFFFu32) | 0x0010_0000u32)
+    let c = soc.reg_read32(C6_PHY_IQ_EST_CFG1_REG)
+    soc.reg_write32(C6_PHY_IQ_EST_CFG1_REG, (c & 0xFFFE_0003u32) | ((a1 << 2u32) & 0x0001_FFFCu32))
+    let d = soc.reg_read32(C6_PHY_IQ_EST_CFG1_REG)
+    soc.reg_write32(C6_PHY_IQ_EST_CFG1_REG, d | 1u32)
+    delay_us(1u32)
+    let e = soc.reg_read32(C6_PHY_IQ_EST_CFG1_REG)
+    soc.reg_write32(C6_PHY_IQ_EST_CFG1_REG, e | 2u32)
+    let polls: u64 = 0u64
+    while true {
+        let s = soc.reg_read32(C6_PHY_IQ_EST_STATUS_REG)
+        if (s & 0x0001_0000u32) != 0u32 { return true }
+        polls += 1u64
+        if polls >= max_polls { return false }
+    }
+    false
+}
+
+/// `rom_iq_est_disable` from ROM: clear bit1 of 0x600A0474, delay 1us, then
+/// clear bit0 of 0x600A0474.
+pub fn c6_rom_iq_est_disable(delay_us: fn(u32) -> ()) needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_IQ_EST_CFG1_REG)
+    soc.reg_write32(C6_PHY_IQ_EST_CFG1_REG, a & 0xFFFF_FFFDu32)
+    delay_us(1u32)
+    let b = soc.reg_read32(C6_PHY_IQ_EST_CFG1_REG)
+    soc.reg_write32(C6_PHY_IQ_EST_CFG1_REG, b & 0xFFFF_FFFEu32)
+}
+
+priv fn rom_sign16(v: u32) -> i16 {
+    let low: u32 = v & 0xFFFFu32
+    if low >= 0x8000u32 { (low.to_i32() - 65536i32).to_i16() } else { low.to_i32().to_i16() }
+}
+
+/// `rom_get_sar_sig_ref(a0, out_a, out_b)` from ROM: `v=(a0+40)&0xFFFF`.
+/// out_a is sign16(v - ref_a) when v >= ref_a else 0; out_b is
+/// sign16(ref_b - ref_a) when ref_b >= ref_a else 0. Caller reads the
+/// phy_param+0x1A/0x1C halfwords saved by pwdet_ref_code and passes them as
+/// `ref_a`/`ref_b`; returns `[out_a, out_b]` i16 array.
+pub fn c6_rom_get_sar_sig_ref(a0: u32, ref_a: u16, ref_b: u16) -> [i16; 2] {
+    let v: u32 = a0.wrapping_add(40u32) & 0xFFFFu32
+    let r_a: u32 = ref_a.to_u32()
+    let r_b: u32 = ref_b.to_u32()
+    let out_a: i16 = if v >= r_a { rom_sign16(v.wrapping_sub(r_a)) } else { 0i16 }
+    let out_b: i16 = if r_b >= r_a { rom_sign16(r_b.wrapping_sub(r_a)) } else { 0i16 }
+    [out_a, out_b]
+}
+
+@derive(Copy)
+priv struct RomHelperMockState {
+    iq470: u32,
+    iq474: u32,
+    iq4a0: u32,
+    last_cmd: u32,
+    writes: u32,
+}
+
+priv service RomHelperMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer RomHelperMockMmio: soc.Mmio, RomHelperMock {
+    let state: std.sync.Shared<std.sync.Mutex<RomHelperMockState>> =
+        std.sync.Shared.new_mutex<RomHelperMockState>(RomHelperMockState {
+            iq470: 0u32, iq474: 0u32, iq4a0: 0u32, last_cmd: 0u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RomHelperMockState, u32>(state, |mut s: RomHelperMockState| -> u32 {
+            if addr == C6_PHY_IQ_EST_CFG0_REG { return s.iq470 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { return s.iq474 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG { return s.iq4a0 }
+            if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
+            if addr == C6_PHY_I2C_CTRL_REG { return 0u32 }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 { return 0u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RomHelperMockState, ()>(state, |mut s: RomHelperMockState| {
+            if addr == C6_PHY_IQ_EST_CFG0_REG { s.iq470 = value }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { s.iq474 = value }
+            if addr == C6_PHY_IQ_EST_STATUS_REG { s.iq4a0 = value }
+            if addr == C6_PHY_I2C_CTRL_REG { return }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                s.last_cmd = value
+                s.writes += 1u32
+            }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RomHelperMockState, ()>(state, |mut s: RomHelperMockState| {
+            s.iq470 = 0u32; s.iq474 = 0u32; s.iq4a0 = 0u32; s.last_cmd = 0u32; s.writes = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<RomHelperMockState, ()>(state, |mut s: RomHelperMockState| {
+            if kind == 0u32 { s.iq470 = v }
+            if kind == 1u32 { s.iq474 = v }
+            if kind == 2u32 { s.iq4a0 = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<RomHelperMockState, u32>(state, |mut s: RomHelperMockState| -> u32 {
+            if kind == 0u32 { return s.iq470 }
+            if kind == 1u32 { return s.iq474 }
+            if kind == 2u32 { return s.last_cmd }
+            s.writes
+        })
+    }
+}
+
+priv fn rom_helper_no_delay(_us: u32) {}
+
+test "C6 ROM sar_sig_ref math" {
+    let r0 = c6_rom_get_sar_sig_ref(0u32, 50u16, 60u16)
+    assert r0[0u64] == 0i16
+    assert r0[1u64] == 10i16
+    let r1 = c6_rom_get_sar_sig_ref(70u32, 50u16, 30u16)
+    assert r1[0u64] == 60i16
+    assert r1[1u64] == 0i16
+    let r2 = c6_rom_get_sar_sig_ref(100u32, 50u16, 10u16)
+    assert r2[0u64] == 90i16
+    assert r2[1u64] == 0i16
+    let r3 = c6_rom_get_sar_sig_ref(0x7FD8u32, 0u16, 1u16)
+    assert r3[0u64] == -32768i16
+    assert r3[1u64] == 1i16
+    let r4 = c6_rom_get_sar_sig_ref(0xFFFF_FFF8u32, 10u16, 20u16)
+    assert r4[0u64] == 22i16
+    assert r4[1u64] == 10i16
+}
+
+test "C6 ROM txcap and IQ estimate helpers with fake Mmio" {
+    provide { RomHelperMockMmio } {
+        RomHelperMock.reset()
+        let buf: [u8; 6] = [0x12u8, 0xFEu8, 0x34u8, 0x07u8, 0x56u8, 0x02u8]
+        assert c6_rom_set_txcap_reg(buf, 2u32, 4u64)
+        // selector<=3 -> bytes 0/1: even 0x12, odd -2<<4 = -32, | -> 0xFFFFFFF2 & FF = 0xF2
+        // last command: host 0x6b, reg 2, value 0xF2 -> 0x05000000|(0xF2<<16)|(2<<8)|0x6B
+        assert RomHelperMock.get(2u32) == 0x05F2_026Bu32
+        RomHelperMock.reset()
+        assert c6_rom_set_txcap_reg(buf, 8u32, 4u64)
+        assert RomHelperMock.get(2u32) == 0x0574_026Bu32
+        RomHelperMock.reset()
+        assert c6_rom_set_txcap_reg(buf, 9u32, 4u64)
+        assert RomHelperMock.get(2u32) == 0x0576_026Bu32
+        RomHelperMock.reset()
+        let short: [u8; 2] = [1u8, 2u8]
+        assert !c6_rom_set_txcap_reg(short, 0u32, 4u64)
+        RomHelperMock.reset()
+        RomHelperMock.set(1u32, 0xFFFF_FFFFu32)
+        RomHelperMock.set(2u32, 0x0001_0000u32)
+        assert c6_rom_iq_est_enable(0x10u32, rom_helper_no_delay, 4u64)
+        assert RomHelperMock.get(0u32) == 0x0400_0000u32
+        assert RomHelperMock.get(1u32) == 0xFFF6_0043u32
+        RomHelperMock.set(2u32, 0u32)
+        assert !c6_rom_iq_est_enable(0u32, rom_helper_no_delay, 2u64)
+        c6_rom_iq_est_disable(rom_helper_no_delay)
+        assert RomHelperMock.get(0u32) == 0x0400_0000u32
+        assert RomHelperMock.get(1u32) == 0xFFF6_0000u32
+    }
+}

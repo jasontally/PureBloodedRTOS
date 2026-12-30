@@ -1,0 +1,153 @@
+/// Pure-Blood ESP32-C6 frequency wait/disable leaves from libphy
+/// phy_hw_freq.o: `phy_wait_freq_set_busy_new`, `phy_dis_hw_set_freq_new`,
+/// `phy_dis_hw_set_freq_1`.
+namespace esp32c6
+
+pub const C6_FREQ_TS_REG: u64 = 0x600A_D000u64
+
+/// `phy_wait_freq_set_busy_new()` from phy_hw_freq.o .iram1: records
+/// 0x600AD000 at entry; loops checking 0x600A00CC bit8. If bit8 set returns
+/// prior s0 (0 if immediate ready, else 1). Else reads timestamp, sets s0=1;
+/// if (now-start)>1000 calls freq_module_resetn (printf omitted) and returns1;
+/// otherwise loops. Blood bounds iterations by max_polls and returns None on
+/// timeout (ROM loops based on hardware timer; addition for stuck clock).
+pub fn c6_phy_wait_freq_set_busy_new(max_polls: u64) -> Option<bool> needs { soc.Mmio } {
+    let start = soc.reg_read32(C6_FREQ_TS_REG)
+    let s0: bool = false
+    let polls: u64 = 0u64
+    while true {
+        let v = soc.reg_read32(C6_PHY_FREQ_BUSY_REG)
+        if (v & 0x100u32) != 0u32 { return .Some(s0) }
+        let now = soc.reg_read32(C6_FREQ_TS_REG)
+        s0 = true
+        let diff: u32 = now.wrapping_sub(start)
+        if 1000u32 < diff {
+            c6_rom_freq_module_resetn()
+            return .Some(true)
+        }
+        polls += 1u64
+        if polls >= max_polls { return .None }
+    }
+    .None
+}
+
+/// `phy_dis_hw_set_freq_new()` from phy_hw_freq.o .iram1: RMW 0x600A00C0
+/// clear E7FFFFFF then OR 10000000 (bit28); delay 2us; wait_freq_set_busy_new
+/// (bounded); if it returns true delay 20us. Returns the wait value (Some)
+/// or None on bounded wait timeout.
+pub fn c6_phy_dis_hw_set_freq_new(delay_us: fn(u32) -> (), max_polls: u64) -> Option<bool> needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_FREQ_CTRL_REG)
+    let b: u32 = (a & 0xE7FF_FFFFu32) | 0x1000_0000u32
+    soc.reg_write32(C6_PHY_FREQ_CTRL_REG, b)
+    delay_us(2u32)
+    let w = c6_phy_wait_freq_set_busy_new(max_polls)
+    match w {
+        .Some(true) => { delay_us(20u32); .Some(true) }
+        .Some(false) => .Some(false),
+        .None => .None,
+    }
+}
+
+/// `phy_dis_hw_set_freq_1()` from phy_hw_freq.o: wait_freq_set_busy_new then
+/// tail-call phy_dis_hw_set_freq_reg (OR 04000000 + delay2). Blood returns
+/// None if wait times out; otherwise Some(()).
+pub fn c6_phy_dis_hw_set_freq_1(delay_us: fn(u32) -> (), max_polls: u64) -> Option<()> needs { soc.Mmio } {
+    match c6_phy_wait_freq_set_busy_new(max_polls) {
+        .Some(_) => {
+            c6_phy_dis_hw_set_freq_reg(delay_us)
+            .Some(())
+        }
+        .None => .None,
+    }
+}
+
+@derive(Copy)
+priv struct FreqWaitMockState {
+    ctrl: u32,
+    busy: u32,
+    ts_base: u32,
+    ts_step: u32,
+    ts_reads: u32,
+    writes: u32,
+}
+
+priv service FreqWaitMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer FreqWaitMockMmio: soc.Mmio, FreqWaitMock {
+    let state: std.sync.Shared<std.sync.Mutex<FreqWaitMockState>> =
+        std.sync.Shared.new_mutex<FreqWaitMockState>(FreqWaitMockState {
+            ctrl: 0u32, busy: 0x100u32, ts_base: 0u32, ts_step: 1500u32, ts_reads: 0u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<FreqWaitMockState, u32>(state, |mut s: FreqWaitMockState| -> u32 {
+            if addr == C6_PHY_FREQ_CTRL_REG { return s.ctrl }
+            if addr == C6_PHY_FREQ_BUSY_REG { return s.busy }
+            if addr == C6_FREQ_TS_REG {
+                let v: u32 = s.ts_base.wrapping_add(s.ts_reads.wrapping_mul(s.ts_step))
+                s.ts_reads += 1u32
+                return v
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<FreqWaitMockState, ()>(state, |mut s: FreqWaitMockState| {
+            if addr == C6_PHY_FREQ_CTRL_REG { s.ctrl = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<FreqWaitMockState, ()>(state, |mut s: FreqWaitMockState| {
+            s.ctrl = 0u32; s.busy = 0x100u32; s.ts_base = 0u32; s.ts_step = 1500u32
+            s.ts_reads = 0u32; s.writes = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<FreqWaitMockState, ()>(state, |mut s: FreqWaitMockState| {
+            if kind == 0u32 { s.busy = v }
+            if kind == 1u32 { s.ts_step = v }
+            if kind == 2u32 { s.ctrl = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<FreqWaitMockState, u32>(state, |mut s: FreqWaitMockState| -> u32 {
+            if kind == 0u32 { return s.ctrl }
+            if kind == 1u32 { return s.writes }
+            if kind == 2u32 { return s.ts_reads }
+            s.busy
+        })
+    }
+}
+
+priv fn freqwait_no_delay(_us: u32) {}
+
+test "C6 wait_freq_set_busy_new and dis_hw_set_freq_new/1" {
+    provide { FreqWaitMockMmio } {
+        FreqWaitMock.reset()
+        assert c6_phy_wait_freq_set_busy_new(4u64) == .Some(false)
+        assert FreqWaitMock.get(2u32) == 1u32
+        FreqWaitMock.reset()
+        assert c6_phy_dis_hw_set_freq_new(freqwait_no_delay, 4u64) == .Some(false)
+        assert FreqWaitMock.get(0u32) == 0x1000_0000u32
+        FreqWaitMock.reset()
+        FreqWaitMock.set(0u32, 0u32)
+        assert c6_phy_wait_freq_set_busy_new(4u64) == .Some(true)
+        assert FreqWaitMock.get(1u32) == 2u32
+        FreqWaitMock.reset()
+        FreqWaitMock.set(0u32, 0u32)
+        assert c6_phy_dis_hw_set_freq_new(freqwait_no_delay, 4u64) == .Some(true)
+        assert FreqWaitMock.get(0u32) == 0x5000_0000u32
+        FreqWaitMock.reset()
+        FreqWaitMock.set(0u32, 0u32)
+        FreqWaitMock.set(1u32, 0u32)
+        assert c6_phy_wait_freq_set_busy_new(3u64) is .None
+        FreqWaitMock.reset()
+        assert c6_phy_dis_hw_set_freq_1(freqwait_no_delay, 4u64) == .Some(())
+        assert FreqWaitMock.get(0u32) == 0x0400_0000u32
+    }
+}

@@ -1,0 +1,168 @@
+/// Pure-Blood ESP32-C6 `bt_tx_gain_init` orchestrator from libphy
+/// phy_tx_gain.o using the reviewed BT TX DC/power/gain helpers.
+namespace esp32c6
+
+@derive(Eq, Show)
+pub struct BtTxGainInitResult {
+    pub flags: u32,
+    pub txdc: BtTxdcCalResult,
+    pub pwctrl: BtPwrctrlResult,
+    pub tables: BtTxGainTables,
+}
+
+/// `bt_tx_gain_init()` from phy_tx_gain.o: set_channel_rfpll_freq(0x985,
+/// param_51, 0) (0x985 > 14 so treated as 2437 MHz, switch path); set_txcap_reg
+/// (txcap6, selector 6); bt_txdc_cal_new(flags,...) -> flags and dco entry0
+/// updated; bt_tx_pwctrl_init_new(updated flags, updated dco table,...) ->
+/// flags/cal; bt_set_tx_gain(debug=false, cal-derived fc/fe, param_8,
+/// param_124, updated dco table, param_d0). Returns Some(combined results)
+/// or None if any bounded step fails (ROM ignores; subsequent steps still run
+/// where possible).
+pub fn c6_rom_bt_tx_gain_init(
+        flags_in: u32,
+        param_2: u8,
+        param_3: u8,
+        param_8: u8,
+        param_10: u16,
+        param_12: u8,
+        param_13: u8,
+        param_14: u8,
+        param_18: i8,
+        param_0e: u16,
+        param_2b: u8,
+        param_51: u8,
+        param_124: u8,
+        param_d0: u16,
+        txcap6: [u8; 6],
+        dco_a104: [[u16; 4]; 5],
+        s1_in: [u8; 3],
+        out_in: u8,
+        workspace_in: [u8; 3],
+        ref_a: u16,
+        ref_b: u16,
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<BtTxGainInitResult> needs { soc.Mmio } {
+    let ok: bool = true
+    if !c6_rfpll_set_channel(2437u32, param_51.to_u32(), 0i32, 1u32, delay_us, max_polls) { ok = false }
+    if !c6_rom_set_txcap_reg(txcap6, 6u32, max_polls) { ok = false }
+    let txdc = match c6_rom_bt_txdc_cal_new(flags_in, param_2, param_14, delay_us, max_polls) {
+        .Some(v) => v,
+        .None => {
+            ok = false
+            BtTxdcCalResult { ran: false, flags: flags_in, txdc: [0u16, 0u16, 0u16, 0u16] }
+        },
+    }
+    let dco2: [[u16; 4]; 5] = dco_a104
+    if txdc.ran { dco2[0u64] = txdc.txdc }
+    let dummy_cal = TxPwrctrlCalResult {
+        s1: [0u8, 0u8, 0u8], out_s8: 0u8, workspace: [0u8, 0u8, 0u8], param_18: 0i8,
+    }
+    let dummy_pwr = BtPwrctrlResult {
+        ran: false, flags: txdc.flags, reg28: 0u32, reg30: 0u32, cal: dummy_cal, param_100: 0u16,
+    }
+    let pwr = match c6_rom_bt_tx_pwctrl_init_new(txdc.flags, param_2, param_3, param_12, param_13, param_14, param_2b, param_51, param_0e, param_10, param_18, txcap6, dco2[0u64], s1_in, out_in, workspace_in, ref_a, ref_b, delay_us, max_polls) {
+        .Some(v) => v,
+        .None => { ok = false; dummy_pwr },
+    }
+    let fc: i8 = if pwr.ran { pwr.cal.s1[1u64].to_i8() } else { s1_in[1u64].to_i8() }
+    let fe: i8 = if pwr.ran { pwr.cal.out_s8.to_i8() } else { out_in.to_i8() }
+    let tables = c6_rom_bt_set_tx_gain(false, fc, fe, param_8, param_124, dco2, param_d0, delay_us)
+    if !ok { return .None }
+    .Some(BtTxGainInitResult { flags: pwr.flags, txdc: txdc, pwctrl: pwr, tables: tables })
+}
+
+@derive(Copy)
+priv struct BtGainWrapMockState {
+    freq_ctrl: u32,
+    i2c_ctrl: u32,
+    i2c_cmd: u32,
+    gain0: u32,
+    gain1: u32,
+    gain2: u32,
+    gain_ctrl: u32,
+    txrx: u32,
+    writes: u32,
+}
+
+priv service BtGainWrapMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer BtGainWrapMockMmio: soc.Mmio, BtGainWrapMock {
+    let state: std.sync.Shared<std.sync.Mutex<BtGainWrapMockState>> =
+        std.sync.Shared.new_mutex<BtGainWrapMockState>(BtGainWrapMockState {
+            freq_ctrl: 0u32, i2c_ctrl: 0u32, i2c_cmd: 0u32, gain0: 0u32, gain1: 0u32,
+            gain2: 0u32, gain_ctrl: 0xABC0_0123u32, txrx: 0xFFFF_FFFFu32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<BtGainWrapMockState, u32>(state, |mut s: BtGainWrapMockState| -> u32 {
+            if addr == C6_PHY_FREQ_BUSY_REG { return 0x100u32 }
+            if addr == C6_PHY_FREQ_CTRL_REG { return s.freq_ctrl }
+            if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
+            if addr == C6_PHY_I2C_CTRL_REG { return s.i2c_ctrl }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 { return 0u32 }
+            if addr == C6_PHY_GAIN_MEM0_REG { return s.gain0 }
+            if addr == C6_PHY_GAIN_MEM1_REG { return s.gain1 }
+            if addr == C6_PHY_GAIN_MEM2_REG { return s.gain2 }
+            if addr == C6_PHY_GAIN_CTRL_REG { return s.gain_ctrl }
+            if addr == C6_PHY_RF_TXRX_CTRL_REG { return s.txrx }
+            if addr == 0x600A_0410u64 { return 5u32 << 24u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<BtGainWrapMockState, ()>(state, |mut s: BtGainWrapMockState| {
+            if addr == C6_PHY_FREQ_CTRL_REG { s.freq_ctrl = value }
+            if addr == C6_PHY_I2C_CTRL_REG { s.i2c_ctrl = value }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                if (value & 0x0100_0000u32) != 0u32 { s.i2c_cmd = value }
+            }
+            if addr == C6_PHY_GAIN_MEM0_REG { s.gain0 = value }
+            if addr == C6_PHY_GAIN_MEM1_REG { s.gain1 = value }
+            if addr == C6_PHY_GAIN_MEM2_REG { s.gain2 = value }
+            if addr == C6_PHY_GAIN_CTRL_REG { s.gain_ctrl = value }
+            if addr == C6_PHY_RF_TXRX_CTRL_REG { s.txrx = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<BtGainWrapMockState, ()>(state, |mut s: BtGainWrapMockState| {
+            s.freq_ctrl = 0u32; s.i2c_ctrl = 0u32; s.i2c_cmd = 0u32; s.gain0 = 0u32; s.gain1 = 0u32
+            s.gain2 = 0u32; s.gain_ctrl = 0xABC0_0123u32; s.txrx = 0xFFFF_FFFFu32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<BtGainWrapMockState, u32>(state, |mut s: BtGainWrapMockState| -> u32 {
+            if kind == 0u32 { return s.i2c_cmd }
+            if kind == 1u32 { return s.gain0 }
+            s.writes
+        })
+    }
+}
+
+priv fn bt_gain_wrap_no_delay(_us: u32) {}
+
+test "C6 ROM bt_tx_gain_init skip-both path still builds gain tables" {
+    provide { BtGainWrapMockMmio } {
+        BtGainWrapMock.reset()
+        let zeros_dco: [[u16; 4]; 5] = [[0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16]]
+        let r = c6_rom_bt_tx_gain_init(0x0000_9000u32, 0u8, 0u8, 0u8, 0u16, 0u8, 0u8, 0u8, 0i8, 50u16, 0u8, 0u8, 0u8, 0u16, [0u8; 6], zeros_dco, [0u8; 3], 0u8, [0u8; 3], 50u16, 60u16, bt_gain_wrap_no_delay, 4u64)
+        match r {
+            .Some(v) => {
+                assert v.flags == 0x0000_9000u32
+                assert !v.txdc.ran
+                assert !v.pwctrl.ran
+                assert v.tables.tab_c[0] == 2u16
+                assert v.tables.tab_b[0] == 0u16
+                assert v.tables.tab_a[0] == 8i8
+            }
+            .None => assert false,
+        }
+        // txcap selector 6 picks zero bytes -> write block 0x6B reg 2 value 0
+        assert BtGainWrapMock.get(0u32) == 0x0500_026Bu32
+        // gain table generation performed writes to the gain/force registers
+        assert BtGainWrapMock.get(2u32) > 0u32
+    }
+}

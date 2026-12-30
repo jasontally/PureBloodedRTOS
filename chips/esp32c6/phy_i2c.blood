@@ -1,0 +1,251 @@
+/// Pure-Blood ports of the C6 ROM I2C host helper routines used by the PHY
+/// analog register path (rom_get_i2c_hostid/read_mask/mst0_mask).
+namespace esp32c6
+
+pub const PHY_I2C_READ_MASKS: [u16; 13] = [
+    0x0100u16, 0x0020u16, 0x0010u16, 0x0000u16, 0x0000u16, 0x0080u16, 0x0004u16,
+    0x0000u16, 0x0200u16, 0x0040u16, 0x0008u16, 0x0000u16, 0x0400u16,
+]
+
+pub const PHY_I2C_MST0_MASKS: [u16; 13] = [
+    0x0400u16, 0x0080u16, 0x0040u16, 0x0000u16, 0x0000u16, 0x0200u16, 0x0010u16,
+    0x0000u16, 0x0800u16, 0x0100u16, 0x0020u16, 0x0000u16, 0x1000u16,
+]
+
+/// `ram_get_i2c_hostid(host_id)`: 1 when (host_id-0x62) truncated to 8 bits is
+/// 0..9 and selects mask 0x223 (host ids 0x62, 0x63, 0x67, 0x6b), else 0.
+pub fn phy_get_i2c_hostid(host_id: u32) -> u32 {
+    let idx: u32 = (host_id.wrapping_sub(0x62u32)) & 0xFFu32
+    if idx > 9u32 { return 0u32 }
+    if ((1u32 << idx) & 0x223u32) != 0u32 { 1u32 } else { 0u32 }
+}
+
+/// `ram_get_i2c_read_mask(host_id)`: table lookup for host ids 0x61..0x6d.
+pub fn phy_get_i2c_read_mask(host_id: u32) -> u32 {
+    let idx: u32 = (host_id.wrapping_sub(0x61u32)) & 0xFFu32
+    if idx > 12u32 { return 0u32 }
+    PHY_I2C_READ_MASKS[idx.to_u64()].to_u32()
+}
+
+/// `ram_get_i2c_mst0_mask(host_id)`: table lookup for host ids 0x61..0x6d.
+pub fn phy_get_i2c_mst0_mask(host_id: u32) -> u32 {
+    let idx: u32 = (host_id.wrapping_sub(0x61u32)) & 0xFFu32
+    if idx > 12u32 { return 0u32 }
+    PHY_I2C_MST0_MASKS[idx.to_u64()].to_u32()
+}
+
+test "PHY I2C host helper tables match C6 ROM tables" {
+    assert phy_get_i2c_hostid(0x62u32) == 1u32
+    assert phy_get_i2c_hostid(0x63u32) == 1u32
+    assert phy_get_i2c_hostid(0x67u32) == 1u32
+    assert phy_get_i2c_hostid(0x6Bu32) == 1u32
+    assert phy_get_i2c_hostid(0x66u32) == 0u32
+    assert phy_get_i2c_hostid(0x6Au32) == 0u32
+    assert phy_get_i2c_hostid(0x6Cu32) == 0u32
+    assert phy_get_i2c_hostid(0x70u32) == 0u32
+    assert phy_get_i2c_read_mask(0x61u32) == 0x0100u32
+    assert phy_get_i2c_read_mask(0x62u32) == 0x0020u32
+    assert phy_get_i2c_read_mask(0x6Du32) == 0x0400u32
+    assert phy_get_i2c_read_mask(0x6Eu32) == 0u32
+    assert phy_get_i2c_mst0_mask(0x61u32) == 0x0400u32
+    assert phy_get_i2c_mst0_mask(0x6Du32) == 0x1000u32
+    assert phy_get_i2c_mst0_mask(0x60u32) == 0u32
+}
+
+pub const C6_PHY_I2C_BASE: u64 = 0x600A_F800u64
+pub const C6_PHY_I2C_CTRL_REG: u64 = 0x600A_F81Cu64
+pub const C6_PHY_I2C_CONF2_REG: u64 = 0x600A_F820u64
+pub const C6_PHY_I2C_BUSY_BIT: u32 = 0x0200_0000u32
+
+/// `regi2c_enable_block` master selection (C6 IDF): five analog blocks have
+/// an MST_SEL bit in ANA_CONF2; bit=1 selects master 0, bit=0 selects master 1.
+/// All other blocks (PLL/SDM/TXRF/BB) always use master 1. (The ROM's static
+/// `rom_get_i2c_hostid` assumes the ANA_CONF2 bits are already set.)
+pub fn phy_i2c_mst_for_block(block: u32, conf2: u32) -> u32 {
+    let bit: u32 = match block {
+        0x66u32 => 9u32,
+        0x6Au32 => 8u32,
+        0x6Du32 => 12u32,
+        0x61u32 => 10u32,
+        0x69u32 => 11u32,
+        _ => 0u32,
+    }
+    if bit == 0u32 { return 1u32 }
+    if ((conf2 >> bit) & 1u32) != 0u32 { 0u32 } else { 1u32 }
+}
+
+/// Command register address at base + 4*master for the selected block.
+pub fn phy_i2c_host_reg_addr(block: u32, conf2: u32) -> u64 {
+    C6_PHY_I2C_BASE + (phy_i2c_mst_for_block(block, conf2).to_u64() << 2u64)
+}
+
+/// `rom_chip_i2c_readReg_org` command word: bit 26 (0x04000000), read bit24=0,
+/// reg in bits 8..15, host id in bits 0..7.
+pub fn phy_i2c_read_cmd(host_id: u32, reg_addr: u32) -> u32 {
+    0x0400_0000u32 | ((reg_addr & 0xFFu32) << 8u32) | (host_id & 0xFFu32)
+}
+
+/// `rom_chip_i2c_writeReg` command word: bits 26 and 24 (0x05000000) write
+/// control, data in bits 16..23, reg in bits 8..15, host id in bits 0..7.
+pub fn phy_i2c_write_cmd(host_id: u32, reg_addr: u32, value: u32) -> u32 {
+    0x0500_0000u32 | ((value & 0xFFu32) << 16u32) | ((reg_addr & 0xFFu32) << 8u32) | (host_id & 0xFFu32)
+}
+
+/// `rom_i2c_writeReg_Mask` read-modify-write value. Shifts are masked to 5
+/// bits and the result is truncated to 8 bits, matching RV32/ROM.
+pub fn phy_i2c_mask_value(old: u32, msb: u32, lsb: u32, value: u32) -> u32 {
+    let width: u32 = msb.wrapping_sub(lsb).wrapping_add(1u32) & 31u32
+    let field: u32 = ((1u32 << width).wrapping_sub(1u32)) << (lsb & 31u32)
+    ((old & ~field) | ((value << (lsb & 31u32)) & field)) & 0xFFu32
+}
+
+/// Poll the I2C command register's busy bit (bit 25) until clear, bounded.
+pub fn c6_phy_i2c_wait_ready(addr: u64, max_polls: u64) -> bool needs { soc.Mmio } {
+    let polls: u64 = 0u64
+    while polls < max_polls {
+        if (soc.reg_read32(addr) & C6_PHY_I2C_BUSY_BIT) == 0u32 { return true }
+        polls += 1u64
+    }
+    false
+}
+
+/// `rom_chip_i2c_readReg_org`: write the read mask complement, issue the
+/// read command, wait for busy clear, return the byte in bits 16..23.
+pub fn c6_phy_i2c_read_reg(host_id: u32, reg_addr: u32, max_polls: u64) -> Option<u32> needs { soc.Mmio } {
+    let conf2 = soc.reg_read32(C6_PHY_I2C_CONF2_REG)
+    let addr = phy_i2c_host_reg_addr(host_id, conf2)
+    soc.reg_write32(C6_PHY_I2C_CTRL_REG, ~phy_get_i2c_read_mask(host_id))
+    soc.reg_write32(addr, phy_i2c_read_cmd(host_id, reg_addr))
+    if !c6_phy_i2c_wait_ready(addr, max_polls) { return .None }
+    let v = soc.reg_read32(addr)
+    if (v & C6_PHY_I2C_BUSY_BIT) != 0u32 { return .None }
+    .Some((v >> 16u32) & 0xFFu32)
+}
+
+/// `rom_chip_i2c_writeReg`: wait ready, issue the write command, wait ready.
+/// Known gap: ROM's `rom_get_i2c_hostid` RMWs CONF2 (0x600AF820, mask
+/// 0xFFFC000F, OR 0x1FE00) before each write; Blood only reads CONF2 to pick
+/// the master (ceiling: conf2 is read-only input to master selection here).
+/// Upgrade path: add the RMW here after hardware verification.
+pub fn c6_phy_i2c_write_reg(host_id: u32, reg_addr: u32, value: u32, max_polls: u64) -> bool needs { soc.Mmio } {
+    let conf2 = soc.reg_read32(C6_PHY_I2C_CONF2_REG)
+    let addr = phy_i2c_host_reg_addr(host_id, conf2)
+    if !c6_phy_i2c_wait_ready(addr, max_polls) { return false }
+    soc.reg_write32(addr, phy_i2c_write_cmd(host_id, reg_addr, value))
+    c6_phy_i2c_wait_ready(addr, max_polls)
+}
+
+/// `rom_i2c_readReg_Mask`: read a field [msb:lsb] as an 8-bit value.
+pub fn c6_phy_i2c_read_reg_mask(host_id: u32, reg_addr: u32, msb: u32, lsb: u32, max_polls: u64) -> Option<u32> needs { soc.Mmio } {
+    if c6_phy_i2c_read_reg(host_id, reg_addr, max_polls) is .Some(old) {
+        let width: u32 = msb.wrapping_sub(lsb).wrapping_add(1u32) & 31u32
+        let field: u32 = (1u32 << width).wrapping_sub(1u32)
+        .Some(((old >> (lsb & 31u32)) & field) & 0xFFu32)
+    } else { .None }
+}
+
+/// `rom_i2c_writeReg_Mask`: read-modify-write field [msb:lsb].
+pub fn c6_phy_i2c_write_reg_mask(host_id: u32, reg_addr: u32, msb: u32, lsb: u32, value: u32, max_polls: u64) -> bool needs { soc.Mmio } {
+    if c6_phy_i2c_read_reg(host_id, reg_addr, max_polls) is .Some(old) {
+        c6_phy_i2c_write_reg(host_id, reg_addr, phy_i2c_mask_value(old, msb, lsb, value), max_polls)
+    } else { false }
+}
+
+@derive(Copy)
+priv struct I2cMockState {
+    ctrl: u32,
+    cmds: [u32; 2],
+    busy_left: u64,
+    polls: u64,
+    conf2: u32,
+}
+
+priv service I2cMock {
+    fn set_busy(n: u64)
+    fn cmds() -> [u32; 2]
+    fn ctrl() -> u32
+    fn polls() -> u64
+    fn reset()
+}
+
+priv layer I2cMockMmio: soc.Mmio, I2cMock {
+    let state: std.sync.Shared<std.sync.Mutex<I2cMockState>> =
+        std.sync.Shared.new_mutex<I2cMockState>(I2cMockState { ctrl: 0u32, cmds: [0u32, 0u32], busy_left: 0u64, polls: 0u64, conf2: 4u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<I2cMockState, u32>(state, |mut s: I2cMockState| -> u32 {
+            if addr == C6_PHY_I2C_CTRL_REG { return s.ctrl }
+            if addr == C6_PHY_I2C_CONF2_REG { return s.conf2 }
+            if addr == C6_PHY_I2C_BASE {
+                s.polls += 1u64
+                if s.busy_left > 0u64 { s.busy_left -= 1u64; return C6_PHY_I2C_BUSY_BIT | 0xCAFE_0000u32 }
+                let cmd = s.cmds[0u64]
+                if (cmd & 0x0100_0000u32) == 0u32 { return 0x005A_0000u32 }
+                return 0u32
+            }
+            if addr == C6_PHY_I2C_BASE + 4u64 {
+                s.polls += 1u64
+                if s.busy_left > 0u64 { s.busy_left -= 1u64; return C6_PHY_I2C_BUSY_BIT | 0xCAFE_0000u32 }
+                let cmd = s.cmds[1u64]
+                if (cmd & 0x0100_0000u32) == 0u32 { return 0x005A_0000u32 }
+                return 0u32
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<I2cMockState, ()>(state, |mut s: I2cMockState| {
+            if addr == C6_PHY_I2C_CTRL_REG { s.ctrl = value }
+            if addr == C6_PHY_I2C_BASE { s.cmds[0u64] = value }
+            if addr == C6_PHY_I2C_BASE + 4u64 { s.cmds[1u64] = value }
+        })
+    }
+    fn fence() {}
+    fn set_busy(n: u64) {
+        std.sync.Shared.with_mutex<I2cMockState, ()>(state, |mut s: I2cMockState| { s.busy_left = n })
+    }
+    fn cmds() -> [u32; 2] {
+        std.sync.Shared.with_mutex<I2cMockState, [u32; 2]>(state, |mut s: I2cMockState| -> [u32; 2] { s.cmds })
+    }
+    fn ctrl() -> u32 {
+        std.sync.Shared.with_mutex<I2cMockState, u32>(state, |mut s: I2cMockState| -> u32 { s.ctrl })
+    }
+    fn polls() -> u64 {
+        std.sync.Shared.with_mutex<I2cMockState, u64>(state, |mut s: I2cMockState| -> u64 { s.polls })
+    }
+    fn reset() {
+        std.sync.Shared.with_mutex<I2cMockState, ()>(state, |mut s: I2cMockState| {
+            s.ctrl = 0u32; s.cmds = [0u32, 0u32]; s.busy_left = 0u64; s.polls = 0u64; s.conf2 = 4u32
+        })
+    }
+}
+
+test "PHY I2C command words and masked RMW match ROM" {
+    assert phy_i2c_mst_for_block(0x6Bu32, 4u32) == 1u32
+    assert phy_i2c_mst_for_block(0x6Au32, 4u32) == 1u32
+    assert phy_i2c_mst_for_block(0x6Au32, 0x104u32) == 0u32
+    assert phy_i2c_mst_for_block(0x66u32, 0x204u32) == 0u32
+    assert phy_i2c_mst_for_block(0x66u32, 4u32) == 1u32
+    assert phy_i2c_host_reg_addr(0x6Bu32, 4u32) == C6_PHY_I2C_BASE + 4u64
+    assert phy_i2c_host_reg_addr(0x6Au32, 4u32) == C6_PHY_I2C_BASE + 4u64
+    assert phy_i2c_host_reg_addr(0x6Au32, 0x104u32) == C6_PHY_I2C_BASE
+    assert phy_i2c_read_cmd(0x6Bu32, 0x12u32) == 0x0400_126Bu32
+    assert phy_i2c_write_cmd(0x6Bu32, 0x12u32, 0x7Eu32) == 0x057E_126Bu32
+    assert phy_i2c_mask_value(0x5Au32, 5u32, 2u32, 0x1Fu32) == 0x7Eu32
+    assert phy_i2c_mask_value(0xFFu32, 7u32, 4u32, 0x3u32) == 0x3Fu32
+}
+
+test "PHY I2C read/write sequence and bounded busy timeout with fake Mmio" {
+    provide { I2cMockMmio } {
+        I2cMock.reset()
+        I2cMock.set_busy(1u64)
+        assert c6_phy_i2c_read_reg(0x6Bu32, 0x12u32, 10u64) == .Some(0x5Au32)
+        assert I2cMock.ctrl() == ~0x0008u32
+        assert I2cMock.cmds()[1u64] == 0x0400_126Bu32
+        assert c6_phy_i2c_read_reg_mask(0x6Bu32, 0x12u32, 5u32, 2u32, 10u64) == .Some(0x6u32)
+        assert c6_phy_i2c_write_reg_mask(0x6Bu32, 0x12u32, 5u32, 2u32, 0x1Fu32, 10u64)
+        assert I2cMock.cmds()[1u64] == 0x057E_126Bu32
+        I2cMock.set_busy(1000u64)
+        assert c6_phy_i2c_read_reg(0x6Bu32, 0x12u32, 5u64) == .None
+        assert !c6_phy_i2c_write_reg(0x6Bu32, 0x12u32, 0x7Eu32, 5u64)
+    }
+}

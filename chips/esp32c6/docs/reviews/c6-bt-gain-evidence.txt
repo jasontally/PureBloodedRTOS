@@ -1,0 +1,376 @@
+=== libphy get_tx_gain_value_new ===
+
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_tx_gain.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.get_tx_gain_value_new:
+
+00000000 <get_tx_gain_value_new>:
+   0:	00014e83          	lbu	t4,0(sp)
+   4:	00811f03          	lh	t5,8(sp)
+   8:	4301                	li	t1,0
+   a:	fffe8293          	addi	t0,t4,-1
+
+0000000e <.L27>:
+   e:	00151e13          	slli	t3,a0,0x1
+  12:	9e46                	add	t3,t3,a7
+  14:	000e1f83          	lh	t6,0(t3)
+  18:	03d30963          	beq	t1,t4,4a <.L29>
+			18: R_RISCV_BRANCH	.L29
+  1c:	01f5ce63          	blt	a1,t6,38 <.L28>
+			1c: R_RISCV_BRANCH	.L28
+  20:	c50d                	beqz	a0,4a <.L29>
+			20: R_RISCV_RVC_BRANCH	.L29
+  22:	ffee1e03          	lh	t3,-2(t3)
+  26:	03c5c263          	blt	a1,t3,4a <.L29>
+			26: R_RISCV_BRANCH	.L29
+  2a:	157d                	addi	a0,a0,-1
+  2c:	0ff57513          	zext.b	a0,a0
+
+00000030 <.L30>:
+  30:	0305                	addi	t1,t1,1
+  32:	0ff37313          	zext.b	t1,t1
+  36:	bfe1                	j	e <.L27>
+			36: R_RISCV_RVC_JUMP	.L27
+
+00000038 <.L28>:
+  38:	00550963          	beq	a0,t0,4a <.L29>
+			38: R_RISCV_BRANCH	.L29
+  3c:	002e1e03          	lh	t3,2(t3)
+  40:	0505                	addi	a0,a0,1
+  42:	0ff57513          	zext.b	a0,a0
+  46:	ffc5c5e3          	blt	a1,t3,30 <.L30>
+			46: R_RISCV_BRANCH	.L30
+
+0000004a <.L29>:
+  4a:	00151313          	slli	t1,a0,0x1
+  4e:	9346                	add	t1,t1,a7
+  50:	00035303          	lhu	t1,0(t1)
+  54:	05c2                	slli	a1,a1,0x10
+  56:	81c1                	srli	a1,a1,0x10
+  58:	40658333          	sub	t1,a1,t1
+  5c:	00411e03          	lh	t3,4(sp)
+  60:	0342                	slli	t1,t1,0x10
+  62:	01035313          	srli	t1,t1,0x10
+  66:	00671023          	sh	t1,0(a4)
+  6a:	9372                	add	t1,t1,t3
+  6c:	0342                	slli	t1,t1,0x10
+  6e:	41035313          	srai	t1,t1,0x10
+  72:	006f5f63          	bge	t5,t1,90 <.L32>
+			72: R_RISCV_BRANCH	.L32
+  76:	cd09                	beqz	a0,90 <.L32>
+			76: R_RISCV_RVC_BRANCH	.L32
+  78:	157d                	addi	a0,a0,-1
+  7a:	0ff57513          	zext.b	a0,a0
+  7e:	00151313          	slli	t1,a0,0x1
+  82:	989a                	add	a7,a7,t1
+  84:	0008d883          	lhu	a7,0(a7)
+  88:	411585b3          	sub	a1,a1,a7
+  8c:	00b71023          	sh	a1,0(a4)
+
+00000090 <.L32>:
+  90:	00151713          	slli	a4,a0,0x1
+  94:	97ba                	add	a5,a5,a4
+  96:	0007d783          	lhu	a5,0(a5)
+  9a:	983a                	add	a6,a6,a4
+  9c:	00f61023          	sh	a5,0(a2)
+  a0:	00085783          	lhu	a5,0(a6)
+  a4:	00f69023          	sh	a5,0(a3)
+  a8:	8082                	ret
+=== libphy bt_get_tx_gain_new ===
+
+phy_tx_gain.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.bt_get_tx_gain_new:
+
+00000000 <bt_get_tx_gain_new>:
+   0:	7119                	addi	sp,sp,-128
+   2:	d4d2                	sw	s4,104(sp)
+   4:	8a3e                	mv	s4,a5
+   6:	08c14783          	lbu	a5,140(sp)
+   a:	08410303          	lb	t1,132(sp)
+   e:	d8ca                	sw	s2,112(sp)
+  10:	d03e                	sw	a5,32(sp)
+  12:	08810783          	lb	a5,136(sp)
+  16:	01031913          	slli	s2,t1,0x10
+  1a:	dca2                	sw	s0,120(sp)
+  1c:	078a                	slli	a5,a5,0x2
+  1e:	07c2                	slli	a5,a5,0x10
+  20:	83c1                	srli	a5,a5,0x10
+  22:	daa6                	sw	s1,116(sp)
+  24:	d6ce                	sw	s3,108(sp)
+  26:	d2d6                	sw	s5,100(sp)
+  28:	d0da                	sw	s6,96(sp)
+  2a:	cede                	sw	s7,92(sp)
+  2c:	cce2                	sw	s8,88(sp)
+  2e:	cae6                	sw	s9,84(sp)
+  30:	c8ea                	sw	s10,80(sp)
+  32:	c6ee                	sw	s11,76(sp)
+  34:	de86                	sw	ra,124(sp)
+  36:	cc2a                	sw	a0,24(sp)
+  38:	ce36                	sw	a3,28(sp)
+  3a:	89ba                	mv	s3,a4
+  3c:	8ac2                	mv	s5,a6
+  3e:	8b46                	mv	s6,a7
+  40:	ca3e                	sw	a5,20(sp)
+  42:	01095913          	srli	s2,s2,0x10
+  46:	4481                	li	s1,0
+  48:	4401                	li	s0,0
+  4a:	40b60bb3          	sub	s7,a2,a1
+  4e:	4c31                	li	s8,12
+  50:	4cb9                	li	s9,14
+  52:	4d61                	li	s10,24
+  54:	00000db7          	lui	s11,0x0
+			54: R_RISCV_HI20	.LC5
+			54: R_RISCV_RELAX	*ABS*
+
+00000058 <.L43>:
+  58:	01091513          	slli	a0,s2,0x10
+  5c:	fc400613          	li	a2,-60
+  60:	05000593          	li	a1,80
+  64:	8541                	srai	a0,a0,0x10
+  66:	00000097          	auipc	ra,0x0
+			66: R_RISCV_CALL	get_data_sat
+			66: R_RISCV_RELAX	*ABS*
+  6a:	000080e7          	jalr	ra # 66 <.L43+0xe>
+  6e:	47e2                	lw	a5,24(sp)
+  70:	00ab8eb3          	add	t4,s7,a0
+  74:	0ec2                	slli	t4,t4,0x10
+  76:	00178783          	lb	a5,1(a5)
+  7a:	410ede93          	srai	t4,t4,0x10
+  7e:	85f6                	mv	a1,t4
+  80:	01079f93          	slli	t6,a5,0x10
+  84:	40f007b3          	neg	a5,a5
+  88:	07c2                	slli	a5,a5,0x10
+  8a:	87c1                	srai	a5,a5,0x10
+  8c:	c23e                	sw	a5,4(sp)
+  8e:	47f2                	lw	a5,28(sp)
+  90:	010fdf93          	srli	t6,t6,0x10
+  94:	d42a                	sw	a0,40(sp)
+  96:	03a10713          	addi	a4,sp,58
+  9a:	03e10693          	addi	a3,sp,62
+  9e:	1870                	addi	a2,sp,60
+  a0:	8522                	mv	a0,s0
+  a2:	c462                	sw	s8,8(sp)
+  a4:	c066                	sw	s9,0(sp)
+  a6:	88d2                	mv	a7,s4
+  a8:	884e                	mv	a6,s3
+  aa:	d67e                	sw	t6,44(sp)
+  ac:	d276                	sw	t4,36(sp)
+  ae:	00000097          	auipc	ra,0x0
+			ae: R_RISCV_CALL	get_tx_gain_value_new
+			ae: R_RISCV_RELAX	*ABS*
+  b2:	000080e7          	jalr	ra # ae <.L43+0x56>
+  b6:	470a                	lw	a4,128(sp)
+  b8:	00149593          	slli	a1,s1,0x1
+  bc:	03a11783          	lh	a5,58(sp)
+  c0:	00b70633          	add	a2,a4,a1
+  c4:	03c15703          	lhu	a4,60(sp)
+  c8:	5fb2                	lw	t6,44(sp)
+  ca:	95da                	add	a1,a1,s6
+  cc:	00e61023          	sh	a4,0(a2)
+  d0:	03e15703          	lhu	a4,62(sp)
+  d4:	41f786b3          	sub	a3,a5,t6
+  d8:	842a                	mv	s0,a0
+  da:	00e59023          	sh	a4,0(a1)
+  de:	8736                	mv	a4,a3
+  e0:	06c2                	slli	a3,a3,0x10
+  e2:	86c1                	srai	a3,a3,0x10
+  e4:	5e92                	lw	t4,36(sp)
+  e6:	5f22                	lw	t5,40(sp)
+  e8:	00dd5363          	bge	s10,a3,ee <.L40>
+			e8: R_RISCV_BRANCH	.L40
+  ec:	4761                	li	a4,24
+
+000000ee <.L40>:
+  ee:	01071513          	slli	a0,a4,0x10
+  f2:	8541                	srai	a0,a0,0x10
+  f4:	fc400693          	li	a3,-60
+  f8:	00d55463          	bge	a0,a3,100 <.L41>
+			f8: R_RISCV_BRANCH	.L41
+  fc:	fc400713          	li	a4,-60
+
+00000100 <.L41>:
+ 100:	0742                	slli	a4,a4,0x10
+ 102:	009a86b3          	add	a3,s5,s1
+ 106:	8741                	srai	a4,a4,0x10
+ 108:	00e68023          	sb	a4,0(a3)
+ 10c:	5682                	lw	a3,32(sp)
+ 10e:	c28d                	beqz	a3,130 <.L42>
+			10e: R_RISCV_RVC_BRANCH	.L42
+ 110:	0005d683          	lhu	a3,0(a1)
+ 114:	00065603          	lhu	a2,0(a2)
+ 118:	010f1813          	slli	a6,t5,0x10
+ 11c:	88f6                	mv	a7,t4
+ 11e:	41085813          	srai	a6,a6,0x10
+ 122:	85a6                	mv	a1,s1
+ 124:	000d8513          	mv	a0,s11
+			124: R_RISCV_LO12_I	.LC5
+			124: R_RISCV_RELAX	*ABS*
+ 128:	00000097          	auipc	ra,0x0
+			128: R_RISCV_CALL	phy_printf
+			128: R_RISCV_RELAX	*ABS*
+ 12c:	000080e7          	jalr	ra # 128 <.L41+0x28>
+
+00000130 <.L42>:
+ 130:	47d2                	lw	a5,20(sp)
+ 132:	0485                	addi	s1,s1,1
+ 134:	01278333          	add	t1,a5,s2
+ 138:	01031913          	slli	s2,t1,0x10
+ 13c:	47c1                	li	a5,16
+ 13e:	01095913          	srli	s2,s2,0x10
+ 142:	f0f49be3          	bne	s1,a5,58 <.L43>
+			142: R_RISCV_BRANCH	.L43
+ 146:	50f6                	lw	ra,124(sp)
+ 148:	5466                	lw	s0,120(sp)
+ 14a:	54d6                	lw	s1,116(sp)
+ 14c:	5946                	lw	s2,112(sp)
+ 14e:	59b6                	lw	s3,108(sp)
+ 150:	5a26                	lw	s4,104(sp)
+ 152:	5a96                	lw	s5,100(sp)
+ 154:	5b06                	lw	s6,96(sp)
+ 156:	4bf6                	lw	s7,92(sp)
+ 158:	4c66                	lw	s8,88(sp)
+ 15a:	4cd6                	lw	s9,84(sp)
+ 15c:	4d46                	lw	s10,80(sp)
+ 15e:	4db6                	lw	s11,76(sp)
+ 160:	6109                	addi	sp,sp,128
+ 162:	8082                	ret
+=== phy_tx_gain.o .rodata dump (tables at +0x44 and +0x60) ===
+
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_tx_gain.o:     file format elf32-littleriscv
+
+Contents of section .rodata:
+ 0000 54545454 3f003f00 2f002700 1f001700  TTTT?.?./.'.....
+ 0010 0e000d00 0c000700 05000300 02000100  ................
+ 0020 00000000 22001a00 14000f00 09000000  ...."...........
+ 0030 f0ffeaff e4ffddff d3ffc5ff bbffadff  ................
+ 0040 9dff95ff 3f002f00 1f001700 0f000d00  ....?./.........
+ 0050 07000500 03000200 01000000 00000000  ................
+ 0060 1b001400 09000000 f4ffeaff ddffd3ff  ................
+ 0070 c8ffbcff afff97ff 97ff97ff           ............    
+=== libphy bt_get_tx_tab (shows memcpy tables at sp+44/100, memset zero table sp+72, call args to bt_get_tx_gain_new) ===
+
+phy_tx_gain.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.bt_get_tx_tab:
+
+00000000 <bt_get_tx_tab>:
+   0:	7175                	addi	sp,sp,-144
+   2:	c522                	sw	s0,136(sp)
+   4:	00000437          	lui	s0,0x0
+			4: R_RISCV_HI20	.LANCHOR1
+			4: R_RISCV_RELAX	*ABS*
+   8:	00040413          	mv	s0,s0
+			8: R_RISCV_LO12_I	.LANCHOR1
+			8: R_RISCV_RELAX	*ABS*
+   c:	c326                	sw	s1,132(sp)
+   e:	ce2e                	sw	a1,28(sp)
+  10:	84aa                	mv	s1,a0
+  12:	cc32                	sw	a2,24(sp)
+  14:	04440593          	addi	a1,s0,68 # 44 <bt_get_tx_tab+0x44>
+  18:	4671                	li	a2,28
+  1a:	1068                	addi	a0,sp,44
+  1c:	c706                	sw	ra,140(sp)
+  1e:	ca36                	sw	a3,20(sp)
+  20:	00000097          	auipc	ra,0x0
+			20: R_RISCV_CALL	memcpy
+			20: R_RISCV_RELAX	*ABS*
+  24:	000080e7          	jalr	ra # 20 <bt_get_tx_tab+0x20>
+  28:	4671                	li	a2,28
+  2a:	4581                	li	a1,0
+  2c:	00a8                	addi	a0,sp,72
+  2e:	00000097          	auipc	ra,0x0
+			2e: R_RISCV_CALL	memset
+			2e: R_RISCV_RELAX	*ABS*
+  32:	000080e7          	jalr	ra # 2e <bt_get_tx_tab+0x2e>
+  36:	06040593          	addi	a1,s0,96
+  3a:	4671                	li	a2,28
+  3c:	10c8                	addi	a0,sp,100
+  3e:	00000097          	auipc	ra,0x0
+			3e: R_RISCV_CALL	memcpy
+			3e: R_RISCV_RELAX	*ABS*
+  42:	000080e7          	jalr	ra # 3e <bt_get_tx_tab+0x3e>
+  46:	000005b7          	lui	a1,0x0
+			46: R_RISCV_HI20	phy_param
+			46: R_RISCV_RELAX	*ABS*
+  4a:	00058593          	mv	a1,a1
+			4a: R_RISCV_LO12_I	phy_param
+			4a: R_RISCV_RELAX	*ABS*
+  4e:	0085c783          	lbu	a5,8(a1) # 8 <bt_get_tx_tab+0x8>
+  52:	1245c603          	lbu	a2,292(a1)
+  56:	46d2                	lw	a3,20(sp)
+  58:	c026                	sw	s1,0(sp)
+  5a:	8e1d                	sub	a2,a2,a5
+  5c:	478d                	li	a5,3
+  5e:	c43e                	sw	a5,8(sp)
+  60:	fa000793          	li	a5,-96
+  64:	c636                	sw	a3,12(sp)
+  66:	c23e                	sw	a5,4(sp)
+  68:	48f2                	lw	a7,28(sp)
+  6a:	4862                	lw	a6,24(sp)
+  6c:	0fe58583          	lb	a1,254(a1)
+  70:	0662                	slli	a2,a2,0x18
+  72:	00000537          	lui	a0,0x0
+			72: R_RISCV_HI20	phy_param+0xfb
+			72: R_RISCV_RELAX	*ABS*+0xfb
+  76:	10dc                	addi	a5,sp,100
+  78:	00b8                	addi	a4,sp,72
+  7a:	1074                	addi	a3,sp,44
+  7c:	8661                	srai	a2,a2,0x18
+  7e:	0fb50513          	addi	a0,a0,251 # fb <.L50+0x3>
+			7e: R_RISCV_LO12_I	phy_param+0xfb
+			7e: R_RISCV_RELAX	*ABS*+0xfb
+  82:	00000097          	auipc	ra,0x0
+			82: R_RISCV_CALL	bt_get_tx_gain_new
+			82: R_RISCV_RELAX	*ABS*
+  86:	000080e7          	jalr	ra # 82 <bt_get_tx_tab+0x82>
+  8a:	40ba                	lw	ra,140(sp)
+  8c:	442a                	lw	s0,136(sp)
+  8e:	449a                	lw	s1,132(sp)
+  90:	6149                	addi	sp,sp,144
+  92:	8082                	ret
+=== libphy bt_set_tx_gain (caller output arrays) ===
+
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_tx_gain.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.bt_set_tx_gain:
+
+00000000 <bt_set_tx_gain>:
+   0:	711d                	addi	sp,sp,-96
+   2:	86aa                	mv	a3,a0
+   4:	860a                	mv	a2,sp
+   6:	180c                	addi	a1,sp,48
+   8:	0808                	addi	a0,sp,16
+   a:	ce86                	sw	ra,92(sp)
+   c:	00000097          	auipc	ra,0x0
+			c: R_RISCV_CALL	bt_get_tx_tab
+			c: R_RISCV_RELAX	*ABS*
+  10:	000080e7          	jalr	ra # c <bt_set_tx_gain+0xc>
+  14:	00000837          	lui	a6,0x0
+			14: R_RISCV_HI20	phy_param+0xd0
+			14: R_RISCV_RELAX	*ABS*+0xd0
+  18:	000007b7          	lui	a5,0x0
+			18: R_RISCV_HI20	phy_param+0x104
+			18: R_RISCV_RELAX	*ABS*+0x104
+  1c:	870a                	mv	a4,sp
+  1e:	1814                	addi	a3,sp,48
+  20:	0810                	addi	a2,sp,16
+  22:	0d080813          	addi	a6,a6,208 # d0 <.L9+0x38>
+			22: R_RISCV_LO12_I	phy_param+0xd0
+			22: R_RISCV_RELAX	*ABS*+0xd0
+  26:	10478793          	addi	a5,a5,260 # 104 <.L41+0x4>
+			26: R_RISCV_LO12_I	phy_param+0x104
+			26: R_RISCV_RELAX	*ABS*+0x104
+  2a:	45c1                	li	a1,16
+  2c:	4505                	li	a0,1
+  2e:	00000097          	auipc	ra,0x0
+			2e: R_RISCV_CALL	set_tx_gain_mem
+			2e: R_RISCV_RELAX	*ABS*
+  32:	000080e7          	jalr	ra # 2e <bt_set_tx_gain+0x2e>
+  36:	40f6                	lw	ra,92(sp)
+  38:	6125                	addi	sp,sp,96
+  3a:	8082                	ret

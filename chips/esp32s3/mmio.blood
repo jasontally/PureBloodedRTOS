@@ -1,0 +1,20 @@
+/// Live ESP32-S3 memory-mapped I/O layer over the target's volatile 32-bit access primitives.
+///
+/// The same `soc.Mmio` service covers peripheral registers, cache/MMU registers, internal
+/// SRAM/PSRAM words (including image load addresses written by `boot.load_image`), and RTC RAM.
+/// Host tests provide a mock `soc.Mmio` layer; this layer is used on the device.
+namespace esp32s3
+
+pub layer Mmio.Live: soc.Mmio {
+    fn read32(addr: u64) -> u32 {
+        std.hw.mmio_read32(addr)
+    }
+
+    fn write32(addr: u64, value: u32) {
+        std.hw.mmio_write32(addr, value)
+    }
+
+    fn fence() {
+        std.hw.mmio_fence()
+    }
+}

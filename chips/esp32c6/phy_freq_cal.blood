@@ -1,0 +1,50 @@
+/// Pure-Blood ESP32-C6 ROM RF PLL frequency word and `set_rfpll_freq` path
+/// used by `get_rf_freq_init_new`.
+namespace esp32c6
+
+/// `rom_rfpll_set_freq(a0=freq, a1=band, a2=offset, a3=out)` from the C6 ROM:
+/// 32-bit `offset<<20 / 1000` (signed, truncated to 32 bits first), add
+/// `freq<<20`, unsigned-divide by 78/96/120 for band 1/2/other, add
+/// 0xFF000000, then pack 5 SDM bytes (LSB first).
+pub fn c6_rom_rfpll_sdm_bytes(freq: u32, band: u32, offset: i32) -> [u8; 5] {
+    let shifted: i64 = (offset.to_i64() << 20i64) & 0xFFFF_FFFFi64
+    let signed: i64 = if shifted >= 0x8000_0000i64 { shifted - 0x1_0000_0000i64 } else { shifted }
+    let q: u32 = (signed / 1000i64).to_u32()
+    let fl: u32 = freq << 20u32
+    let sum: u32 = fl.wrapping_add(q)
+    let base: u32 = if band == 1u32 { 26u32 } else if band == 2u32 { 32u32 } else { 40u32 }
+    let res: u32 = (sum / (base * 3u32)).wrapping_add(0xFF00_0000u32)
+    [
+        (res & 7u32).to_u8(),
+        ((res >> 3u32) & 0xFFu32).to_u8(),
+        ((res >> 11u32) & 0xFFu32).to_u8(),
+        ((res >> 19u32) & 0xFFu32).to_u8(),
+        ((res >> 27u32) & 1u32).to_u8(),
+    ]
+}
+
+/// `set_rfpll_freq(a0=band, a1=freq, a2=offset, a3=out)` from the C6 ROM:
+/// clears PLL reg 0x0B bit 6, computes SDM bytes with `c6_rom_rfpll_sdm_bytes`,
+/// writes SDM, restarts calibration, waits lock (100 x 20 us), and runs the
+/// PLL cap init calibration. Returns false on any failed I2C/wait step.
+pub fn c6_rom_set_rfpll_freq(band: u32, freq: u32, offset: i32, delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if !c6_phy_i2c_write_reg_mask(C6_PHY_RFBLK_PLL, 0xBu32, 6u32, 6u32, 0u32, max_polls) { return false }
+    let bytes: [u8; 5] = c6_rom_rfpll_sdm_bytes(freq, band, offset)
+    if !c6_rfpll_write_sdm(bytes, max_polls) { return false }
+    if !c6_rfpll_restart_cal(max_polls) { return false }
+    if !c6_rfpll_wait_cal_end(delay_us, 100u32, max_polls) { return false }
+    if c6_rfpll_cap_init_cal(delay_us, max_polls) is .Some(_) { true } else { false }
+}
+
+test "ROM rfpll SDM bytes match C6 rom_rfpll_set_freq" {
+    let b1: [u8; 5] = c6_rom_rfpll_sdm_bytes(0x985u32, 1u32, 0i32)
+    assert b1[0] == 0x6u8 && b1[1] == 0xB7u8 && b1[2] == 0x7Cu8 && b1[3] == 0x1Eu8 && b1[4] == 0u8
+    let b2: [u8; 5] = c6_rom_rfpll_sdm_bytes(0x985u32, 2u32, 0i32)
+    assert b2[0] == 0x2u8 && b2[1] == 0x55u8 && b2[2] == 0xC5u8 && b2[3] == 0x12u8 && b2[4] == 0u8
+    let b3: [u8; 5] = c6_rom_rfpll_sdm_bytes(0x985u32, 3u32, 0i32)
+    assert b3[0] == 0x6u8 && b3[1] == 0xDDu8 && b3[2] == 0x9Du8 && b3[3] == 8u8 && b3[4] == 0u8
+    let bn: [u8; 5] = c6_rom_rfpll_sdm_bytes(0x985u32, 1u32, -1000i32)
+    assert bn[0] == 0x3u8 && bn[1] == 0x27u8 && bn[2] == 0x76u8 && bn[3] == 0x1Eu8 && bn[4] == 0u8
+    let bp: [u8; 5] = c6_rom_rfpll_sdm_bytes(0x985u32, 1u32, 1000i32)
+    assert bp[0] == 0x1u8 && bp[1] == 0x48u8 && bp[2] == 0x83u8 && bp[3] == 0x1Eu8 && bp[4] == 0u8
+}

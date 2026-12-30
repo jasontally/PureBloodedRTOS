@@ -1,0 +1,63 @@
+=== libphy phy_set_most_tpw ===
+
+phy_feature.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.phy_set_most_tpw:
+
+00000000 <phy_set_most_tpw>:
+   0:	000007b7          	lui	a5,0x0
+			0: R_RISCV_HI20	phy_param
+			0: R_RISCV_RELAX	*ABS*
+   4:	00078793          	mv	a5,a5
+			4: R_RISCV_LO12_I	phy_param
+			4: R_RISCV_RELAX	*ABS*
+   8:	00a78323          	sb	a0,6(a5) # 6 <phy_set_most_tpw+0x6>
+   c:	11c7d503          	lhu	a0,284(a5)
+  10:	4581                	li	a1,0
+  12:	00000317          	auipc	t1,0x0
+			12: R_RISCV_CALL	wifi_set_tx_gain
+			12: R_RISCV_RELAX	*ABS*
+  16:	00030067          	jr	t1 # 12 <phy_set_most_tpw+0x12>
+=== libphy chan14_mic_cfg ===
+
+phy_basic.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.chan14_mic_cfg:
+
+00000000 <chan14_mic_cfg>:
+   0:	00000737          	lui	a4,0x0
+			0: R_RISCV_HI20	phy_param
+			0: R_RISCV_RELAX	*ABS*
+   4:	4785                	li	a5,1
+   6:	00070713          	mv	a4,a4
+			6: R_RISCV_LO12_I	phy_param
+			6: R_RISCV_RELAX	*ABS*
+   a:	02f51363          	bne	a0,a5,30 <.L14>
+			a: R_RISCV_BRANCH	.L14
+   e:	600a7637          	lui	a2,0x600a7
+  12:	40062783          	lw	a5,1024(a2) # 600a7400 <.L12+0x600a737a>
+  16:	76e9                	lui	a3,0xffffa
+  18:	16fd                	addi	a3,a3,-1 # ffff9fff <.L12+0xffff9f79>
+  1a:	8ff5                	and	a5,a5,a3
+  1c:	6689                	lui	a3,0x2
+  1e:	8fd5                	or	a5,a5,a3
+  20:	40f62023          	sw	a5,1024(a2)
+  24:	02470503          	lb	a0,36(a4) # 24 <chan14_mic_cfg+0x24>
+
+00000028 <.L15>:
+  28:	00000317          	auipc	t1,0x0
+			28: R_RISCV_CALL	phy_set_most_tpw
+			28: R_RISCV_RELAX	*ABS*
+  2c:	00030067          	jr	t1 # 28 <.L15>
+
+00000030 <.L14>:
+  30:	600a76b7          	lui	a3,0x600a7
+  34:	4006a783          	lw	a5,1024(a3) # 600a7400 <.L12+0x600a737a>
+  38:	6619                	lui	a2,0x6
+  3a:	8fd1                	or	a5,a5,a2
+  3c:	40f6a023          	sw	a5,1024(a3)
+  40:	00670503          	lb	a0,6(a4)
+  44:	b7d5                	j	28 <.L15>
+			44: R_RISCV_RVC_JUMP	.L15

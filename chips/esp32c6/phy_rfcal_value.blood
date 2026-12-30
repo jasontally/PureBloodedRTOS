@@ -1,0 +1,164 @@
+/// Pure-Blood ESP32-C6 `phy_rfcal_data_check_value` from libphy phy_init.o:
+/// copy/fill mode (a2==0, recovers from src then fills candidate buffer) and
+/// compare mode (a2!=0, counts mismatches >4 between candidate and phy_param).
+namespace esp32c6
+
+priv fn rfval_le16(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u32().to_u16() | (buf[off + 1u64].to_u32() << 8u32).to_u16()
+}
+
+priv fn rfval_le16b(buf: [u8], off: u64) -> u16 {
+    let v: u32 = buf[off].to_u32() | (buf[off + 1u64].to_u32() << 8u32)
+    v.to_u16()
+}
+
+priv fn rfval_big(a: i32, b: i32) -> bool {
+    c6_rom_abs_temp(a.wrapping_sub(b)) > 4i32
+}
+
+priv fn rfval_sx8(b: u8) -> i32 {
+    let u: i32 = b.to_i32()
+    if u >= 128i32 { u - 256i32 } else { u }
+}
+
+/// `phy_rfcal_data_check_value(a0=src, a1=buf102, a2=mode)` from phy_init.o:
+/// mode==0 calls rf_cal_data_recovery(src, phy_param), then copies:
+/// +0xA8..+0xCF (40B) -> buf0..39; +0x104..+0x117 (24B) -> buf40..63;
+/// halfwords +0xD0,D2,D4,D6,D8,DA -> buf64..74 and +0x102 -> buf76;
+/// bytes +0xF4,F5,F6,F8,F9,FA -> buf78..83; bytes +0xDC..+0xE4 -> buf84..92;
+/// halfwords +0x18E..+0x194 -> buf94..101; returns 0.
+/// mode!=0 counts mismatches (abs_diff>4) between buf and phy_param at:
+/// .L74 5 blocks (8B): buf[8k..8k+3] two halfwords vs +0xA8/+0xAA+8k;
+/// .L76 buf94..101 4 halfwords vs +0x18E..+0x194;
+/// .L79 3 blocks buf40+8k two halfwords vs +0x104/+0x106+8k;
+/// .L82 get_iq_value buf64,66 vs +0xD0,+0xD2 (each 2 components);
+/// .L85 get_iq_value buf68..74 vs +0xD4..+0xDA;
+/// .L84 get_iq_value buf76 vs +0x102;
+/// .L89 signed bytes buf78..80 vs +0xF4..+0xF6;
+/// .L91 signed buf81..83 vs +0xF8..+0xFA;
+/// .L93 signed buf84..92 vs +0xDC..+0xE4; returns count low16.
+/// Requires buf.len>=102, phy_param.len>=0x198; mode0 requires src.len>=420
+/// (Blood guards return None; ROM unchecked). Buffers are slices mutated /
+/// read in place.
+pub fn c6_rom_phy_rfcal_data_check_value(
+        mode: u32,
+        src: [u8],
+        mut buf: [u8],
+        mut phy_param: [u8]) -> Option<u32> {
+    if buf.len() < 102u64 || phy_param.len() < 0x198u64 { return .None }
+    if mode == 0u32 {
+        if !c6_rom_rf_cal_data_recovery(src, mut phy_param) { return .None }
+        for i in 0..20u64 {
+            buf[i * 2u64] = phy_param[0xA8u64 + i * 2u64]
+            buf[i * 2u64 + 1u64] = phy_param[0xA8u64 + i * 2u64 + 1u64]
+        }
+        for i in 0..24u64 { buf[40u64 + i] = phy_param[0x104u64 + i] }
+        let hs: [u16; 7] = [
+            rfval_le16b(phy_param, 0xD0u64), rfval_le16b(phy_param, 0xD2u64),
+            rfval_le16b(phy_param, 0xD4u64), rfval_le16b(phy_param, 0xD6u64),
+            rfval_le16b(phy_param, 0xD8u64), rfval_le16b(phy_param, 0xDAu64),
+            rfval_le16b(phy_param, 0x102u64),
+        ]
+        for i in 0..7u64 {
+            buf[64u64 + i * 2u64] = (hs[i].to_u32() & 0xFFu32).to_u8()
+            buf[64u64 + i * 2u64 + 1u64] = ((hs[i].to_u32() >> 8u32) & 0xFFu32).to_u8()
+        }
+        buf[78u64] = phy_param[0xF4u64]
+        buf[79u64] = phy_param[0xF5u64]
+        buf[80u64] = phy_param[0xF6u64]
+        buf[81u64] = phy_param[0xF8u64]
+        buf[82u64] = phy_param[0xF9u64]
+        buf[83u64] = phy_param[0xFAu64]
+        for i in 0..9u64 { buf[84u64 + i] = phy_param[0xDCu64 + i] }
+        for i in 0..8u64 { buf[94u64 + i] = phy_param[0x18Eu64 + i] }
+        return .Some(0u32)
+    }
+    let count: u32 = 0u32
+    // .L74: 5 blocks of 2 halfwords at offsets 0,2 of each 8-byte block
+    for k in 0..5u64 {
+        let off: u64 = k * 8u64
+        if rfval_big(rfval_le16(buf, off).to_i32(), rfval_le16(phy_param, 0xA8u64 + off).to_i32()) { count = count + 1u32 }
+        if rfval_big(rfval_le16(buf, off + 2u64).to_i32(), rfval_le16(phy_param, 0xAAu64 + off).to_i32()) { count = count + 1u32 }
+    }
+    // .L76: 4 halfwords buf94..101 vs +0x18E..+0x194
+    for k in 0..4u64 {
+        if rfval_big(rfval_le16(buf, 94u64 + k * 2u64).to_i32(), rfval_le16(phy_param, 0x18Eu64 + k * 2u64).to_i32()) { count = count + 1u32 }
+    }
+    // .L79: 3 blocks of 2 halfwords buf40+8k offsets0,2 vs +0x104/+0x106+8k
+    for k in 0..3u64 {
+        let off: u64 = k * 8u64
+        if rfval_big(rfval_le16(buf, 40u64 + off).to_i32(), rfval_le16(phy_param, 0x104u64 + off).to_i32()) { count = count + 1u32 }
+        if rfval_big(rfval_le16(buf, 42u64 + off).to_i32(), rfval_le16(phy_param, 0x106u64 + off).to_i32()) { count = count + 1u32 }
+    }
+    // .L82: get_iq_value buf64,66 vs +0xD0,+0xD2
+    for k in 0..2u64 {
+        let a = c6_rom_get_iq_value(rfval_le16(buf, 64u64 + k * 2u64).to_u32())
+        let b = c6_rom_get_iq_value(rfval_le16(phy_param, 0xD0u64 + k * 2u64).to_u32())
+        if rfval_big(a[0u64].to_i32(), b[0u64].to_i32()) { count = count + 1u32 }
+        if rfval_big(a[1u64].to_i32(), b[1u64].to_i32()) { count = count + 1u32 }
+    }
+    // .L85: get_iq_value buf68..74 vs +0xD4..+0xDA
+    for k in 0..4u64 {
+        let a = c6_rom_get_iq_value(rfval_le16(buf, 68u64 + k * 2u64).to_u32())
+        let b = c6_rom_get_iq_value(rfval_le16(phy_param, 0xD4u64 + k * 2u64).to_u32())
+        if rfval_big(a[0u64].to_i32(), b[0u64].to_i32()) { count = count + 1u32 }
+        if rfval_big(a[1u64].to_i32(), b[1u64].to_i32()) { count = count + 1u32 }
+    }
+    // .L84: single buf76 vs +0x102
+    let af = c6_rom_get_iq_value(rfval_le16(buf, 76u64).to_u32())
+    let bf = c6_rom_get_iq_value(rfval_le16(phy_param, 0x102u64).to_u32())
+    if rfval_big(af[0u64].to_i32(), bf[0u64].to_i32()) { count = count + 1u32 }
+    if rfval_big(af[1u64].to_i32(), bf[1u64].to_i32()) { count = count + 1u32 }
+    // .L89 signed bytes 78..80 vs +0xF4..+0xF6
+    for k in 0..3u64 {
+        if rfval_big(rfval_sx8(buf[78u64 + k]), rfval_sx8(phy_param[0xF4u64 + k])) { count = count + 1u32 }
+    }
+    // .L91 signed bytes 81..83 vs +0xF8..+0xFA
+    for k in 0..3u64 {
+        if rfval_big(rfval_sx8(buf[81u64 + k]), rfval_sx8(phy_param[0xF8u64 + k])) { count = count + 1u32 }
+    }
+    // .L93 unsigned lbu bytes 84..92 vs +0xDC..+0xE4
+    for k in 0..9u64 {
+        if rfval_big(buf[84u64 + k].to_i32(), phy_param[0xDCu64 + k].to_i32()) { count = count + 1u32 }
+    }
+    let low16: u32 = count & 0xFFFFu32
+    .Some(low16)
+}
+
+test "C6 phy_rfcal_data_check_value copy and compare paths" {
+    let src: [u8; 420] = [5u8; 420]
+    let buf: [u8; 102] = [0u8; 102]
+    let pp: [u8; 0x198] = [0u8; 0x198]
+    let r = c6_rom_phy_rfcal_data_check_value(0u32, src, mut buf, mut pp)
+    assert r == .Some(0u32)
+    assert buf[0u64] == 5u8
+    assert buf[39u64] == 5u8
+    assert buf[40u64] == 5u8
+    assert buf[63u64] == 5u8
+    assert buf[64u64] == 5u8
+    assert buf[76u64] == 5u8
+    assert buf[78u64] == 5u8
+    assert buf[83u64] == 5u8
+    assert buf[84u64] == 5u8
+    assert buf[92u64] == 5u8
+    assert buf[94u64] == 5u8
+    assert buf[101u64] == 5u8
+    let same = c6_rom_phy_rfcal_data_check_value(1u32, src, mut buf, mut pp)
+    assert same == .Some(0u32)
+    buf[0u64] = 0x20u8
+    let c1 = c6_rom_phy_rfcal_data_check_value(1u32, src, mut buf, mut pp)
+    assert c1 == .Some(1u32)
+    buf[0u64] = 5u8
+    buf[94u64] = 0x20u8
+    let c2 = c6_rom_phy_rfcal_data_check_value(1u32, src, mut buf, mut pp)
+    assert c2 == .Some(1u32)
+    buf[94u64] = 5u8
+    buf[78u64] = 30u8
+    let c3 = c6_rom_phy_rfcal_data_check_value(1u32, src, mut buf, mut pp)
+    assert c3 == .Some(1u32)
+    buf[78u64] = 5u8
+    buf[84u64] = 0xFFu8
+    pp[0xDCu64] = 0u8
+    let c4 = c6_rom_phy_rfcal_data_check_value(1u32, src, mut buf, mut pp)
+    assert c4 == .Some(1u32)
+}

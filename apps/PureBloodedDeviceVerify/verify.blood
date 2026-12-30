@@ -1,0 +1,781 @@
+/// Verification UI geometry, pure state machine, synthetic touch shim, tone
+/// table, registration checks, and microphone metric helpers.
+namespace purebloodeddeviceverify
+
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: u32
+    pub y: u32
+    pub w: u32
+    pub h: u32
+}
+
+pub fn Rect.contains(r: Rect, x: i32, y: i32) -> bool {
+    x >= 0i32 && y >= 0i32
+        && x.to_u32() >= r.x && x.to_u32() < r.x + r.w
+        && y.to_u32() >= r.y && y.to_u32() < r.y + r.h
+}
+
+@derive(Copy, Eq, Show)
+pub struct Point {
+    pub x: i32
+    pub y: i32
+}
+
+@derive(Copy, Eq, Show)
+pub enum Screen { Menu, Registration, Wifi, Ble, Motion }
+
+@derive(Copy, Eq, Show)
+pub enum Tile { None, Mic, Tone, Touch, Register, Wifi, Ble, Motion, Back }
+
+@derive(Copy, Eq, Show)
+pub enum Action {
+    None, Mic, Tone, TouchSim, RegisterStart, RegTap, Back,
+    WifiOpen, BleOpen, WifiScan, WifiConnect, BleAdv, BlePair, MotionOpen,
+}
+
+@derive(Copy, Eq, Show)
+pub enum LinkState { Idle, Scanning, Connecting, Connected, Failed, Advertising, Pairing, Paired, NoRadio }
+
+@derive(Copy, Eq, Show)
+pub enum InputEvent {
+    Tick
+    Down { x: i32, y: i32 }
+    Move { x: i32, y: i32 }
+    Up { x: i32, y: i32 }
+}
+
+@derive(Eq, Show)
+pub struct VerifyLayout {
+    pub width: u32
+    pub height: u32
+    pub margin: u32
+    pub header_h: u32
+    pub back_h: u32
+    pub title_scale: u32
+    pub tile_scale: u32
+    pub text_scale: u32
+    pub line_h: u32
+    pub title_x: u32
+    pub title_y: u32
+    pub mic: Rect
+    pub tone: Rect
+    pub touch: Rect
+    pub register: Rect
+    pub wifi: Rect
+    pub ble: Rect
+    pub motion: Rect
+    pub back: Rect
+    pub info_y: u32
+    pub btn_prev: Rect
+    pub btn_next: Rect
+    pub btn_add: Rect
+    pub btn_del: Rect
+    pub btn_field: Rect
+    pub btn_scan: Rect
+    pub btn_connect: Rect
+    pub ble_adv: Rect
+    pub ble_pair: Rect
+    pub button_scale: u32
+    pub status_x: u32
+    pub status_y: u32
+}
+
+@derive(Eq, Show)
+pub struct State {
+    pub screen: Screen,
+    pub pending: Action,
+    pub active: Tile,
+    pub dirty: bool,
+    pub frame: u32,
+    pub taps: u32,
+    pub hits: u32,
+    pub mic_runs: u32,
+    pub mic_peak: u32,
+    pub mic_nonzero: u32,
+    pub mic_sumsq: u64,
+    pub mic_ok: bool,
+    pub tone_runs: u32,
+    pub tone_ok: bool,
+    pub touch_sim_runs: u32,
+    pub touch_sim_ok: bool,
+    pub reg_index: u32,
+    pub reg_taps: u32,
+    pub reg_last_x: i32,
+    pub reg_last_y: i32,
+    pub reg_last_err: u32,
+    pub reg_max_err: u32,
+    pub reg_ok: bool,
+    pub reg_cooldown: u32,
+    pub last_x: i32,
+    pub last_y: i32,
+    pub wifi_field: u32,
+    pub wifi_char: u32,
+    pub wifi_ssid: [u8; 24],
+    pub wifi_ssid_len: u32,
+    pub wifi_pass: [u8; 24],
+    pub wifi_pass_len: u32,
+    pub wifi_scans: u32,
+    pub wifi_attempts: u32,
+    pub wifi_state: LinkState,
+    pub ble_state: LinkState,
+    pub ble_code: u32,
+    pub ble_pairs: u32,
+    pub motion_runs: u32,
+    pub motion_ok: bool,
+    pub motion_error: bool,
+    pub ax_mg: i32,
+    pub ay_mg: i32,
+    pub az_mg: i32,
+    pub gx_dps: i32,
+    pub gy_dps: i32,
+    pub gz_dps: i32,
+}
+
+@derive(Copy, Eq, Show)
+pub struct MicMetrics {
+    pub peak: u32
+    pub nonzero: u32
+    pub sumsq: u64
+    pub ok: bool
+}
+
+pub const REG_POINTS: u32 = 5u32
+pub const REG_TOL: u32 = 40u32
+pub const REG_COOLDOWN_FRAMES: u32 = 50u32
+pub const TITLE: str = "DEVICE VERIFY"
+pub const CHARSET: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
+pub const MAX_CRED: u32 = 24u32
+pub const BLE_CODE: u32 = 482913u32
+
+pub fn layout_for(width: u32, height: u32) -> VerifyLayout {
+    let w: u32 = if width < 200u32 { 200u32 } else { width }
+    let h: u32 = if height < 200u32 { 200u32 } else { height }
+    let short: u32 = if w < h { w } else { h }
+    let margin: u32 = if short / 24u32 < 4u32 { 4u32 } else { short / 24u32 }
+    let header_h: u32 = if h / 10u32 < 28u32 { 28u32 } else { h / 10u32 }
+    let back_h: u32 = if short / 8u32 < 32u32 { 32u32 } else { short / 8u32 }
+    let title_scale: u32 = if short >= 240u32 { 3u32 } else if short >= 120u32 { 2u32 } else { 1u32 }
+    let tile_scale: u32 = if short >= 240u32 { 4u32 } else if short >= 120u32 { 2u32 } else { 1u32 }
+    let text_scale: u32 = if short >= 240u32 { 2u32 } else { 1u32 }
+    let button_scale: u32 = if short >= 240u32 { 3u32 } else { 2u32 }
+    let line_h: u32 = 5u32 * text_scale + 2u32 * text_scale
+    let inner_w: u32 = w - 2u32 * margin
+    let gap: u32 = margin
+    let tile_w: u32 = (inner_w - gap) / 2u32
+    let back_y: u32 = h - margin - back_h
+    let content_bottom: u32 = back_y - margin
+    let tile_top: u32 = margin + header_h + margin
+    let status_h: u32 = line_h * 4u32 + margin / 2u32
+    let tile_area_h: u32 = if content_bottom > tile_top + status_h + gap {
+        content_bottom - tile_top - status_h - gap
+    } else {
+        2u32 * gap
+    }
+    let tile_h: u32 = if tile_area_h > 3u32 * gap { (tile_area_h - 3u32 * gap) / 4u32 } else { gap }
+    let row2_y: u32 = tile_top + tile_h + gap
+    let row3_y: u32 = row2_y + tile_h + gap
+    let row4_y: u32 = row3_y + tile_h + gap
+    let title_w: u32 = text_width(TITLE, title_scale)
+    let title_y: u32 = margin + (header_h - 5u32 * title_scale) / 2u32
+    let info_y: u32 = margin + header_h + margin / 2u32
+    // Two large control columns plus a full-width primary action; BACK keeps
+    // the bottom bar. The character picker is shown large in the header so
+    // all remaining height goes to touch targets.
+    let ctl_top: u32 = info_y + 4u32 * line_h + gap
+    let ctl_bottom: u32 = back_y - gap
+    let ctl_avail: u32 = if ctl_bottom > ctl_top { ctl_bottom - ctl_top } else { 0u32 }
+    let ctl_gap: u32 = if ctl_avail < 200u32 { gap / 2u32 } else { gap }
+    let min_ctl_h: u32 = 24u32
+    let button_h: u32 = if ctl_avail > 3u32 * ctl_gap + 4u32 * min_ctl_h {
+        let raw: u32 = (ctl_avail - 3u32 * ctl_gap) / 4u32
+        if raw > 56u32 { 56u32 } else { raw }
+    } else { min_ctl_h }
+    let ctl1_y: u32 = ctl_top
+    let ctl2_y: u32 = ctl1_y + button_h + ctl_gap
+    let ctl3_y: u32 = ctl2_y + button_h + ctl_gap
+    let ctl4_y: u32 = ctl3_y + button_h + ctl_gap
+    let btn2_w: u32 = (inner_w - gap) / 2u32
+    let ble_avail: u32 = ctl_avail
+    let ble_h_raw: u32 = if ble_avail > gap + 2u32 * min_ctl_h {
+        (ble_avail - gap) / 2u32
+    } else { min_ctl_h }
+    let ble_h: u32 = if ble_h_raw > 80u32 { 80u32 } else { ble_h_raw }
+    let ble1_y: u32 = ctl_top
+    let ble2_y: u32 = ble1_y + ble_h + gap
+    VerifyLayout {
+        width: w
+        height: h
+        margin
+        header_h
+        back_h
+        title_scale
+        tile_scale
+        text_scale
+        line_h
+        title_x: if w > title_w { (w - title_w) / 2u32 } else { 0u32 }
+        title_y
+        mic: Rect { x: margin, y: tile_top, w: tile_w, h: tile_h }
+        tone: Rect { x: margin + tile_w + gap, y: tile_top, w: tile_w, h: tile_h }
+        touch: Rect { x: margin, y: row2_y, w: tile_w, h: tile_h }
+        register: Rect { x: margin + tile_w + gap, y: row2_y, w: tile_w, h: tile_h }
+        wifi: Rect { x: margin, y: row3_y, w: tile_w, h: tile_h }
+        ble: Rect { x: margin + tile_w + gap, y: row3_y, w: tile_w, h: tile_h }
+        motion: Rect { x: margin, y: row4_y, w: inner_w, h: tile_h }
+        back: Rect { x: margin, y: back_y, w: inner_w, h: back_h }
+        info_y
+        // Large 2-column control grid: PREV/NEXT, ADD/DEL, FIELD/SCAN,
+        // full-width CONNECT, then full-width BACK. BLE uses two full-width
+        // stacked actions (ADV, PAIR) plus BACK.
+        btn_prev: Rect { x: margin, y: ctl1_y, w: btn2_w, h: button_h }
+        btn_next: Rect { x: margin + btn2_w + gap, y: ctl1_y, w: btn2_w, h: button_h }
+        btn_add: Rect { x: margin, y: ctl2_y, w: btn2_w, h: button_h }
+        btn_del: Rect { x: margin + btn2_w + gap, y: ctl2_y, w: btn2_w, h: button_h }
+        btn_field: Rect { x: margin, y: ctl3_y, w: btn2_w, h: button_h }
+        btn_scan: Rect { x: margin + btn2_w + gap, y: ctl3_y, w: btn2_w, h: button_h }
+        btn_connect: Rect { x: margin, y: ctl4_y, w: inner_w, h: button_h }
+        ble_adv: Rect { x: margin, y: ble1_y, w: inner_w, h: ble_h }
+        ble_pair: Rect { x: margin, y: ble2_y, w: inner_w, h: ble_h }
+        button_scale
+        status_x: margin
+        status_y: row4_y + tile_h + gap + margin / 2u32
+    }
+}
+
+pub fn tile_center(r: Rect) -> Point {
+    Point { x: (r.x + r.w / 2u32).to_i32(), y: (r.y + r.h / 2u32).to_i32() }
+}
+
+pub fn tile_at(l: VerifyLayout, x: i32, y: i32) -> Tile {
+    if l.mic.contains(x, y) { .Mic }
+    else if l.tone.contains(x, y) { .Tone }
+    else if l.touch.contains(x, y) { .Touch }
+    else if l.register.contains(x, y) { .Register }
+    else if l.wifi.contains(x, y) { .Wifi }
+    else if l.ble.contains(x, y) { .Ble }
+    else if l.motion.contains(x, y) { .Motion }
+    else { .None }
+}
+
+priv fn action_for(t: Tile) -> Action {
+    match t {
+        .Mic => .Mic,
+        .Tone => .Tone,
+        .Touch => .TouchSim,
+        .Register => .RegisterStart,
+        .Wifi => .WifiOpen,
+        .Ble => .BleOpen,
+        .Motion => .MotionOpen,
+        .Back => .Back,
+        .None => .None,
+    }
+}
+
+pub fn initial() -> State {
+    State {
+        screen: .Menu,
+        pending: .None,
+        active: .None,
+        dirty: true,
+        frame: 0u32,
+        taps: 0u32,
+        hits: 0u32,
+        mic_runs: 0u32,
+        mic_peak: 0u32,
+        mic_nonzero: 0u32,
+        mic_sumsq: 0u64,
+        mic_ok: false,
+        tone_runs: 0u32,
+        tone_ok: false,
+        touch_sim_runs: 0u32,
+        touch_sim_ok: false,
+        reg_index: 0u32,
+        reg_taps: 0u32,
+        reg_last_x: -1i32,
+        reg_last_y: -1i32,
+        reg_last_err: 0u32,
+        reg_max_err: 0u32,
+        reg_ok: false,
+        reg_cooldown: 0u32,
+        last_x: -1i32,
+        last_y: -1i32,
+        wifi_field: 0u32,
+        wifi_char: 0u32,
+        wifi_ssid: [0u8; 24],
+        wifi_ssid_len: 0u32,
+        wifi_pass: [0u8; 24],
+        wifi_pass_len: 0u32,
+        wifi_scans: 0u32,
+        wifi_attempts: 0u32,
+        wifi_state: .Idle,
+        ble_state: .Idle,
+        ble_code: 0u32,
+        ble_pairs: 0u32,
+        motion_runs: 0u32,
+        motion_ok: false,
+        motion_error: false,
+        ax_mg: 0i32,
+        ay_mg: 0i32,
+        az_mg: 0i32,
+        gx_dps: 0i32,
+        gy_dps: 0i32,
+        gz_dps: 0i32,
+    }
+}
+
+pub fn step(s: State, ev: InputEvent, l: VerifyLayout) -> State {
+    let out = s
+    match ev {
+        .Tick => {
+            out.frame = (out.frame + 1u32) % 1_000_000_000u32
+            if out.reg_cooldown > 0u32 { out.reg_cooldown -= 1u32 }
+        }
+        .Down { x, y } => {
+            out.last_x = x
+            out.last_y = y
+            out.taps += 1u32
+            out.dirty = true
+            if out.screen is .Menu {
+                let t = tile_at(l, x, y)
+                out.active = t
+                if t is .None {
+                    out.pending = .None
+                } else {
+                    out.hits += 1u32
+                    out.pending = action_for(t)
+                }
+            } else if out.screen is .Registration {
+                out.active = .None
+                if l.back.contains(x, y) {
+                    out.pending = .Back
+                } else if out.reg_index < REG_POINTS && out.reg_cooldown == 0u32 {
+                    out.pending = .RegTap
+                } else {
+                    out.pending = .None
+                }
+            } else if out.screen is .Wifi {
+                out.active = .None
+                out.pending = .None
+                if l.back.contains(x, y) {
+                    out.pending = .Back
+                } else if l.btn_prev.contains(x, y) {
+                    let n: u32 = CHARSET.len().to_u32()
+                    out.wifi_char = if out.wifi_char == 0u32 { n - 1u32 } else { out.wifi_char - 1u32 }
+                } else if l.btn_next.contains(x, y) {
+                    let n: u32 = CHARSET.len().to_u32()
+                    out.wifi_char = (out.wifi_char + 1u32) % n
+                } else if l.btn_add.contains(x, y) {
+                    let ch: u8 = CHARSET.byte(out.wifi_char.to_u64())
+                    if out.wifi_field == 0u32 {
+                        if out.wifi_ssid_len < MAX_CRED {
+                            out.wifi_ssid[out.wifi_ssid_len.to_u64()] = ch
+                            out.wifi_ssid_len += 1u32
+                        }
+                    } else if out.wifi_pass_len < MAX_CRED {
+                        out.wifi_pass[out.wifi_pass_len.to_u64()] = ch
+                        out.wifi_pass_len += 1u32
+                    }
+                } else if l.btn_del.contains(x, y) {
+                    if out.wifi_field == 0u32 {
+                        if out.wifi_ssid_len > 0u32 { out.wifi_ssid_len -= 1u32 }
+                    } else if out.wifi_pass_len > 0u32 {
+                        out.wifi_pass_len -= 1u32
+                    }
+                } else if l.btn_field.contains(x, y) {
+                    out.wifi_field = if out.wifi_field == 0u32 { 1u32 } else { 0u32 }
+                } else if l.btn_scan.contains(x, y) {
+                    out.pending = .WifiScan
+                } else if l.btn_connect.contains(x, y) {
+                    out.pending = .WifiConnect
+                }
+            } else if out.screen is .Ble {
+                out.active = .None
+                out.pending = .None
+                if l.back.contains(x, y) {
+                    out.pending = .Back
+                } else if l.ble_adv.contains(x, y) {
+                    out.pending = .BleAdv
+                } else if l.ble_pair.contains(x, y) {
+                    out.pending = .BlePair
+                }
+            } else {
+                out.active = .None
+                out.pending = .None
+                if l.back.contains(x, y) {
+                    out.pending = .Back
+                }
+            }
+        }
+        .Move { x, y } => {
+            out.last_x = x
+            out.last_y = y
+            out.dirty = true
+        }
+        .Up { x, y } => {
+            out.last_x = x
+            out.last_y = y
+            out.active = .None
+            out.dirty = true
+        }
+    }
+    out
+}
+
+pub fn clear_action(s: State) -> State {
+    let out = s
+    out.pending = .None
+    out
+}
+
+pub fn mark_clean(s: State) -> State {
+    let out = s
+    out.dirty = false
+    out
+}
+
+pub fn apply_mic_result(s: State, ok: bool, peak: u32, nonzero: u32, sumsq: u64) -> State {
+    let out = s
+    out.mic_runs += 1u32
+    out.mic_ok = ok
+    out.mic_peak = peak
+    out.mic_nonzero = nonzero
+    out.mic_sumsq = sumsq
+    out.dirty = true
+    out
+}
+
+pub fn apply_tone_done(s: State, ok: bool) -> State {
+    let out = s
+    out.tone_runs += 1u32
+    out.tone_ok = ok
+    out.dirty = true
+    out
+}
+
+pub fn apply_touch_sim(s: State, hits: u32) -> State {
+    let out = s
+    out.touch_sim_runs += 1u32
+    out.touch_sim_ok = hits == 2u32
+    out.dirty = true
+    out
+}
+
+pub fn start_registration(s: State) -> State {
+    let out = s
+    out.screen = .Registration
+    out.active = .None
+    out.pending = .None
+    out.reg_index = 0u32
+    out.reg_taps = 0u32
+    out.reg_last_x = -1i32
+    out.reg_last_y = -1i32
+    out.reg_last_err = 0u32
+    out.reg_max_err = 0u32
+    out.reg_ok = false
+    out.reg_cooldown = 0u32
+    out.dirty = true
+    out
+}
+
+pub fn back_to_menu(s: State) -> State {
+    let out = s
+    out.screen = .Menu
+    out.active = .None
+    out.pending = .None
+    out.dirty = true
+    out
+}
+
+pub fn open_wifi(s: State) -> State {
+    let out = s
+    out.screen = .Wifi
+    out.active = .None
+    out.pending = .None
+    out.dirty = true
+    out
+}
+
+pub fn open_ble(s: State) -> State {
+    let out = s
+    out.screen = .Ble
+    out.active = .None
+    out.pending = .None
+    out.dirty = true
+    out
+}
+
+pub fn open_motion(s: State) -> State {
+    let out = s
+    out.screen = .Motion
+    out.active = .None
+    out.pending = .None
+    out.dirty = true
+    out
+}
+
+pub fn apply_wifi_scan(s: State, ok: bool) -> State {
+    let out = s
+    out.wifi_scans += 1u32
+    out.wifi_state = if ok { .Scanning } else { .NoRadio }
+    out.dirty = true
+    out
+}
+
+pub fn apply_wifi_connect(s: State, ok: bool) -> State {
+    let out = s
+    out.wifi_attempts += 1u32
+    out.wifi_state = if ok { .Connected } else { .NoRadio }
+    out.dirty = true
+    out
+}
+
+pub fn apply_ble_advertise(s: State, ok: bool) -> State {
+    let out = s
+    out.ble_state = if ok { .Advertising } else { .NoRadio }
+    out.dirty = true
+    out
+}
+
+pub fn apply_ble_pair(s: State, ok: bool, code: u32) -> State {
+    let out = s
+    if ok {
+        out.ble_state = .Paired
+        out.ble_code = code
+        out.ble_pairs += 1u32
+    } else {
+        out.ble_state = .NoRadio
+    }
+    out.dirty = true
+    out
+}
+
+pub fn isqrt(value: u32) -> u32 {
+    let r: u32 = 0u32
+    while r < 65535u32 && (r + 1u32) * (r + 1u32) <= value {
+        r += 1u32
+    }
+    r
+}
+
+/// True when measured acceleration magnitude is between 0.5 g and 1.5 g
+/// (250000..2250000 mg^2), i.e. the accelerometer sees normal gravity.
+pub fn motion_magnitude_ok(ax_mg: i32, ay_mg: i32, az_mg: i32) -> bool {
+    let ax: i64 = ax_mg.to_i64()
+    let ay: i64 = ay_mg.to_i64()
+    let az: i64 = az_mg.to_i64()
+    let mag2: i64 = ax * ax + ay * ay + az * az
+    mag2 >= 250000i64 && mag2 <= 2250000i64
+}
+
+pub fn reg_target(l: VerifyLayout, index: u32) -> Point {
+    let top: u32 = l.margin + l.header_h + l.margin + 3u32 * l.line_h
+    let bottom: u32 = l.back.y - l.margin
+    let span: u32 = if bottom > top { bottom - top } else { 0u32 }
+    let xl: i32 = l.width.to_i32() / 5i32
+    let xm: i32 = l.width.to_i32() / 2i32
+    let xr: i32 = (l.width.to_i32() * 4i32) / 5i32
+    let yt: i32 = (top + span / 4u32).to_i32()
+    let ym: i32 = (top + span / 2u32).to_i32()
+    let yb: i32 = (top + (span * 3u32) / 4u32).to_i32()
+    match index % REG_POINTS {
+        0u32 => Point { x: xl, y: yt },
+        1u32 => Point { x: xr, y: yt },
+        2u32 => Point { x: xm, y: ym },
+        3u32 => Point { x: xl, y: yb },
+        _ => Point { x: xr, y: yb },
+    }
+}
+
+pub fn apply_reg_tap(s: State, l: VerifyLayout, x: i32, y: i32) -> State {
+    let out = s
+    if !(out.screen is .Registration) || out.reg_index >= REG_POINTS { return out }
+    let t = reg_target(l, out.reg_index)
+    let dx: i64 = x.to_i64() - t.x.to_i64()
+    let dy: i64 = y.to_i64() - t.y.to_i64()
+    let d2: i64 = dx * dx + dy * dy
+    let d2u: u32 = if d2 > 4294967295i64 { 4294967295u32 } else { d2.to_u32() }
+    let err: u32 = isqrt(d2u)
+    out.reg_last_x = x
+    out.reg_last_y = y
+    out.reg_last_err = err
+    if err > out.reg_max_err { out.reg_max_err = err }
+    out.reg_index += 1u32
+    out.reg_taps += 1u32
+    out.reg_ok = out.reg_index >= REG_POINTS && out.reg_max_err <= REG_TOL
+    out.reg_cooldown = REG_COOLDOWN_FRAMES
+    out.dirty = true
+    out
+}
+
+pub fn mic_metrics(samples: [i16]) -> MicMetrics {
+    let peak: u32 = 0u32
+    let nonzero: u32 = 0u32
+    let sumsq: u64 = 0u64
+    for i in 0..samples.len() {
+        let v: i32 = samples[i].to_i32()
+        let a: i32 = if v < 0i32 { -v } else { v }
+        let au: u32 = a.to_u32()
+        if au > peak { peak = au }
+        if v != 0i32 { nonzero += 1u32 }
+        let wide: u64 = au.to_u64()
+        sumsq += wide * wide
+    }
+    MicMetrics { peak, nonzero, sumsq, ok: peak >= 8u32 && nonzero >= 100u32 }
+}
+
+/// Runs the deterministic synthetic touch shim over a fresh menu state and
+/// returns the number of menu tiles hit (expected 2: MIC and TOUCH).
+pub fn sim_touch_check(l: VerifyLayout) -> u32 {
+    let s = initial()
+    let mp = tile_center(l.mic)
+    let tp = tile_center(l.touch)
+    s = step(s, .Down { x: mp.x, y: mp.y }, l)
+    s = step(s, .Up { x: mp.x, y: mp.y }, l)
+    s = step(s, .Down { x: tp.x, y: tp.y }, l)
+    s = step(s, .Up { x: tp.x, y: tp.y }, l)
+    s.hits
+}
+
+test "verification layout fits C6 and S3 panels without overlap" {
+    for (w, h) in [(368u32, 448u32), (360u32, 360u32)] {
+        let l = layout_for(w, h)
+        assert l.width == w && l.height == h
+        assert l.title_x + text_width(TITLE, l.title_scale) <= w
+        assert l.mic.x + l.mic.w <= l.tone.x && l.tone.x + l.tone.w <= w
+        assert l.touch.x + l.touch.w <= l.register.x && l.register.x + l.register.w <= w
+        assert l.mic.y + l.mic.h <= l.touch.y
+        assert l.touch.y + l.touch.h <= l.status_y
+        assert l.back.y + l.back.h <= h
+        assert l.mic.contains(tile_center(l.mic).x, tile_center(l.mic).y)
+        assert l.wifi.y >= l.touch.y + l.touch.h && l.ble.y == l.wifi.y
+        assert l.wifi.x + l.wifi.w <= l.ble.x && l.ble.x + l.ble.w <= w
+        assert l.wifi.y + l.wifi.h <= l.motion.y && l.motion.y + l.motion.h <= l.status_y
+        assert l.motion.x + l.motion.w <= w
+        assert l.btn_del.x + l.btn_del.w <= w && l.btn_connect.x + l.btn_connect.w <= w
+        assert l.ble_pair.x + l.ble_pair.w <= w
+        assert l.btn_prev.y == l.btn_next.y && l.btn_prev.x + l.btn_prev.w <= l.btn_next.x
+        assert l.btn_add.y == l.btn_del.y && l.btn_add.y > l.btn_prev.y && l.btn_field.y > l.btn_add.y
+        assert l.btn_connect.y > l.btn_field.y && l.btn_connect.y + l.btn_connect.h <= l.back.y
+        assert l.btn_prev.w >= 150u32
+        if h >= 448u32 {
+            assert l.btn_prev.h >= 44u32
+        } else {
+            assert l.btn_prev.h >= 30u32
+        }
+        assert l.ble_adv.x + l.ble_adv.w <= w && l.ble_adv.y + l.ble_adv.h <= l.ble_pair.y
+        assert l.ble_pair.y + l.ble_pair.h <= l.back.y && l.ble_adv.h >= 60u32
+    }
+}
+
+test "compact wifi input and ble pairing state transitions" {
+    let l = layout_for(368u32, 448u32)
+    let s = open_wifi(initial())
+    assert s.screen is .Wifi && s.wifi_char == 0u32
+    let p_next = tile_center(l.btn_next)
+    s = step(s, .Down { x: p_next.x, y: p_next.y }, l)
+    s = step(s, .Up { x: p_next.x, y: p_next.y }, l)
+    assert s.wifi_char == 1u32
+    let p_add = tile_center(l.btn_add)
+    s = step(s, .Down { x: p_add.x, y: p_add.y }, l)
+    s = step(s, .Up { x: p_add.x, y: p_add.y }, l)
+    assert s.wifi_ssid_len == 1u32 && s.wifi_ssid[0] == 'b'
+    let p_field = tile_center(l.btn_field)
+    s = step(s, .Down { x: p_field.x, y: p_field.y }, l)
+    assert s.wifi_field == 1u32
+    s = step(s, .Down { x: p_add.x, y: p_add.y }, l)
+    assert s.wifi_pass_len == 1u32 && s.wifi_pass[0] == 'b'
+    let p_del = tile_center(l.btn_del)
+    s = step(s, .Down { x: p_del.x, y: p_del.y }, l)
+    assert s.wifi_pass_len == 0u32
+    let p_scan = tile_center(l.btn_scan)
+    s = step(s, .Down { x: p_scan.x, y: p_scan.y }, l)
+    assert s.pending is .WifiScan
+    s = clear_action(s)
+    let p_connect = tile_center(l.btn_connect)
+    s = step(s, .Down { x: p_connect.x, y: p_connect.y }, l)
+    assert s.pending is .WifiConnect
+    s = apply_wifi_connect(s, false)
+    assert s.wifi_attempts == 1u32 && s.wifi_state is .NoRadio
+    let s_scan_ok = apply_wifi_scan(initial(), true)
+    assert s_scan_ok.wifi_scans == 1u32 && s_scan_ok.wifi_state is .Scanning
+    let s_scan_fail = apply_wifi_scan(initial(), false)
+    assert s_scan_fail.wifi_scans == 1u32 && s_scan_fail.wifi_state is .NoRadio
+    let b = open_ble(initial())
+    assert b.screen is .Ble
+    let adv = apply_ble_advertise(b, true)
+    assert adv.ble_state is .Advertising
+    let adv_fail = apply_ble_advertise(b, false)
+    assert adv_fail.ble_state is .NoRadio
+    let paired = apply_ble_pair(adv, true, BLE_CODE)
+    assert paired.ble_state is .Paired && paired.ble_pairs == 1u32 && paired.ble_code == BLE_CODE
+    let pair_fail = apply_ble_pair(adv, false, BLE_CODE)
+    assert pair_fail.ble_state is .NoRadio && pair_fail.ble_pairs == 0u32
+}
+
+test "touch simulation shim hits MIC and TOUCH tiles only" {
+    let l = layout_for(368u32, 448u32)
+    assert sim_touch_check(l) == 2u32
+    let s = initial()
+    let mp = tile_center(l.mic)
+    s = step(s, .Down { x: mp.x, y: mp.y }, l)
+    assert s.pending is .Mic && s.hits == 1u32
+    s = step(s, .Up { x: mp.x, y: mp.y }, l)
+    s = clear_action(s)
+    assert s.pending is .None
+    let outside = step(s, .Down { x: 1i32, y: 1i32 }, l)
+    assert outside.pending is .None && outside.hits == 1u32
+}
+
+test "registration advances targets and flags pass or fail" {
+    let l = layout_for(368u32, 448u32)
+    let s = start_registration(initial())
+    assert s.screen is .Registration && s.reg_index == 0u32
+    let ok = s
+    for i in 0..REG_POINTS {
+        let t = reg_target(l, i)
+        ok = apply_reg_tap(ok, l, t.x, t.y)
+    }
+    assert ok.reg_taps == REG_POINTS && ok.reg_index == REG_POINTS
+    assert ok.reg_max_err == 0u32 && ok.reg_ok
+    let bad = start_registration(initial())
+    let t0 = reg_target(l, 0u32)
+    bad = apply_reg_tap(bad, l, t0.x + 60i32, t0.y)
+    assert bad.reg_index == 1u32 && bad.reg_last_err == 60u32
+    for i in 1..REG_POINTS {
+        let t = reg_target(l, i)
+        bad = apply_reg_tap(bad, l, t.x, t.y)
+    }
+    assert bad.reg_max_err == 60u32 && !bad.reg_ok
+    let huge = start_registration(initial())
+    let h0 = reg_target(l, 0u32)
+    huge = apply_reg_tap(huge, l, h0.x + 100000i32, h0.y + 100000i32)
+    assert huge.reg_last_err == 65535u32 && huge.reg_max_err > REG_TOL
+    assert isqrt(0u32) == 0u32 && isqrt(40000u32) == 200u32 && isqrt(63u32) == 7u32
+}
+
+test "registration ignores taps until cooldown expires" {
+    let l = layout_for(368u32, 448u32)
+    let s = start_registration(initial())
+    let t0 = reg_target(l, 0u32)
+    let s1 = apply_reg_tap(s, l, t0.x, t0.y)
+    assert s1.reg_index == 1u32 && s1.reg_cooldown == REG_COOLDOWN_FRAMES
+    let t1 = reg_target(l, 1u32)
+    let blocked = step(s1, .Down { x: t1.x, y: t1.y }, l)
+    assert blocked.pending is .None && blocked.reg_index == 1u32
+    let ready = s1
+    for _ in 0..REG_COOLDOWN_FRAMES { ready = step(ready, .Tick, l) }
+    assert ready.reg_cooldown == 0u32
+    let next = step(ready, .Down { x: t1.x, y: t1.y }, l)
+    assert next.pending is .RegTap
+}
+
+test "microphone metrics and tone table are deterministic" {
+    let m = mic_metrics([0i16, 100i16, -200i16])
+    assert m.peak == 200u32 && m.nonzero == 2u32 && m.sumsq == 50000u64
+    assert !m.ok
+    assert motion_magnitude_ok(0i32, 0i32, 500i32)
+    assert motion_magnitude_ok(0i32, 0i32, 1500i32)
+    assert !motion_magnitude_ok(0i32, 0i32, 499i32)
+    assert !motion_magnitude_ok(0i32, 0i32, 1501i32)
+    assert motion_magnitude_ok(600i32, 800i32, 0i32)
+}

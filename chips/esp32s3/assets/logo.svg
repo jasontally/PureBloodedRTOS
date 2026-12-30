@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="PureBloodedESP32S3 live-wire mark">
+  <title>PureBloodedESP32S3</title>
+  <desc>A peripheral socket with a cream outer ring, panel-red inner ring and dark hole receives a cream plug with a red grip bar. Its thick cable terminates in a cream connector collar on the edge of the red drop CPU, which carries a cream interrupt bolt. A red interrupt pulse travels in beneath the CPU edge, the bolt flashes, and a cream ack returns along the reversed cable to the socket.</desc>
+
+  <!-- Shared platform furniture -->
+  <rect x="0" y="0" width="256" height="256" rx="36" fill="#0b0a0a"/>
+  <rect x="14" y="14" width="228" height="228" rx="22" fill="none" stroke="#f2ebde" stroke-width="4" opacity="0.78"/>
+  <rect x="180" y="216" width="34" height="8" rx="4" fill="#dc1f3a"/>
+
+  <!-- dim spare jack: more interrupt sources exist (cream outer ring, panel ring, dark hole) -->
+  <g opacity="0.35">
+    <circle cx="62" cy="170" r="17" fill="#2a1014" stroke="#f2ebde" stroke-width="8"/>
+    <circle cx="62" cy="170" r="6.5" fill="#0b0a0a"/>
+  </g>
+
+  <!-- active socket at (74,104): cream outer ring, panel-red inner ring, dark hole; stays inside the art zone even at the 1.15 ack pulse -->
+  <g transform="translate(74,104)">
+    <g>
+      <animateTransform attributeName="transform" type="scale" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+        values="1; 1; 1.05; 1; 1; 1.15; 1; 1"
+        keyTimes="0; 0.020833; 0.0625; 0.104167; 0.697917; 0.729167; 0.760417; 1"
+        keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+      <circle cx="0" cy="0" r="22" fill="#2a1014" stroke="#f2ebde" stroke-width="10">
+        <animate attributeName="stroke" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+          values="#f2ebde; #f2ebde; #dc1f3a; #f2ebde; #f2ebde"
+          keyTimes="0; 0.697917; 0.729167; 0.760417; 1"
+          keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+      </circle>
+      <circle cx="0" cy="0" r="9.5" fill="#0b0a0a"/>
+    </g>
+  </g>
+
+  <!-- plug with red grip bar and a short strain-relief boot; nudges in during the anchor -->
+  <g>
+    <animateTransform attributeName="transform" type="translate" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+      values="0 0; 0 0; -3 0; 0 0; 0 0" keyTimes="0; 0.020833; 0.0625; 0.104167; 1"
+      keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+    <rect x="82" y="92" width="20" height="24" rx="6" fill="#f2ebde"/>
+    <rect x="99" y="96" width="9" height="16" rx="3" fill="#f2ebde"/>
+    <rect x="87" y="95" width="6" height="18" rx="3" fill="#dc1f3a"/>
+  </g>
+
+  <!-- cable -->
+  <path d="M108 104 C124 104 138 116 154 108" fill="none" stroke="#f2ebde" stroke-width="12" stroke-linecap="round"/>
+
+  <!-- interrupt bead (beneath CPU drop edge): near-black halo + red core, keyed along the cable curve, resets while hidden -->
+  <g opacity="0">
+    <animateTransform attributeName="transform" type="translate" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="linear"
+      values="108 104; 108 104; 119.7 105.8; 131 109; 142.3 110.7; 154 108; 154 108; 108 104; 108 104"
+      keyTimes="0; 0.125; 0.15625; 0.1875; 0.21875; 0.25; 0.9375; 0.958333; 1"/>
+    <animate attributeName="opacity" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+      values="0; 0; 1; 1; 0; 0" keyTimes="0; 0.125; 0.135417; 0.239583; 0.260417; 1"
+      keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+    <circle cx="0" cy="0" r="11" fill="#0b0a0a"/>
+    <circle cx="0" cy="0" r="6.5" fill="#dc1f3a"/>
+  </g>
+
+  <!-- ack bead (beneath CPU drop edge): near-black halo + cream core, keyed along the reversed cable curve, resets while hidden -->
+  <g opacity="0">
+    <animateTransform attributeName="transform" type="translate" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="linear"
+      values="154 108; 154 108; 142.3 110.7; 131 109; 119.7 105.8; 108 104; 108 104; 154 108; 154 108"
+      keyTimes="0; 0.541667; 0.583333; 0.625; 0.666667; 0.6875; 0.9375; 0.958333; 1"/>
+    <animate attributeName="opacity" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+      values="0; 0; 1; 1; 0; 0" keyTimes="0; 0.541667; 0.552083; 0.6875; 0.71875; 1"
+      keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+    <circle cx="0" cy="0" r="11" fill="#0b0a0a"/>
+    <circle cx="0" cy="0" r="6.5" fill="#f2ebde"/>
+  </g>
+
+  <!-- CPU drop -->
+  <g transform="translate(174,107.4)">
+    <g>
+      <animateTransform attributeName="transform" type="scale" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+        values="1; 1; 1.06; 1; 1" keyTimes="0; 0.25; 0.28125; 0.322917; 1"
+        keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+      <path transform="scale(0.76) translate(-50,-65)" d="M50 0 C76 32 100 60 100 86 C100 112 78 130 50 130 C22 130 0 112 0 86 C0 60 24 32 50 0 Z" fill="#dc1f3a"/>
+    </g>
+  </g>
+
+  <!-- interrupt bolt: flashes white and pops when the interrupt lands -->
+  <g transform="translate(164,112)">
+    <g>
+      <animateTransform attributeName="transform" type="scale" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+        values="1; 1; 1.25; 1; 1" keyTimes="0; 0.25; 0.28125; 0.322917; 1"
+        keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+      <path transform="translate(-164,-112)" d="M164 86 L150 114 H161 L156 138 L178 104 H166 Z" fill="#f2ebde">
+        <animate attributeName="fill" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+          values="#f2ebde; #f2ebde; #ffffff; #f2ebde; #f2ebde" keyTimes="0; 0.25; 0.28125; 0.322917; 1"
+          keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+      </path>
+    </g>
+  </g>
+
+  <!-- connector collar/boot on the CPU drop edge: the cable visibly terminates at the chip; dark seam separates boot from cable -->
+  <g transform="translate(141,110.8) rotate(15)">
+    <rect x="-8.9" y="-10.5" width="2.6" height="21" rx="1.3" fill="#0b0a0a"/>
+    <rect x="-5.5" y="-11" width="11" height="22" rx="3" fill="#f2ebde"/>
+  </g>
+</svg>

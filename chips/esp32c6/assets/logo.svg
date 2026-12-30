@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="PureBloodedESP32C6 logo: one red RISC-V hart drop inside an open execution orbit ring on a tall AMOLED panel with four QSPI pins">
+  <title>PureBloodedESP32C6 — Open-Hart AMOLED</title>
+  <desc>A tall 368x448 AMOLED bezel frames one red drop hart inside an open execution/ISA orbit ring. The ring runs about 294 degrees with its gap on the right facing four QSPI lane pins and a cream arrowhead at the upper gap end showing fetch flow. The hart steps, the pins fire top to bottom, a cream scan bar wakes the screen, then everything resets.</desc>
+
+  <!-- shared platform furniture -->
+  <rect x="0" y="0" width="256" height="256" rx="36" fill="#0b0a0a"/>
+  <rect x="14" y="14" width="228" height="228" rx="22" fill="none" stroke="#f2ebde" stroke-width="4" opacity="0.78"/>
+  <rect x="180" y="216" width="34" height="8" rx="4" fill="#dc1f3a"/>
+
+  <!-- vertically centre the tall AMOLED assembly inside the badge -->
+  <g transform="translate(0,26)">
+
+  <!-- tall AMOLED bezel, 84:102 = 368:448 -->
+  <rect x="86" y="42" width="84" height="102" rx="16" fill="#2a1014" stroke="#f2ebde" stroke-width="10"/>
+
+  <!-- inner screen: lights to panel red while the panel wakes -->
+  <rect x="94" y="50" width="68" height="86" rx="10" fill="#0b0a0a">
+    <animate attributeName="fill" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="#0b0a0a;#0b0a0a;#2a1014;#2a1014;#0b0a0a;#0b0a0a"
+      keyTimes="0;0.1875;0.3125;0.60417;0.70833;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+  </rect>
+
+  <!-- four QSPI lane pins on the right edge, firing top to bottom then back -->
+  <rect x="175" y="60" width="24" height="8" rx="4" fill="#f2ebde">
+    <animate attributeName="fill" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="#f2ebde;#f2ebde;#dc1f3a;#dc1f3a;#f2ebde;#f2ebde"
+      keyTimes="0;0.14583;0.17083;0.61667;0.64167;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+  </rect>
+  <rect x="175" y="76" width="24" height="8" rx="4" fill="#f2ebde">
+    <animate attributeName="fill" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="#f2ebde;#f2ebde;#dc1f3a;#dc1f3a;#f2ebde;#f2ebde"
+      keyTimes="0;0.17083;0.19583;0.59167;0.61667;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+  </rect>
+  <rect x="175" y="92" width="24" height="8" rx="4" fill="#f2ebde">
+    <animate attributeName="fill" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="#f2ebde;#f2ebde;#dc1f3a;#dc1f3a;#f2ebde;#f2ebde"
+      keyTimes="0;0.19583;0.22083;0.56667;0.59167;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+  </rect>
+  <rect x="175" y="108" width="24" height="8" rx="4" fill="#f2ebde">
+    <animate attributeName="fill" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="#f2ebde;#f2ebde;#dc1f3a;#dc1f3a;#f2ebde;#f2ebde"
+      keyTimes="0;0.22083;0.24583;0.54167;0.56667;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+  </rect>
+
+  <!-- screen scan bar: rises once the panel is live, hidden at rest -->
+  <rect x="100" y="128" width="56" height="8" rx="4" fill="#f2ebde" opacity="0">
+    <animate attributeName="opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="0;0;1;1;0;0"
+      keyTimes="0;0.17708;0.1875;0.66667;0.69792;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    <animateTransform attributeName="transform" type="translate" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="0 0;0 0;0 -72;0 -72;0 0;0 0"
+      keyTimes="0;0.1875;0.33333;0.5625;0.66667;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+  </rect>
+
+  <!-- open execution/ISA orbit: 294-degree ring about (128,96.5), gap on the right facing the QSPI pins,
+       cream arrowhead at the upper gap end pointing clockwise toward the bus; opacity opens and ends at 0.85 -->
+  <g opacity="0.85">
+    <animate attributeName="opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="0.85;1;0.85;0.85;1;0.85;0.85;1;0.85;0.85"
+      keyTimes="0;0.0625;0.125;0.59375;0.61458;0.64583;0.83333;0.85417;0.875;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    <path d="M149.84 112.37 A27 27 0 1 1 151.38 83" fill="none" stroke="#f2ebde" stroke-width="8" stroke-linecap="round"/>
+    <path d="M157.88 94.26 L142.15 86.02 L158.61 76.52 Z" fill="#f2ebde"/>
+  </g>
+
+  <!-- single RISC-V hart: pulses about (128,96.2), step-down of 2 keeps >=2.3 clearance inside the orbit ring -->
+  <g transform="translate(128,96.2)">
+    <g>
+      <animateTransform attributeName="transform" type="scale" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+        values="1;1;1.04;1;1;1.04;1;1;1.03;1;1"
+        keyTimes="0;0.03125;0.0625;0.08333;0.58333;0.61458;0.64583;0.79167;0.8125;0.83333;1"
+        keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+      <g transform="translate(-128,-96.2)">
+        <g>
+          <animateTransform attributeName="transform" type="translate" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+            values="0 0;0 0;0 2;0 0;0 0"
+            keyTimes="0;0.125;0.1875;0.25;1"
+            keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+          <path transform="translate(114,78) scale(0.28)"
+            d="M50 0 C76 32 100 60 100 86 C100 112 78 130 50 130 C22 130 0 112 0 86 C0 60 24 32 50 0 Z" fill="#dc1f3a"/>
+        </g>
+      </g>
+    </g>
+  </g>
+  </g>
+</svg>

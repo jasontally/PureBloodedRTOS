@@ -1,0 +1,199 @@
+/// Pure-Blood ESP32-C6 `phy_reg_init` and its remaining ROM helpers from
+/// `libphy.a` phy_init.o / `rom.phy`.
+namespace esp32c6
+
+pub const C6_PHY_IQ_CORR_REG: u64 = 0x600A_0450u64
+pub const C6_PHY_WIFI_AGC_REG0: u64 = 0x600A_7064u64
+pub const C6_PHY_WIFI_AGC_REG1: u64 = 0x600A_7114u64
+pub const C6_PHY_BB_WDG0_REG: u64 = 0x600A_7C3Cu64
+pub const C6_PHY_BB_WDG1_REG: u64 = 0x600A_7C40u64
+pub const C6_PHY_ANT_REG0: u64 = 0x600A_711Cu64
+pub const C6_PHY_ANT_REG1: u64 = 0x600A_7030u64
+pub const C6_PHY_ANT_REG2: u64 = 0x600A_7120u64
+
+/// `iq_corr_enable` from ROM: OR 0x60006000 into 0x600A0450.
+pub fn c6_phy_iq_corr_enable() needs { soc.Mmio } {
+    let r = soc.reg_read32(C6_PHY_IQ_CORR_REG)
+    soc.reg_write32(C6_PHY_IQ_CORR_REG, r | 0x6000_6000u32)
+}
+
+/// `wifi_agc_sat_gain(a0)` from ROM: writes a0 to 0x600A7064 and 0x600A7114.
+pub fn c6_phy_wifi_agc_sat_gain(a0: u32) needs { soc.Mmio } {
+    soc.reg_write32(C6_PHY_WIFI_AGC_REG0, a0)
+    soc.reg_write32(C6_PHY_WIFI_AGC_REG1, a0)
+}
+
+/// `bb_wdg_cfg` from ROM: RMW 0x600A7C3C with 0xBFFF0000/0x400000AA, then
+/// set bit31 of 0x600A7C40.
+pub fn c6_phy_bb_wdg_cfg() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_BB_WDG0_REG)
+    soc.reg_write32(C6_PHY_BB_WDG0_REG, (a & 0xBFFF_0000u32) | 0x4000_00AAu32)
+    let b = soc.reg_read32(C6_PHY_BB_WDG1_REG)
+    soc.reg_write32(C6_PHY_BB_WDG1_REG, b | 0x8000_0000u32)
+}
+
+/// `phy_ant_init` from ROM: RMW 0x600A711C mask 0xFFFFE800; RMW 0x600A7030
+/// mask 0xFFFC07FF | 0x0001A000; RMW 0x600A7120 mask 0x00FF00FF |
+/// 0x1E001E00.
+pub fn c6_phy_ant_init() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_ANT_REG0)
+    soc.reg_write32(C6_PHY_ANT_REG0, a & 0xFFFF_E800u32)
+    let b = soc.reg_read32(C6_PHY_ANT_REG1)
+    soc.reg_write32(C6_PHY_ANT_REG1, (b & 0xFFFC_07FFu32) | 0x0001_A000u32)
+    let c = soc.reg_read32(C6_PHY_ANT_REG2)
+    soc.reg_write32(C6_PHY_ANT_REG2, (c & 0x00FF_00FFu32) | 0x1E00_1E00u32)
+}
+
+/// `mac_enable_bb` from ROM: RMW 0x600A981C OR 0x10000000, clear bit1, then
+/// set bit1.
+pub fn c6_phy_mac_enable_bb() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_MODEM_SYSCON_CLK_CONF1_REG)
+    soc.reg_write32(C6_PHY_MODEM_SYSCON_CLK_CONF1_REG, a | 0x1000_0000u32)
+    let b = soc.reg_read32(C6_PHY_MODEM_SYSCON_CLK_CONF1_REG)
+    soc.reg_write32(C6_PHY_MODEM_SYSCON_CLK_CONF1_REG, b & 0xFFFF_FFFDu32)
+    let c = soc.reg_read32(C6_PHY_MODEM_SYSCON_CLK_CONF1_REG)
+    soc.reg_write32(C6_PHY_MODEM_SYSCON_CLK_CONF1_REG, c | 2u32)
+}
+
+/// `phy_reg_init` from phy_init.o. `p_121`/`p_120` are phy_param+0x121 and
+/// +0x120 bytes passed to `agc_reg_init_new(a0=p_121, a1=p_120)`. Calls the
+/// reviewed PHY init primitives in vendor order and finishes with
+/// `mac_enable_bb`. Returns true (vendor sets a0=1 before the tail call and
+/// returns 1).
+pub fn c6_phy_reg_init(p_121: u8, p_120: u8) -> bool needs { soc.Mmio } {
+    c6_phy_reg_set_new()
+    c6_phy_iq_corr_enable()
+    c6_phy_agc_reg_init_new(p_121.to_u32(), p_120.to_u32())
+    c6_phy_wifi_agc_sat_gain(0x0008_1825u32)
+    c6_phy_bb_reg_init_new()
+    c6_phy_bb_wdg_cfg()
+    c6_phy_tx_paon_set_new()
+    c6_phy_rx_11b_opt(true)
+    c6_phy_tx_pwctrl_bg_init()
+    c6_phy_noise_floor_auto_set()
+    c6_phy_ant_init()
+    c6_phy_bt_filter_reg_new()
+    c6_phy_mac_enable_bb()
+    true
+}
+
+@derive(Copy)
+priv struct PhyRegMockState {
+    iq: u32,
+    agc0: u32,
+    agc1: u32,
+    wdg0: u32,
+    wdg1: u32,
+    ant0: u32,
+    ant1: u32,
+    ant2: u32,
+    clk1: u32,
+}
+
+priv service PhyRegMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer PhyRegMockMmio: soc.Mmio, PhyRegMock {
+    let state: std.sync.Shared<std.sync.Mutex<PhyRegMockState>> =
+        std.sync.Shared.new_mutex<PhyRegMockState>(PhyRegMockState {
+            iq: 0u32, agc0: 0u32, agc1: 0u32, wdg0: 0u32, wdg1: 0u32,
+            ant0: 0u32, ant1: 0u32, ant2: 0u32, clk1: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PhyRegMockState, u32>(state, |mut s: PhyRegMockState| -> u32 {
+            if addr == C6_PHY_IQ_CORR_REG { return s.iq }
+            if addr == C6_PHY_WIFI_AGC_REG0 { return s.agc0 }
+            if addr == C6_PHY_WIFI_AGC_REG1 { return s.agc1 }
+            if addr == C6_PHY_BB_WDG0_REG { return s.wdg0 }
+            if addr == C6_PHY_BB_WDG1_REG { return s.wdg1 }
+            if addr == C6_PHY_ANT_REG0 { return s.ant0 }
+            if addr == C6_PHY_ANT_REG1 { return s.ant1 }
+            if addr == C6_PHY_ANT_REG2 { return s.ant2 }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { return s.clk1 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PhyRegMockState, ()>(state, |mut s: PhyRegMockState| {
+            if addr == C6_PHY_IQ_CORR_REG { s.iq = value }
+            if addr == C6_PHY_WIFI_AGC_REG0 { s.agc0 = value }
+            if addr == C6_PHY_WIFI_AGC_REG1 { s.agc1 = value }
+            if addr == C6_PHY_BB_WDG0_REG { s.wdg0 = value }
+            if addr == C6_PHY_BB_WDG1_REG { s.wdg1 = value }
+            if addr == C6_PHY_ANT_REG0 { s.ant0 = value }
+            if addr == C6_PHY_ANT_REG1 { s.ant1 = value }
+            if addr == C6_PHY_ANT_REG2 { s.ant2 = value }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { s.clk1 = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PhyRegMockState, ()>(state, |mut s: PhyRegMockState| {
+            s.iq = 0u32; s.agc0 = 0u32; s.agc1 = 0u32; s.wdg0 = 0u32; s.wdg1 = 0u32
+            s.ant0 = 0u32; s.ant1 = 0u32; s.ant2 = 0u32; s.clk1 = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<PhyRegMockState, ()>(state, |mut s: PhyRegMockState| {
+            if kind == 0u32 { s.iq = v }
+            if kind == 1u32 { s.agc0 = v }
+            if kind == 2u32 { s.agc1 = v }
+            if kind == 3u32 { s.wdg0 = v }
+            if kind == 4u32 { s.wdg1 = v }
+            if kind == 5u32 { s.ant0 = v }
+            if kind == 6u32 { s.ant1 = v }
+            if kind == 7u32 { s.ant2 = v }
+            if kind == 8u32 { s.clk1 = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<PhyRegMockState, u32>(state, |mut s: PhyRegMockState| -> u32 {
+            if kind == 0u32 { return s.iq }
+            if kind == 1u32 { return s.agc0 }
+            if kind == 2u32 { return s.agc1 }
+            if kind == 3u32 { return s.wdg0 }
+            if kind == 4u32 { return s.wdg1 }
+            if kind == 5u32 { return s.ant0 }
+            if kind == 6u32 { return s.ant1 }
+            if kind == 7u32 { return s.ant2 }
+            s.clk1
+        })
+    }
+}
+
+test "PHY reg init ROM helper masks and writes with fake Mmio" {
+    provide { PhyRegMockMmio } {
+        PhyRegMock.reset()
+        c6_phy_iq_corr_enable()
+        assert PhyRegMock.get(0u32) == 0x6000_6000u32
+        c6_phy_wifi_agc_sat_gain(0x0008_1825u32)
+        assert PhyRegMock.get(1u32) == 0x0008_1825u32
+        assert PhyRegMock.get(2u32) == 0x0008_1825u32
+        c6_phy_bb_wdg_cfg()
+        assert PhyRegMock.get(3u32) == 0x4000_00AAu32
+        assert PhyRegMock.get(4u32) == 0x8000_0000u32
+        PhyRegMock.reset()
+        PhyRegMock.set(3u32, 0xFFFF_FFFFu32)
+        PhyRegMock.set(4u32, 0u32)
+        c6_phy_bb_wdg_cfg()
+        assert PhyRegMock.get(3u32) == 0xFFFF_00AAu32
+        assert PhyRegMock.get(4u32) == 0x8000_0000u32
+        PhyRegMock.reset()
+        PhyRegMock.set(5u32, 0xFFFF_FFFFu32)
+        PhyRegMock.set(6u32, 0xFFFF_FFFFu32)
+        PhyRegMock.set(7u32, 0xFFFF_FFFFu32)
+        c6_phy_ant_init()
+        assert PhyRegMock.get(5u32) == 0xFFFF_E800u32
+        assert PhyRegMock.get(6u32) == 0xFFFD_A7FFu32
+        assert PhyRegMock.get(7u32) == 0x1EFF_1EFFu32
+        PhyRegMock.set(8u32, 0x0000_0001u32)
+        c6_phy_mac_enable_bb()
+        assert PhyRegMock.get(8u32) == 0x1000_0003u32
+        PhyRegMock.set(8u32, 0x1000_0000u32)
+        c6_phy_mac_enable_bb()
+        assert PhyRegMock.get(8u32) == 0x1000_0002u32
+    }
+}

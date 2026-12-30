@@ -1,0 +1,202 @@
+/// ESP32-S3 interrupt matrix and raw controller registers.
+///
+/// Peripheral sources 0..98 map to a CPU interrupt number through
+/// INTERRUPT_CORE0_*_MAP registers at `INTERRUPT_BASE + 4 * source`.
+/// CPU-level interrupt masking, priorities, and vector dispatch belong to the
+/// target/runtime interrupt entry layer.
+namespace soc
+
+/// Number of peripheral interrupt sources (bits in the status registers).
+pub const INTR_SOURCE_COUNT: u64 = 99u64
+
+/// CPU interrupt number used to disconnect a source (ETS_INVALID_INUM).
+pub const CPU_INTR_INVALID: u32 = 6u32
+
+/// Number of CPU interrupt inputs on each core.
+pub const CPU_INTR_COUNT: u32 = 32u32
+
+/// Status registers for sources 0..127 (four 32-bit words).
+pub const INTR_STATUS0_REG: u64 = INTERRUPT_BASE + 0x18C
+pub const INTR_STATUS1_REG: u64 = INTERRUPT_BASE + 0x190
+pub const INTR_STATUS2_REG: u64 = INTERRUPT_BASE + 0x194
+pub const INTR_STATUS3_REG: u64 = INTERRUPT_BASE + 0x198
+pub const INTR_CLOCK_GATE_REG: u64 = INTERRUPT_BASE + 0x19C
+
+/// Software interrupt trigger registers (FROM_CPU_INTR0..3).
+pub const SYSTEM_CPU_INTR_FROM_CPU_0_REG: u64 = SYSTEM_BASE + 0x30
+pub const SYSTEM_CPU_INTR_FROM_CPU_1_REG: u64 = SYSTEM_BASE + 0x34
+pub const SYSTEM_CPU_INTR_FROM_CPU_2_REG: u64 = SYSTEM_BASE + 0x38
+pub const SYSTEM_CPU_INTR_FROM_CPU_3_REG: u64 = SYSTEM_BASE + 0x3C
+
+/// Peripheral interrupt sources (ETS_*_INTR_SOURCE values from ESP-IDF
+/// `soc/esp32s3/include/soc/interrupts.h`).
+pub const INTR_SOURCE_WIFI_MAC: u64 = 0u64
+pub const INTR_SOURCE_WIFI_MAC_NMI: u64 = 1u64
+pub const INTR_SOURCE_WIFI_PWR: u64 = 2u64
+pub const INTR_SOURCE_WIFI_BB: u64 = 3u64
+pub const INTR_SOURCE_BT_MAC: u64 = 4u64
+pub const INTR_SOURCE_BT_BB: u64 = 5u64
+pub const INTR_SOURCE_BT_BB_NMI: u64 = 6u64
+pub const INTR_SOURCE_RWBT: u64 = 7u64
+pub const INTR_SOURCE_RWBLE: u64 = 8u64
+pub const INTR_SOURCE_RWBT_NMI: u64 = 9u64
+pub const INTR_SOURCE_RWBLE_NMI: u64 = 10u64
+pub const INTR_SOURCE_I2C_MASTER: u64 = 11u64
+pub const INTR_SOURCE_SLC0: u64 = 12u64
+pub const INTR_SOURCE_SLC1: u64 = 13u64
+pub const INTR_SOURCE_UHCI0: u64 = 14u64
+pub const INTR_SOURCE_UHCI1: u64 = 15u64
+pub const INTR_SOURCE_GPIO: u64 = 16u64
+pub const INTR_SOURCE_GPIO_NMI: u64 = 17u64
+pub const INTR_SOURCE_GPIO2: u64 = 18u64
+pub const INTR_SOURCE_GPIO_NMI2: u64 = 19u64
+pub const INTR_SOURCE_SPI1: u64 = 20u64
+pub const INTR_SOURCE_SPI2: u64 = 21u64
+pub const INTR_SOURCE_SPI3: u64 = 22u64
+pub const INTR_SOURCE_LCD_CAM: u64 = 24u64
+pub const INTR_SOURCE_I2S0: u64 = 25u64
+pub const INTR_SOURCE_I2S1: u64 = 26u64
+pub const INTR_SOURCE_UART0: u64 = 27u64
+pub const INTR_SOURCE_UART1: u64 = 28u64
+pub const INTR_SOURCE_UART2: u64 = 29u64
+pub const INTR_SOURCE_SDIO_HOST: u64 = 30u64
+pub const INTR_SOURCE_PWM0: u64 = 31u64
+pub const INTR_SOURCE_PWM1: u64 = 32u64
+pub const INTR_SOURCE_PWM2: u64 = 33u64
+pub const INTR_SOURCE_PWM3: u64 = 34u64
+pub const INTR_SOURCE_LEDC: u64 = 35u64
+pub const INTR_SOURCE_EFUSE: u64 = 36u64
+pub const INTR_SOURCE_TWAI: u64 = 37u64
+pub const INTR_SOURCE_USB: u64 = 38u64
+pub const INTR_SOURCE_RTC_CORE: u64 = 39u64
+pub const INTR_SOURCE_RMT: u64 = 40u64
+pub const INTR_SOURCE_PCNT: u64 = 41u64
+pub const INTR_SOURCE_I2C_EXT0: u64 = 42u64
+pub const INTR_SOURCE_I2C_EXT1: u64 = 43u64
+pub const INTR_SOURCE_SPI2_DMA: u64 = 44u64
+pub const INTR_SOURCE_SPI3_DMA: u64 = 45u64
+pub const INTR_SOURCE_SPI4_DMA: u64 = 46u64
+pub const INTR_SOURCE_WDT: u64 = 47u64
+pub const INTR_SOURCE_TIMER1: u64 = 48u64
+pub const INTR_SOURCE_TIMER2: u64 = 49u64
+pub const INTR_SOURCE_TG0_T0: u64 = 50u64
+pub const INTR_SOURCE_TG0_T1: u64 = 51u64
+pub const INTR_SOURCE_TG0_WDT: u64 = 52u64
+pub const INTR_SOURCE_TG1_T0: u64 = 53u64
+pub const INTR_SOURCE_TG1_T1: u64 = 54u64
+pub const INTR_SOURCE_TG1_WDT: u64 = 55u64
+pub const INTR_SOURCE_CACHE_IA: u64 = 56u64
+pub const INTR_SOURCE_SYSTIMER_TARGET0: u64 = 57u64
+pub const INTR_SOURCE_SYSTIMER_TARGET1: u64 = 58u64
+pub const INTR_SOURCE_SYSTIMER_TARGET2: u64 = 59u64
+pub const INTR_SOURCE_SPI_MEM_REJECT_CACHE: u64 = 60u64
+pub const INTR_SOURCE_DCACHE_PRELOAD0: u64 = 61u64
+pub const INTR_SOURCE_ICACHE_PRELOAD0: u64 = 62u64
+pub const INTR_SOURCE_DCACHE_SYNC0: u64 = 63u64
+pub const INTR_SOURCE_ICACHE_SYNC0: u64 = 64u64
+pub const INTR_SOURCE_APB_ADC: u64 = 65u64
+pub const INTR_SOURCE_DMA_IN_CH0: u64 = 66u64
+pub const INTR_SOURCE_DMA_IN_CH1: u64 = 67u64
+pub const INTR_SOURCE_DMA_IN_CH2: u64 = 68u64
+pub const INTR_SOURCE_DMA_IN_CH3: u64 = 69u64
+pub const INTR_SOURCE_DMA_IN_CH4: u64 = 70u64
+pub const INTR_SOURCE_DMA_OUT_CH0: u64 = 71u64
+pub const INTR_SOURCE_DMA_OUT_CH1: u64 = 72u64
+pub const INTR_SOURCE_DMA_OUT_CH2: u64 = 73u64
+pub const INTR_SOURCE_DMA_OUT_CH3: u64 = 74u64
+pub const INTR_SOURCE_DMA_OUT_CH4: u64 = 75u64
+pub const INTR_SOURCE_RSA: u64 = 76u64
+pub const INTR_SOURCE_AES: u64 = 77u64
+pub const INTR_SOURCE_SHA: u64 = 78u64
+pub const INTR_SOURCE_FROM_CPU_0: u64 = 79u64
+pub const INTR_SOURCE_FROM_CPU_1: u64 = 80u64
+pub const INTR_SOURCE_FROM_CPU_2: u64 = 81u64
+pub const INTR_SOURCE_FROM_CPU_3: u64 = 82u64
+pub const INTR_SOURCE_ASSIST_DEBUG: u64 = 83u64
+pub const INTR_SOURCE_DMA_APBPERI_PMS: u64 = 84u64
+pub const INTR_SOURCE_CORE0_IRAM0_PMS: u64 = 85u64
+pub const INTR_SOURCE_CORE0_DRAM0_PMS: u64 = 86u64
+pub const INTR_SOURCE_CORE0_PIF_PMS: u64 = 87u64
+pub const INTR_SOURCE_CORE0_PIF_PMS_SIZE: u64 = 88u64
+pub const INTR_SOURCE_CORE1_IRAM0_PMS: u64 = 89u64
+pub const INTR_SOURCE_CORE1_DRAM0_PMS: u64 = 90u64
+pub const INTR_SOURCE_CORE1_PIF_PMS: u64 = 91u64
+pub const INTR_SOURCE_CORE1_PIF_PMS_SIZE: u64 = 92u64
+pub const INTR_SOURCE_BACKUP_PMS_VIOLATE: u64 = 93u64
+pub const INTR_SOURCE_CACHE_CORE0_ACS: u64 = 94u64
+pub const INTR_SOURCE_CACHE_CORE1_ACS: u64 = 95u64
+pub const INTR_SOURCE_USB_SERIAL_JTAG: u64 = 96u64
+pub const INTR_SOURCE_PERI_BACKUP: u64 = 97u64
+pub const INTR_SOURCE_DMA_EXTMEM_REJECT: u64 = 98u64
+
+/// Map register address for `source`, or None when out of range.
+pub fn intr_map_addr(source: u64) -> Option<u64> {
+    if source < INTR_SOURCE_COUNT { .Some(INTERRUPT_BASE + source * 4u64) } else { .None }
+}
+
+/// Status register address for source word `word` (0..3), or None.
+pub fn intr_status_addr(word: u32) -> Option<u64> {
+    if word < 4u32 { .Some(INTR_STATUS0_REG + word.to_u64() * 4u64) } else { .None }
+}
+
+/// Routes peripheral `source` to CPU interrupt `cpu_intr` (0..31).
+pub fn intr_route(source: u64, cpu_intr: u32) needs { Mmio }
+    requires source < INTR_SOURCE_COUNT && cpu_intr < CPU_INTR_COUNT
+{
+    match intr_map_addr(source) {
+        .Some(addr) => reg_write32(addr, cpu_intr & 0x1Fu32),
+        .None => (),
+    }
+}
+
+/// Disconnects peripheral `source` from all CPU interrupts.
+pub fn intr_disconnect(source: u64) needs { Mmio } requires source < INTR_SOURCE_COUNT {
+    intr_route(source, CPU_INTR_INVALID)
+}
+
+/// CPU interrupt number currently mapped to `source`.
+pub fn intr_route_of(source: u64) -> u32 needs { Mmio } requires source < INTR_SOURCE_COUNT {
+    match intr_map_addr(source) {
+        .Some(addr) => reg_read32(addr) & 0x1Fu32,
+        .None => CPU_INTR_INVALID,
+    }
+}
+
+/// Whether peripheral `source` has a pending status bit.
+pub fn intr_is_pending(source: u64) -> bool needs { Mmio } requires source < INTR_SOURCE_COUNT {
+    let word: u32 = (source / 32u64).to_u32()
+    let bit: u32 = (source % 32u64).to_u32()
+    match intr_status_addr(word) {
+        .Some(addr) => (reg_read32(addr) & (1u32 << bit)) != 0u32,
+        .None => false,
+    }
+}
+
+/// Reads status word `word` (0..3).
+pub fn intr_status(word: u32) -> u32 needs { Mmio } requires word < 4u32 {
+    match intr_status_addr(word) {
+        .Some(addr) => reg_read32(addr),
+        .None => 0u32,
+    }
+}
+
+/// Register address for software interrupt trigger `index` (0..3), or None.
+pub fn cpu_intr_trigger_addr(index: u8) -> Option<u64> {
+    match index {
+        0u8 => .Some(SYSTEM_CPU_INTR_FROM_CPU_0_REG),
+        1u8 => .Some(SYSTEM_CPU_INTR_FROM_CPU_1_REG),
+        2u8 => .Some(SYSTEM_CPU_INTR_FROM_CPU_2_REG),
+        3u8 => .Some(SYSTEM_CPU_INTR_FROM_CPU_3_REG),
+        _ => .None,
+    }
+}
+
+/// Raises or clears software interrupt trigger `index` (0..3).
+pub fn cpu_intr_trigger(index: u8, on: bool) needs { Mmio } requires index < 4u8 {
+    match cpu_intr_trigger_addr(index) {
+        .Some(addr) => {
+            if on { reg_set_bits(addr, 1u32) } else { reg_clear_bits(addr, 1u32) }
+        },
+        .None => (),
+    }
+}

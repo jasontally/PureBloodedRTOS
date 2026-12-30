@@ -1,0 +1,272 @@
+/// LCD panel IO service built over the `Spi` and `Gpio` services.
+///
+/// Commands are 32-bit LCD command words sent big-endian in `cmd_bytes` bytes
+/// (4 bytes for QSPI panels such as the ST77916; 1 byte for classic SPI LCDs).
+/// Command and parameter phases use one data line; color data may use four
+/// data lines when the panel was configured for quad color transfers.
+namespace drivers
+
+/// LCD panel IO failures. Underlying transport errors are preserved.
+@derive(Copy, Eq, Show)
+pub enum LcdError {
+    Spi(SpiError)
+    Gpio(GpioError)
+    InvalidConfig
+}
+
+/// Static panel transport configuration.
+@derive(Copy, Eq, Show)
+pub struct LcdPanelConfig {
+    /// SPI host selector (`SPI2_HOST` or `SPI3_HOST`).
+    pub host: u8 = SPI2_HOST
+    /// Optional chip-select GPIO (driven low around each panel operation).
+    pub cs: Option<u8> = .None
+    /// Optional data/command GPIO (driven per phase).
+    pub dc: Option<u8> = .None
+    /// Number of bytes used to send the command word (1..4).
+    pub cmd_bytes: u8 = 4u8
+    /// D/C level for command bytes.
+    pub dc_cmd_high: bool = false
+    /// D/C level for parameter and color data bytes.
+    pub dc_data_high: bool = true
+    /// Use four data lines for color transfers.
+    pub quad_color: bool = false
+}
+
+/// LCD panel IO service.
+pub service LcdPanel {
+    /// Sends `cmd` followed by `data` parameter bytes.
+    fn tx_param(cfg: LcdPanelConfig, cmd: u32, data: [u8]) fails { LcdError };
+    /// Sends `cmd` (single line) followed by pixel bytes (quad when configured).
+    fn tx_color(cfg: LcdPanelConfig, cmd: u32, pixels: [u8]) fails { LcdError };
+    /// Sends `cmd` (single line) followed by `bytes` of pixel data at
+    /// `data_addr` streamed through SPI GDMA; `desc_addr` is the 96-byte
+    /// DMA descriptor region required by `Spi.write_dma`.
+    fn tx_color_dma(cfg: LcdPanelConfig, cmd: u32, data_addr: u64, bytes: u64, desc_addr: u64) fails { LcdError };
+    /// Sends `cmd` then starts a continuous DMA color transfer without
+    /// waiting. Returns the SPI DMA state for completion interrupts (the
+    /// caller finishes it with `spi_dma_irq_step` and waits for `active` false).
+    fn tx_color_dma_start(cfg: LcdPanelConfig, cmd: u32, data_addr: u64, bytes: u64, desc_addr: u64) -> SpiDmaTransfer fails { LcdError };
+    /// Sends `cmd` then reads `out.len()` parameter bytes.
+    fn rx_param(cfg: LcdPanelConfig, cmd: u32, mut out: [u8]) fails { LcdError };
+    /// Whether the panel transport is idle and the config is valid.
+    fn wait_idle(cfg: LcdPanelConfig) -> bool;
+}
+
+/// Encodes `cmd` into big-endian bytes for `cmd_bytes` (1..4).
+pub fn lcd_cmd_bytes(cmd: u32, cmd_bytes: u8) -> [u8; 4] {
+    match cmd_bytes {
+        1u8 => [(cmd & 0xFFu32).to_u8(), 0u8, 0u8, 0u8],
+        2u8 => [((cmd >> 8u32) & 0xFFu32).to_u8(), (cmd & 0xFFu32).to_u8(), 0u8, 0u8],
+        3u8 => [
+            ((cmd >> 16u32) & 0xFFu32).to_u8(),
+            ((cmd >> 8u32) & 0xFFu32).to_u8(),
+            (cmd & 0xFFu32).to_u8(),
+            0u8,
+        ],
+        _ => [
+            ((cmd >> 24u32) & 0xFFu32).to_u8(),
+            ((cmd >> 16u32) & 0xFFu32).to_u8(),
+            ((cmd >> 8u32) & 0xFFu32).to_u8(),
+            (cmd & 0xFFu32).to_u8(),
+        ],
+    }
+}
+
+priv fn lcd_check_cfg(cfg: LcdPanelConfig) -> bool {
+    cfg.cmd_bytes >= 1u8 && cfg.cmd_bytes <= 4u8
+}
+
+priv fn lcd_prepare(cfg: LcdPanelConfig) needs { Gpio } fails { LcdError } {
+    if !lcd_check_cfg(cfg) { fail .InvalidConfig }
+    match cfg.cs {
+        .Some(pin) => {
+            let c = GpioConfig { mode: .Output, drive: .Strong, initial_high: true }
+            let _ = try { Gpio.configure(pin, c)? } catch { GpioError.InvalidPin { .. } => fail .Gpio(.InvalidPin { pin: pin }) }
+        },
+        .None => (),
+    }
+    match cfg.dc {
+        .Some(pin) => {
+            let c = GpioConfig { mode: .Output, initial_high: cfg.dc_cmd_high }
+            let _ = try { Gpio.configure(pin, c)? } catch { GpioError.InvalidPin { .. } => fail .Gpio(.InvalidPin { pin: pin }) }
+        },
+        .None => (),
+    }
+}
+
+priv fn lcd_cs(cfg: LcdPanelConfig, low: bool) needs { Gpio } fails { LcdError } {
+    match cfg.cs {
+        .Some(pin) => {
+            let _ = try { Gpio.write(pin, !low)? } catch { GpioError.InvalidPin { .. } => fail .Gpio(.InvalidPin { pin: pin }) }
+        },
+        .None => (),
+    }
+}
+
+priv fn lcd_dc(cfg: LcdPanelConfig, high: bool) needs { Gpio } fails { LcdError } {
+    match cfg.dc {
+        .Some(pin) => {
+            let _ = try { Gpio.write(pin, high)? } catch { GpioError.InvalidPin { .. } => fail .Gpio(.InvalidPin { pin: pin }) }
+        },
+        .None => (),
+    }
+}
+
+priv fn lcd_spi_write(host: u8, data: [u8], quad: bool) -> Result<(), LcdError> needs { Spi } {
+    try { Spi.write(host, .None, data, quad)?; .Ok(()) } catch { e => .Err(.Spi(e)) }
+}
+
+priv fn lcd_spi_write_dma(host: u8, data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) -> Result<(), LcdError> needs { Spi } {
+    try { Spi.write_dma(host, .None, data_addr, bytes, desc_addr, quad)?; .Ok(()) } catch { e => .Err(.Spi(e)) }
+}
+
+priv fn lcd_spi_command_dma(host: u8, cs: Option<u8>, cmd: [u8], data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) -> Result<(), LcdError> needs { Spi } {
+    try { Spi.write_command_dma(host, cs, cmd, data_addr, bytes, desc_addr, quad)?; .Ok(()) } catch { e => .Err(.Spi(e)) }
+}
+
+priv fn lcd_spi_dma_begin(host: u8, cs: Option<u8>, data_addr: u64, bytes: u64, desc_addr: u64, quad: bool) -> Result<SpiDmaTransfer, LcdError> needs { Spi } {
+    try {
+        let t = Spi.write_dma_begin(host, cs, data_addr, bytes, desc_addr, quad)?
+        .Ok(t)
+    } catch {
+        e => .Err(.Spi(e))
+    }
+}
+
+priv fn lcd_spi_read(host: u8, mut out: [u8]) -> Result<(), LcdError> needs { Spi } {
+    try { Spi.read(host, .None, mut out, 0u8, false)?; .Ok(()) } catch { e => .Err(.Spi(e)) }
+}
+
+priv fn lcd_spi_write_command(host: u8, cs: Option<u8>, cmd: [u8], data: [u8], quad: bool) -> Result<(), LcdError> needs { Spi } {
+    try { Spi.write_command(host, cs, cmd, data, quad)?; .Ok(()) } catch { e => .Err(.Spi(e)) }
+}
+
+priv fn lcd_spi_read_command(host: u8, cs: Option<u8>, cmd: [u8], dummy_bits: u8, mut out: [u8], quad: bool) -> Result<(), LcdError> needs { Spi } {
+    try { Spi.read_command(host, cs, cmd, dummy_bits, mut out, quad)?; .Ok(()) } catch { e => .Err(.Spi(e)) }
+}
+
+/// ESP32-S3 LCD panel IO implementation over `Spi` and `Gpio`.
+pub layer LcdPanel.Esp32: LcdPanel needs { Spi, Gpio } {
+    fn tx_param(cfg: LcdPanelConfig, cmd: u32, data: [u8]) fails { LcdError } {
+        lcd_prepare(cfg)?
+        let cb: [u8; 4] = lcd_cmd_bytes(cmd, cfg.cmd_bytes)
+        let n: u64 = cfg.cmd_bytes.to_u64()
+        if cfg.dc is .None {
+            let r = lcd_spi_write_command(cfg.host, cfg.cs, cb[0..n], data, false)
+            if r is .Err(e) { fail e }
+            return
+        }
+        lcd_cs(cfg, true)?
+        lcd_dc(cfg, cfg.dc_cmd_high)?
+        let r1 = lcd_spi_write(cfg.host, cb[0..n], false)
+        if r1 is .Err(e) {
+            lcd_cs(cfg, false)?
+            fail e
+        }
+        if data.len() > 0u64 {
+            lcd_dc(cfg, cfg.dc_data_high)?
+            let r2 = lcd_spi_write(cfg.host, data, false)
+            lcd_cs(cfg, false)?
+            if r2 is .Err(e) { fail e }
+        } else {
+            lcd_cs(cfg, false)?
+        }
+    }
+
+    fn tx_color(cfg: LcdPanelConfig, cmd: u32, pixels: [u8]) fails { LcdError } {
+        lcd_prepare(cfg)?
+        let cb: [u8; 4] = lcd_cmd_bytes(cmd, cfg.cmd_bytes)
+        let n: u64 = cfg.cmd_bytes.to_u64()
+        if cfg.dc is .None {
+            let r = lcd_spi_write_command(cfg.host, cfg.cs, cb[0..n], pixels, cfg.quad_color)
+            if r is .Err(e) { fail e }
+            return
+        }
+        lcd_cs(cfg, true)?
+        lcd_dc(cfg, cfg.dc_cmd_high)?
+        let r1 = lcd_spi_write(cfg.host, cb[0..n], false)
+        if r1 is .Err(e) {
+            lcd_cs(cfg, false)?
+            fail e
+        }
+        lcd_dc(cfg, cfg.dc_data_high)?
+        let r2 = lcd_spi_write(cfg.host, pixels, cfg.quad_color)
+        lcd_cs(cfg, false)?
+        if r2 is .Err(e) { fail e }
+    }
+
+    fn tx_color_dma(cfg: LcdPanelConfig, cmd: u32, data_addr: u64, bytes: u64, desc_addr: u64) fails { LcdError } {
+        lcd_prepare(cfg)?
+        if bytes == 0u64 { fail .InvalidConfig }
+        let cb: [u8; 4] = lcd_cmd_bytes(cmd, cfg.cmd_bytes)
+        let n: u64 = cfg.cmd_bytes.to_u64()
+        if cfg.dc is .None {
+            let r = lcd_spi_command_dma(cfg.host, cfg.cs, cb[0..n], data_addr, bytes, desc_addr, cfg.quad_color)
+            if r is .Err(e) { fail e }
+            return
+        }
+        lcd_cs(cfg, true)?
+        lcd_dc(cfg, cfg.dc_cmd_high)?
+        let r1 = lcd_spi_write(cfg.host, cb[0..n], false)
+        if r1 is .Err(e) {
+            lcd_cs(cfg, false)?
+            fail e
+        }
+        lcd_dc(cfg, cfg.dc_data_high)?
+        let r2 = lcd_spi_write_dma(cfg.host, data_addr, bytes, desc_addr, cfg.quad_color)
+        lcd_cs(cfg, false)?
+        if r2 is .Err(e) { fail e }
+    }
+
+    fn tx_color_dma_start(cfg: LcdPanelConfig, cmd: u32, data_addr: u64, bytes: u64, desc_addr: u64) -> SpiDmaTransfer fails { LcdError } {
+        lcd_prepare(cfg)?
+        if bytes == 0u64 { fail .InvalidConfig }
+        let cb: [u8; 4] = lcd_cmd_bytes(cmd, cfg.cmd_bytes)
+        let n: u64 = cfg.cmd_bytes.to_u64()
+        lcd_cs(cfg, true)?
+        lcd_dc(cfg, cfg.dc_cmd_high)?
+        let r1 = lcd_spi_write(cfg.host, cb[0..n], false)
+        if r1 is .Err(e) {
+            lcd_cs(cfg, false)?
+            fail e
+        }
+        lcd_dc(cfg, cfg.dc_data_high)?
+        // Hand CS ownership to the DMA transfer state; it raises CS after the
+        // final chunk completes.
+        let r2 = lcd_spi_dma_begin(cfg.host, cfg.cs, data_addr, bytes, desc_addr, cfg.quad_color)
+        match r2 {
+            .Ok(t) => t,
+            .Err(e) => {
+                lcd_cs(cfg, false)?
+                fail e
+            },
+        }
+    }
+
+    fn rx_param(cfg: LcdPanelConfig, cmd: u32, mut out: [u8]) fails { LcdError } {
+        lcd_prepare(cfg)?
+        let cb: [u8; 4] = lcd_cmd_bytes(cmd, cfg.cmd_bytes)
+        let n: u64 = cfg.cmd_bytes.to_u64()
+        if cfg.dc is .None {
+            let r = lcd_spi_read_command(cfg.host, cfg.cs, cb[0..n], 0u8, mut out, false)
+            if r is .Err(e) { fail e }
+            return
+        }
+        lcd_cs(cfg, true)?
+        lcd_dc(cfg, cfg.dc_cmd_high)?
+        let r1 = lcd_spi_write(cfg.host, cb[0..n], false)
+        if r1 is .Err(e) {
+            lcd_cs(cfg, false)?
+            fail e
+        }
+        lcd_dc(cfg, cfg.dc_data_high)?
+        let r2 = lcd_spi_read(cfg.host, mut out)
+        lcd_cs(cfg, false)?
+        if r2 is .Err(e) { fail e }
+    }
+
+    fn wait_idle(cfg: LcdPanelConfig) -> bool {
+        lcd_check_cfg(cfg)
+    }
+}

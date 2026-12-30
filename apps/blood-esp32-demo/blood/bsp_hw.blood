@@ -1,0 +1,188 @@
+namespace blooddemo
+
+/// Pure Blood hardware adapter for the demo's `Bsp` service over the
+/// PureBlooded platform drivers and board display configuration.
+priv const DISPLAY_DMA_IRQ: u32 = 18u32;
+// ~200 ms at 240 MHz: bounded wait before aborting a stalled display transfer.
+priv const DISPLAY_DMA_TIMEOUT_CYCLES: u32 = 48_000_000u32;
+
+pub struct BspState {
+    pub mic_level: i32
+    pub fb_addr: u64
+    pub desc_addr: u64
+    pub dma: drivers.SpiDmaTransfer
+    pub dma_failed: bool
+}
+
+pub fn set_bsp_state(fb_addr: u64, desc_addr: u64) {
+    let _ = std.port.set_root<BspState>(BspState {
+        mic_level: 0i32
+        fb_addr: fb_addr
+        desc_addr: desc_addr
+        dma: drivers.spi_dma_idle()
+        dma_failed: false
+    })
+}
+
+priv fn bsp_state_id() -> std.port.RootId {
+    match std.port.find_root<BspState>() {
+        .Some(id) => id,
+        .None => { assert false }
+    }
+}
+
+pub layer Bsp.Hw: Bsp needs { drivers.I2c, drivers.LcdPanel, drivers.Ledc, drivers.Adc, runtime.Time, soc.Mmio } {
+    fn i2c_read(addr: u8, reg: u8, mut buf: [u8]) -> i32 {
+        let w: [u8; 1] = [reg]
+        let wm: [u8; 1] = w
+        let ok = try {
+            drivers.I2c.write_read(0u8, addr, wm, mut buf)?
+            true
+        } catch {
+            drivers.I2cError.InvalidPort { .. } | drivers.I2cError.InvalidPin { .. } | drivers.I2cError.InvalidAddress { .. } | drivers.I2cError.InvalidConfig | drivers.I2cError.Nack { .. } | drivers.I2cError.Timeout | drivers.I2cError.TooLong { .. } => false
+        }
+        if ok { 0i32 } else { 1i32 }
+    }
+
+    fn i2c_write(addr: u8, reg: u8, val: u8) -> i32 {
+        let b: [u8; 2] = [reg, val]
+        let ok = try {
+            drivers.I2c.write(0u8, addr, b)?
+            true
+        } catch {
+            drivers.I2cError.InvalidPort { .. } | drivers.I2cError.InvalidPin { .. } | drivers.I2cError.InvalidAddress { .. } | drivers.I2cError.InvalidConfig | drivers.I2cError.Nack { .. } | drivers.I2cError.Timeout | drivers.I2cError.TooLong { .. } => false
+        }
+        if ok { 0i32 } else { 1i32 }
+    }
+
+    fn i2c_write_raw(addr: u8, buf: [u8]) -> i32 {
+        let ok = try {
+            drivers.I2c.write(0u8, addr, buf)?
+            true
+        } catch {
+            drivers.I2cError.InvalidPort { .. } | drivers.I2cError.InvalidPin { .. } | drivers.I2cError.InvalidAddress { .. } | drivers.I2cError.InvalidConfig | drivers.I2cError.Nack { .. } | drivers.I2cError.Timeout | drivers.I2cError.TooLong { .. } => false
+        }
+        if ok { 0i32 } else { 1i32 }
+    }
+
+    fn i2c_probe(addr: u8) -> i32 {
+        let ok = try {
+            drivers.I2c.probe(0u8, addr)?
+        } catch {
+            drivers.I2cError.InvalidPort { .. } | drivers.I2cError.InvalidPin { .. } | drivers.I2cError.InvalidAddress { .. } | drivers.I2cError.InvalidConfig | drivers.I2cError.Nack { .. } | drivers.I2cError.Timeout | drivers.I2cError.TooLong { .. } => false
+        }
+        if ok { 1i32 } else { 0i32 }
+    }
+
+    fn adc_cali_mv() -> i32 {
+        let ch = drivers.AdcChannel { unit: .Adc1, channel: 7u8, atten: .Db12 }
+        let raw = try {
+            drivers.Adc.read_raw(ch)?
+        } catch {
+            drivers.AdcError.InvalidChannel { .. } | drivers.AdcError.InvalidConfig | drivers.AdcError.Timeout => return 0i32
+        }
+        // Ceiling: linear 12-bit approximation without eFuse curve fitting; upgrade by
+        // reading the eFuse ADC calibration curve through a platform calibration service.
+        ((raw.to_u64() * 3100u64) / 4095u64).to_i32()
+    }
+
+    fn panel_tx_param(cmd: u32, data: [u8], n: u32) -> i32 {
+        if n.to_u64() > data.len() { return 1i32 }
+        let word: u32 = (0x02u32 << 24u32) | ((cmd & 0xFFu32) << 8u32)
+        let ok = try {
+            drivers.LcdPanel.tx_param(waveshare_esp32s3_touch_lcd_1_85c.panel_config(), word, data[0..n.to_u64()])?
+            true
+        } catch {
+            drivers.LcdError.Spi(_) | drivers.LcdError.Gpio(_) | drivers.LcdError.InvalidConfig => false
+        }
+        if ok { 0i32 } else { 1i32 }
+    }
+
+    fn panel_tx_color(cmd: u32, y0: u32, y1: u32) -> i32 {
+        if y0 >= y1 || y1 > 360u32 { return 1i32 }
+        let id = bsp_state_id()
+        let fb_addr = std.port.with_root<BspState, u64>(id, |s| -> u64 { s.fb_addr })
+        let desc_addr = std.port.with_root<BspState, u64>(id, |s| -> u64 { s.desc_addr })
+        let data_addr = fb_addr + y0.to_u64() * 720u64
+        let bytes = (y1 - y0).to_u64() * 720u64
+        let word: u32 = (0x32u32 << 24u32) | ((cmd & 0xFFu32) << 8u32)
+        // Mask the display IRQ while the transfer state is installed; the first
+        // chunk (about 0.8 ms) is already running in hardware, so a pending
+        // interrupt fires after irq_enable once the state is visible.
+        std.port.irq_disable(DISPLAY_DMA_IRQ)
+        let ok = try {
+            let t = drivers.LcdPanel.tx_color_dma_start(waveshare_esp32s3_touch_lcd_1_85c.panel_config(), word, data_addr, bytes, desc_addr)?
+            std.port.with_root<BspState, ()>(id, |mut s| {
+                s.dma = t
+                s.dma_failed = false
+            })
+            true
+        } catch {
+            drivers.LcdError.Spi(_) | drivers.LcdError.Gpio(_) | drivers.LcdError.InvalidConfig => false
+        }
+        std.port.irq_enable(DISPLAY_DMA_IRQ)
+        if ok { 0i32 } else { 1i32 }
+    }
+
+    /// Best-effort: `Bsp.backlight_duty` has no error result, so a LEDC failure is dropped.
+    fn backlight_duty(duty: u32) {
+        let ok = try {
+            drivers.Ledc.set_duty(0u8, duty)?
+            true
+        } catch {
+            drivers.LedcError.InvalidTimer { .. } | drivers.LedcError.InvalidChannel { .. } | drivers.LedcError.InvalidPin { .. } | drivers.LedcError.InvalidConfig => false
+        }
+        if ok { () }
+    }
+
+    fn delay_ms(ms: u32) {
+        runtime.delay_ms(ms.to_u64())
+    }
+
+    /// Waits for the display DMA started by `panel_tx_color`; the SPI2
+    /// transfer-done IRQ advances each chunk. Aborts on timeout so CS is raised.
+    fn display_wait() {
+        let id = bsp_state_id()
+        let active: bool = true
+        let start_cycles = std.port.cycle_count()
+        while active {
+            let irq = std.port.interrupt_save()
+            active = std.port.with_root<BspState, bool>(id, |s| -> bool { s.dma.active })
+            if active && (std.port.cycle_count() - start_cycles > DISPLAY_DMA_TIMEOUT_CYCLES) {
+                std.port.with_root<BspState, ()>(id, |mut s| {
+                    if s.dma.active {
+                        let cur = s.dma
+                        s.dma = drivers.spi_dma_abort_transfer(mut cur)
+                        s.dma_failed = true
+                    }
+                })
+                active = false
+            }
+            std.port.interrupt_restore(irq)
+            if active { std.port.fence() }
+        }
+    }
+
+    fn now_us() -> u32 {
+        (runtime.now_ns() / 1000u64).to_u32()
+    }
+
+    /// Ceiling: I2S RX microphone reads are not wired yet; returns 0 samples. The demo
+    /// still boots and plays audio; muted-mode microphone ripples stay inactive until a
+    /// real I2S RX capture path replaces this stub.
+    fn audio_read(mut buf: [i16], n: u32) -> i32 {
+        let _ = buf
+        let _ = n
+        0i32
+    }
+
+    fn mic_publish(level: i32) {
+        let id = bsp_state_id()
+        std.port.with_root<BspState, ()>(id, |mut s| { s.mic_level = level })
+    }
+
+    fn mic_level() -> i32 {
+        let id = bsp_state_id()
+        std.port.with_root<BspState, i32>(id, |s| -> i32 { s.mic_level })
+    }
+}

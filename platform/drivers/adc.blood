@@ -1,0 +1,201 @@
+/// SAR ADC oneshot service and its ESP32-S3 register implementation.
+///
+/// The ESP32-S3 RTC controller performs one conversion per call (12-bit
+/// result). Calibration lookup tables are not applied; `read_raw` returns the
+/// raw 12-bit code. Callers needing calibrated millivolts apply their own
+/// attenuation calibration.
+namespace drivers
+
+/// SAR ADC unit.
+@derive(Copy, Eq, Show)
+pub enum AdcUnit {
+    Adc1
+    Adc2
+}
+
+/// Input attenuation selection (raw register encoding 0..3).
+@derive(Copy, Eq, Show)
+pub enum AdcAtten {
+    Db0
+    Db2_5
+    Db6
+    Db12
+}
+
+/// Encodes attenuation to its 2-bit field value.
+pub fn AdcAtten.raw(a: AdcAtten) -> u32 {
+    match a {
+        .Db0 => 0u32,
+        .Db2_5 => 1u32,
+        .Db6 => 2u32,
+        .Db12 => 3u32,
+    }
+}
+
+/// ADC channel selection.
+@derive(Copy, Eq, Show)
+pub struct AdcChannel {
+    pub unit: AdcUnit
+    pub channel: u8
+    pub atten: AdcAtten = .Db12
+}
+
+/// ADC failures.
+@derive(Copy, Eq, Show)
+pub enum AdcError {
+    InvalidChannel { channel: u8 }
+    InvalidConfig
+    Timeout
+}
+
+/// Number of channels per ADC unit on ESP32-S3.
+pub const ADC_CHANNEL_COUNT: u8 = 10u8
+
+/// SAR ADC oneshot service.
+pub service Adc {
+    /// Applies the attenuation and channel selection. Also performs a warm-up
+    /// conversion so the first `read_raw` returns a settled sample.
+    fn configure(ch: AdcChannel) fails { AdcError };
+    /// Performs one oneshot conversion and returns the raw 12-bit result.
+    fn read_raw(ch: AdcChannel) -> u32 fails { AdcError };
+}
+
+// SENS register offsets from SENS_BASE.
+priv const SENS_SAR_READER1_CTRL: u64 = 0x00u64
+priv const SENS_SAR_MEAS1_CTRL2: u64 = 0x0Cu64
+priv const SENS_SAR_MEAS1_MUX: u64 = 0x10u64
+priv const SENS_SAR_ATTEN1: u64 = 0x14u64
+priv const SENS_SAR_READER2_CTRL: u64 = 0x24u64
+priv const SENS_SAR_MEAS2_CTRL2: u64 = 0x30u64
+priv const SENS_SAR_MEAS2_MUX: u64 = 0x34u64
+priv const SENS_SAR_ATTEN2: u64 = 0x38u64
+priv const SENS_SAR_POWER_XPD_SAR: u64 = 0x3Cu64
+priv const SENS_SAR_PERI_CLK_GATE_CONF: u64 = 0x104u64
+
+priv const MEAS_EN_PAD_FORCE: u32 = 1u32 << 31u32
+priv const MEAS_EN_PAD_SHIFT: u32 = 19u32
+priv const MEAS_START_FORCE: u32 = 1u32 << 18u32
+priv const MEAS_START_SAR: u32 = 1u32 << 17u32
+priv const MEAS_DONE_SAR: u32 = 1u32 << 16u32
+priv const MEAS_DATA_MASK: u32 = 0xFFFFu32
+
+priv const MUX_DIG_FORCE: u32 = 1u32 << 31u32
+priv const READER_CLK_DIV_MASK: u32 = 0xFFu32
+
+priv const POWER_SARCLK_EN: u32 = 1u32 << 31u32
+priv const POWER_FORCE_XPD_SAR_SHIFT: u32 = 29u32
+priv const SAR_PERI_SARADC_CLK_EN: u32 = 1u32 << 30u32
+
+/// Encodes the SENS attenuation register value with `atten` applied to `channel`.
+pub fn adc_atten_value(old: u32, channel: u8, atten: AdcAtten) -> u32 {
+    let shift: u32 = channel.to_u32() * 2u32
+    let mask: u32 = 0x3u32 << shift
+    (old & (0xFFFF_FFFFu32 ^ mask)) | ((atten.raw() & 0x3u32) << shift)
+}
+
+/// Encodes the SENS measurement control register value for `channel`.
+priv fn adc_meas_ctrl(en_pad: u32, start_force: bool, start_sar: bool) -> u32 {
+    MEAS_EN_PAD_FORCE
+        | ((en_pad & 0xFFFu32) << MEAS_EN_PAD_SHIFT)
+        | (if start_force { MEAS_START_FORCE } else { 0u32 })
+        | (if start_sar { MEAS_START_SAR } else { 0u32 })
+}
+
+priv fn adc_check(ch: AdcChannel) -> bool {
+    ch.channel < ADC_CHANNEL_COUNT
+}
+
+priv fn adc_reader_ctrl(ch: AdcChannel) -> u64 {
+    match ch.unit {
+        .Adc1 => soc.SENS_BASE + SENS_SAR_READER1_CTRL,
+        .Adc2 => soc.SENS_BASE + SENS_SAR_READER2_CTRL,
+    }
+}
+
+priv fn adc_meas_ctrl_addr(ch: AdcChannel) -> u64 {
+    match ch.unit {
+        .Adc1 => soc.SENS_BASE + SENS_SAR_MEAS1_CTRL2,
+        .Adc2 => soc.SENS_BASE + SENS_SAR_MEAS2_CTRL2,
+    }
+}
+
+priv fn adc_mux_addr(ch: AdcChannel) -> u64 {
+    match ch.unit {
+        .Adc1 => soc.SENS_BASE + SENS_SAR_MEAS1_MUX,
+        .Adc2 => soc.SENS_BASE + SENS_SAR_MEAS2_MUX,
+    }
+}
+
+priv fn adc_atten_addr(ch: AdcChannel) -> u64 {
+    match ch.unit {
+        .Adc1 => soc.SENS_BASE + SENS_SAR_ATTEN1,
+        .Adc2 => soc.SENS_BASE + SENS_SAR_ATTEN2,
+    }
+}
+
+priv fn adc_power_on() needs { soc.Mmio } {
+    soc.periph_clk_enable(.ApbSaradc)
+    soc.periph_reset_pulse(.ApbSaradc)
+    // APB_SARADC_CTRL: SAR clock un-gated, divider 1, XPD SAR forced on.
+    let old: u32 = soc.reg_read32(soc.APB_SARADC_BASE)
+    let with_power: u32 = (old & 0xFFFF_807Fu32)
+        | (1u32 << 6u32)
+        | (1u32 << 7u32)
+        | (3u32 << 27u32)
+    soc.reg_write32(soc.APB_SARADC_BASE, with_power)
+    // SENS power control: enable SAR clock and force XPD SAR on.
+    let sens_old: u32 = soc.reg_read32(soc.SENS_BASE + SENS_SAR_POWER_XPD_SAR)
+    let sens_new: u32 = (sens_old & 0x1FFF_FFFFu32)
+        | POWER_SARCLK_EN
+        | (3u32 << POWER_FORCE_XPD_SAR_SHIFT)
+    soc.reg_write32(soc.SENS_BASE + SENS_SAR_POWER_XPD_SAR, sens_new)
+    // Un-gate the SARADC peripheral clock in SENS; without this the RTC
+    // oneshot never raises MEAS_DONE_SAR and read_raw times out.
+    let gate_old: u32 = soc.reg_read32(soc.SENS_BASE + SENS_SAR_PERI_CLK_GATE_CONF)
+    soc.reg_write32(soc.SENS_BASE + SENS_SAR_PERI_CLK_GATE_CONF, gate_old | SAR_PERI_SARADC_CLK_EN)
+}
+
+priv fn adc_configure_inner(ch: AdcChannel) needs { soc.Mmio } fails { AdcError } {
+    if !adc_check(ch) { fail .InvalidChannel(ch.channel) }
+    adc_power_on()
+    // SAR clock divider = 1.
+    let r_old: u32 = soc.reg_read32(adc_reader_ctrl(ch))
+    soc.reg_write32(adc_reader_ctrl(ch), (r_old & (0xFFFF_FFFFu32 ^ READER_CLK_DIV_MASK)) | 1u32)
+    // RTC controller owns the conversion: clear DIG force.
+    soc.reg_clear_bits(adc_mux_addr(ch), MUX_DIG_FORCE)
+    // Program attenuation for this channel.
+    let a_old: u32 = soc.reg_read32(adc_atten_addr(ch))
+    soc.reg_write32(adc_atten_addr(ch), adc_atten_value(a_old, ch.channel, ch.atten))
+    // Select only this channel and enable software start.
+    let en_pad: u32 = 1u32 << ch.channel.to_u32()
+    soc.reg_write32(adc_meas_ctrl_addr(ch), adc_meas_ctrl(en_pad, true, false))
+}
+
+priv fn adc_convert(ch: AdcChannel) -> u32 needs { soc.Mmio } fails { AdcError } {
+    if !adc_check(ch) { fail .InvalidChannel(ch.channel) }
+    let addr: u64 = adc_meas_ctrl_addr(ch)
+    let cur: u32 = soc.reg_read32(addr)
+    // Clear START_SAR then set it to trigger one conversion.
+    let cleared: u32 = cur & (0xFFFF_FFFFu32 ^ MEAS_START_SAR)
+    soc.reg_write32(addr, cleared)
+    soc.reg_write32(addr, cleared | MEAS_START_SAR)
+    if !soc.reg_wait_mask(addr, MEAS_DONE_SAR, true, 200_000u64) {
+        fail .Timeout
+    }
+    let done: u32 = soc.reg_read32(addr)
+    done & MEAS_DATA_MASK
+}
+
+/// ESP32-S3 SAR ADC oneshot implementation over `soc.Mmio`.
+pub layer Adc.Esp32: Adc needs { soc.Mmio } {
+    fn configure(ch: AdcChannel) fails { AdcError } {
+        adc_configure_inner(ch)?
+        // Warm-up conversion; discard the result.
+        let _ = adc_convert(ch)?
+    }
+
+    fn read_raw(ch: AdcChannel) -> u32 fails { AdcError } {
+        adc_configure_inner(ch)?
+        adc_convert(ch)?
+    }
+}

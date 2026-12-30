@@ -1,0 +1,165 @@
+/// Waveshare ESP32-C6-Touch-AMOLED-1.8 (V2) board package.
+namespace waveshare_esp32c6_touch_amoled_1_8
+
+pub const I2C_PORT: u8 = 0u8
+pub const I2C_SDA: u8 = 8u8
+pub const I2C_SCL: u8 = 7u8
+pub const I2C_FREQ_HZ: u32 = 400_000u32
+
+pub const ADDR_CST820: u8 = 0x15u8
+pub const ADDR_ES8311: u8 = 0x18u8
+pub const ADDR_TCA9554: u8 = 0x20u8
+pub const ADDR_AXP2101: u8 = 0x34u8
+pub const ADDR_PCF85063: u8 = 0x51u8
+pub const ADDR_QMI8658: u8 = 0x6Bu8
+
+/// TCA9554 1-based output pins (EXIO4/EXIO5/EXIO7 on the board).
+pub const TCA_LCD_RST_PIN: u8 = 5u8
+pub const TCA_TP_RST_PIN: u8 = 6u8
+pub const TCA_PA_CTRL_PIN: u8 = 8u8
+
+// Audio: ES8311 codec on I2C, NS4150B amplifier on TCA9554 EXIO7, I2S0.
+pub const AUDIO_PORT: u8 = 0u8 // drivers.I2S_PORT_0 (C6 has one I2S controller)
+pub const I2S_MCLK_PIN: u8 = 19u8
+pub const I2S_BCK_PIN: u8 = 20u8
+pub const I2S_DIN_PIN: u8 = 21u8 // codec ASDOUT -> ESP input
+pub const I2S_LRCK_PIN: u8 = 22u8
+pub const I2S_DOUT_PIN: u8 = 23u8 // ESP output -> codec DSDIN
+pub const AUDIO_SAMPLE_RATE_HZ: u32 = 48_000u32
+pub const AUDIO_DATA_BITS: u8 = 16u8
+pub const AUDIO_SLOT_BITS: u8 = 32u8
+pub const AUDIO_MCLK_MULTIPLE: u32 = 256u32
+
+pub const LCD_SPI_HOST: u8 = 0u8 // drivers.SPI2_HOST
+pub const LCD_SCLK: u8 = 0u8
+pub const LCD_SDA0: u8 = 1u8
+pub const LCD_SDA1: u8 = 2u8
+pub const LCD_SDA2: u8 = 3u8
+pub const LCD_SDA3: u8 = 4u8
+pub const LCD_CS: u8 = 5u8
+pub const LCD_WIDTH: u32 = 368u32
+pub const LCD_HEIGHT: u32 = 448u32
+pub const LCD_RUN_HZ: u32 = 40_000_000u32
+pub const LCD_SPI_SOURCE_HZ: u32 = 80_000_000u32
+
+pub const TP_INT: u8 = 15u8
+pub const BOOT_BUTTON_PIN: u8 = 9u8
+
+pub fn i2c_config() -> drivers.I2cConfig {
+    drivers.I2cConfig { sda: I2C_SDA, scl: I2C_SCL, freq_hz: I2C_FREQ_HZ, source_hz: 40_000_000u32 }
+}
+
+pub fn lcd_spi_config() -> drivers.SpiConfig {
+    drivers.SpiConfig {
+        sclk: LCD_SCLK
+        mosi: LCD_SDA0
+        miso: .Some(LCD_SDA1)
+        data2: .Some(LCD_SDA2)
+        data3: .Some(LCD_SDA3)
+        cs: .Some(LCD_CS)
+        freq_hz: LCD_RUN_HZ
+        source_hz: LCD_SPI_SOURCE_HZ
+        mode: drivers.SpiMode.Mode0
+    }
+}
+
+pub fn panel_config() -> drivers.LcdPanelConfig {
+    drivers.LcdPanelConfig {
+        host: LCD_SPI_HOST
+        // Spi.configure routes LCD_CS to hardware SPI2_CS0; LcdPanel must not
+        // reclaim the pin as a GPIO while driving command and pixel phases.
+        cs: .None
+        dc: .None
+        cmd_bytes: 4u8
+        dc_cmd_high: false
+        dc_data_high: true
+        quad_color: true
+    }
+}
+
+/// I2S TX/RX transport configuration for the ES8311 codec.
+pub fn audio_i2s_config() -> drivers.I2sConfig {
+    drivers.I2sConfig {
+        port: AUDIO_PORT
+        sample_rate_hz: AUDIO_SAMPLE_RATE_HZ
+        data_bits: AUDIO_DATA_BITS
+        slot_bits: AUDIO_SLOT_BITS
+        mclk_multiple: AUDIO_MCLK_MULTIPLE
+        ws_width: AUDIO_DATA_BITS
+        left_align: true
+        msb_shift: true
+        big_endian: false
+        ws_pol: false
+        mclk: .Some(I2S_MCLK_PIN)
+        bclk: .Some(I2S_BCK_PIN)
+        ws: .Some(I2S_LRCK_PIN)
+        dout: .Some(I2S_DOUT_PIN)
+        din: .Some(I2S_DIN_PIN)
+    }
+}
+
+pub fn init_bus() needs { drivers.I2c } fails { bsp.BoardError } {
+    let _ = try { drivers.I2c.configure(I2C_PORT, i2c_config())? } catch { _ => fail .I2c }
+}
+
+/// Ensures one TCA9554 pin (1..8) is an output without changing other pins.
+priv fn tca_make_output(tca: tca9554.Config, pin: u8) needs { drivers.I2c } fails { bsp.BoardError } {
+    let cur = try { tca9554.read_reg(tca, tca9554.REG_CONFIG)? } catch { _ => fail .I2c }
+    let bit: u8 = (1u32 << (pin.to_u32() - 1u32)).to_u8()
+    let next: u8 = cur & (0xFFu8 ^ bit)
+    let _ = try { tca9554.set_direction(tca, next)? } catch { _ => fail .I2c }
+}
+
+/// Configures TCA9554 outputs and pulses the selected reset lines low then high.
+priv fn reset_panel_lines(pulse_lcd: bool, pulse_touch: bool) needs { drivers.I2c, runtime.Time } fails { bsp.BoardError } {
+    let tca = tca9554.Config { port: I2C_PORT, addr: ADDR_TCA9554 }
+    tca_make_output(tca, TCA_LCD_RST_PIN)?
+    tca_make_output(tca, TCA_TP_RST_PIN)?
+    let _ = try { tca9554.set_output(tca, TCA_LCD_RST_PIN, true)? } catch { _ => fail .I2c }
+    let _ = try { tca9554.set_output(tca, TCA_TP_RST_PIN, true)? } catch { _ => fail .I2c }
+    if pulse_lcd { let _ = try { tca9554.set_output(tca, TCA_LCD_RST_PIN, false)? } catch { _ => fail .I2c } }
+    if pulse_touch { let _ = try { tca9554.set_output(tca, TCA_TP_RST_PIN, false)? } catch { _ => fail .I2c } }
+    runtime.delay_ms(200u64)
+    let _ = try { tca9554.set_output(tca, TCA_LCD_RST_PIN, true)? } catch { _ => fail .I2c }
+    let _ = try { tca9554.set_output(tca, TCA_TP_RST_PIN, true)? } catch { _ => fail .I2c }
+    runtime.delay_ms(200u64)
+}
+
+/// Probes the six known onboard I2C device addresses.
+pub fn scan_devices() -> u32 needs { drivers.I2c } {
+    let addrs: [u8; 6] = [ADDR_CST820, ADDR_ES8311, ADDR_TCA9554, ADDR_AXP2101, ADDR_PCF85063, ADDR_QMI8658]
+    let mask: u32 = 0u32
+    for i in 0..6u64 {
+        let ok = try { drivers.I2c.probe(I2C_PORT, addrs[i])? } catch {
+            drivers.I2cError.InvalidPort { .. } | drivers.I2cError.InvalidPin { .. } | drivers.I2cError.InvalidAddress { .. } | drivers.I2cError.InvalidConfig | drivers.I2cError.Nack { .. } | drivers.I2cError.Timeout | drivers.I2cError.TooLong { .. } => false
+        }
+        if ok { mask |= 1u32 << i.to_u32() }
+    }
+    mask
+}
+
+/// Verifies and initializes the AXP2101 power monitor.
+pub fn power_init() needs { drivers.I2c } fails { bsp.BoardError } {
+    let _ = try { esp32c6.axp2101_init(I2C_PORT)? } catch { _ => fail .Device }
+}
+
+pub fn power_status() needs { drivers.I2c } fails { bsp.BoardError } {
+    let _ = try { esp32c6.axp2101_status(I2C_PORT)? } catch { _ => fail .Device }
+    ()
+}
+
+pub fn battery_mv() -> u32 needs { drivers.I2c } fails { bsp.BoardError } {
+    try { esp32c6.axp2101_battery_mv(I2C_PORT)? } catch { _ => fail .Device }
+}
+
+pub fn system_mv() -> u32 needs { drivers.I2c } fails { bsp.BoardError } {
+    try { esp32c6.axp2101_system_mv(I2C_PORT)? } catch { _ => fail .Device }
+}
+
+pub fn vbus_mv() -> u32 needs { drivers.I2c } fails { bsp.BoardError } {
+    try { esp32c6.axp2101_vbus_mv(I2C_PORT)? } catch { _ => fail .Device }
+}
+
+pub fn battery_percent() -> i32 needs { drivers.I2c } fails { bsp.BoardError } {
+    try { esp32c6.axp2101_battery_percent(I2C_PORT)? } catch { _ => fail .Device }
+}

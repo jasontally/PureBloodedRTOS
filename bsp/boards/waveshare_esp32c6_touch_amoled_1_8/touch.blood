@@ -1,0 +1,45 @@
+/// Board touch layer: TCA9554 touch reset, CST820 on I2C0, GPIO15 interrupt.
+namespace waveshare_esp32c6_touch_amoled_1_8
+
+pub layer Touch: bsp.Touch needs { drivers.I2c, drivers.Gpio, runtime.Time } {
+    fn init() fails { bsp.BoardError } {
+        init_bus()?
+        reset_panel_lines(false, true)?
+        let cfg = esp32c6.Cst820Config { port: I2C_PORT, addr: ADDR_CST820 }
+        let _ = try { esp32c6.cst820_init(cfg)? } catch {
+            esp32c6.TouchError.WrongChip => fail .Device,
+            esp32c6.TouchError.I2c => fail .I2c,
+        }
+        let gpio_cfg = drivers.GpioConfig { mode: .Input, pull: .Up }
+        let _ = try { drivers.Gpio.configure(TP_INT, gpio_cfg)? } catch { _ => fail .GpioPin { pin: TP_INT } }
+        let _ = try { drivers.Gpio.set_interrupt(TP_INT, .NegEdge)? } catch { _ => fail .GpioPin { pin: TP_INT } }
+        let _ = try { drivers.Gpio.enable_interrupt(TP_INT, true)? } catch { _ => fail .GpioPin { pin: TP_INT } }
+    }
+
+    fn poll(mut tracker: bsp.TouchTracker) -> Option<bsp.TouchEvent> fails { bsp.BoardError } {
+        let queued = bsp.TouchTracker.next(mut tracker)
+        if queued is .Some(ev) { return .Some(ev) }
+        let woke = try { drivers.Gpio.interrupt_pending(TP_INT)? } catch { _ => fail .GpioPin { pin: TP_INT } }
+        if woke {
+            let _ = try { drivers.Gpio.clear_interrupt(TP_INT)? } catch { _ => fail .GpioPin { pin: TP_INT } }
+        }
+        if !woke && !tracker.was_down { return .None }
+        let cfg = esp32c6.Cst820Config { port: I2C_PORT, addr: ADDR_CST820 }
+        let s = try { esp32c6.cst820_read_sample(cfg)? } catch { _ => fail .I2c }
+        let sample = bsp.TouchSample { pressed: s.pressed, lift_only: false, x: s.x, y: s.y }
+        bsp.TouchTracker.feed(mut tracker, sample, woke)
+        bsp.TouchTracker.next(mut tracker)
+    }
+
+    fn read_sample() -> Option<bsp.TouchSample> fails { bsp.BoardError } {
+        let cfg = esp32c6.Cst820Config { port: I2C_PORT, addr: ADDR_CST820 }
+        let s = try { esp32c6.cst820_read_sample(cfg)? } catch { _ => fail .I2c }
+        // CST820 reports real press samples; ignore release-only reports
+        // instead of synthesizing taps from them.
+        if s.pressed {
+            .Some(bsp.TouchSample { pressed: true, lift_only: false, x: s.x, y: s.y })
+        } else {
+            .None
+        }
+    }
+}

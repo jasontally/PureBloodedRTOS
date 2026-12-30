@@ -1,0 +1,39 @@
+=== ROM freq_module_resetn ===
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+Disassembly of section .fixed.text:
+Disassembly of section .init.text:
+Disassembly of section .text:
+4000362a <freq_module_resetn>:
+4000362a:	600a07b7          	lui	a5,0x600a0
+4000362e:	0c07a703          	lw	a4,192(a5) # 600a00c0 <SYSTIMER+0x960c0>
+40003632:	c00006b7          	lui	a3,0xc0000
+40003636:	16fd                	addi	a3,a3,-1 # bfffffff <LP_WDT+0x5ff4e3ff>
+40003638:	8f75                	and	a4,a4,a3
+4000363a:	0ce7a023          	sw	a4,192(a5)
+4000363e:	0c07a703          	lw	a4,192(a5)
+40003642:	400006b7          	lui	a3,0x40000
+40003646:	8f55                	or	a4,a4,a3
+40003648:	0ce7a023          	sw	a4,192(a5)
+4000364c:	8082                	ret
+Disassembly of section .iram1.4:
+=== libphy phy_dis_hw_set_freq_reg (.iram1) ===
+00000264 <phy_dis_hw_set_freq_reg>:
+ 264:	600a0737          	lui	a4,0x600a0
+ 268:	0c072783          	lw	a5,192(a4) # 600a00c0 <freq_i2c_data_write_new+0x6009fbdc>
+ 26c:	040006b7          	lui	a3,0x4000
+ 270:	4509                	li	a0,2
+ 272:	8fd5                	or	a5,a5,a3
+ 274:	0cf72023          	sw	a5,192(a4)
+ 278:	00000317          	auipc	t1,0x0
+			278: R_RISCV_CALL	ets_delay_us
+			278: R_RISCV_RELAX	*ABS*
+ 27c:	00030067          	jr	t1 # 278 <phy_dis_hw_set_freq_reg+0x14>
+=== libphy phy_en_hw_set_freq_new (.iram1) ===
+00000280 <phy_en_hw_set_freq_new>:
+ 280:	600a06b7          	lui	a3,0x600a0
+ 284:	0c06a783          	lw	a5,192(a3) # 600a00c0 <freq_i2c_data_write_new+0x6009fbdc>
+ 288:	e8000737          	lui	a4,0xe8000
+ 28c:	177d                	addi	a4,a4,-1 # e7ffffff <freq_i2c_data_write_new+0xe7fffb1b>
+ 28e:	8ff9                	and	a5,a5,a4
+ 290:	0cf6a023          	sw	a5,192(a3)
+ 294:	8082                	ret

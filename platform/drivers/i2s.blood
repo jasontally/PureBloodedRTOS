@@ -1,0 +1,713 @@
+/// I2S standard-mode audio service and its ESP32-S3 implementation.
+///
+/// Configure a TX or RX channel in standard (Philips) mode, then hand the
+/// service a DMA descriptor/data buffer pair in DMA-capable RAM. On ESP32-S3
+/// the I2S peripheral transfers samples through GDMA; `I2sDmaBuffer` therefore
+/// carries physical addresses (for example, from `runtime.Heap`) rather than a
+/// Blood slice. One descriptor per call is supported (up to 4092 bytes).
+namespace drivers
+
+/// I2S controller selector (0 = I2S0, 1 = I2S1).
+pub const I2S_PORT_0: u8 = 0u8
+pub const I2S_PORT_1: u8 = 1u8
+/// Maximum bytes in one DMA descriptor buffer.
+pub const I2S_MAX_DMA_BYTES: u64 = 4092u64
+/// Default completion poll budget for `write_tx` and `wait_tx` callers.
+pub const I2S_TX_WAIT_POLLS: u64 = 1_000_000u64
+
+/// DMA buffer and descriptor addresses for one I2S transfer.
+@derive(Copy, Eq, Show)
+pub struct I2sDmaBuffer {
+    /// Address of a 12-byte GDMA descriptor (16 bytes reserved by
+    /// `i2s_dma_buffer`) in DMA-capable RAM, 4-byte aligned.
+    pub desc_addr: u64
+    /// Address of the sample buffer in DMA-capable RAM, 4-byte aligned.
+    pub data_addr: u64
+    /// Number of bytes to transfer (1..=4092), a multiple of 4.
+    pub bytes: u64
+}
+
+/// Circular TX DMA ring: `desc_count` fixed 12-byte GDMA descriptors at
+/// `desc_addr`, each pointing to a `buf_bytes` slot starting at `data_addr`.
+/// Every descriptor carries EOF and links to the next; the last links back to
+/// slot 0 so GDMA runs continuously while the caller refills each slot after
+/// its EOF. Slot data may be in internal SRAM or PSRAM; a PSRAM ring requires
+/// 64-byte-aligned slots and DCache writeback by the caller after each refill.
+@derive(Copy, Eq, Show)
+pub struct I2sTxRing {
+    pub desc_addr: u64
+    pub data_addr: u64
+    pub desc_count: u8
+    pub buf_bytes: u32
+}
+
+/// Maximum descriptors in one circular TX ring.
+pub const I2S_TX_RING_MAX_DESCS: u8 = 8u8
+
+/// Standard I2S channel configuration.
+@derive(Copy, Eq, Show)
+pub struct I2sConfig {
+    pub port: u8 = I2S_PORT_1
+    pub sample_rate_hz: u32 = 32_000u32
+    /// Valid bits per sample (8, 16, 24, or 32).
+    pub data_bits: u8 = 16u8
+    /// Bits per channel slot (16, 24, or 32).
+    pub slot_bits: u8 = 32u8
+    /// MCLK multiple of the sample rate (256 or 384).
+    pub mclk_multiple: u32 = 256u32
+    /// WS high/low width in bit clocks for standard mode.
+    pub ws_width: u8 = 16u8
+    pub left_align: bool = true
+    /// MSB shift enable (Phillips mode).
+    pub msb_shift: bool = true
+    pub big_endian: bool = false
+    pub ws_pol: bool = false
+    pub mclk: Option<u8> = .None
+    pub bclk: Option<u8> = .None
+    pub ws: Option<u8> = .None
+    pub dout: Option<u8> = .None
+    pub din: Option<u8> = .None
+}
+
+/// I2S failures.
+@derive(Copy, Eq, Show)
+pub enum I2sError {
+    InvalidPort { port: u8 }
+    InvalidPin { pin: u8 }
+    InvalidConfig
+    InvalidBuffer
+    Timeout
+}
+
+/// I2S audio service.
+pub service I2s {
+    /// Enables the I2S port and configures and starts the TX channel clock/slot/pins.
+    fn configure_tx(cfg: I2sConfig) fails { I2sError };
+    /// Configures the RX channel clock/slot/pins.
+    fn configure_rx(cfg: I2sConfig) fails { I2sError };
+    /// Writes the TX descriptor and starts one GDMA TX transfer.
+    fn start_tx(port: u8, buf: I2sDmaBuffer) fails { I2sError };
+    /// Builds a circular GDMA TX ring from `ring`, resets the TX channel once,
+    /// and starts continuous TX. The caller refills each slot after its EOF.
+    fn start_ring_tx(port: u8, ring: I2sTxRing) fails { I2sError };
+    /// Latest ring slot whose EOF event was recorded by GDMA, or None before
+    /// the first EOF or when the recorded descriptor address is outside `ring`.
+    fn tx_ring_eof_slot(port: u8, ring: I2sTxRing) -> Option<u32>;
+    /// Enables the GDMA OUT EOF interrupt for a circular TX ring after clearing
+    /// any stale EOF status. The caller routes the matching DMA_OUT_CH source.
+    fn enable_ring_tx_eof_irq(port: u8, ring: I2sTxRing) -> bool;
+    /// Acknowledges a pending ring EOF interrupt; true when EOF was pending.
+    fn ack_ring_tx_eof_irq(port: u8) -> bool;
+    /// Disables and clears the ring EOF interrupt.
+    fn disable_ring_tx_eof_irq(port: u8);
+    /// Copies interleaved 16-bit stereo samples (an even count) into the DMA
+    /// data region, writes the descriptor, starts TX, and polls for completion.
+    fn write_tx(port: u8, samples: [i16], buf: I2sDmaBuffer) fails { I2sError };
+    /// Polls TX completion up to `max_polls` times; false means still busy or
+    /// an invalid port.
+    fn wait_tx(port: u8, max_polls: u64) -> bool;
+    /// Whether the last TX transfer completed (or errored).
+    fn tx_done(port: u8) -> bool;
+    /// Stops the TX channel and GDMA channel.
+    fn stop_tx(port: u8) fails { I2sError };
+    /// Writes the RX descriptor and starts one GDMA RX transfer.
+    fn start_rx(port: u8, buf: I2sDmaBuffer) fails { I2sError };
+    /// Whether the last RX transfer completed (or errored).
+    fn rx_done(port: u8) -> bool;
+    /// Stops the RX channel and GDMA channel.
+    fn stop_rx(port: u8) fails { I2sError };
+}
+
+/// Builds an `I2sDmaBuffer` inside one caller-provided DMA-capable region:
+/// the 16-byte descriptor sits at `base` and sample bytes start at `base + 16`.
+/// Requires `base` 4-byte aligned and `size >= 20`; bytes are capped at
+/// `I2S_MAX_DMA_BYTES` and rounded down to a multiple of 4.
+pub fn i2s_dma_buffer(base: u64, size: u64) -> Option<I2sDmaBuffer> {
+    if (base % 4u64) != 0u64 || size < 20u64 { return .None }
+    let bytes: u64 = size - 16u64
+    if bytes > I2S_MAX_DMA_BYTES { bytes = I2S_MAX_DMA_BYTES }
+    bytes = (bytes / 4u64) * 4u64
+    if bytes == 0u64 { return .None }
+    .Some(I2sDmaBuffer { desc_addr: base, data_addr: base + 16u64, bytes: bytes })
+}
+
+priv fn i2s_ring_ok(desc_addr: u64, data_addr: u64, desc_count: u8, buf_bytes: u32) -> bool {
+    if (desc_addr % 4u64) != 0u64 || (data_addr % 4u64) != 0u64 { return false }
+    if desc_count == 0u8 || desc_count > I2S_TX_RING_MAX_DESCS { return false }
+    if buf_bytes == 0u32 || (buf_bytes % 4u32) != 0u32 || buf_bytes.to_u64() > I2S_MAX_DMA_BYTES { return false }
+    if !soc.is_dram(desc_addr) { return false }
+    let desc_end: u64 = desc_addr + desc_count.to_u64() * GDMA_DESC_BYTES
+    if desc_end > soc.DRAM_HIGH { return false }
+    // PSRAM slots must be DCache-line aligned and a whole number of 64-byte
+    // lines so a single writeback sync covers each slot; internal SRAM slots
+    // need only 4-byte alignment.
+    if soc.is_extram(data_addr) {
+        if (data_addr % 64u64) != 0u64 || (buf_bytes % 64u32) != 0u32 { return false }
+    }
+    true
+}
+
+/// Builds a circular TX ring descriptor. `desc_addr` must point into internal
+/// DRAM (GDMA OUT_LINK embeds only its low 20 bits); `data_addr` and
+/// `buf_bytes` must be 4-byte aligned, with 64-byte alignment and whole lines
+/// required when data is in PSRAM; `desc_count` must be 1..=8 and `buf_bytes`
+/// up to `I2S_MAX_DMA_BYTES`.
+pub fn i2s_tx_ring(desc_addr: u64, data_addr: u64, desc_count: u8, buf_bytes: u32) -> Option<I2sTxRing> {
+    if !i2s_ring_ok(desc_addr, data_addr, desc_count, buf_bytes) { return .None }
+    .Some(I2sTxRing { desc_addr: desc_addr, data_addr: data_addr, desc_count: desc_count, buf_bytes: buf_bytes })
+}
+
+// I2S register offsets.
+priv const REG_RX_CONF: u64 = 0x20u64
+priv const REG_TX_CONF: u64 = 0x24u64
+priv const REG_RX_CONF1: u64 = 0x28u64
+priv const REG_TX_CONF1: u64 = 0x2Cu64
+priv const REG_RX_CLKM_CONF: u64 = 0x30u64
+priv const REG_TX_CLKM_CONF: u64 = 0x34u64
+priv const REG_RX_CLKM_DIV_CONF: u64 = 0x38u64
+priv const REG_TX_CLKM_DIV_CONF: u64 = 0x3Cu64
+priv const REG_RX_TDM_CTRL: u64 = 0x50u64
+priv const REG_TX_TDM_CTRL: u64 = 0x54u64
+
+priv const CLKM_CLK_EN: u32 = 1u32 << 29u32
+priv const CLKM_CLK_ACTIVE: u32 = 1u32 << 26u32
+priv const CLKM_MCLK_SEL_RX: u32 = 1u32 << 29u32
+// TX/RX_CLK_SEL = 0 selects the always-on 40 MHz XTAL source (CLK160 is not
+// enabled by the bare-metal runtime and leaves tx_update stuck).
+
+priv const CONF_RESET: u32 = 1u32 << 0u32
+priv const CONF_FIFO_RESET: u32 = 1u32 << 1u32
+priv const CONF_START: u32 = 1u32 << 2u32
+priv const CONF_BIG_ENDIAN: u32 = 1u32 << 7u32
+priv const CONF_UPDATE: u32 = 1u32 << 8u32
+// PCM companding bypass (TX/RX_CONF bit 12). The hardware reset value is 1;
+// writing the whole register without this bit enables A-law companding and
+// turns linear PCM into static.
+priv const CONF_PCM_BYPASS: u32 = 1u32 << 12u32
+priv const CONF_LEFT_ALIGN: u32 = 1u32 << 15u32
+priv const CONF_WS_IDLE_POL: u32 = 1u32 << 17u32
+priv const CONF_BIT_ORDER: u32 = 1u32 << 18u32
+priv const CONF_TDM_EN: u32 = 1u32 << 19u32
+priv const CONF_PDM_EN: u32 = 1u32 << 20u32
+
+priv const CONF1_MSB_SHIFT: u32 = 1u32 << 29u32
+
+// GDMA channel offsets (channel stride and register offsets live in dma.blood).
+priv const GDMA_IN_PERI_SEL: u64 = GDMA_PERI_SEL
+priv const GDMA_OUT_PERI_SEL: u64 = GDMA_PERI_SEL
+priv const GDMA_OUT_LINK: u64 = GDMA_LINK
+
+/// Base address of I2S controller `port`, or None when invalid.
+pub fn i2s_base(port: u8) -> Option<u64> {
+    match port {
+        I2S_PORT_0 => .Some(soc.I2S0_BASE),
+        I2S_PORT_1 => .Some(soc.I2S1_BASE),
+        _ => .None,
+    }
+}
+
+/// Computes the I2S MCLK fractional divider fields for the always-on 40 MHz
+/// XTAL source. Returns `(div_num, x, y, z, yn1)`; `div_num` fits the 8-bit field.
+@derive(Copy, Eq, Show)
+pub struct I2sClkDiv {
+    pub div_num: u32
+    pub x: u32
+    pub y: u32
+    pub z: u32
+    pub yn1: bool
+}
+
+pub fn i2s_clk_div(sample_rate_hz: u32, mclk_multiple: u32) -> Option<I2sClkDiv> {
+    if sample_rate_hz == 0u32 || mclk_multiple == 0u32 { return .None }
+    let mclk: u64 = sample_rate_hz.to_u64() * mclk_multiple.to_u64()
+    let src: u64 = 40_000_000u64
+    if mclk == 0u64 || src / mclk < 2u64 || src / mclk > 255u64 { return .None }
+    let div_num: u64 = src / mclk
+    let rem: u64 = src % mclk
+    let frac: u64 = (rem * 512u64) / mclk
+    if frac == 0u64 {
+        return .Some(I2sClkDiv { div_num: div_num.to_u32(), x: 0u32, y: 0u32, z: 0u32, yn1: false })
+    }
+    let yn1: bool = frac * 2u64 > 512u64
+    let z: u64 = if yn1 { 512u64 - frac } else { frac }
+    if z == 0u64 { return .None }
+    let x: u64 = 512u64 / z - 1u64
+    let y: u64 = 512u64 % z
+    .Some(I2sClkDiv {
+        div_num: div_num.to_u32(),
+        x: x.to_u32() & 0x1FFu32,
+        y: y.to_u32() & 0x1FFu32,
+        z: z.to_u32() & 0x1FFu32,
+        yn1: yn1,
+    })
+}
+
+/// Encodes the fractional divider register value.
+pub fn i2s_clk_div_word(d: I2sClkDiv) -> u32 {
+    (d.z & 0x1FFu32)
+        | ((d.y & 0x1FFu32) << 9u32)
+        | ((d.x & 0x1FFu32) << 18u32)
+        | (if d.yn1 { 1u32 << 27u32 } else { 0u32 })
+}
+
+/// Encodes the I2S slot configuration register 1 (TX or RX).
+pub fn i2s_slot_conf1(cfg: I2sConfig, bclk_div: u32) -> u32 {
+    let ws: u32 = if cfg.ws_width == 0u8 { 0u32 } else { (cfg.ws_width - 1u8).to_u32() & 0x7Fu32 }
+    let bck: u32 = if bclk_div == 0u32 { 0u32 } else { (bclk_div - 1u32) & 0x3Fu32 }
+    let data: u32 = (if cfg.data_bits > 0u8 { cfg.data_bits - 1u8 } else { 0u8 }).to_u32() & 0x1Fu32
+    let slot: u32 = (if cfg.slot_bits > 0u8 { cfg.slot_bits - 1u8 } else { 0u8 }).to_u32() & 0x3Fu32
+    let slot_chan: u32 = (if cfg.slot_bits > 0u8 { cfg.slot_bits - 1u8 } else { 0u8 }).to_u32() & 0x1Fu32
+    (ws & 0x7Fu32)
+        | (bck << 7u32)
+        | (data << 13u32)
+        | (slot << 18u32)
+        | (slot_chan << 24u32)
+        | (if cfg.msb_shift { CONF1_MSB_SHIFT } else { 0u32 })
+}
+
+/// Encodes the I2S slot configuration register 0 (TX or RX).
+pub fn i2s_slot_conf0(cfg: I2sConfig) -> u32 {
+    CONF_TDM_EN
+        | CONF_PCM_BYPASS
+        | (if cfg.big_endian { CONF_BIG_ENDIAN } else { 0u32 })
+        | (if cfg.left_align { CONF_LEFT_ALIGN } else { 0u32 })
+        | (if cfg.ws_pol { CONF_WS_IDLE_POL } else { 0u32 })
+}
+
+/// Channel BCLK divider (MCLK / BCLK) for the given slot layout.
+pub fn i2s_bclk_div(cfg: I2sConfig) -> Option<u32> {
+    if cfg.sample_rate_hz == 0u32 || cfg.slot_bits == 0u8 || cfg.mclk_multiple == 0u32 { return .None }
+    let bclk: u64 = cfg.sample_rate_hz.to_u64() * 2u64 * cfg.slot_bits.to_u64()
+    let mclk: u64 = cfg.sample_rate_hz.to_u64() * cfg.mclk_multiple.to_u64()
+    let div: u64 = mclk / bclk
+    if div == 0u64 || div > 64u64 { return .None }
+    .Some(div.to_u32())
+}
+
+priv fn i2s_check_cfg(cfg: I2sConfig) -> bool {
+    let bits_ok: bool = cfg.data_bits == 8u8 || cfg.data_bits == 16u8 || cfg.data_bits == 24u8 || cfg.data_bits == 32u8
+    let slot_ok: bool = cfg.slot_bits == 16u8 || cfg.slot_bits == 24u8 || cfg.slot_bits == 32u8
+    let mult_ok: bool = cfg.mclk_multiple == 128u32 || cfg.mclk_multiple == 192u32 || cfg.mclk_multiple == 256u32 || cfg.mclk_multiple == 384u32 || cfg.mclk_multiple == 512u32
+    cfg.port < 2u8 && cfg.sample_rate_hz > 0u32 && bits_ok && slot_ok && mult_ok && cfg.data_bits <= cfg.slot_bits
+}
+
+priv fn i2s_reg(port: u8, off: u64) -> u64 {
+    match i2s_base(port) {
+        .Some(b) => b + off,
+        .None => 0u64,
+    }
+}
+
+priv fn i2s_route_out(pin: u8, sig: u8) needs { soc.Mmio } {
+    soc.gpio_pad_select_gpio(pin)
+    soc.gpio_set_input_enable(pin, false)
+    soc.gpio_set_output_enable(pin, true)
+    match soc.gpio_matrix_out_addr(pin) {
+        .Some(addr) => soc.reg_write32(addr, sig.to_u32() | (1u32 << soc.FIELD_GPIO_FUNC_OEN_SEL.shift)),
+        .None => (),
+    }
+}
+
+priv fn i2s_route_in(pin: u8, sig: u8) needs { soc.Mmio } {
+    soc.gpio_pad_select_gpio(pin)
+    soc.gpio_set_input_enable(pin, true)
+    soc.gpio_set_output_enable(pin, false)
+    soc.gpio_matrix_in_connect(sig, pin, false)
+}
+
+
+priv fn i2s_write_desc(buf: I2sDmaBuffer) needs { soc.Mmio } {
+    gdma_write_desc(buf.desc_addr, buf.data_addr, buf.bytes, true, 0u64)
+}
+
+priv fn i2s_tx_done_raw(port: u8) -> bool needs { soc.Mmio } {
+    match i2s_base(port) {
+        .Some(_) => (),
+        .None => return false,
+    }
+    let raw: u32 = soc.reg_read32(gdma_out_reg(port, GDMA_INT_RAW))
+    (raw & 0x3u32) != 0u32
+}
+
+priv fn i2s_wait_tx_raw(port: u8, max_polls: u64) -> bool needs { soc.Mmio } {
+    match i2s_base(port) {
+        .Some(_) => (),
+        .None => return false,
+    }
+    let i: u64 = 0u64
+    while i < max_polls {
+        if i2s_tx_done_raw(port) { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn i2s_stop_tx_raw(port: u8) needs { soc.Mmio } {
+    soc.reg_clear_bits(i2s_reg(port, REG_TX_CONF), CONF_START)
+    soc.reg_set_bits(gdma_out_reg(port, GDMA_LINK), 1u32 << 20u32)
+    soc.reg_clear_bits(gdma_out_reg(port, GDMA_INT_ENA), GDMA_OUT_EOF_INT)
+    soc.reg_write32(gdma_out_reg(port, GDMA_INT_CLR), 0xFFu32)
+}
+
+priv fn i2s_validate_ring(ring: I2sTxRing) -> bool {
+    i2s_ring_ok(ring.desc_addr, ring.data_addr, ring.desc_count, ring.buf_bytes)
+}
+
+priv fn i2s_start_ring_tx_raw(port: u8, ring: I2sTxRing) needs { soc.Mmio } fails { I2sError } {
+    match i2s_base(port) { .Some(_) => (), .None => fail .InvalidPort(port) }
+    if !i2s_validate_ring(ring) { fail .InvalidBuffer }
+    // Same TX bring-up as a one-shot transfer, but install a circular list of
+    // EOF descriptors and start GDMA once; subsequent slots repeat in hardware.
+    soc.reg_set_bits(i2s_reg(port, REG_TX_CONF), CONF_RESET)
+    soc.reg_clear_bits(i2s_reg(port, REG_TX_CONF), CONF_RESET)
+    soc.reg_set_bits(i2s_reg(port, REG_TX_CONF), CONF_FIFO_RESET)
+    soc.reg_clear_bits(i2s_reg(port, REG_TX_CONF), CONF_FIFO_RESET)
+    gdma_enable()
+    let count: u64 = ring.desc_count.to_u64()
+    for i in 0..count {
+        let desc: u64 = ring.desc_addr + i * GDMA_DESC_BYTES
+        let data: u64 = ring.data_addr + i * ring.buf_bytes.to_u64()
+        let next: u64 = if i + 1u64 == count { ring.desc_addr } else { desc + GDMA_DESC_BYTES }
+        gdma_write_desc(desc, data, ring.buf_bytes.to_u64(), true, next)
+    }
+    let ch: u8 = port
+    soc.reg_set_bits(gdma_out_reg(ch, GDMA_CONF0), 1u32)
+    soc.reg_clear_bits(gdma_out_reg(ch, GDMA_CONF0), 1u32)
+    soc.reg_write32(gdma_out_reg(ch, GDMA_CONF0), (1u32 << 3u32) | (1u32 << 4u32) | (1u32 << 5u32))
+    soc.reg_write32(gdma_out_reg(ch, GDMA_CONF1), 0u32)
+    soc.reg_clear_bits(gdma_out_reg(ch, GDMA_INT_ENA), GDMA_OUT_EOF_INT)
+    soc.reg_write32(gdma_out_reg(ch, GDMA_INT_CLR), 0xFFu32)
+    let peri: u32 = 3u32 + port.to_u32()
+    soc.reg_write32(gdma_out_reg(ch, GDMA_OUT_PERI_SEL), peri)
+    let link: u64 = gdma_out_reg(ch, GDMA_LINK)
+    soc.reg_write32(link, (ring.desc_addr & 0x000F_FFFFu64).to_u32())
+    soc.reg_set_bits(link, 1u32 << 21u32)
+    soc.reg_set_bits(i2s_reg(port, REG_TX_CONF), CONF_UPDATE)
+    if !soc.reg_wait_mask(i2s_reg(port, REG_TX_CONF), CONF_UPDATE, false, 100_000u64) {
+        i2s_stop_tx_raw(port)
+        fail .Timeout
+    }
+    soc.reg_set_bits(i2s_reg(port, REG_TX_CONF), CONF_START)
+}
+
+priv fn i2s_tx_ring_eof_slot_raw(port: u8, ring: I2sTxRing) -> Option<u32> needs { soc.Mmio } {
+    match i2s_base(port) { .Some(_) => (), .None => return .None }
+    if !i2s_validate_ring(ring) { return .None }
+    let addr: u64 = soc.reg_read32(gdma_out_reg(port, GDMA_EOF_DESC_ADDR)).to_u64()
+    let start: u64 = ring.desc_addr
+    let end: u64 = start + ring.desc_count.to_u64() * GDMA_DESC_BYTES
+    if addr < start || addr >= end { return .None }
+    let delta: u64 = addr - start
+    if (delta % GDMA_DESC_BYTES) != 0u64 { return .None }
+    .Some((delta / GDMA_DESC_BYTES).to_u32())
+}
+
+/// Enables the GDMA OUT EOF interrupt for a circular TX ring after clearing
+/// stale EOF status. Routes the matching `soc.INTR_SOURCE_DMA_OUT_CHx` source
+/// separately (for example to an audio DMA CPU IRQ).
+pub fn i2s_tx_ring_eof_irq_enable(port: u8, ring: I2sTxRing) -> bool needs { soc.Mmio } {
+    match i2s_base(port) { .Some(_) => (), .None => return false }
+    if !i2s_validate_ring(ring) { return false }
+    soc.reg_write32(gdma_out_reg(port, GDMA_INT_CLR), GDMA_OUT_EOF_INT)
+    soc.reg_set_bits(gdma_out_reg(port, GDMA_INT_ENA), GDMA_OUT_EOF_INT)
+    true
+}
+
+/// Acknowledges a pending GDMA OUT EOF interrupt and clears it. Safe to call
+/// from the interrupt handler with only the Mmio service provided.
+pub fn i2s_tx_ring_eof_irq_ack(port: u8) -> bool needs { soc.Mmio } {
+    match i2s_base(port) { .Some(_) => (), .None => return false }
+    let raw: u32 = soc.reg_read32(gdma_out_reg(port, GDMA_INT_RAW))
+    if (raw & GDMA_OUT_EOF_INT) == 0u32 { return false }
+    soc.reg_write32(gdma_out_reg(port, GDMA_INT_CLR), GDMA_OUT_EOF_INT)
+    true
+}
+
+/// Disables and clears the GDMA OUT EOF interrupt for `port`.
+pub fn i2s_tx_ring_eof_irq_disable(port: u8) needs { soc.Mmio } {
+    match i2s_base(port) { .Some(_) => (), .None => return }
+    soc.reg_clear_bits(gdma_out_reg(port, GDMA_INT_ENA), GDMA_OUT_EOF_INT)
+    soc.reg_write32(gdma_out_reg(port, GDMA_INT_CLR), GDMA_OUT_EOF_INT)
+}
+
+priv fn i2s_start_tx_raw(port: u8, buf: I2sDmaBuffer) needs { soc.Mmio } fails { I2sError } {
+    match i2s_base(port) { .Some(_) => (), .None => fail .InvalidPort(port) }
+    if !i2s_validate_buf(buf) { fail .InvalidBuffer }
+    // Match ESP-IDF i2s_tx_channel_start: reset the TX module and FIFO,
+    // start one GDMA descriptor, then update and start the I2S transmitter.
+    soc.reg_set_bits(i2s_reg(port, REG_TX_CONF), CONF_RESET)
+    soc.reg_clear_bits(i2s_reg(port, REG_TX_CONF), CONF_RESET)
+    soc.reg_set_bits(i2s_reg(port, REG_TX_CONF), CONF_FIFO_RESET)
+    soc.reg_clear_bits(i2s_reg(port, REG_TX_CONF), CONF_FIFO_RESET)
+    gdma_enable()
+    i2s_write_desc(buf)
+    let ch: u8 = port
+    soc.reg_set_bits(gdma_out_reg(ch, GDMA_CONF0), 1u32)
+    soc.reg_clear_bits(gdma_out_reg(ch, GDMA_CONF0), 1u32)
+    soc.reg_write32(gdma_out_reg(ch, GDMA_CONF0), (1u32 << 3u32) | (1u32 << 4u32) | (1u32 << 5u32))
+    soc.reg_write32(gdma_out_reg(ch, GDMA_INT_CLR), 0xFFu32)
+    let peri: u32 = 3u32 + port.to_u32()
+    soc.reg_write32(gdma_out_reg(ch, GDMA_OUT_PERI_SEL), peri)
+    let link: u64 = gdma_out_reg(ch, GDMA_LINK)
+    soc.reg_write32(link, (buf.desc_addr & 0x000F_FFFFu64).to_u32())
+    soc.reg_set_bits(link, 1u32 << 21u32)
+    soc.reg_set_bits(i2s_reg(port, REG_TX_CONF), CONF_UPDATE)
+    if !soc.reg_wait_mask(i2s_reg(port, REG_TX_CONF), CONF_UPDATE, false, 100_000u64) {
+        i2s_stop_tx_raw(port)
+        fail .Timeout
+    }
+    soc.reg_set_bits(i2s_reg(port, REG_TX_CONF), CONF_START)
+}
+
+priv fn i2s_validate_buf(buf: I2sDmaBuffer) -> bool {
+    buf.bytes > 0u64
+        && buf.bytes <= I2S_MAX_DMA_BYTES
+        && (buf.bytes % 4u64) == 0u64
+        && (buf.desc_addr % 4u64) == 0u64
+        && (buf.data_addr % 4u64) == 0u64
+}
+
+priv fn i2s_signal_set(cfg: I2sConfig, mclk: u8, bck: u8, ws: u8, data: u8) needs { soc.Mmio } fails { I2sError } {
+    match cfg.mclk {
+        .Some(pin) => {
+            if !soc.gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            i2s_route_out(pin, mclk)
+        },
+        .None => (),
+    }
+    match cfg.bclk {
+        .Some(pin) => {
+            if !soc.gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            i2s_route_out(pin, bck)
+        },
+        .None => (),
+    }
+    match cfg.ws {
+        .Some(pin) => {
+            if !soc.gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            i2s_route_out(pin, ws)
+        },
+        .None => (),
+    }
+    match cfg.dout {
+        .Some(pin) => {
+            if !soc.gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            i2s_route_out(pin, data)
+        },
+        .None => (),
+    }
+}
+
+priv fn i2s_rx_pins(cfg: I2sConfig, mclk: u8, bck: u8, ws: u8, data: u8) needs { soc.Mmio } fails { I2sError } {
+    match cfg.mclk {
+        .Some(pin) => {
+            if !soc.gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            i2s_route_out(pin, mclk)
+        },
+        .None => (),
+    }
+    match cfg.bclk {
+        .Some(pin) => {
+            if !soc.gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            i2s_route_out(pin, bck)
+        },
+        .None => (),
+    }
+    match cfg.ws {
+        .Some(pin) => {
+            if !soc.gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            i2s_route_out(pin, ws)
+        },
+        .None => (),
+    }
+    match cfg.din {
+        .Some(pin) => {
+            if !soc.gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+            i2s_route_in(pin, data)
+        },
+        .None => (),
+    }
+}
+
+/// ESP32-S3 I2S implementation over `soc.Mmio` and GDMA registers.
+pub layer I2s.Esp32: I2s needs { soc.Mmio } {
+    fn configure_tx(cfg: I2sConfig) fails { I2sError } {
+        if !i2s_check_cfg(cfg) { fail .InvalidConfig }
+        let clk = match i2s_clk_div(cfg.sample_rate_hz, cfg.mclk_multiple) {
+            .Some(c) => c,
+            .None => fail .InvalidConfig,
+        }
+        let bclk_div = match i2s_bclk_div(cfg) {
+            .Some(d) => d,
+            .None => fail .InvalidConfig,
+        }
+        if cfg.port == I2S_PORT_0 {
+            soc.periph_clk_enable(.I2s0)
+            soc.periph_reset_pulse(.I2s0)
+        } else {
+            soc.periph_clk_enable(.I2s1)
+            soc.periph_reset_pulse(.I2s1)
+        }
+        // Clock source XTAL 40 MHz (clk_sel=0), module clock active, gate enabled.
+        // Match ESP-IDF i2s_ll_tx_set_raw_clk_div: switch to a small division
+        // first before writing the target fractional coefficients (the
+        // hardware has a double-division issue otherwise).
+        let tx_clkm_base: u32 = CLKM_CLK_ACTIVE | CLKM_CLK_EN
+        soc.reg_write32(i2s_reg(cfg.port, REG_TX_CLKM_CONF), tx_clkm_base | 2u32)
+        soc.reg_write32(i2s_reg(cfg.port, REG_TX_CLKM_DIV_CONF), 1u32 << 9u32)
+        soc.reg_write32(i2s_reg(cfg.port, REG_TX_CLKM_DIV_CONF), i2s_clk_div_word(clk))
+        soc.reg_write32(i2s_reg(cfg.port, REG_TX_CLKM_CONF), tx_clkm_base | (clk.div_num & 0xFFu32))
+        // MCLK output follows the TX clock.
+        soc.reg_clear_bits(i2s_reg(cfg.port, REG_RX_CLKM_CONF), CLKM_MCLK_SEL_RX)
+        // Reset TX module and FIFO, then program standard mode.
+        soc.reg_set_bits(i2s_reg(cfg.port, REG_TX_CONF), CONF_RESET | CONF_FIFO_RESET)
+        soc.reg_clear_bits(i2s_reg(cfg.port, REG_TX_CONF), CONF_RESET | CONF_FIFO_RESET)
+        soc.reg_write32(i2s_reg(cfg.port, REG_TX_CONF), i2s_slot_conf0(cfg))
+        soc.reg_write32(i2s_reg(cfg.port, REG_TX_CONF1), i2s_slot_conf1(cfg, bclk_div))
+        // Two stereo slots, both channels enabled.
+        soc.reg_write32(i2s_reg(cfg.port, REG_TX_TDM_CTRL), 0x3u32 | (1u32 << 16u32))
+        if cfg.port == I2S_PORT_0 {
+            i2s_signal_set(cfg, 23u8, 22u8, 24u8, 25u8)?
+        } else {
+            i2s_signal_set(cfg, 21u8, 28u8, 29u8, 30u8)?
+        }
+        soc.reg_set_bits(i2s_reg(cfg.port, REG_TX_CONF), CONF_UPDATE)
+        if !soc.reg_wait_mask(i2s_reg(cfg.port, REG_TX_CONF), CONF_UPDATE, false, 100_000u64) {
+            fail .Timeout
+        }
+        soc.reg_set_bits(i2s_reg(cfg.port, REG_TX_CONF), CONF_START)
+    }
+
+    fn configure_rx(cfg: I2sConfig) fails { I2sError } {
+        if !i2s_check_cfg(cfg) { fail .InvalidConfig }
+        let clk = match i2s_clk_div(cfg.sample_rate_hz, cfg.mclk_multiple) {
+            .Some(c) => c,
+            .None => fail .InvalidConfig,
+        }
+        let bclk_div = match i2s_bclk_div(cfg) {
+            .Some(d) => d,
+            .None => fail .InvalidConfig,
+        }
+        if cfg.port == I2S_PORT_0 {
+            soc.periph_clk_enable(.I2s0)
+            soc.periph_reset_pulse(.I2s0)
+        } else {
+            soc.periph_clk_enable(.I2s1)
+            soc.periph_reset_pulse(.I2s1)
+        }
+        let rx_clkm_base: u32 = CLKM_CLK_ACTIVE | CLKM_CLK_EN | CLKM_MCLK_SEL_RX
+        soc.reg_write32(i2s_reg(cfg.port, REG_RX_CLKM_CONF), rx_clkm_base | 2u32)
+        soc.reg_write32(i2s_reg(cfg.port, REG_RX_CLKM_DIV_CONF), 1u32 << 9u32)
+        soc.reg_write32(i2s_reg(cfg.port, REG_RX_CLKM_DIV_CONF), i2s_clk_div_word(clk))
+        soc.reg_write32(i2s_reg(cfg.port, REG_RX_CLKM_CONF), rx_clkm_base | (clk.div_num & 0xFFu32))
+        soc.reg_set_bits(i2s_reg(cfg.port, REG_RX_CONF), CONF_RESET | CONF_FIFO_RESET)
+        soc.reg_clear_bits(i2s_reg(cfg.port, REG_RX_CONF), CONF_RESET | CONF_FIFO_RESET)
+        soc.reg_write32(i2s_reg(cfg.port, REG_RX_CONF), i2s_slot_conf0(cfg))
+        soc.reg_write32(i2s_reg(cfg.port, REG_RX_CONF1), i2s_slot_conf1(cfg, bclk_div))
+        soc.reg_write32(i2s_reg(cfg.port, REG_RX_TDM_CTRL), 0x3u32 | (1u32 << 16u32))
+        if cfg.port == I2S_PORT_0 {
+            i2s_rx_pins(cfg, 23u8, 26u8, 27u8, 25u8)?
+        } else {
+            i2s_rx_pins(cfg, 21u8, 31u8, 32u8, 30u8)?
+        }
+        soc.reg_set_bits(i2s_reg(cfg.port, REG_RX_CONF), CONF_UPDATE)
+        if !soc.reg_wait_mask(i2s_reg(cfg.port, REG_RX_CONF), CONF_UPDATE, false, 100_000u64) {
+            fail .Timeout
+        }
+        soc.reg_set_bits(i2s_reg(cfg.port, REG_RX_CONF), CONF_START)
+    }
+
+    fn start_tx(port: u8, buf: I2sDmaBuffer) fails { I2sError } {
+        i2s_start_tx_raw(port, buf)?
+    }
+
+    fn start_ring_tx(port: u8, ring: I2sTxRing) fails { I2sError } {
+        i2s_start_ring_tx_raw(port, ring)?
+    }
+
+    fn tx_ring_eof_slot(port: u8, ring: I2sTxRing) -> Option<u32> {
+        i2s_tx_ring_eof_slot_raw(port, ring)
+    }
+
+    fn enable_ring_tx_eof_irq(port: u8, ring: I2sTxRing) -> bool {
+        i2s_tx_ring_eof_irq_enable(port, ring)
+    }
+
+    fn ack_ring_tx_eof_irq(port: u8) -> bool {
+        i2s_tx_ring_eof_irq_ack(port)
+    }
+
+    fn disable_ring_tx_eof_irq(port: u8) {
+        i2s_tx_ring_eof_irq_disable(port)
+    }
+
+    fn write_tx(port: u8, samples: [i16], buf: I2sDmaBuffer) fails { I2sError } {
+        match i2s_base(port) { .Some(_) => (), .None => fail .InvalidPort(port) }
+        if samples.len() == 0u64 || (samples.len() % 2u64) != 0u64 { fail .InvalidBuffer }
+        let nbytes: u64 = samples.len() * 2u64
+        if !i2s_validate_buf(buf) || nbytes > buf.bytes || nbytes > I2S_MAX_DMA_BYTES {
+            fail .InvalidBuffer
+        }
+        // Pack pairs of 16-bit samples into little-endian 32-bit words.
+        let words: u64 = samples.len() / 2u64
+        for i in 0..words {
+            let lo: u32 = samples[i * 2u64].to_u16().to_u32()
+            let hi: u32 = samples[i * 2u64 + 1u64].to_u16().to_u32()
+            soc.reg_write32(buf.data_addr + i * 4u64, lo | (hi << 16u32))
+        }
+        let actual = I2sDmaBuffer { desc_addr: buf.desc_addr, data_addr: buf.data_addr, bytes: nbytes }
+        i2s_start_tx_raw(port, actual)?
+        if !i2s_wait_tx_raw(port, I2S_TX_WAIT_POLLS) {
+            // Stop the channel so the caller can safely reuse the DMA region.
+            i2s_stop_tx_raw(port)
+            fail .Timeout
+        }
+    }
+
+    fn wait_tx(port: u8, max_polls: u64) -> bool {
+        i2s_wait_tx_raw(port, max_polls)
+    }
+
+    fn tx_done(port: u8) -> bool {
+        i2s_tx_done_raw(port)
+    }
+
+    fn stop_tx(port: u8) fails { I2sError } {
+        match i2s_base(port) { .Some(_) => (), .None => fail .InvalidPort(port) }
+        i2s_stop_tx_raw(port)
+    }
+
+    fn start_rx(port: u8, buf: I2sDmaBuffer) fails { I2sError } {
+        match i2s_base(port) { .Some(_) => (), .None => fail .InvalidPort(port) }
+        if !i2s_validate_buf(buf) { fail .InvalidBuffer }
+        gdma_enable()
+        i2s_write_desc(buf)
+        let ch: u8 = port
+        soc.reg_set_bits(gdma_in_reg(ch, GDMA_CONF0), 1u32)
+        soc.reg_clear_bits(gdma_in_reg(ch, GDMA_CONF0), 1u32)
+        // Descriptor burst and data burst.
+        soc.reg_write32(gdma_in_reg(ch, GDMA_CONF0), (1u32 << 2u32) | (1u32 << 3u32))
+        soc.reg_write32(gdma_in_reg(ch, GDMA_INT_CLR), 0x3FFu32)
+        let peri: u32 = 3u32 + port.to_u32()
+        soc.reg_write32(gdma_in_reg(ch, GDMA_IN_PERI_SEL), peri)
+        let link: u64 = gdma_in_reg(ch, GDMA_LINK)
+        soc.reg_write32(link, (buf.desc_addr & 0x000F_FFFFu64).to_u32())
+        soc.reg_set_bits(link, 1u32 << 22u32)
+    }
+
+    fn rx_done(port: u8) -> bool {
+        match i2s_base(port) {
+            .Some(_) => (),
+            .None => return false,
+        }
+        let raw: u32 = soc.reg_read32(gdma_in_reg(port, GDMA_INT_RAW))
+        (raw & 0x3u32) != 0u32
+    }
+
+    fn stop_rx(port: u8) fails { I2sError } {
+        match i2s_base(port) { .Some(_) => (), .None => fail .InvalidPort(port) }
+        soc.reg_clear_bits(i2s_reg(port, REG_RX_CONF), CONF_START)
+        soc.reg_set_bits(gdma_in_reg(port, GDMA_LINK), 1u32 << 21u32)
+        soc.reg_write32(gdma_in_reg(port, GDMA_INT_CLR), 0x3FFu32)
+    }
+}

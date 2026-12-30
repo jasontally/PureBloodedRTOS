@@ -1,0 +1,25 @@
+/// Board motion layer: QMI8658C 6-axis IMU on the shared I2C0 bus.
+namespace waveshare_esp32c6_touch_amoled_1_8
+
+pub layer Motion: bsp.Motion needs { drivers.I2c, runtime.Time } {
+    fn init() fails { bsp.BoardError } {
+        init_bus()?
+        let _ = try { esp32c6.qmi8658_init(I2C_PORT)? } catch {
+            esp32c6.MotionError.WrongChip => fail .Device,
+            esp32c6.MotionError.I2c => fail .I2c,
+        }
+    }
+
+    fn read() -> bsp.MotionSample fails { bsp.BoardError } {
+        let s = try { esp32c6.qmi8658_read(I2C_PORT)? } catch { _ => fail .I2c }
+        // ±8 g full scale is 4096 LSB/g; ±512 dps is 64 LSB/dps.
+        bsp.MotionSample {
+            ax_mg: (s.ax.to_i32() * 1000i32) / 4096i32
+            ay_mg: (s.ay.to_i32() * 1000i32) / 4096i32
+            az_mg: (s.az.to_i32() * 1000i32) / 4096i32
+            gx_dps: s.gx.to_i32() / 64i32
+            gy_dps: s.gy.to_i32() / 64i32
+            gz_dps: s.gz.to_i32() / 64i32
+        }
+    }
+}

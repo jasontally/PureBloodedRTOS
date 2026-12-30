@@ -1,0 +1,163 @@
+/// Streaming RFC 1321 MD5 for partition table records.
+///
+/// The bootloader runs before any allocator exists, so it cannot hand a full
+/// table slice to `std.crypto.md5`. This incremental core hashes table words
+/// as they are read. MD5 is used only as the partition table's legacy format
+/// checksum, matching ESP-IDF.
+namespace boot
+
+priv const MD5_K: [u32; 64] = [
+    0xd76a_a478u32, 0xe8c7_b756u32, 0x2420_70dbu32, 0xc1bd_ceeeu32,
+    0xf57c_0fafu32, 0x4787_c62au32, 0xa830_4613u32, 0xfd46_9501u32,
+    0x6980_98d8u32, 0x8b44_f7afu32, 0xffff_5bb1u32, 0x895c_d7beu32,
+    0x6b90_1122u32, 0xfd98_7193u32, 0xa679_438eu32, 0x49b4_0821u32,
+    0xf61e_2562u32, 0xc040_b340u32, 0x265e_5a51u32, 0xe9b6_c7aau32,
+    0xd62f_105du32, 0x0244_1453u32, 0xd8a1_e681u32, 0xe7d3_fbc8u32,
+    0x21e1_cde6u32, 0xc337_07d6u32, 0xf4d5_0d87u32, 0x455a_14edu32,
+    0xa9e3_e905u32, 0xfcef_a3f8u32, 0x676f_02d9u32, 0x8d2a_4c8au32,
+    0xfffa_3942u32, 0x8771_f681u32, 0x6d9d_6122u32, 0xfde5_380cu32,
+    0xa4be_ea44u32, 0x4bde_cfa9u32, 0xf6bb_4b60u32, 0xbebf_bc70u32,
+    0x289b_7ec6u32, 0xeaa1_27fau32, 0xd4ef_3085u32, 0x0488_1d05u32,
+    0xd9d4_d039u32, 0xe6db_99e5u32, 0x1fa2_7cf8u32, 0xc4ac_5665u32,
+    0xf429_2244u32, 0x432a_ff97u32, 0xab94_23a7u32, 0xfc93_a039u32,
+    0x655b_59c3u32, 0x8f0c_cc92u32, 0xffef_f47du32, 0x8584_5dd1u32,
+    0x6fa8_7e4fu32, 0xfe2c_e6e0u32, 0xa301_4314u32, 0x4e08_11a1u32,
+    0xf753_7e82u32, 0xbd3a_f235u32, 0x2ad7_d2bbu32, 0xeb86_d391u32,
+]
+
+priv const MD5_S: [u32; 64] = [
+    7u32, 12u32, 17u32, 22u32, 7u32, 12u32, 17u32, 22u32,
+    7u32, 12u32, 17u32, 22u32, 7u32, 12u32, 17u32, 22u32,
+    5u32, 9u32, 14u32, 20u32, 5u32, 9u32, 14u32, 20u32,
+    5u32, 9u32, 14u32, 20u32, 5u32, 9u32, 14u32, 20u32,
+    4u32, 11u32, 16u32, 23u32, 4u32, 11u32, 16u32, 23u32,
+    4u32, 11u32, 16u32, 23u32, 4u32, 11u32, 16u32, 23u32,
+    6u32, 10u32, 15u32, 21u32, 6u32, 10u32, 15u32, 21u32,
+    6u32, 10u32, 15u32, 21u32, 6u32, 10u32, 15u32, 21u32,
+]
+
+priv struct Md5Context {
+    h: [u32; 4]
+    block: [u8; 64]
+    block_len: u64
+    total_len: u64
+}
+
+priv fn md5_new() -> Md5Context {
+    let block: [u8; 64] = [0u8; 64]
+    Md5Context {
+        h: [0x6745_2301u32, 0xefcd_ab89u32, 0x98ba_dcfeu32, 0x1032_5476u32]
+        block: block
+        block_len: 0u64
+        total_len: 0u64
+    }
+}
+
+@overflow(wrap)
+priv fn md5_compress(mut ctx: Md5Context) {
+    let a: u32 = ctx.h[0]
+    let b: u32 = ctx.h[1]
+    let c: u32 = ctx.h[2]
+    let d: u32 = ctx.h[3]
+    let i: u64 = 0u64
+    while i < 64u64 {
+        let f: u32 = 0u32
+        let g: u64 = 0u64
+        if i < 16u64 {
+            f = (b & c) | (~b & d)
+            g = i
+        } else if i < 32u64 {
+            f = (d & b) | (~d & c)
+            g = (5u64 * i + 1u64) % 16u64
+        } else if i < 48u64 {
+            f = b ^ c ^ d
+            g = (3u64 * i + 5u64) % 16u64
+        } else {
+            f = c ^ (b | ~d)
+            g = (7u64 * i) % 16u64
+        }
+        let x: u32 = u32_at(ctx.block, g * 4u64)
+        let temp: u32 = d
+        d = c
+        c = b
+        b = b + ((a + f + MD5_K[i] + x).rotate_left(MD5_S[i]))
+        a = temp
+        i += 1u64
+    }
+    ctx.h[0] = ctx.h[0] + a
+    ctx.h[1] = ctx.h[1] + b
+    ctx.h[2] = ctx.h[2] + c
+    ctx.h[3] = ctx.h[3] + d
+}
+
+priv fn md5_update(mut ctx: Md5Context, data: [u8]) {
+    let i: u64 = 0u64
+    while i < data.len {
+        ctx.block[ctx.block_len] = data[i]
+        ctx.block_len += 1u64
+        ctx.total_len += 1u64
+        if ctx.block_len == 64u64 {
+            md5_compress(mut ctx)
+            ctx.block_len = 0u64
+        }
+        i += 1u64
+    }
+}
+
+priv fn md5_final(mut ctx: Md5Context) -> [u8; 16] {
+    let bit_len: u64 = ctx.total_len * 8u64
+    ctx.block[ctx.block_len] = 0x80u8
+    ctx.block_len += 1u64
+    if ctx.block_len > 56u64 {
+        while ctx.block_len < 64u64 {
+            ctx.block[ctx.block_len] = 0u8
+            ctx.block_len += 1u64
+        }
+        md5_compress(mut ctx)
+        ctx.block_len = 0u64
+    }
+    while ctx.block_len < 56u64 {
+        ctx.block[ctx.block_len] = 0u8
+        ctx.block_len += 1u64
+    }
+    let lo: u32 = (bit_len & 0xFFFF_FFFFu64).to_u32()
+    let hi: u32 = (bit_len >> 32u64).to_u32()
+    put_u32_at(mut ctx.block, 56u64, lo)
+    put_u32_at(mut ctx.block, 60u64, hi)
+    md5_compress(mut ctx)
+    let out: [u8; 16] = [0u8; 16]
+    put_u32_at(mut out, 0u64, ctx.h[0])
+    put_u32_at(mut out, 4u64, ctx.h[1])
+    put_u32_at(mut out, 8u64, ctx.h[2])
+    put_u32_at(mut out, 12u64, ctx.h[3])
+    out
+}
+
+test "md5 known answer vectors" {
+    let empty: [u8; 16] = md5_final(mut md5_new())
+    let want_empty: [u8; 16] = [
+        0xd4u8, 0x1du8, 0x8cu8, 0xd9u8, 0x8fu8, 0x00u8, 0xb2u8, 0x04u8,
+        0xe9u8, 0x80u8, 0x09u8, 0x98u8, 0xecu8, 0xf8u8, 0x42u8, 0x7eu8,
+    ]
+    assert empty == want_empty
+
+    let ctx_abc: Md5Context = md5_new()
+    let abc: Vec<u8> = std.bytes.of_str("abc")
+    md5_update(mut ctx_abc, abc.view_of())
+    let got_abc: [u8; 16] = md5_final(mut ctx_abc)
+    let want_abc: [u8; 16] = [
+        0x90u8, 0x01u8, 0x50u8, 0x98u8, 0x3cu8, 0xd2u8, 0x4fu8, 0xb0u8,
+        0xd6u8, 0x96u8, 0x3fu8, 0x7du8, 0x28u8, 0xe1u8, 0x7fu8, 0x72u8,
+    ]
+    assert got_abc == want_abc
+
+    let ctx_msg: Md5Context = md5_new()
+    let msg: Vec<u8> = std.bytes.of_str("message digest")
+    md5_update(mut ctx_msg, msg.view_of())
+    let got_msg: [u8; 16] = md5_final(mut ctx_msg)
+    let want_msg: [u8; 16] = [
+        0xf9u8, 0x6bu8, 0x69u8, 0x7du8, 0x7cu8, 0xb7u8, 0x93u8, 0x8du8,
+        0x52u8, 0x5au8, 0x2fu8, 0x31u8, 0xaau8, 0xf1u8, 0x61u8, 0xd0u8,
+    ]
+    assert got_msg == want_msg
+}

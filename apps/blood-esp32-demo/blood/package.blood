@@ -1,0 +1,18 @@
+Package {
+    name: "blooddemo"
+    version: "0.1.0"
+    // Pure Blood only: fixed memory is exposed through runtime.Memory's
+    // capability-checked owned-memory slices; no FFI or Unsafe capability.
+    entry: "blooddemo.main"
+    deps: [
+        Dep { name: "blooddemocore", source: .Path { path: "../core" } }
+        Dep { name: "waveshare_esp32s3_touch_lcd_1_85c" }
+        Dep { name: "bsp" }
+        Dep { name: "drivers" }
+        Dep { name: "runtime" }
+        Dep { name: "soc" }
+        Dep { name: "boot" }
+        Dep { name: "esp32s3" }
+        Dep { name: "purebloodedrtos", caps: [.Stdio] }
+    ]
+}

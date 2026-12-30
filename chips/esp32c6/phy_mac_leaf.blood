@@ -1,0 +1,21 @@
+/// Pure-Blood ESP32-C6 `phy_get_mac_addr` from libphy phy_init.o: reverses the
+/// 6 bytes returned by external esp_phy_efuse_get_mac into caller order.
+namespace esp32c6
+
+/// `phy_get_mac_addr(out6)` from phy_init.o: calls external
+/// `esp_phy_efuse_get_mac` (explicit 6-byte efuse input) into sp[0..6], then
+/// writes out[0]=sp[5], out[1]=sp[4], out[2]=sp[3], out[3]=sp[2],
+/// out[4]=sp[1], out[5]=sp[0]. Returns reversed 6-byte array.
+pub fn c6_rom_phy_get_mac_addr(efuse6: [u8; 6]) -> [u8; 6] {
+    [efuse6[5u64], efuse6[4u64], efuse6[3u64], efuse6[2u64], efuse6[1u64], efuse6[0u64]]
+}
+
+test "C6 phy_get_mac_addr reverses six efuse bytes" {
+    let r = c6_rom_phy_get_mac_addr([1u8, 2u8, 3u8, 4u8, 5u8, 6u8])
+    assert r[0u64] == 6u8
+    assert r[1u64] == 5u8
+    assert r[2u64] == 4u8
+    assert r[3u64] == 3u8
+    assert r[4u64] == 2u8
+    assert r[5u64] == 1u8
+}

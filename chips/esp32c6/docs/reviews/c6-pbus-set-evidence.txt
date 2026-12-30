@@ -1,0 +1,187 @@
+
+phy_pbus.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.set_pbus_mem:
+
+00000000 <set_pbus_mem>:
+   0:	716d                	addi	sp,sp,-272
+   2:	11212023          	sw	s2,256(sp)
+   6:	00000937          	lui	s2,0x0
+			6: R_RISCV_HI20	phy_param
+			6: R_RISCV_RELAX	*ABS*
+   a:	10112623          	sw	ra,268(sp)
+   e:	10812423          	sw	s0,264(sp)
+  12:	10912223          	sw	s1,260(sp)
+  16:	00090793          	mv	a5,s2
+			16: R_RISCV_LO12_I	phy_param
+			16: R_RISCV_RELAX	*ABS*
+  1a:	0027c783          	lbu	a5,2(a5)
+  1e:	00080737          	lui	a4,0x80
+  22:	1ff70713          	addi	a4,a4,511 # 801ff <.L63+0x8009d>
+  26:	07a6                	slli	a5,a5,0x9
+  28:	8fd9                	or	a5,a5,a4
+  2a:	c13e                	sw	a5,128(sp)
+  2c:	004407b7          	lui	a5,0x440
+  30:	1ff78793          	addi	a5,a5,511 # 4401ff <.L63+0x44009d>
+  34:	c33e                	sw	a5,132(sp)
+  36:	001717b7          	lui	a5,0x171
+  3a:	3ff78793          	addi	a5,a5,1023 # 1713ff <.L63+0x17129d>
+  3e:	c53e                	sw	a5,136(sp)
+  40:	004807b7          	lui	a5,0x480
+  44:	3ff78793          	addi	a5,a5,1023 # 4803ff <.L63+0x48029d>
+  48:	c73e                	sw	a5,140(sp)
+  4a:	000487b7          	lui	a5,0x48
+  4e:	7ff78793          	addi	a5,a5,2047 # 487ff <.L63+0x4869d>
+  52:	00000437          	lui	s0,0x0
+			52: R_RISCV_HI20	.LANCHOR0
+			52: R_RISCV_RELAX	*ABS*
+  56:	00040413          	mv	s0,s0
+			56: R_RISCV_LO12_I	.LANCHOR0
+			56: R_RISCV_RELAX	*ABS*
+  5a:	cb3e                	sw	a5,148(sp)
+  5c:	005404b7          	lui	s1,0x540
+  60:	00f507b7          	lui	a5,0xf50
+  64:	1ff48493          	addi	s1,s1,511 # 5401ff <.L63+0x54009d>
+  68:	cd3e                	sw	a5,152(sp)
+  6a:	4651                	li	a2,20
+  6c:	00f607b7          	lui	a5,0xf60
+  70:	00840593          	addi	a1,s0,8 # 8 <set_pbus_mem+0x8>
+  74:	1808                	addi	a0,sp,48
+  76:	cf3e                	sw	a5,156(sp)
+  78:	c926                	sw	s1,144(sp)
+  7a:	00000097          	auipc	ra,0x0
+			7a: R_RISCV_CALL	memcpy
+			7a: R_RISCV_RELAX	*ABS*
+  7e:	000080e7          	jalr	ra # 7a <set_pbus_mem+0x7a>
+  82:	02000613          	li	a2,32
+  86:	01c40593          	addi	a1,s0,28
+  8a:	1108                	addi	a0,sp,160
+  8c:	00000097          	auipc	ra,0x0
+			8c: R_RISCV_CALL	memcpy
+			8c: R_RISCV_RELAX	*ABS*
+  90:	000080e7          	jalr	ra # 8c <set_pbus_mem+0x8c>
+  94:	4651                	li	a2,20
+  96:	03c40593          	addi	a1,s0,60
+  9a:	00c8                	addi	a0,sp,68
+  9c:	00000097          	auipc	ra,0x0
+			9c: R_RISCV_CALL	memcpy
+			9c: R_RISCV_RELAX	*ABS*
+  a0:	000080e7          	jalr	ra # 9c <set_pbus_mem+0x9c>
+  a4:	4631                	li	a2,12
+  a6:	05040593          	addi	a1,s0,80
+  aa:	0828                	addi	a0,sp,24
+  ac:	00000097          	auipc	ra,0x0
+			ac: R_RISCV_CALL	memcpy
+			ac: R_RISCV_RELAX	*ABS*
+  b0:	000080e7          	jalr	ra # ac <set_pbus_mem+0xac>
+  b4:	4781                	li	a5,0
+  b6:	c826                	sw	s1,16(sp)
+  b8:	00090913          	mv	s2,s2
+			b8: R_RISCV_LO12_I	phy_param
+			b8: R_RISCV_RELAX	*ABS*
+  bc:	02000713          	li	a4,32
+
+000000c0 <.L72>:
+  c0:	0110                	addi	a2,sp,128
+  c2:	963e                	add	a2,a2,a5
+  c4:	4210                	lw	a2,0(a2)
+  c6:	0194                	addi	a3,sp,192
+  c8:	96be                	add	a3,a3,a5
+  ca:	c290                	sw	a2,0(a3)
+  cc:	0791                	addi	a5,a5,4 # f60004 <.L63+0xf5fea2>
+  ce:	fee799e3          	bne	a5,a4,c0 <.L72>
+			ce: R_RISCV_BRANCH	.L72
+  d2:	57c2                	lw	a5,48(sp)
+  d4:	1194                	addi	a3,sp,224
+  d6:	02000713          	li	a4,32
+  da:	ccbe                	sw	a5,88(sp)
+  dc:	57d2                	lw	a5,52(sp)
+  de:	cebe                	sw	a5,92(sp)
+  e0:	57e2                	lw	a5,56(sp)
+  e2:	d0be                	sw	a5,96(sp)
+  e4:	57f2                	lw	a5,60(sp)
+  e6:	d2be                	sw	a5,100(sp)
+  e8:	4786                	lw	a5,64(sp)
+  ea:	d4be                	sw	a5,104(sp)
+  ec:	4781                	li	a5,0
+
+000000ee <.L73>:
+  ee:	110c                	addi	a1,sp,160
+  f0:	95be                	add	a1,a1,a5
+  f2:	418c                	lw	a1,0(a1)
+  f4:	00f68633          	add	a2,a3,a5
+  f8:	0791                	addi	a5,a5,4
+  fa:	c20c                	sw	a1,0(a2)
+  fc:	fee799e3          	bne	a5,a4,ee <.L73>
+			fc: R_RISCV_BRANCH	.L73
+ 100:	4796                	lw	a5,68(sp)
+ 102:	00480737          	lui	a4,0x480
+ 106:	1ff70713          	addi	a4,a4,511 # 4801ff <.L63+0x48009d>
+ 10a:	d6be                	sw	a5,108(sp)
+ 10c:	47a6                	lw	a5,72(sp)
+ 10e:	c036                	sw	a3,0(sp)
+ 110:	05810893          	addi	a7,sp,88
+ 114:	d8be                	sw	a5,112(sp)
+ 116:	47b6                	lw	a5,76(sp)
+ 118:	0c010813          	addi	a6,sp,192
+ 11c:	00d4                	addi	a3,sp,68
+ 11e:	dabe                	sw	a5,116(sp)
+ 120:	47c6                	lw	a5,80(sp)
+ 122:	1110                	addi	a2,sp,160
+ 124:	180c                	addi	a1,sp,48
+ 126:	dcbe                	sw	a5,120(sp)
+ 128:	47d6                	lw	a5,84(sp)
+ 12a:	0108                	addi	a0,sp,128
+ 12c:	debe                	sw	a5,124(sp)
+ 12e:	005787b7          	lui	a5,0x578
+ 132:	1ff78793          	addi	a5,a5,511 # 5781ff <.L63+0x57809d>
+ 136:	d43e                	sw	a5,40(sp)
+ 138:	00f307b7          	lui	a5,0xf30
+ 13c:	d63e                	sw	a5,44(sp)
+ 13e:	005407b7          	lui	a5,0x540
+ 142:	1ff78793          	addi	a5,a5,511 # 5401ff <.L63+0x54009d>
+ 146:	ca3e                	sw	a5,20(sp)
+ 148:	001717b7          	lui	a5,0x171
+ 14c:	7ff78793          	addi	a5,a5,2047 # 1717ff <.L63+0x17169d>
+ 150:	c5be                	sw	a5,200(sp)
+ 152:	001507b7          	lui	a5,0x150
+ 156:	dff78793          	addi	a5,a5,-513 # 14fdff <.L63+0x14fc9d>
+ 15a:	d23e                	sw	a5,36(sp)
+ 15c:	d3be                	sw	a5,228(sp)
+ 15e:	01494783          	lbu	a5,20(s2) # 14 <set_pbus_mem+0x14>
+ 162:	07b2                	slli	a5,a5,0xc
+ 164:	8fd9                	or	a5,a5,a4
+ 166:	d5be                	sw	a5,232(sp)
+ 168:	085c                	addi	a5,sp,20
+ 16a:	c63e                	sw	a5,12(sp)
+ 16c:	105c                	addi	a5,sp,36
+ 16e:	c43e                	sw	a5,8(sp)
+ 170:	10fc                	addi	a5,sp,108
+ 172:	c23e                	sw	a5,4(sp)
+ 174:	0838                	addi	a4,sp,24
+ 176:	081c                	addi	a5,sp,16
+ 178:	00000097          	auipc	ra,0x0
+			178: R_RISCV_CALL	write_pbus_mem
+			178: R_RISCV_RELAX	*ABS*
+ 17c:	000080e7          	jalr	ra # 178 <.L73+0x8a>
+ 180:	00000097          	auipc	ra,0x0
+			180: R_RISCV_CALL	save_pbus_reg
+			180: R_RISCV_RELAX	*ABS*
+ 184:	000080e7          	jalr	ra # 180 <.L73+0x92>
+ 188:	10c12083          	lw	ra,268(sp)
+ 18c:	10812403          	lw	s0,264(sp)
+ 190:	10412483          	lw	s1,260(sp)
+ 194:	10012903          	lw	s2,256(sp)
+ 198:	6151                	addi	sp,sp,272
+ 19a:	8082                	ret
+
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_pbus.o:     file format elf32-littleriscv
+
+Contents of section .rodata:
+ 0000 00010001 00010001 ff010400 ff010800  ................
+ 0010 ff011400 ff011800 ff014800 ff010500  ..........H.....
+ 0020 fff91400 ff014800 ff174400 0000f000  ......H...D.....
+ 0030 0000f100 0000f200 0000f400 ff010400  ................
+ 0040 ff014800 ff011400 ff011800 ff014400  ..H...........D.
+ 0050 fff91400 ff815700 0000f300           ......W.....    

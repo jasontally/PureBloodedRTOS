@@ -1,0 +1,258 @@
+/// Live runtime.Console layers for ESP32-S3 USB-Serial-JTAG and UART0 output.
+namespace esp32s3
+
+/// USB-Serial-JTAG registers.
+pub const USB_SERIAL_JTAG_EP1_REG: u64 = soc.USB_SERIAL_JTAG_BASE + 0x0u64
+pub const USB_SERIAL_JTAG_EP1_CONF_REG: u64 = soc.USB_SERIAL_JTAG_BASE + 0x4u64
+pub const USB_SERIAL_JTAG_CONF0_REG: u64 = soc.USB_SERIAL_JTAG_BASE + 0x18u64
+
+pub const USB_SERIAL_JTAG_WR_DONE: u32 = 1u32 << 0u32
+pub const USB_SERIAL_JTAG_TXFIFO_FREE: u32 = 1u32 << 1u32
+
+pub const USB_SERIAL_JTAG_CONF0_PHY_SEL: u32 = 1u32 << 0u32
+pub const USB_SERIAL_JTAG_CONF0_USB_PAD_ENABLE: u32 = 1u32 << 14u32
+
+/// RTC_CNTL USB PHY routing register (ESP32-S3 RTC_CNTL_USB_CONF_REG).
+pub const RTC_CNTL_USB_CONF_REG: u64 = soc.RTC_CNTL_BASE + 0x120u64
+pub const RTC_CNTL_SW_USB_PHY_SEL: u32 = 1u32 << 19u32
+pub const RTC_CNTL_SW_HW_USB_PHY_SEL: u32 = 1u32 << 20u32
+
+/// UART0 registers and fields.
+pub const UART0_FIFO_REG: u64 = soc.UART0_BASE + 0x0u64
+pub const UART0_CLKDIV_REG: u64 = soc.UART0_BASE + 0x14u64
+pub const UART0_STATUS_REG: u64 = soc.UART0_BASE + 0x1Cu64
+pub const UART0_CONF0_REG: u64 = soc.UART0_BASE + 0x20u64
+pub const UART0_MEM_CONF_REG: u64 = soc.UART0_BASE + 0x60u64
+pub const UART0_CLK_CONF_REG: u64 = soc.UART0_BASE + 0x78u64
+
+pub const UART_CLKDIV_MASK: u32 = 0x0000_0FFFu32
+pub const UART_CLKDIV_FRAG_SHIFT: u32 = 20u32
+pub const UART_CLKDIV_FRAG_MASK: u32 = 0xFu32
+pub const UART_STATUS_TXFIFO_CNT_SHIFT: u32 = 16u32
+pub const UART_STATUS_TXFIFO_CNT_MASK: u32 = 0x3FFu32
+pub const UART_TXFIFO_LEN: u32 = 128u32
+
+pub const UART_CONF0_PARITY_MASK: u32 = 0x3u32
+pub const UART_CONF0_BIT_NUM_SHIFT: u32 = 2u32
+pub const UART_CONF0_BIT_NUM_MASK: u32 = 0x3u32
+pub const UART_CONF0_STOP_SHIFT: u32 = 4u32
+pub const UART_CONF0_STOP_MASK: u32 = 0x3u32
+pub const UART_CONF0_RXFIFO_RST: u32 = 1u32 << 17u32
+pub const UART_CONF0_TXFIFO_RST: u32 = 1u32 << 18u32
+pub const UART_CONF0_CLK_EN: u32 = 1u32 << 25u32
+pub const UART_CONF0_MEM_CLK_EN: u32 = 1u32 << 28u32
+
+pub const UART_CLK_CONF_DIV_NUM_SHIFT: u32 = 12u32
+pub const UART_CLK_CONF_DIV_NUM_MASK: u32 = 0xFFu32
+pub const UART_CLK_CONF_SCLK_SEL_SHIFT: u32 = 20u32
+pub const UART_CLK_CONF_SCLK_SEL_MASK: u32 = 0x3u32
+pub const UART_CLK_CONF_SCLK_SEL_XTAL: u32 = 3u32
+pub const UART_CLK_CONF_SCLK_EN: u32 = 1u32 << 22u32
+pub const UART_CLK_CONF_TX_SCLK_EN: u32 = 1u32 << 24u32
+pub const UART_CLK_CONF_RX_SCLK_EN: u32 = 1u32 << 25u32
+
+pub const UART_MEM_CONF_FORCE_PD: u32 = 1u32 << 27u32
+pub const UART_MEM_CONF_FORCE_PU: u32 = 1u32 << 28u32
+
+/// XTAL frequency used as the fixed UART clock source (40 MHz).
+pub const UART_XTAL_HZ: u32 = 40_000_000u32
+pub const UART_DEFAULT_BAUD: u32 = 115200u32
+pub const UART_TXFIFO_SPIN: u32 = 1_000_000u32
+pub const USB_TXFIFO_SPIN: u32 = 100_000u32
+
+/// Computes UART integer and fractional clock divider components for `baud` from `sclk_hz`.
+///
+/// Returns `(clkdiv, clkdiv_frag, sclk_div_num)` or None when the baud rate cannot be produced.
+pub fn uart_clock_params(baud: u32, sclk_hz: u32) -> Option<(u32, u32, u32)> {
+    if baud == 0u32 || sclk_hz == 0u32 { return .None }
+    let max_div: u64 = UART_CLKDIV_MASK.to_u64()
+    let denom: u64 = max_div * baud.to_u64()
+    let sclk_div: u64 = (sclk_hz.to_u64() + denom - 1u64) / denom
+    if sclk_div == 0u64 || sclk_div > (UART_CLK_CONF_DIV_NUM_MASK.to_u64() + 1u64) {
+        return .None
+    }
+    let scaled: u64 = (sclk_hz.to_u64() << 4u64) / (baud.to_u64() * sclk_div)
+    let clkdiv: u64 = scaled >> 4u64
+    let frag: u64 = scaled & 0xFu64
+    if clkdiv > max_div { return .None }
+    .Some((clkdiv.to_u32(), frag.to_u32(), (sclk_div - 1u64).to_u32()))
+}
+
+// ---------------------------------------------------------------- USB-Serial-JTAG
+
+/// Enables the USB-Serial-JTAG peripheral, internal PHY, and pads.
+pub fn usb_serial_jtag_init() -> bool needs { soc.Mmio } {
+    soc.periph_clk_enable(.UsbDevice)
+    soc.periph_reset_release(.UsbDevice)
+    // Select internal PHY (phy_sel=0), enable USB pads.
+    soc.reg_update_bits(
+        USB_SERIAL_JTAG_CONF0_REG,
+        USB_SERIAL_JTAG_CONF0_PHY_SEL | USB_SERIAL_JTAG_CONF0_USB_PAD_ENABLE,
+        USB_SERIAL_JTAG_CONF0_USB_PAD_ENABLE,
+    )
+    // Hand the internal PHY to USB-Serial-JTAG rather than USB-OTG.
+    soc.reg_update_bits(
+        RTC_CNTL_USB_CONF_REG,
+        RTC_CNTL_SW_USB_PHY_SEL | RTC_CNTL_SW_HW_USB_PHY_SEL,
+        RTC_CNTL_SW_HW_USB_PHY_SEL,
+    )
+    true
+}
+
+/// Nonblocking single-byte USB-Serial-JTAG write: true when accepted, false
+/// when the TX FIFO is full.
+pub fn usb_serial_jtag_try_write_byte(value: u8) -> bool needs { soc.Mmio } {
+    drivers.usb_serial_jtag_try_write(soc.USB_SERIAL_JTAG_BASE, value)
+}
+
+/// Flushes queued USB-Serial-JTAG TX bytes to the host.
+pub fn usb_serial_jtag_flush() needs { soc.Mmio } {
+    drivers.usb_serial_jtag_flush(soc.USB_SERIAL_JTAG_BASE)
+}
+
+/// Writes a UTF-8 string to USB-Serial-JTAG, dropping the tail if no host reads.
+pub fn usb_serial_jtag_write_bytes(value: str) needs { soc.Mmio } {
+    drivers.usb_serial_jtag_write_bytes(soc.USB_SERIAL_JTAG_BASE, value, USB_TXFIFO_SPIN)
+}
+
+/// Writes an unsigned decimal number to USB-Serial-JTAG.
+pub fn usb_serial_jtag_write_u64(value: u64) needs { soc.Mmio } {
+    drivers.usb_serial_jtag_write_u64(soc.USB_SERIAL_JTAG_BASE, value, USB_TXFIFO_SPIN)
+}
+
+/// Default console on the ESP32-S3 USB-Serial-JTAG port (the native USB connector).
+pub layer Console.UsbSerialJtag: runtime.Console needs { soc.Mmio } {
+    let ready: bool = usb_serial_jtag_init()
+
+    fn write(text: str) {
+        if !ready { return }
+        usb_serial_jtag_write_bytes(text)
+    }
+
+    fn write_line(text: str) {
+        if !ready { return }
+        usb_serial_jtag_write_bytes(text)
+        usb_serial_jtag_write_bytes("\n")
+    }
+
+    fn write_u64(value: u64) {
+        if !ready { return }
+        usb_serial_jtag_write_u64(value)
+    }
+}
+
+// ---------------------------------------------------------------- UART0
+
+/// Enables and configures UART0 for 8N1 output at `baud` using the 40 MHz XTAL clock.
+pub fn uart0_init(baud: u32) -> bool needs { soc.Mmio } {
+    let .Some((clkdiv, frag, div_num)) = uart_clock_params(baud, UART_XTAL_HZ) else {
+        return false
+    }
+    soc.periph_clk_enable(.Uart)
+    soc.periph_reset_release(.Uart)
+    let clk_conf: u32 =
+        ((div_num & UART_CLK_CONF_DIV_NUM_MASK) << UART_CLK_CONF_DIV_NUM_SHIFT)
+        | (UART_CLK_CONF_SCLK_SEL_XTAL << UART_CLK_CONF_SCLK_SEL_SHIFT)
+        | UART_CLK_CONF_SCLK_EN
+        | UART_CLK_CONF_TX_SCLK_EN
+        | UART_CLK_CONF_RX_SCLK_EN
+    soc.reg_write32(UART0_CLK_CONF_REG, clk_conf)
+    soc.reg_write32(UART0_CLKDIV_REG, (clkdiv & UART_CLKDIV_MASK) | ((frag & UART_CLKDIV_FRAG_MASK) << UART_CLKDIV_FRAG_SHIFT))
+    // 8 data bits (3), 1 stop bit (1), no parity; keep UART clock forced on and memory powered.
+    let conf_bits: u32 =
+        UART_CONF0_RXFIFO_RST | UART_CONF0_TXFIFO_RST | UART_CONF0_CLK_EN | UART_CONF0_MEM_CLK_EN
+    soc.reg_update_bits(
+        UART0_CONF0_REG,
+        UART_CONF0_PARITY_MASK
+            | (UART_CONF0_BIT_NUM_MASK << UART_CONF0_BIT_NUM_SHIFT)
+            | (UART_CONF0_STOP_MASK << UART_CONF0_STOP_SHIFT)
+            | UART_CONF0_RXFIFO_RST
+            | UART_CONF0_TXFIFO_RST
+            | UART_CONF0_CLK_EN
+            | UART_CONF0_MEM_CLK_EN,
+        (3u32 << UART_CONF0_BIT_NUM_SHIFT)
+            | (1u32 << UART_CONF0_STOP_SHIFT)
+            | conf_bits,
+    )
+    // Release FIFO resets after clearing them.
+    soc.reg_update_bits(
+        UART0_CONF0_REG,
+        UART_CONF0_RXFIFO_RST | UART_CONF0_TXFIFO_RST,
+        0u32,
+    )
+    soc.reg_update_bits(UART0_MEM_CONF_REG, UART_MEM_CONF_FORCE_PD | UART_MEM_CONF_FORCE_PU, UART_MEM_CONF_FORCE_PU)
+    true
+}
+
+priv fn uart0_write_byte(value: u8) needs { soc.Mmio } {
+    let polls: u32 = 0u32
+    while polls < UART_TXFIFO_SPIN {
+        let status: u32 = soc.reg_read32(UART0_STATUS_REG)
+        let count: u32 = (status >> UART_STATUS_TXFIFO_CNT_SHIFT) & UART_STATUS_TXFIFO_CNT_MASK
+        if count < UART_TXFIFO_LEN {
+            // A 32-bit write to the FIFO register avoids a read-modify-write.
+            soc.reg_write32(UART0_FIFO_REG, value.to_u32())
+            return
+        }
+        polls += 1u32
+    }
+}
+
+pub fn uart0_write_bytes(value: str) needs { soc.Mmio } {
+    let i: u64 = 0u64
+    while i < value.len() {
+        uart0_write_byte(value.byte(i))
+        i += 1u64
+    }
+}
+
+pub fn uart0_write_u64(value: u64) needs { soc.Mmio } {
+    let (digits, len) = runtime.decimal_digits(value)
+    let i: u64 = 0u64
+    while i < len {
+        uart0_write_byte(digits[i])
+        i += 1u64
+    }
+}
+
+/// Console on UART0 at 115200 baud (8N1, XTAL clock). Pin routing is board-owned.
+pub layer Console.Uart0: runtime.Console needs { soc.Mmio } {
+    let ready: bool = uart0_init(UART_DEFAULT_BAUD)
+
+    fn write(text: str) {
+        if !ready { return }
+        uart0_write_bytes(text)
+    }
+
+    fn write_line(text: str) {
+        if !ready { return }
+        uart0_write_bytes(text)
+        uart0_write_bytes("\n")
+    }
+
+    fn write_u64(value: u64) {
+        if !ready { return }
+        uart0_write_u64(value)
+    }
+}
+
+/// Console on UART0 at a caller-chosen baud rate (8N1, XTAL clock).
+pub layer Console.Uart0Baud(baud: u32): runtime.Console needs { soc.Mmio } {
+    let ready: bool = uart0_init(baud)
+
+    fn write(text: str) {
+        if !ready { return }
+        uart0_write_bytes(text)
+    }
+
+    fn write_line(text: str) {
+        if !ready { return }
+        uart0_write_bytes(text)
+        uart0_write_bytes("\n")
+    }
+
+    fn write_u64(value: u64) {
+        if !ready { return }
+        uart0_write_u64(value)
+    }
+}

@@ -1,0 +1,77 @@
+/// USB-Serial/JTAG console service and its ESP32-S3 register implementation.
+///
+/// Polled FIFO access only: the service exposes non-blocking reads and writes
+/// so an RTOS-backed layer or a bare loop can choose its own wait policy.
+namespace drivers
+
+/// USB-Serial/JTAG byte stream service.
+pub service UsbSerial {
+    /// Writes as many bytes as fit in the TX FIFO, returning the count.
+    fn write(data: [u8]) -> u64;
+    /// Reads up to `out.len()` bytes from the RX FIFO, returning the count.
+    fn read(mut out: [u8]) -> u64;
+    /// Whether the TX FIFO has room for another byte.
+    fn tx_ready() -> bool;
+    /// Whether the RX FIFO has a byte available.
+    fn rx_ready() -> bool;
+    /// Flushes the bytes written since the last flush as a USB packet.
+    fn flush();
+}
+
+// Register offsets from USB_SERIAL_JTAG_BASE.
+priv const USB_SERIAL_EP1_REG: u64 = soc.USB_SERIAL_JTAG_BASE + 0x00u64
+priv const USB_SERIAL_EP1_CONF_REG: u64 = soc.USB_SERIAL_JTAG_BASE + 0x04u64
+
+priv const USB_SERIAL_SERIAL_OUT_DATA_AVAIL: u32 = 1u32 << 2u32
+priv const USB_SERIAL_SERIAL_IN_DATA_FREE: u32 = 1u32 << 1u32
+priv const USB_SERIAL_WR_DONE: u32 = 1u32 << 0u32
+
+/// Whether the raw status word reports RX data available.
+pub fn usb_serial_rx_available(ep1_conf: u32) -> bool {
+    (ep1_conf & USB_SERIAL_SERIAL_OUT_DATA_AVAIL) != 0u32
+}
+
+/// Whether the raw status word reports TX FIFO room.
+pub fn usb_serial_tx_free(ep1_conf: u32) -> bool {
+    (ep1_conf & USB_SERIAL_SERIAL_IN_DATA_FREE) != 0u32
+}
+
+/// ESP32-S3 USB-Serial/JTAG implementation over `soc.Mmio`.
+pub layer UsbSerial.Esp32: UsbSerial needs { soc.Mmio } {
+    fn write(data: [u8]) -> u64 {
+        let n: u64 = 0u64
+        for i in 0..data.len() {
+            let conf: u32 = soc.reg_read32(USB_SERIAL_EP1_CONF_REG)
+            if !usb_serial_tx_free(conf) { break }
+            soc.reg_write32(USB_SERIAL_EP1_REG, data[i].to_u32())
+            n += 1u64
+        }
+        if n > 0u64 {
+            soc.reg_write32(USB_SERIAL_EP1_CONF_REG, USB_SERIAL_WR_DONE)
+        }
+        n
+    }
+
+    fn read(mut out: [u8]) -> u64 {
+        let n: u64 = 0u64
+        for elem in mut out {
+            let conf: u32 = soc.reg_read32(USB_SERIAL_EP1_CONF_REG)
+            if !usb_serial_rx_available(conf) { break }
+            elem = (soc.reg_read32(USB_SERIAL_EP1_REG) & 0xFFu32).to_u8()
+            n += 1u64
+        }
+        n
+    }
+
+    fn tx_ready() -> bool {
+        usb_serial_tx_free(soc.reg_read32(USB_SERIAL_EP1_CONF_REG))
+    }
+
+    fn rx_ready() -> bool {
+        usb_serial_rx_available(soc.reg_read32(USB_SERIAL_EP1_CONF_REG))
+    }
+
+    fn flush() {
+        soc.reg_write32(USB_SERIAL_EP1_CONF_REG, USB_SERIAL_WR_DONE)
+    }
+}

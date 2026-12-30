@@ -1,0 +1,45 @@
+/// Console seam and adapters between platform output and `std.sys.Stdio`.
+namespace runtime
+
+/// Line-oriented diagnostic output used by startup and panic paths.
+///
+/// Implementations must not fail: a broken console drops output.
+pub shareable service Console {
+    /// Writes `text` without a trailing newline. Each call must contain whole
+    /// UTF-8 characters.
+    fn write(text: str);
+    /// Writes `text` followed by a newline.
+    fn write_line(text: str);
+    /// Writes the unsigned decimal digits of `value` without allocating.
+    fn write_u64(value: u64);
+}
+
+/// A `std.sys.Stdio` adapter over `runtime.Console`.
+///
+/// Standard input is unavailable on this seam: `read_in` fails with
+/// `IoError(Invalid, "<stdin>")`, and `is_tty` is always false. Both stdout and
+/// stderr go to `Console.write`. Each call must contain whole UTF-8 characters;
+/// a chunk that is not valid UTF-8 is replaced with `"<binary output>"`.
+pub layer Stdio.FromConsole: std.sys.Stdio needs { Console } {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.Invalid, "<stdin>")
+    }
+
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let text: str = try { std.text.from_utf8_slice(bytes)? } catch { std.Malformed { .. } => "<binary output>" }
+        Console.write(text)
+    }
+
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } {
+        let text: str = try { std.text.from_utf8_slice(bytes)? } catch { std.Malformed { .. } => "<binary output>" }
+        Console.write(text)
+    }
+
+    fn eprintln(s: str) {
+        Console.write_line(s)
+    }
+
+    fn is_tty(_fd: i32) -> bool {
+        false
+    }
+}

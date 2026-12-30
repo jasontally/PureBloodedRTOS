@@ -1,0 +1,71 @@
+/// Register-level USB-Serial/JTAG helpers shared by chip console layers.
+/// The peripheral has the same EP1 data/status register layout on ESP32-S3
+/// and ESP32-C6; callers pass their chip's peripheral base address.
+namespace drivers
+
+pub const USB_JTAG_WR_DONE: u32 = 1u32 << 0u32
+pub const USB_JTAG_TXFIFO_FREE: u32 = 1u32 << 1u32
+pub const USB_JTAG_RX_AVAIL: u32 = 1u32 << 2u32
+
+/// Nonblocking single-byte write. True when accepted by the TX FIFO.
+pub fn usb_serial_jtag_try_write(base: u64, value: u8) -> bool needs { soc.Mmio } {
+    let conf: u32 = soc.reg_read32(base + 0x4u64)
+    if (conf & USB_JTAG_TXFIFO_FREE) != 0u32 {
+        soc.reg_write32(base, value.to_u32())
+        true
+    } else {
+        false
+    }
+}
+
+/// Writes one byte with a bounded spin; false when the FIFO stays full.
+pub fn usb_serial_jtag_write_byte(base: u64, value: u8, polls: u32) -> bool needs { soc.Mmio } {
+    let i: u32 = 0u32
+    while i < polls {
+        if usb_serial_jtag_try_write(base, value) { return true }
+        i += 1u32
+    }
+    false
+}
+
+/// Flushes queued TX bytes as a USB packet.
+pub fn usb_serial_jtag_flush(base: u64) needs { soc.Mmio } {
+    soc.reg_write32(base + 0x4u64, USB_JTAG_WR_DONE)
+}
+
+/// True when the RX FIFO has a byte waiting.
+pub fn usb_serial_jtag_rx_ready(base: u64) -> bool needs { soc.Mmio } {
+    (soc.reg_read32(base + 0x4u64) & USB_JTAG_RX_AVAIL) != 0u32
+}
+
+/// Nonblocking RX read; reading EP1 pops one byte.
+pub fn usb_serial_jtag_try_read(base: u64) -> Option<u8> needs { soc.Mmio } {
+    if !usb_serial_jtag_rx_ready(base) { return Option.None }
+    let v: u32 = soc.reg_read32(base)
+    Option.Some((v & 0xFFu32).to_u8())
+}
+
+/// Writes a UTF-8 string, dropping the tail if the host stops draining.
+pub fn usb_serial_jtag_write_bytes(base: u64, value: str, polls: u32) needs { soc.Mmio } {
+    let wrote: bool = false
+    let i: u64 = 0u64
+    while i < value.len() {
+        if !usb_serial_jtag_write_byte(base, value.byte(i), polls) { break }
+        wrote = true
+        i += 1u64
+    }
+    if wrote { usb_serial_jtag_flush(base) }
+}
+
+/// Writes an unsigned decimal number to USB-Serial-JTAG.
+pub fn usb_serial_jtag_write_u64(base: u64, value: u64, polls: u32) needs { soc.Mmio } {
+    let (digits, len) = runtime.decimal_digits(value)
+    let wrote: bool = false
+    let i: u64 = 0u64
+    while i < len {
+        if !usb_serial_jtag_write_byte(base, digits[i], polls) { break }
+        wrote = true
+        i += 1u64
+    }
+    if wrote { usb_serial_jtag_flush(base) }
+}

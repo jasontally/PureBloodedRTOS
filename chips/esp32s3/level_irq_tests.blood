@@ -1,0 +1,66 @@
+namespace esp32s3
+
+priv fn lvl_noop(_source: u32) {}
+
+priv layer CpuIrqControl.Test: CpuIrqControl {
+    fn clear_pending(_source: u32) {}
+}
+
+test "level irq pending dispatch counts shared sources and acks cpu irq" {
+    provide { Mock, CpuIrqControl.Test } {
+        let Some(g) = level_irq_group_new(0u32, 19u32) else { assert false }
+        assert g.add_source(soc.INTR_SOURCE_GPIO, lvl_noop)
+        assert g.add_source(soc.INTR_SOURCE_UART0, lvl_noop)
+        MockControl.poke(soc.INTR_STATUS0_REG, 0x08010000u32)
+        let served = g.service()
+        assert served == 2u32
+        g.ack_cpu_irq()
+    }
+}
+
+test "level irq ack clears pending cpu irq" {
+    provide { Mock, CpuIrqControl.Test } {
+        let Some(g) = level_irq_group_new(0u32, 19u32) else { assert false }
+        g.ack_cpu_irq()
+        assert g.cpu_irq == 19u32
+    }
+}
+
+test "level irq disabled source is not serviced then reenabled" {
+    provide { Mock } {
+        let Some(g) = level_irq_group_new(0u32, 19u32) else { assert false }
+        assert g.add_source(soc.INTR_SOURCE_GPIO, lvl_noop)
+        MockControl.poke(soc.INTR_STATUS0_REG, 0x00010000u32)
+        assert g.disable_source(soc.INTR_SOURCE_GPIO)
+        assert g.service() == 0u32
+        assert g.enable_source(soc.INTR_SOURCE_GPIO)
+        assert g.service() == 1u32
+    }
+}
+
+test "level irq remove source unroutes and stops service" {
+    provide { Mock } {
+        let map0: u64 = irq_map_addr(0u32, soc.INTR_SOURCE_GPIO) ?? 0u64
+        let Some(g) = level_irq_group_new(0u32, 19u32) else { assert false }
+        assert g.add_source(soc.INTR_SOURCE_GPIO, lvl_noop)
+        MockControl.poke(soc.INTR_STATUS0_REG, 0x00010000u32)
+        assert g.remove_source(soc.INTR_SOURCE_GPIO)
+        assert MockControl.peek(map0) == soc.CPU_INTR_INVALID
+        assert g.service() == 0u32
+        assert !g.remove_source(soc.INTR_SOURCE_GPIO)
+    }
+}
+
+test "level irq group selects core one map window and shared cpu irq" {
+    provide { Mock } {
+        let map1: u64 = irq_map_addr(1u32, soc.INTR_SOURCE_DMA_OUT_CH1) ?? 0u64
+        let Some(g) = level_irq_group_new(1u32, 20u32) else { assert false }
+        assert g.add_source(soc.INTR_SOURCE_DMA_OUT_CH1, lvl_noop)
+        assert MockControl.peek(map1) == 20u32
+        assert g.add_source(soc.INTR_SOURCE_I2S1, lvl_noop)
+        let imap1: u64 = irq_map_addr(1u32, soc.INTR_SOURCE_I2S1) ?? 0u64
+        assert MockControl.peek(imap1) == 20u32
+        assert g.remove_source(soc.INTR_SOURCE_DMA_OUT_CH1)
+        assert g.remove_source(soc.INTR_SOURCE_I2S1)
+    }
+}

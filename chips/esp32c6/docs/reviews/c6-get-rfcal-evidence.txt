@@ -1,0 +1,188 @@
+=== libphy get_rfcal_rxiq_data_new ===
+
+phy_rx_cal.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.get_rfcal_rxiq_data_new:
+
+00000000 <get_rfcal_rxiq_data_new>:
+   0:	7139                	addi	sp,sp,-64
+   2:	dc22                	sw	s0,56(sp)
+   4:	da26                	sw	s1,52(sp)
+   6:	d84a                	sw	s2,48(sp)
+   8:	d64e                	sw	s3,44(sp)
+   a:	d452                	sw	s4,40(sp)
+   c:	d256                	sw	s5,36(sp)
+   e:	d05a                	sw	s6,32(sp)
+  10:	ce5e                	sw	s7,28(sp)
+  12:	cc62                	sw	s8,24(sp)
+  14:	ca66                	sw	s9,20(sp)
+  16:	c86a                	sw	s10,16(sp)
+  18:	de06                	sw	ra,60(sp)
+  1a:	8baa                	mv	s7,a0
+  1c:	8c2e                	mv	s8,a1
+  1e:	8b32                	mv	s6,a2
+  20:	4981                	li	s3,0
+  22:	4a01                	li	s4,0
+  24:	4901                	li	s2,0
+  26:	4401                	li	s0,0
+  28:	4481                	li	s1,0
+  2a:	00000cb7          	lui	s9,0x0
+			2a: R_RISCV_HI20	.LC6
+			2a: R_RISCV_RELAX	*ABS*
+  2e:	4a85                	li	s5,1
+  30:	4d11                	li	s10,4
+
+00000032 <.L49>:
+  32:	875a                	mv	a4,s6
+  34:	0074                	addi	a3,sp,12
+  36:	8662                	mv	a2,s8
+  38:	85de                	mv	a1,s7
+  3a:	4539                	li	a0,14
+  3c:	00000097          	auipc	ra,0x0
+			3c: R_RISCV_CALL	rfcal_rxiq_new
+			3c: R_RISCV_RELAX	*ABS*
+  40:	000080e7          	jalr	ra # 3c <.L49+0xa>
+  44:	000b0d63          	beqz	s6,5e <.L47>
+			44: R_RISCV_BRANCH	.L47
+  48:	00d10683          	lb	a3,13(sp)
+  4c:	00c10603          	lb	a2,12(sp)
+  50:	85ca                	mv	a1,s2
+  52:	000c8513          	mv	a0,s9
+			52: R_RISCV_LO12_I	.LC6
+			52: R_RISCV_RELAX	*ABS*
+  56:	00000097          	auipc	ra,0x0
+			56: R_RISCV_CALL	phy_printf
+			56: R_RISCV_RELAX	*ABS*
+  5a:	000080e7          	jalr	ra # 56 <.L49+0x24>
+
+0000005e <.L47>:
+  5e:	06091e63          	bnez	s2,da <.L48>
+			5e: R_RISCV_BRANCH	.L48
+
+00000062 <.L51>:
+  62:	00c10a03          	lb	s4,12(sp)
+  66:	00d10983          	lb	s3,13(sp)
+  6a:	0905                	addi	s2,s2,1
+  6c:	94d2                	add	s1,s1,s4
+  6e:	944e                	add	s0,s0,s3
+  70:	04c2                	slli	s1,s1,0x10
+  72:	0442                	slli	s0,s0,0x10
+  74:	84c1                	srai	s1,s1,0x10
+  76:	8441                	srai	s0,s0,0x10
+  78:	fba91de3          	bne	s2,s10,32 <.L49>
+			78: R_RISCV_BRANCH	.L49
+  7c:	00248513          	addi	a0,s1,2
+  80:	8509                	srai	a0,a0,0x2
+  82:	0562                	slli	a0,a0,0x18
+  84:	0409                	addi	s0,s0,2
+  86:	8561                	srai	a0,a0,0x18
+  88:	8409                	srai	s0,s0,0x2
+
+0000008a <.L61>:
+  8a:	5605                	li	a2,-31
+  8c:	45fd                	li	a1,31
+  8e:	00000097          	auipc	ra,0x0
+			8e: R_RISCV_CALL	get_data_sat
+			8e: R_RISCV_RELAX	*ABS*
+  92:	000080e7          	jalr	ra # 8e <.L61+0x4>
+  96:	0462                	slli	s0,s0,0x18
+  98:	8461                	srai	s0,s0,0x18
+  9a:	84aa                	mv	s1,a0
+  9c:	fc100613          	li	a2,-63
+  a0:	8522                	mv	a0,s0
+  a2:	03f00593          	li	a1,63
+  a6:	04e2                	slli	s1,s1,0x18
+  a8:	00000097          	auipc	ra,0x0
+			a8: R_RISCV_CALL	get_data_sat
+			a8: R_RISCV_RELAX	*ABS*
+  ac:	000080e7          	jalr	ra # a8 <.L61+0x1e>
+  b0:	84e1                	srai	s1,s1,0x18
+  b2:	04a2                	slli	s1,s1,0x8
+  b4:	50f2                	lw	ra,60(sp)
+  b6:	5462                	lw	s0,56(sp)
+  b8:	0ff57513          	zext.b	a0,a0
+  bc:	8d45                	or	a0,a0,s1
+  be:	0542                	slli	a0,a0,0x10
+  c0:	54d2                	lw	s1,52(sp)
+  c2:	5942                	lw	s2,48(sp)
+  c4:	59b2                	lw	s3,44(sp)
+  c6:	5a22                	lw	s4,40(sp)
+  c8:	5a92                	lw	s5,36(sp)
+  ca:	5b02                	lw	s6,32(sp)
+  cc:	4bf2                	lw	s7,28(sp)
+  ce:	4c62                	lw	s8,24(sp)
+  d0:	4cd2                	lw	s9,20(sp)
+  d2:	4d42                	lw	s10,16(sp)
+  d4:	8141                	srli	a0,a0,0x10
+  d6:	6121                	addi	sp,sp,64
+  d8:	8082                	ret
+
+000000da <.L48>:
+  da:	00c10503          	lb	a0,12(sp)
+  de:	40aa0533          	sub	a0,s4,a0
+  e2:	00000097          	auipc	ra,0x0
+			e2: R_RISCV_CALL	abs_temp
+			e2: R_RISCV_RELAX	*ABS*
+  e6:	000080e7          	jalr	ra # e2 <.L48+0x8>
+  ea:	f6aacce3          	blt	s5,a0,62 <.L51>
+			ea: R_RISCV_BRANCH	.L51
+  ee:	00d10503          	lb	a0,13(sp)
+  f2:	40a98533          	sub	a0,s3,a0
+  f6:	00000097          	auipc	ra,0x0
+			f6: R_RISCV_CALL	abs_temp
+			f6: R_RISCV_RELAX	*ABS*
+  fa:	000080e7          	jalr	ra # f6 <.L48+0x1c>
+  fe:	f6aac2e3          	blt	s5,a0,62 <.L51>
+			fe: R_RISCV_BRANCH	.L51
+ 102:	00c10503          	lb	a0,12(sp)
+ 106:	00d10403          	lb	s0,13(sp)
+ 10a:	9552                	add	a0,a0,s4
+ 10c:	0505                	addi	a0,a0,1
+ 10e:	8505                	srai	a0,a0,0x1
+ 110:	944e                	add	s0,s0,s3
+ 112:	0562                	slli	a0,a0,0x18
+ 114:	0405                	addi	s0,s0,1
+ 116:	8561                	srai	a0,a0,0x18
+ 118:	8405                	srai	s0,s0,0x1
+ 11a:	bf85                	j	8a <.L61>
+			11a: R_RISCV_RVC_JUMP	.L61
+=== existing c6_rom_abs_temp wrapper (phy_cal_leaves.blood lines 8-13) ===
+/// `abs_temp(a0)` from ROM: arithmetic-shift sign mask, XOR, then subtract
+/// mask. Matches wrapping abs semantics for all i32 inputs.
+pub fn c6_rom_abs_temp(v: i32) -> i32 {
+    let mask: i32 = v >> 31i32
+    (v ^ mask).wrapping_sub(mask)
+}
+=== existing get_data_sat (grep definition) ===
+phy_rc_cal.blood:17:pub fn phy_get_data_sat(v: i32, upper: i32, lower: i32) -> i32 {
+phy_rc_cal.blood-18-    if upper < v { return upper }
+phy_rc_cal.blood-19-    if v >= lower { return v }
+phy_rc_cal.blood-20-    lower
+phy_rc_cal.blood-21-}
+phy_rc_cal.blood-22-
+phy_rc_cal.blood-23-priv fn rc_sign_extend16(v: u32) -> i32 {
+phy_rc_cal.blood-24-    let x: u32 = v & 0xFFFFu32
+phy_rc_cal.blood-25-    if x >= 0x8000u32 { x.to_i32() - 0x10000i32 } else { x.to_i32() }
+phy_rc_cal.blood-26-}
+phy_rc_cal.blood-27-
+phy_rc_cal.blood-28-priv fn rc_scale(value: u32, divisor: u32) -> i32 {
+phy_rc_cal.blood-29-    let q: u32 = value / divisor
+phy_rc_cal.blood-30-    rc_sign_extend16(q.wrapping_sub(8u32))
+phy_rc_cal.blood-31-}
+phy_rc_cal.blood-32-
+phy_rc_cal.blood-33-/// `get_rc_dout` from ROM: masks block 0x61 reg 8, pulses block 0x6B reg
+phy_rc_cal.blood-34-/// 0x0D bits 0/1, waits 100 us, reads block 0x6B reg 0x0E [5:0], then clears
+phy_rc_cal.blood-35-/// the masks. The ROM ignores I2C failures; this returns .None on any failed
+phy_rc_cal.blood-36-/// I2C access (stricter).
+phy_rc_cal.blood-37-pub fn c6_phy_get_rc_dout(delay_us: fn(u32) -> (), max_polls: u64) -> Option<u8> needs { soc.Mmio } {
+phy_rc_cal.blood-38-    let ok: bool = true
+phy_rc_cal.blood-39-    if !c6_phy_i2c_write_reg_mask(0x61u32, 8u32, 2u32, 2u32, 1u32, max_polls) { ok = false }
+phy_rc_cal.blood-40-    if !c6_phy_i2c_write_reg_mask(0x6Bu32, 0xDu32, 0u32, 0u32, 1u32, max_polls) { ok = false }
+phy_rc_cal.blood-41-    if !c6_phy_i2c_write_reg_mask(0x6Bu32, 0xDu32, 1u32, 1u32, 0u32, max_polls) { ok = false }
+phy_rc_cal.blood-42-    if !c6_phy_i2c_write_reg_mask(0x6Bu32, 0xDu32, 1u32, 1u32, 1u32, max_polls) { ok = false }
+phy_rc_cal.blood-43-    delay_us(100u32)
+phy_rc_cal.blood-44-    let raw = c6_phy_i2c_read_reg_mask(0x6Bu32, 0xEu32, 5u32, 0u32, max_polls)
+phy_rc_cal.blood-45-    // The ROM always clears the 0x61/0x6B masks after the read, even when an
+phy_rc_cal.blood-46-    // earlier access failed; keep the same cleanup on every path.
+phy_rc_cal.blood-47-    let ok1 = c6_phy_i2c_write_reg_mask(0x61u32, 8u32, 2u32, 2u32, 0u32, max_polls)

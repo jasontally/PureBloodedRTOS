@@ -1,0 +1,630 @@
+namespace blooddemo
+
+// Blood demo firmware entry point on the pure-Blood ESP32-S3 platform.
+// Game loop and Crimson Synth audio task share the PureBlooded RTOS; board
+// display, touch, audio, backlight and I2C come from PureBloodedBSP/Platform.
+
+const AUDIO_FRAMES: u32 = 256u32
+const UI_Q_CAP: u32 = 8u32
+const AUDIO_DMA_IRQ: u32 = 19u32
+const FB_WORDS: u64 = 64800u64
+const VIS_WORDS: u64 = 8256u64
+const AU_STATE_WORDS: u64 = 4096u64
+
+@derive(Copy)
+priv struct UiSnapshot {
+    down: i32
+    tx: i32
+    ty: i32
+    touchseq: i32
+    mode: i32
+    vis_event: i32
+    vis_x: i32
+    vis_ripple: i32
+}
+
+priv struct AppState {
+    ui_q: purebloodedrtos.Queue<UiSnapshot>
+    log_q: purebloodedrtos.Queue<()>
+    audio_task: u32
+}
+
+priv struct MemSlices {
+    fb_mem: std.mem.OwnedMemory
+    vis_mem: std.mem.OwnedMemory
+    audio_mem: std.mem.OwnedMemory
+    bg_mem: std.mem.OwnedMemory
+    audio_ring_addr: u64
+    dma_addr: u64
+}
+
+// ---------------------------------------------------------------------------
+// Serial console adapter over USB-Serial-JTAG MMIO. Task-time logging is
+// strictly non-blocking: when no host is reading the CDC port the TX FIFO
+// stays full, so retrying/delaying in the game or audio task freezes the UI.
+// Drop only the log bytes that do not fit instead.
+// ---------------------------------------------------------------------------
+
+priv fn serial_write_str(text: str) needs { soc.Mmio } {
+    if !purebloodedrtos.is_started() {
+        esp32s3.usb_serial_jtag_write_bytes(text)
+        return
+    }
+    let i: u64 = 0u64
+    let wrote: bool = false
+    while i < text.len() {
+        if esp32s3.usb_serial_jtag_try_write_byte(text.byte(i)) {
+            wrote = true
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    if wrote { esp32s3.usb_serial_jtag_flush() }
+}
+
+priv fn serial_write_u64(value: u64) needs { soc.Mmio } {
+    if !purebloodedrtos.is_started() {
+        esp32s3.usb_serial_jtag_write_u64(value)
+        return
+    }
+    let (digits, len) = runtime.decimal_digits(value)
+    let i: u64 = 0u64
+    let wrote: bool = false
+    while i < len {
+        if esp32s3.usb_serial_jtag_try_write_byte(digits[i]) {
+            wrote = true
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    if wrote { esp32s3.usb_serial_jtag_flush() }
+}
+
+priv layer Serial: runtime.Console needs { soc.Mmio } {
+    fn write(text: str) { serial_write_str(text) }
+    fn write_line(text: str) { serial_write_str(text); serial_write_str("\n") }
+    fn write_u64(value: u64) { serial_write_u64(value) }
+}
+
+// ---------------------------------------------------------------------------
+// Root access helpers and logging.
+// ---------------------------------------------------------------------------
+
+priv fn app_root_id() -> std.port.RootId {
+    match std.port.find_root<AppState>() {
+        .Some(id) => id,
+        .None => { assert false }
+    }
+}
+
+priv fn mem_root_id() -> std.port.RootId {
+    match std.port.find_root<MemSlices>() {
+        .Some(id) => id,
+        .None => { assert false }
+    }
+}
+
+priv fn log_lock() {
+    let id = app_root_id()
+    std.port.with_root<AppState, ()>(id, |mut s| {
+        let _ = purebloodedrtos.queue_take(mut s.log_q, purebloodedrtos.PORT_MAX_DELAY)
+    })
+}
+
+priv fn log_unlock() {
+    let id = app_root_id()
+    std.port.with_root<AppState, ()>(id, |mut s| {
+        let _ = purebloodedrtos.queue_give(mut s.log_q)
+    })
+}
+
+priv fn log_str(s: str) needs { runtime.Console } { runtime.Console.write(s) }
+priv fn log_u32(v: u32) needs { runtime.Console } { runtime.Console.write_u64(v.to_u64()) }
+priv fn log_i32(v: i32) needs { runtime.Console } {
+    if v < 0i32 {
+        runtime.Console.write("-")
+        runtime.Console.write_u64((0i64 - v.to_i64()).to_u64())
+    } else {
+        runtime.Console.write_u64(v.to_u64())
+    }
+}
+
+priv fn early_str(s: str) needs { runtime.Console } { runtime.Console.write(s) }
+priv fn early_u32(v: u32) needs { runtime.Console } { runtime.Console.write_u64(v.to_u64()) }
+priv fn early_i32(v: i32) needs { runtime.Console } {
+    if v < 0i32 {
+        runtime.Console.write("-")
+        runtime.Console.write_u64((0i64 - v.to_i64()).to_u64())
+    } else {
+        runtime.Console.write_u64(v.to_u64())
+    }
+}
+
+priv fn ui_enqueue(snap: UiSnapshot) {
+    let id = app_root_id()
+    std.port.with_root<AppState, ()>(id, |mut s| {
+        let _ = purebloodedrtos.queue_send(mut s.ui_q, snap, .Back, 0u32)
+    })
+}
+
+priv fn ui_latest(prev: UiSnapshot) -> UiSnapshot {
+    let out = prev
+    let id = app_root_id()
+    std.port.with_root<AppState, ()>(id, |mut s| {
+        while true {
+            match purebloodedrtos.queue_receive(mut s.ui_q, 0u32) {
+                .Some(next) => out = next,
+                .None => break,
+            }
+        }
+    })
+    out
+}
+
+priv fn audio_ring_addr_get() -> u64 {
+    let id = mem_root_id()
+    std.port.with_root<MemSlices, u64>(id, |m| -> u64 { m.audio_ring_addr })
+}
+
+priv fn dma_addr_get() -> u64 {
+    let id = mem_root_id()
+    std.port.with_root<MemSlices, u64>(id, |m| -> u64 { m.dma_addr })
+}
+
+priv fn task_now_us() -> u32 needs { runtime.Time } {
+    (runtime.now_ns() / 1000u64).to_u32()
+}
+
+priv fn log_board_devices() needs { runtime.Console, drivers.I2c } {
+    let mask = waveshare_esp32s3_touch_lcd_1_85c.scan_devices()
+    early_str("BLOOD_ESP32 i2c scan")
+    early_str(if (mask & waveshare_esp32s3_touch_lcd_1_85c.BIT_CST816) != 0u32 { " CST816=OK" } else { " CST816=missing" })
+    early_str(if (mask & waveshare_esp32s3_touch_lcd_1_85c.BIT_ES8311) != 0u32 { " ES8311=OK" } else { " ES8311=missing" })
+    early_str(if (mask & waveshare_esp32s3_touch_lcd_1_85c.BIT_TCA9554) != 0u32 { " TCA9554=OK" } else { " TCA9554=missing" })
+    early_str(if (mask & waveshare_esp32s3_touch_lcd_1_85c.BIT_ES7210) != 0u32 { " ES7210=OK" } else { " ES7210=missing" })
+    early_str(if (mask & waveshare_esp32s3_touch_lcd_1_85c.BIT_PCF85063) != 0u32 { " PCF85063=OK" } else { " PCF85063=missing" })
+    early_str("\n")
+}
+
+priv fn board_err_code(e: bsp.BoardError) -> i32 {
+    match e {
+        .NotReady => 1i32,
+        .I2c => 2i32,
+        .Gpio => 3i32,
+        .GpioPin { .. } => 4i32,
+        .Spi => 5i32,
+        .Lcd => 6i32,
+        .Ledc => 7i32,
+        .I2s => 8i32,
+        .Device => 9i32,
+        .InvalidConfig => 10i32,
+        .Unsupported => 11i32,
+        .Timeout => 12i32,
+    }
+}
+
+// SPI2 transfer-done handler: advances the chunked half-frame display DMA.
+// Runs on core 0 with Mmio.Live; the transfer state lives in the pinned root.
+priv fn display_dma_isr(_source: u32) {
+    provide { esp32s3.Mmio.Live } {
+        match std.port.find_root<BspState>() {
+            .Some(id) => {
+                std.port.with_root<BspState, ()>(id, |mut s| {
+                    if s.dma.active {
+                        let cur = s.dma
+                        let next = drivers.spi_dma_irq_step(mut cur)
+                        s.dma = next
+                        s.dma_failed = next.failed
+                    } else {
+                        // Guard against a stale level interrupt retriggering.
+                        drivers.spi_dma_clear_status(s.dma.host)
+                    }
+                })
+            },
+            .None => (),
+        }
+    }
+}
+
+// GDMA OUT channel 1 EOF handler for the continuous I2S TX ring.
+priv fn audio_dma_isr(_source: u32) {
+    provide { esp32s3.Mmio.Live } {
+        if drivers.i2s_tx_ring_eof_irq_ack(drivers.I2S_PORT_1) {
+            match std.port.find_root<AppState>() {
+                .Some(id) => {
+                    std.port.with_root<AppState, ()>(id, |s| {
+                        if s.audio_task != 0u32 {
+                            let _ = purebloodedrtos.notify_task_from_isr(
+                                s.audio_task, 0u32, 1u32, .SetValueWithOverwrite)
+                        }
+                    })
+                },
+                .None => (),
+            }
+        }
+    }
+}
+
+priv fn write_ring_samples(ring: drivers.I2sTxRing, slot: u32, samples: [i16; 512]) needs { soc.Mmio } {
+    let base: u64 = ring.data_addr + slot.to_u64() * ring.buf_bytes.to_u64()
+    let i: u64 = 0u64
+    while i < AUDIO_FRAMES.to_u64() {
+        let lo = samples[i * 2u64].to_u16().to_u32()
+        let hi = samples[i * 2u64 + 1u64].to_u16().to_u32()
+        soc.reg_write32(base + i * 4u64, lo | (hi << 16u32))
+        i += 1u64
+    }
+}
+
+priv fn fill_audio_buffer(mut buf: [i16; 512], snap: UiSnapshot, start: u32) {
+    let mid = mem_root_id()
+    std.port.with_root<MemSlices, ()>(mid, |mut m| {
+        let audio = m.audio_mem.i32_slice()
+        blooddemocore.apply_audio_inputs(mut audio, snap.down, snap.tx, snap.ty, snap.touchseq,
+            snap.mode, snap.vis_event, snap.vis_x, snap.vis_ripple)
+        blooddemocore.crimson_fill(mut buf, mut audio, start)
+    })
+}
+
+priv fn audio_task_body() needs { runtime.Console, drivers.I2s, soc.Mmio } {
+    let ring_opt = drivers.i2s_tx_ring(
+        dma_addr_get(), audio_ring_addr_get(), I2S_RING_DESC_COUNT, I2S_RING_SLOT_BYTES)
+    let Some(ring) = ring_opt else {
+        log_lock()
+        log_str("BLOOD_ESP32 audio ring failed\n")
+        log_unlock()
+        return
+    }
+    let buf: [i16; 512] = [0i16; 512]
+    let snap0 = UiSnapshot {
+        down: 0i32, tx: 180i32, ty: 180i32, touchseq: 0i32,
+        mode: 0i32, vis_event: 0i32, vis_x: 0i32, vis_ripple: 0i32
+    }
+    let snap = ui_latest(snap0)
+    let start: u32 = 0u32
+    let fill: u32 = 0u32
+    while fill < ring.desc_count.to_u32() {
+        fill_audio_buffer(mut buf, snap, start)
+        write_ring_samples(ring, fill, buf)
+        start += AUDIO_FRAMES
+        fill += 1u32
+    }
+    let started = match try drivers.I2s.start_ring_tx(drivers.I2S_PORT_1, ring) {
+        .Ok(()) => true,
+        .Err(_) => false,
+    }
+    if !started || !drivers.I2s.enable_ring_tx_eof_irq(drivers.I2S_PORT_1, ring) {
+        log_lock()
+        log_str("BLOOD_ESP32 audio ring start failed\n")
+        log_unlock()
+        return
+    }
+    log_lock()
+    log_str("BLOOD_ESP32 audio ring ready\n")
+    log_unlock()
+    let last_slot: i32 = -1i32
+    let stalls: u32 = 0u32
+    let bufs: u32 = 0u32
+    while true {
+        let (notified, _) = purebloodedrtos.notify_wait(0u32, 0u32, 0xffff_ffffu32, 1000u32)
+        let slot: i32 = -1i32
+        if notified {
+            match drivers.I2s.tx_ring_eof_slot(drivers.I2S_PORT_1, ring) {
+                .Some(idx) => { slot = idx.to_i32() },
+                .None => (),
+            }
+        }
+        if slot < 0i32 || slot == last_slot {
+            if !notified && stalls < 3u32 {
+                log_lock()
+                log_str("BLOOD_ESP32 audio ring stalled\n")
+                log_unlock()
+                stalls += 1u32
+            }
+        } else {
+            last_slot = slot
+            let next = ui_latest(snap)
+            snap = next
+            fill_audio_buffer(mut buf, snap, start)
+            start += AUDIO_FRAMES
+            write_ring_samples(ring, slot.to_u32(), buf)
+            bufs += 1u32
+            if bufs == 200u32 {
+                bufs = 0u32
+                log_lock()
+                log_str("BLOOD_ESP32 audio ok\n")
+                log_unlock()
+            }
+        }
+    }
+}
+
+priv fn audio_task_entry(_arg: u32) {
+    let self_id = purebloodedrtos.current_task()
+    std.port.with_root<AppState, ()>(app_root_id(), |mut s| { s.audio_task = self_id })
+    provide {
+        esp32s3.Mmio.Live,
+        drivers.I2s.Esp32,
+        Serial,
+    } {
+        audio_task_body()
+    }
+}
+
+priv fn game_task_body() needs { runtime.Console, Bsp } {
+    let mid = mem_root_id()
+    let last_log: i32 = -1i32
+    while true {
+        let ev = std.port.with_root<MemSlices, u32>(mid, |mut m| -> u32 {
+            let fb = m.fb_mem.u32_slice()
+            let vis = m.vis_mem.i32_slice()
+            let bg = m.bg_mem.u32_slice()
+            let e = app_step(mut fb, mut vis, mut bg)
+            let s = UiSnapshot {
+                down: app_info(vis, 17u32)
+                tx: app_info(vis, 14u32)
+                ty: app_info(vis, 15u32)
+                touchseq: vis[blooddemocore.P_UI_TOUCHSEQ]
+                mode: app_info(vis, 1u32)
+                vis_event: vis[blooddemocore.P_DRIP_EVENT]
+                vis_x: vis[blooddemocore.P_DRIP_X]
+                vis_ripple: vis[blooddemocore.P_RIPPLE_EVENT]
+            }
+            ui_enqueue(s)
+            e
+        })
+        let frame = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 {
+            let vis = m.vis_mem.i32_slice()
+            app_info(vis, 0u32)
+        })
+        if frame != last_log && (frame % 60i32) == 0i32 {
+            last_log = frame
+            let fps10 = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 { let vis = m.vis_mem.i32_slice(); app_info(vis, 2u32) })
+            let hash = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 { let vis = m.vis_mem.i32_slice(); app_info(vis, 13u32) })
+            let mode_v = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 { let vis = m.vis_mem.i32_slice(); app_info(vis, 1u32) })
+            let score = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 { let vis = m.vis_mem.i32_slice(); app_info(vis, 24u32) })
+            let best = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 { let vis = m.vis_mem.i32_slice(); app_info(vis, 25u32) })
+            let batt = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 { let vis = m.vis_mem.i32_slice(); app_info(vis, 3u32) })
+            let mic = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 { let vis = m.vis_mem.i32_slice(); app_info(vis, 23u32) })
+            log_lock()
+            log_str("BLOOD_ESP32 f=")
+            log_i32(frame)
+            log_str(" fps=")
+            log_i32(fps10 / 10i32)
+            log_str(".")
+            log_i32(fps10 % 10i32)
+            log_str(" hash=")
+            log_i32(hash)
+            log_str(" mode=")
+            log_i32(mode_v)
+            log_str(" score=")
+            log_i32(score)
+            log_str(" best=")
+            log_i32(best)
+            log_str(" bat=")
+            log_i32(batt)
+            log_str(" mic=")
+            log_i32(mic)
+            log_str("\n")
+            log_unlock()
+        }
+        if (ev & 256u32) != 0u32 {
+            let render = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 { let vis = m.vis_mem.i32_slice(); app_info(vis, 8u32) })
+            let wait = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 { let vis = m.vis_mem.i32_slice(); app_info(vis, 9u32) })
+            let submit = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 { let vis = m.vis_mem.i32_slice(); app_info(vis, 10u32) })
+            let total = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 { let vis = m.vis_mem.i32_slice(); app_info(vis, 7u32) })
+            log_lock()
+            log_str("BLOOD_ESP32 prof render=")
+            log_i32(render)
+            log_str("us wait=")
+            log_i32(wait)
+            log_str("us submit=")
+            log_i32(submit)
+            log_str("us total=")
+            log_i32(total)
+            log_str("us\n")
+            log_unlock()
+        }
+        if (ev & 1u32) != 0u32 || (ev & 4u32) != 0u32 || (ev & 512u32) != 0u32 {
+            let tx = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 { let vis = m.vis_mem.i32_slice(); app_info(vis, 14u32) })
+            let ty = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 { let vis = m.vis_mem.i32_slice(); app_info(vis, 15u32) })
+            let vol = std.port.with_root<MemSlices, i32>(mid, |mut m| -> i32 { let vis = m.vis_mem.i32_slice(); app_info(vis, 18u32) })
+            log_lock()
+            if (ev & 1u32) != 0u32 {
+                log_str("BLOOD_ESP32 touch down x=")
+                log_i32(tx)
+                log_str(" y=")
+                log_i32(ty)
+                log_str("\n")
+            }
+            if (ev & 4u32) != 0u32 { log_str("BLOOD_ESP32 touch up\n") }
+            if (ev & 512u32) != 0u32 {
+                log_str("BLOOD_ESP32 volume=")
+                log_i32(vol)
+                log_str("\n")
+            }
+            log_unlock()
+        }
+        purebloodedrtos.delay(1u32)
+    }
+}
+
+priv fn game_task_entry(_arg: u32) {
+    provide {
+        esp32s3.Mmio.Live,
+        esp32s3.Time.Live,
+        drivers.I2c.Esp32,
+        drivers.Ledc.Esp32,
+        drivers.LcdPanel.Esp32,
+        drivers.Spi.Esp32,
+        drivers.Gpio.Esp32,
+        drivers.Adc.Esp32,
+        Bsp.Hw,
+        Serial,
+    } {
+        game_task_body()
+    }
+}
+
+priv fn main_body() -> u8 needs {
+    runtime.Console,
+    soc.Mmio,
+    drivers.I2c,
+    bsp.Board,
+    Bsp,
+} {
+    early_str("BLOOD_ESP32 boot (pure Blood platform)\n")
+    let layout_opt = init_memory()
+    let Some(layout) = layout_opt else {
+        early_str("BLOOD_ESP32 memory init failed\n")
+        return 1u8
+    }
+    early_str("BLOOD_ESP32 memory psram=")
+    early_u32(layout.psram_size.to_u32())
+    early_str(" dma=")
+    early_u32(layout.dma_size.to_u32())
+    early_str("\n")
+    let clk_ok = esp32s3.configure_cpu_clock_240()
+    early_str("BLOOD_ESP32 cpu240=")
+    early_i32(if clk_ok { 1i32 } else { 0i32 })
+    early_str("\n")
+
+    let board_res = try bsp.Board.init()
+    let board_err = match board_res {
+        .Ok(()) => 0i32,
+        .Err(e) => board_err_code(e),
+    }
+    early_str("BLOOD_ESP32 board rc=")
+    early_i32(board_err)
+    early_str("\n")
+    log_board_devices()
+    if board_err != 0i32 {
+        early_str("BLOOD_ESP32 board init failed\n")
+        return 1u8
+    }
+    early_str("BLOOD_ESP32 ST77916 initialized (BSP)\n")
+
+    let Some(map) = memory_map(layout) else {
+        early_str("BLOOD_ESP32 memory map failed\n")
+        return 1u8
+    }
+    let setup_rc: i32 = provide { std.mem.AddressedMemory.Regions(move map), runtime.Memory.Live } {
+        let Some(fb_mem) = runtime.Memory.open(layout.fb_addr, FB_BYTES, 64u64) else { return 1u8 }
+        let Some(vis_mem) = runtime.Memory.open(layout.vis_addr, VIS_BYTES, 64u64) else { return 1u8 }
+        let Some(audio_mem) = runtime.Memory.open(layout.audio_state_addr, AU_STATE_BYTES, 64u64) else { return 1u8 }
+        let Some(bg_mem) = runtime.Memory.open(layout.bg_addr, BG_BYTES, 64u64) else { return 1u8 }
+        set_bsp_state(layout.fb_addr, layout.dma_addr + DMA_DESC_OFFSET)
+        assert I2S_RING_SLOT_BYTES == AUDIO_FRAMES * 4u32
+        assert I2S_RING_DESC_COUNT.to_u64() * drivers.GDMA_DESC_BYTES <= DMA_DESC_OFFSET
+        let mem = MemSlices {
+            fb_mem: fb_mem
+            vis_mem: vis_mem
+            audio_mem: audio_mem
+            bg_mem: bg_mem
+            audio_ring_addr: layout.audio_ring_addr
+            dma_addr: layout.dma_addr
+        }
+        let mem_id = std.port.set_root<MemSlices>(move mem)
+        std.port.with_root<MemSlices, i32>(mem_id, |mut m| -> i32 {
+            let vis = m.vis_mem.i32_slice()
+            let audio = m.audio_mem.i32_slice()
+            for z in 0u64..AU_STATE_WORDS { audio[z] = 0i32 }
+            for z in 0u64..VIS_WORDS { vis[z] = 0i32 }
+            let tz: [u8; 5] = ['+', '0', '0', '0', '0']
+            app_init(mut vis, tz, 1767225600u32)
+        })
+    }
+    early_str("BLOOD_ESP32 app init rc=")
+    early_i32(setup_rc)
+    early_str("\n")
+    if setup_rc != 0i32 { return 1u8 }
+
+    purebloodedrtos.init(purebloodedrtos.Config {
+        enable_timers: false
+        number_of_cores: 2u32
+        tick_rate_hz: 1000u32
+    })
+    let ui_q = purebloodedrtos.with_rtos_setup(|mut st| -> purebloodedrtos.Queue<UiSnapshot> {
+        purebloodedrtos.Queue.new<UiSnapshot>(mut st.kernel, UI_Q_CAP)
+    })
+    let log_q = purebloodedrtos.with_rtos_setup(|mut st| -> purebloodedrtos.Queue<()> {
+        purebloodedrtos.Queue.new_mutex(mut st.kernel)
+    })
+    let _ = std.port.set_root<AppState>(AppState {
+        ui_q: ui_q
+        log_q: log_q
+        audio_task: 0u32
+    })
+    let dma_table: runtime.InterruptTable = runtime.InterruptTable.new()
+    if !esp32s3.irq_route(mut dma_table, soc.INTR_SOURCE_SPI2, DISPLAY_DMA_IRQ, 1u32, display_dma_isr)
+        || !esp32s3.irq_enable(mut dma_table, DISPLAY_DMA_IRQ) {
+        return 1u8
+    }
+    if !esp32s3.irq_route(mut dma_table, soc.INTR_SOURCE_DMA_OUT_CH1, AUDIO_DMA_IRQ, 1u32, audio_dma_isr)
+        || !esp32s3.irq_enable(mut dma_table, AUDIO_DMA_IRQ) {
+        return 1u8
+    }
+    0u8
+}
+
+priv fn core1_entry() {
+    while !purebloodedrtos.start_secondary() {
+        let spins: u32 = 0u32
+        while spins < 100_000u32 { spins += 1u32 }
+    }
+    std.port.halt()
+}
+
+pub fn main() -> u8 {
+    esp32s3.disable_watchdogs_direct()
+    provide { esp32s3.Mmio.Live } {
+        let _ = esp32s3.bring_up_default_peripherals()
+        let _ = esp32s3.usb_serial_jtag_init()
+        esp32s3.disable_watchdogs()
+        provide {
+            esp32s3.Mmio.Live,
+            esp32s3.Cpu.Live,
+            esp32s3.Time.Live,
+            drivers.UsbSerial.Esp32,
+            drivers.Gpio.Esp32,
+            drivers.I2c.Esp32,
+            drivers.Spi.Esp32,
+            drivers.LcdPanel.Esp32,
+            drivers.Ledc.Esp32,
+            drivers.I2s.Esp32,
+            drivers.Adc.Esp32,
+            waveshare_esp32s3_touch_lcd_1_85c.Display,
+            waveshare_esp32s3_touch_lcd_1_85c.Touch,
+            waveshare_esp32s3_touch_lcd_1_85c.Audio,
+            waveshare_esp32s3_touch_lcd_1_85c.Backlight,
+            waveshare_esp32s3_touch_lcd_1_85c.Board,
+            Bsp.Hw,
+            Serial,
+        } {
+            let setup = main_body()
+            if setup != 0u8 { return 1u8 }
+            // 3840 words (15 KiB) leaves room in the 32 KiB static heap for
+            // task control blocks, pinned roots and UI queue growth; 4096
+            // leaves too little after the four owned-memory root handles.
+            let game_h = purebloodedrtos.spawn("demo_game", 3840u32, 1u32, 0u32, 0i32, game_task_entry)
+            let audio_h = purebloodedrtos.spawn("demo_audio", 2048u32, 3u32, 0u32, 1i32, audio_task_entry)
+            log_lock()
+            if game_h == 0u32 || audio_h == 0u32 {
+                log_str("BLOOD_ESP32 task spawn failed\n")
+                log_unlock()
+                return 1u8
+            }
+            log_str("BLOOD_ESP32 tasks ready\n")
+            log_unlock()
+            let _ = std.port.start_core1(core1_entry)
+            purebloodedrtos.start(1000u32)
+            1u8
+        }
+    }
+}
+
+pub fn bootloader() -> u8 {
+    esp32s3.bootloader_main()
+}

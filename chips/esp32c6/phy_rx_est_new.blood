@@ -1,0 +1,284 @@
+/// Pure-Blood ESP32-C6 RX IQ estimator helpers from libphy phy_rx_cal.o:
+/// `ram_iq_est_enable`, `dc_iq_est_new`, and `rxdc_est_min_new`.
+namespace esp32c6
+
+@derive(Copy, Eq, Show)
+pub struct IqEstNewResult {
+    pub est: DcIqEstimate,
+    pub param_1a2: u16,
+}
+
+/// `ram_iq_est_enable(a0 ignored, a1, phy_param+0x1A2 halfword)` from
+/// phy_rx_cal.o: writes 0 to phy_param+0x1A2; same estimator register
+/// enable sequence as ROM (CFG0 mask 0xF3FFFFFF OR 0x04000000, CFG1 mask
+/// 0xFFE7FFFF OR 0x00100000, CFG1 mask 0xFFFE0003 OR (a1<<2)&0x1FFFC, set
+/// bit0, delay 1us, set bit1); calls phy_force_rx_gain_trig; polls status
+/// 0x600A04A0 bit16. While bit16 is clear, reads 0x600A708C bits[18:12]; if
+/// value <= 69 increments the u16 counter and marks updated; when bit16 sets
+/// returns the counter (0 if never updated; vendor stores only if updated,
+/// equivalent since it wrote 0 first). `a0` is ignored; `a1` is sample mask.
+/// Bounded by max_polls: returns None on timeout (ROM loops unbounded).
+pub fn c6_phy_ram_iq_est_enable(a1: u32, delay_us: fn(u32) -> (), max_polls: u64) -> Option<u16> needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_IQ_EST_CFG0_REG)
+    soc.reg_write32(C6_PHY_IQ_EST_CFG0_REG, (a & 0xF3FF_FFFFu32) | 0x0400_0000u32)
+    let b = soc.reg_read32(C6_PHY_IQ_EST_CFG1_REG)
+    soc.reg_write32(C6_PHY_IQ_EST_CFG1_REG, (b & 0xFFE7_FFFFu32) | 0x0010_0000u32)
+    let c = soc.reg_read32(C6_PHY_IQ_EST_CFG1_REG)
+    soc.reg_write32(C6_PHY_IQ_EST_CFG1_REG, (c & 0xFFFE_0003u32) | ((a1 << 2u32) & 0x0001_FFFCu32))
+    let d = soc.reg_read32(C6_PHY_IQ_EST_CFG1_REG)
+    soc.reg_write32(C6_PHY_IQ_EST_CFG1_REG, d | 1u32)
+    delay_us(1u32)
+    let e = soc.reg_read32(C6_PHY_IQ_EST_CFG1_REG)
+    soc.reg_write32(C6_PHY_IQ_EST_CFG1_REG, e | 2u32)
+    c6_phy_force_rx_gain_trig(delay_us)
+    let counter: u16 = 0u16
+    let updated: bool = false
+    let polls: u64 = 0u64
+    while true {
+        let st = soc.reg_read32(C6_PHY_IQ_EST_STATUS_REG)
+        if (st & 0x0001_0000u32) != 0u32 {
+            if updated { return .Some(counter) }
+            return .Some(0u16)
+        }
+        let v: u32 = (soc.reg_read32(C6_PHY_RX_SAT_REG) >> 12u32) & 0x7Fu32
+        if !(69u32 < v) {
+            counter = counter.wrapping_add(1u16)
+            updated = true
+        }
+        polls += 1u64
+        if polls >= max_polls { return .None }
+    }
+    .None
+}
+
+/// `dc_iq_est_new(a0 ignored, a1=samples, a2=out3, a3=high)` from phy_rx_cal.o:
+/// shift is 4 when high else 6; calls ram_iq_est_enable(samples). Reads
+/// 0x600A0488 and 0x600A048C shifted right by shift, divides each by
+/// (samples+1) signed; reads 0x600A0490, divides by (samples+1);
+/// `sum=i*i+q*q` (low 32-bit wrap); when high `sum >>= 4`; `pow=(r2<<3)-sum`
+/// (wrap), clamp negative to 0; `power=(linear_to_db(pow,0)+8)>>4`; disables
+/// estimator. Returns [i,q,power] and updated phy_param+1A2 counter. Guards
+/// samples >= 0xFFFFFFFE to avoid ROM divide traps (0xFFFFFFFF denominator 0,
+/// 0xFFFFFFFE denominator -1 with MIN/-1 overflow); returns None on invalid
+/// samples or bounded enable timeout (disable still runs).
+pub fn c6_phy_dc_iq_est_new(samples: u32, high: bool, delay_us: fn(u32) -> (), max_polls: u64) -> Option<IqEstNewResult> needs { soc.Mmio } {
+    if samples >= 0xFFFF_FFFEu32 { return .None }
+    let en = c6_phy_ram_iq_est_enable(samples, delay_us, max_polls)
+    let shift: i32 = if high { 4i32 } else { 6i32 }
+    let denom: i32 = (samples + 1u32).to_i32()
+    let i: i32 = (soc.reg_read32(C6_PHY_IQ_EST_0_REG).to_i32() >> shift) / denom
+    let q: i32 = (soc.reg_read32(C6_PHY_IQ_EST_1_REG).to_i32() >> shift) / denom
+    let r2: i32 = soc.reg_read32(C6_PHY_IQ_EST_2_REG).to_i32() / denom
+    let i2: i32 = i.wrapping_mul(i)
+    let q2: i32 = q.wrapping_mul(q)
+    let sum_raw: i32 = i2.wrapping_add(q2)
+    let sum: i32 = if high { sum_raw >> 4i32 } else { sum_raw }
+    let r8: i32 = r2.wrapping_mul(8i32)
+    let pw: i32 = r8.wrapping_sub(sum)
+    let pv: i32 = if pw < 0i32 { 0i32 } else { pw }
+    let db: i32 = c6_rom_linear_to_db(pv, 0i32).wrapping_add(8i32)
+    let power: i32 = db >> 4i32
+    c6_rom_iq_est_disable(delay_us)
+    let cnt: u16 = match en {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    .Some(IqEstNewResult {
+        est: DcIqEstimate { i: i, q: q, power: power },
+        param_1a2: cnt,
+    })
+}
+
+/// `rxdc_est_min_new(a0=samples, a1 unused, a2=out12, a3=high)` from
+/// phy_rx_cal.o: best power s2 starts 100, loop count s0 starts 0, up to 8
+/// calls to dc_iq_est_new(1, samples, tmp, high). Accept tmp into out
+/// (i,q,power) and s2=tmp.power when tmp.power < s2 and (phy_param+1A2 == 0
+/// or phy_param+1A4 byte == 1). Loop exit: if s2 > 47 (signed) continue;
+/// else exit if 35 >= s2 or s0 >= 2; otherwise continue. Each continue
+/// increments s0 (u8); when s0 reaches 8 sets out.power=56 and exits.
+/// Returns final out, updated phy_param+1A2 from last dc call, or None if a
+/// bounded estimator wait fails (ROM ignores/loops unbounded). out_in provides
+/// initial i/q/power memory (vendor leaves pointer contents untouched until
+/// accept or final power=56 write).
+pub fn c6_phy_rxdc_est_min_new(
+        samples: u32,
+        high: bool,
+        param_1a2_in: u16,
+        param_1a4: u8,
+        out_in: DcIqEstimate,
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<IqEstNewResult> needs { soc.Mmio } {
+    let out: DcIqEstimate = out_in
+    let s2: i32 = 100i32
+    let s0: u32 = 0u32
+    let p1a2: u16 = param_1a2_in
+    let done: bool = false
+    while !done {
+        let r = match c6_phy_dc_iq_est_new(samples, high, delay_us, max_polls) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        p1a2 = r.param_1a2
+        let tmp: DcIqEstimate = r.est
+        let a5: i32 = tmp.power
+        if a5 < s2 {
+            if p1a2 == 0u16 || param_1a4 == 1u8 {
+                out.power = a5
+                s2 = a5
+                out.i = tmp.i
+                out.q = tmp.q
+            }
+        }
+        if 47i32 < s2 {
+            // continue
+        } else if 35i32 >= s2 {
+            done = true
+        } else if s0 >= 2u32 {
+            done = true
+        }
+        if !done {
+            s0 = (s0 + 1u32) & 0xFFu32
+            if s0 == 8u32 {
+                out.power = 56i32
+                done = true
+            }
+        }
+    }
+    .Some(IqEstNewResult { est: out, param_1a2: p1a2 })
+}
+
+@derive(Copy)
+priv struct EstNewMockState {
+    iq470: u32,
+    iq474: u32,
+    r488: u32,
+    r48c: u32,
+    r490: u32,
+    r708c: u32,
+    polls: u32,
+    ready_after: u32,
+    status_checks: u32,
+}
+
+priv service EstNewMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer EstNewMockMmio: soc.Mmio, EstNewMock {
+    let state: std.sync.Shared<std.sync.Mutex<EstNewMockState>> =
+        std.sync.Shared.new_mutex<EstNewMockState>(EstNewMockState {
+            iq470: 0u32, iq474: 0u32, r488: 2048u32, r48c: 1536u32, r490: 160u32,
+            r708c: 0u32, polls: 0u32, ready_after: 0u32, status_checks: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<EstNewMockState, u32>(state, |mut s: EstNewMockState| -> u32 {
+            if addr == C6_PHY_IQ_EST_CFG0_REG { return s.iq470 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { return s.iq474 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG {
+                s.status_checks += 1u32
+                if s.polls < s.ready_after {
+                    s.polls += 1u32
+                    return 0u32
+                }
+                return 0x0001_0000u32
+            }
+            if addr == C6_PHY_IQ_EST_0_REG { return s.r488 }
+            if addr == C6_PHY_IQ_EST_1_REG { return s.r48c }
+            if addr == C6_PHY_IQ_EST_2_REG { return s.r490 }
+            if addr == C6_PHY_RX_SAT_REG { return s.r708c }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return 0u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<EstNewMockState, ()>(state, |mut s: EstNewMockState| {
+            if addr == C6_PHY_IQ_EST_CFG0_REG { s.iq470 = value; s.polls = 0u32 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { s.iq474 = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<EstNewMockState, ()>(state, |mut s: EstNewMockState| {
+            s.iq470 = 0u32; s.iq474 = 0u32; s.r488 = 2048u32; s.r48c = 1536u32; s.r490 = 160u32
+            s.r708c = 0u32; s.polls = 0u32; s.ready_after = 0u32; s.status_checks = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<EstNewMockState, ()>(state, |mut s: EstNewMockState| {
+            if kind == 0u32 { s.r488 = v }
+            if kind == 1u32 { s.r48c = v }
+            if kind == 2u32 { s.r490 = v }
+            if kind == 3u32 { s.ready_after = v }
+            if kind == 4u32 { s.r708c = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<EstNewMockState, u32>(state, |mut s: EstNewMockState| -> u32 {
+            if kind == 0u32 { return s.status_checks }
+            s.polls
+        })
+    }
+}
+
+priv fn estnew_no_delay(_us: u32) {}
+
+test "C6 RX est new helpers: ram enable counter, dc_iq_est_new, rxdc_est_min_new" {
+    provide { EstNewMockMmio } {
+        EstNewMock.reset()
+        assert c6_phy_ram_iq_est_enable(3u32, estnew_no_delay, 4u64) == .Some(0u16)
+        assert EstNewMock.get(0u32) == 1u32
+        EstNewMock.reset()
+        EstNewMock.set(3u32, 3u32)
+        EstNewMock.set(4u32, 0x0004_5000u32)
+        assert c6_phy_ram_iq_est_enable(3u32, estnew_no_delay, 4u64) == .Some(3u16)
+        assert EstNewMock.get(0u32) == 4u32
+        EstNewMock.reset()
+        EstNewMock.set(3u32, 10u32)
+        assert c6_phy_ram_iq_est_enable(3u32, estnew_no_delay, 2u64) is .None
+        EstNewMock.reset()
+        let d0 = c6_phy_dc_iq_est_new(3u32, false, estnew_no_delay, 4u64)
+        assert d0 == .Some(IqEstNewResult { est: DcIqEstimate { i: 8i32, q: 6i32, power: 23i32 }, param_1a2: 0u16 })
+        EstNewMock.reset()
+        EstNewMock.set(0u32, 1000u32)
+        EstNewMock.set(1u32, 0u32)
+        EstNewMock.set(2u32, 20u32)
+        let dl = c6_phy_dc_iq_est_new(1u32, false, estnew_no_delay, 4u64)
+        assert dl == .Some(IqEstNewResult { est: DcIqEstimate { i: 7i32, q: 0i32, power: 15i32 }, param_1a2: 0u16 })
+        EstNewMock.reset()
+        EstNewMock.set(0u32, 1000u32)
+        EstNewMock.set(1u32, 0u32)
+        EstNewMock.set(2u32, 20u32)
+        let dh = c6_phy_dc_iq_est_new(1u32, true, estnew_no_delay, 4u64)
+        assert dh == .Some(IqEstNewResult { est: DcIqEstimate { i: 31i32, q: 0i32, power: 13i32 }, param_1a2: 0u16 })
+        EstNewMock.reset()
+        assert c6_phy_dc_iq_est_new(0xFFFF_FFFEu32, false, estnew_no_delay, 4u64) is .None
+        assert EstNewMock.get(0u32) == 0u32
+        EstNewMock.reset()
+        let zero = DcIqEstimate { i: 0i32, q: 0i32, power: 0i32 }
+        let m0 = c6_phy_rxdc_est_min_new(3u32, false, 0u16, 0u8, zero, estnew_no_delay, 4u64)
+        assert m0 == .Some(IqEstNewResult { est: DcIqEstimate { i: 8i32, q: 6i32, power: 23i32 }, param_1a2: 0u16 })
+        assert EstNewMock.get(0u32) == 1u32
+        EstNewMock.reset()
+        EstNewMock.set(0u32, 0u32)
+        EstNewMock.set(1u32, 0u32)
+        EstNewMock.set(2u32, 100000u32)
+        let m1 = c6_phy_rxdc_est_min_new(3u32, false, 0u16, 0u8, zero, estnew_no_delay, 4u64)
+        assert m1 == .Some(IqEstNewResult { est: DcIqEstimate { i: 0i32, q: 0i32, power: 56i32 }, param_1a2: 0u16 })
+        assert EstNewMock.get(0u32) == 8u32
+        EstNewMock.reset()
+        EstNewMock.set(3u32, 3u32)
+        EstNewMock.set(4u32, 0x0004_5000u32)
+        let seed = DcIqEstimate { i: 5i32, q: 6i32, power: 7i32 }
+        let m2 = c6_phy_rxdc_est_min_new(3u32, false, 0u16, 0u8, seed, estnew_no_delay, 4u64)
+        assert m2 == .Some(IqEstNewResult { est: DcIqEstimate { i: 5i32, q: 6i32, power: 56i32 }, param_1a2: 3u16 })
+        assert EstNewMock.get(0u32) == 32u32
+        EstNewMock.reset()
+        EstNewMock.set(3u32, 3u32)
+        EstNewMock.set(4u32, 0x0004_5000u32)
+        let m3 = c6_phy_rxdc_est_min_new(3u32, false, 0u16, 1u8, seed, estnew_no_delay, 4u64)
+        assert m3 == .Some(IqEstNewResult { est: DcIqEstimate { i: 8i32, q: 6i32, power: 23i32 }, param_1a2: 3u16 })
+        assert EstNewMock.get(0u32) == 4u32
+    }
+}

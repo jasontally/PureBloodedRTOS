@@ -1,0 +1,155 @@
+/// Second-stage boot orchestration: verify the partition table, pick an app
+/// partition, verify/load it, and transfer control or run recovery.
+namespace boot
+
+/// Target-provided control transfer and recovery entry points.
+///
+/// The ESP32-S3 integration implements `enter` with the target entry/context
+/// primitives and `recover` with the download/UART recovery path. Host tests
+/// provide a recording layer.
+pub service BootTarget {
+    /// Transfers control to a verified application entry point.
+    fn enter(entry_addr: u32) -> ();
+    /// Runs recovery when no valid application image can be booted.
+    fn recover() -> ();
+}
+
+/// Result of one boot attempt.
+@derive(Copy, Eq, Show)
+pub enum BootOutcome {
+    Booted { entry_addr: u32, partition_offset: u32 },
+    Recovery
+}
+
+priv fn try_boot_partition(offset: u64, size: u64) -> u32
+    needs { Flash, soc.Mmio } fails { ImageError }
+{
+    let meta: ImageMetadata = load_image(offset, size)?
+    meta.header.entry_addr
+}
+
+priv fn count_ota_apps(table_offset: u64) -> u64 needs { Flash } {
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < PARTITION_TABLE_MAX_ENTRIES {
+        let magic: u16 = read_entry_magic(table_offset, i)
+        if magic == PARTITION_MAGIC {
+            let raw: [u8; 32] = read_partition_entry(table_offset, i)
+            match try parse_partition_entry(raw) {
+                .Ok(p) => {
+                    if p.is_ota_app() { count += 1u64 }
+                },
+                .Err(_) => (),
+            }
+            i += 1u64
+        } else if magic == PARTITION_MAGIC_MD5 {
+            i += 1u64
+        } else {
+            return count
+        }
+    }
+    count
+}
+
+priv fn first_app_with_subtype(table_offset: u64, subtype: u8) -> Option<Partition> needs { Flash } {
+    find_partition(table_offset, PART_TYPE_APP, subtype)
+}
+
+/// Boots the best valid app image from the partition table.
+///
+/// Priority: the OTA slot selected by the OTA data partition (when valid and
+/// present), then the factory app, then every remaining app partition in table
+/// order. Each candidate is verified and loaded through `load_image`. If the
+/// table is invalid or no candidate verifies, calls `BootTarget.recover`.
+pub fn boot(partition_table_offset: u64, flash_size: u64) -> BootOutcome
+    needs { Flash, soc.Mmio, BootTarget }
+{
+    let table_result: Result<u64, PartitionError> = try verify_partition_table(partition_table_offset, flash_size)
+    match table_result {
+        .Ok(_) => (),
+        .Err(_) => {
+            BootTarget.recover()
+            return .Recovery
+        },
+    }
+
+    // 1. OTA-selected slot, if an OTA data partition and valid sequence exist.
+    match find_partition(partition_table_offset, PART_TYPE_DATA, PART_SUBTYPE_DATA_OTA) {
+        .Some(ota_part) => {
+            match active_ota_seq(ota_part.offset.to_u64()) {
+                .Some(seq) => {
+                    let ota_count: u64 = count_ota_apps(partition_table_offset)
+                    match ota_seq_to_slot(seq, ota_count) {
+                        .Some(slot) => {
+                            // Only subtypes 0x10..0x1f are OTA app slots; slot 16
+                            // would alias the TEST subtype 0x20.
+                            if slot < 16u64 {
+                                let subtype: u8 = PART_SUBTYPE_APP_OTA_FLAG + slot.to_u8()
+                                match first_app_with_subtype(partition_table_offset, subtype) {
+                                    .Some(p) => {
+                                        match try try_boot_partition(p.offset.to_u64(), p.size.to_u64()) {
+                                            .Ok(entry) => {
+                                                BootTarget.enter(entry)
+                                                return .Booted { entry_addr: entry, partition_offset: p.offset }
+                                            },
+                                            .Err(_) => (),
+                                        }
+                                    },
+                                    .None => (),
+                                }
+                            }
+                        },
+                        .None => (),
+                    }
+                },
+                .None => (),
+            }
+        },
+        .None => (),
+    }
+
+    // 2. Factory app.
+    match find_partition(partition_table_offset, PART_TYPE_APP, PART_SUBTYPE_APP_FACTORY) {
+        .Some(p) => {
+            match try try_boot_partition(p.offset.to_u64(), p.size.to_u64()) {
+                .Ok(entry) => {
+                    BootTarget.enter(entry)
+                    return .Booted { entry_addr: entry, partition_offset: p.offset }
+                },
+                .Err(_) => (),
+            }
+        },
+        .None => (),
+    }
+
+    // 3. Every remaining app partition in table order.
+    let i: u64 = 0u64
+    while i < PARTITION_TABLE_MAX_ENTRIES {
+        let magic: u16 = read_entry_magic(partition_table_offset, i)
+        if magic == PARTITION_MAGIC {
+            let raw: [u8; 32] = read_partition_entry(partition_table_offset, i)
+            match try parse_partition_entry(raw) {
+                .Ok(p) => {
+                    if p.is_app() && p.subtype != PART_SUBTYPE_APP_FACTORY {
+                        match try try_boot_partition(p.offset.to_u64(), p.size.to_u64()) {
+                            .Ok(entry) => {
+                                BootTarget.enter(entry)
+                                return .Booted { entry_addr: entry, partition_offset: p.offset }
+                            },
+                            .Err(_) => (),
+                        }
+                    }
+                },
+                .Err(_) => (),
+            }
+            i += 1u64
+        } else if magic == PARTITION_MAGIC_MD5 {
+            i += 1u64
+        } else {
+            break
+        }
+    }
+
+    BootTarget.recover()
+    .Recovery
+}

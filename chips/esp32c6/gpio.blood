@@ -1,0 +1,190 @@
+/// ESP32-C6 GPIO pad and matrix primitives (0..30 only, one 32-bit GPIO register bank).
+namespace esp32c6
+
+pub const C6_GPIO_BASE: u64 = 0x6009_1000u64
+pub const C6_IO_MUX_BASE: u64 = 0x6009_0000u64
+
+pub const C6_GPIO_OUT_REG: u64 = C6_GPIO_BASE + 0x04u64
+pub const C6_GPIO_OUT_W1TS_REG: u64 = C6_GPIO_BASE + 0x08u64
+pub const C6_GPIO_OUT_W1TC_REG: u64 = C6_GPIO_BASE + 0x0Cu64
+pub const C6_GPIO_ENABLE_REG: u64 = C6_GPIO_BASE + 0x20u64
+pub const C6_GPIO_ENABLE_W1TS_REG: u64 = C6_GPIO_BASE + 0x24u64
+pub const C6_GPIO_ENABLE_W1TC_REG: u64 = C6_GPIO_BASE + 0x28u64
+pub const C6_GPIO_IN_REG: u64 = C6_GPIO_BASE + 0x3Cu64
+pub const C6_GPIO_PIN0_REG: u64 = C6_GPIO_BASE + 0x74u64
+pub const C6_GPIO_FUNC_IN_SEL0_REG: u64 = C6_GPIO_BASE + 0x154u64
+pub const C6_GPIO_FUNC_OUT_SEL0_REG: u64 = C6_GPIO_BASE + 0x554u64
+
+pub const C6_GPIO_PIN_COUNT: u8 = 31u8
+pub const C6_GPIO_PIN_FUNC_GPIO: u32 = 1u32
+pub const C6_SIG_GPIO_OUT_IDX: u32 = 128u32
+pub const C6_SIG_I2C_SCL: u8 = 45u8
+pub const C6_SIG_I2C_SDA: u8 = 46u8
+
+pub fn c6_gpio_pin_valid(pin: u8) -> bool {
+    pin < C6_GPIO_PIN_COUNT
+}
+
+pub fn c6_io_mux_addr(pin: u8) -> Option<u64> {
+    if c6_gpio_pin_valid(pin) { .Some(C6_IO_MUX_BASE + 0x04u64 + pin.to_u64() * 4u64) } else { .None }
+}
+
+pub fn c6_gpio_pin_reg(pin: u8) -> Option<u64> {
+    if c6_gpio_pin_valid(pin) { .Some(C6_GPIO_PIN0_REG + pin.to_u64() * 4u64) } else { .None }
+}
+
+/// Selects the GPIO function on the pad's IO_MUX register.
+pub fn c6_gpio_pad_select_gpio(pin: u8) needs { soc.Mmio } requires c6_gpio_pin_valid(pin) {
+    if c6_io_mux_addr(pin) is .Some(addr) {
+        let v = soc.reg_read32(addr) & ~(0x7u32 << 12u32)
+        soc.reg_write32(addr, v | (C6_GPIO_PIN_FUNC_GPIO << 12u32))
+    }
+}
+
+pub fn c6_gpio_set_input_enable(pin: u8, on: bool) needs { soc.Mmio } requires c6_gpio_pin_valid(pin) {
+    if c6_io_mux_addr(pin) is .Some(addr) {
+        if on { soc.reg_set_bits(addr, 1u32 << 9u32) } else { soc.reg_clear_bits(addr, 1u32 << 9u32) }
+    }
+}
+
+pub fn c6_gpio_set_pullup(pin: u8, on: bool) needs { soc.Mmio } requires c6_gpio_pin_valid(pin) {
+    if c6_io_mux_addr(pin) is .Some(addr) {
+        if on { soc.reg_set_bits(addr, 1u32 << 8u32) } else { soc.reg_clear_bits(addr, 1u32 << 8u32) }
+    }
+}
+
+pub fn c6_gpio_set_pulldown(pin: u8, on: bool) needs { soc.Mmio } requires c6_gpio_pin_valid(pin) {
+    if c6_io_mux_addr(pin) is .Some(addr) {
+        if on { soc.reg_set_bits(addr, 1u32 << 7u32) } else { soc.reg_clear_bits(addr, 1u32 << 7u32) }
+    }
+}
+
+pub fn c6_gpio_set_open_drain(pin: u8, on: bool) needs { soc.Mmio } requires c6_gpio_pin_valid(pin) {
+    if c6_gpio_pin_reg(pin) is .Some(addr) {
+        if on { soc.reg_set_bits(addr, 1u32 << 2u32) } else { soc.reg_clear_bits(addr, 1u32 << 2u32) }
+    }
+}
+
+pub fn c6_gpio_set_level(pin: u8, high: bool) needs { soc.Mmio } requires c6_gpio_pin_valid(pin) {
+    let mask = 1u32 << pin.to_u32()
+    if high { soc.reg_write32(C6_GPIO_OUT_W1TS_REG, mask) } else { soc.reg_write32(C6_GPIO_OUT_W1TC_REG, mask) }
+}
+
+pub fn c6_gpio_get_level(pin: u8) -> bool needs { soc.Mmio } requires c6_gpio_pin_valid(pin) {
+    (soc.reg_read32(C6_GPIO_IN_REG) & (1u32 << pin.to_u32())) != 0u32
+}
+
+pub fn c6_gpio_set_output_enable(pin: u8, on: bool) needs { soc.Mmio } requires c6_gpio_pin_valid(pin) {
+    let mask = 1u32 << pin.to_u32()
+    if on { soc.reg_write32(C6_GPIO_ENABLE_W1TS_REG, mask) } else { soc.reg_write32(C6_GPIO_ENABLE_W1TC_REG, mask) }
+}
+
+/// Routes an output signal (e.g. I2C SCL/SDA) to `pin` with GPIO_ENABLE_REG controlling OEN.
+pub fn c6_gpio_matrix_out_select(pin: u8, signal: u8, oen_from_gpio_register: bool) needs { soc.Mmio }
+    requires c6_gpio_pin_valid(pin)
+{
+    let addr = C6_GPIO_FUNC_OUT_SEL0_REG + pin.to_u64() * 4u64
+    let v = soc.reg_read32(addr) & ~(0xFFu32 | (1u32 << 8u32) | (1u32 << 9u32) | (1u32 << 10u32))
+    let oen: u32 = if oen_from_gpio_register { 1u32 << 9u32 } else { 0u32 }
+    soc.reg_write32(addr, v | signal.to_u32() | oen)
+}
+
+/// Routes `pin` into peripheral input `signal`, bypassing direct IO_MUX input.
+pub fn c6_gpio_matrix_in_connect(signal: u8, pin: u8, invert: bool) needs { soc.Mmio }
+    requires c6_gpio_pin_valid(pin) && signal < 128u8
+{
+    let addr = C6_GPIO_FUNC_IN_SEL0_REG + signal.to_u64() * 4u64
+    let inv: u32 = if invert { 1u32 << 6u32 } else { 0u32 }
+    soc.reg_write32(addr, pin.to_u32() | inv | (1u32 << 7u32))
+}
+
+/// Selects the GPIO register path for `pin` output (no peripheral signal).
+pub fn c6_gpio_matrix_out_connect_gpio(pin: u8) needs { soc.Mmio } requires c6_gpio_pin_valid(pin) {
+    let addr = C6_GPIO_FUNC_OUT_SEL0_REG + pin.to_u64() * 4u64
+    soc.reg_write32(addr, C6_SIG_GPIO_OUT_IDX | (1u32 << 9u32))
+}
+
+pub const C6_GPIO_STATUS_W1TC_REG: u64 = C6_GPIO_BASE + 0x4Cu64
+pub const C6_GPIO_PCPU_INT_REG: u64 = C6_GPIO_BASE + 0x5Cu64
+
+pub fn c6_gpio_set_drive_strength(pin: u8, strength: u32) needs { soc.Mmio } requires c6_gpio_pin_valid(pin) && strength <= 3u32 {
+    if c6_io_mux_addr(pin) is .Some(addr) {
+        let v = soc.reg_read32(addr) & ~(0x3u32 << 10u32)
+        soc.reg_write32(addr, v | ((strength & 0x3u32) << 10u32))
+    }
+}
+
+/// ESP32-C6 implementation of the shared `drivers.Gpio` service.
+pub layer Gpio.C6: drivers.Gpio needs { soc.Mmio } {
+    fn configure(pin: u8, cfg: drivers.GpioConfig) fails { drivers.GpioError } {
+        if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+        c6_gpio_pad_select_gpio(pin)
+        let input = cfg.mode is .Input | .InputOutput | .OpenDrain
+        let output = cfg.mode is .Output | .InputOutput | .OpenDrain
+        c6_gpio_set_input_enable(pin, input)
+        c6_gpio_set_pullup(pin, cfg.pull is .Up)
+        c6_gpio_set_pulldown(pin, cfg.pull is .Down)
+        c6_gpio_set_drive_strength(pin, cfg.drive.raw())
+        c6_gpio_set_open_drain(pin, cfg.mode is .OpenDrain)
+        c6_gpio_matrix_out_connect_gpio(pin)
+        if output && cfg.initial_high { c6_gpio_set_level(pin, true) }
+        c6_gpio_set_output_enable(pin, output)
+    }
+
+    fn write(pin: u8, high: bool) fails { drivers.GpioError } {
+        if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+        c6_gpio_set_level(pin, high)
+    }
+
+    fn read(pin: u8) -> bool fails { drivers.GpioError } {
+        if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+        c6_gpio_get_level(pin)
+    }
+
+    fn set_pull(pin: u8, pull: drivers.Pull) fails { drivers.GpioError } {
+        if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+        c6_gpio_set_pullup(pin, pull is .Up)
+        c6_gpio_set_pulldown(pin, pull is .Down)
+    }
+
+    fn set_open_drain(pin: u8, on: bool) fails { drivers.GpioError } {
+        if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+        c6_gpio_set_open_drain(pin, on)
+    }
+
+    fn set_input_enable(pin: u8, on: bool) fails { drivers.GpioError } {
+        if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+        c6_gpio_set_input_enable(pin, on)
+    }
+
+    fn set_output_enable(pin: u8, on: bool) fails { drivers.GpioError } {
+        if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+        c6_gpio_set_output_enable(pin, on)
+    }
+
+    fn set_interrupt(pin: u8, kind: soc.GpioIntr) fails { drivers.GpioError } {
+        if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+        if c6_gpio_pin_reg(pin) is .Some(addr) {
+            let v = soc.reg_read32(addr) & ~(0x7u32 << 7u32)
+            soc.reg_write32(addr, v | (kind.raw() << 7u32))
+        }
+    }
+
+    fn enable_interrupt(pin: u8, on: bool) fails { drivers.GpioError } {
+        if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+        if c6_gpio_pin_reg(pin) is .Some(addr) {
+            let v = soc.reg_read32(addr) & ~(0x1Fu32 << 13u32)
+            soc.reg_write32(addr, v | ((if on { 1u32 } else { 0u32 }) << 13u32))
+        }
+    }
+
+    fn interrupt_pending(pin: u8) -> bool fails { drivers.GpioError } {
+        if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+        (soc.reg_read32(C6_GPIO_PCPU_INT_REG) & (1u32 << pin.to_u32())) != 0u32
+    }
+
+    fn clear_interrupt(pin: u8) fails { drivers.GpioError } {
+        if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+        soc.reg_write32(C6_GPIO_STATUS_W1TC_REG, 1u32 << pin.to_u32())
+    }
+}

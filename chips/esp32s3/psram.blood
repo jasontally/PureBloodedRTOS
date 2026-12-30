@@ -1,0 +1,671 @@
+/// Live ESP32-S3 octal PSRAM bring-up and mapping.
+///
+/// Implements the ESP32-S3R8 octal (OPI DTR) PSRAM cold-start sequence using
+/// only `soc.Mmio` register operations: pad mux/drive, CS timing, OPI DTR mode
+/// programming of MR0, presence check, fixed 80 MHz DTR phase configuration, SPI0
+/// cache phase setup, and DCache resume.
+///
+/// The recommended data-bus virtual window is `PSRAM_VADDR_BASE` (0x3D000000,
+/// MMU index 256); the lower DROM window (0x3C000000+) is reserved for the app's
+/// flash-mapped `.drom.rodata`. Up to 256 pages (16 MiB) fit above the base.
+///
+/// Every function here is placed in `.iram1.text`: a flash-XIP app changes
+/// MSPI/cache state while fetching instructions from flash, so this code must
+/// keep executing from internal RAM when ICache is suspended.
+namespace esp32s3
+
+/// Recommended PSRAM virtual base (MMU entries 256..511; 16 MiB window).
+pub const PSRAM_VADDR_BASE: u64 = 0x3D00_0000u64
+pub const PSRAM_MMU_FIRST_INDEX: u64 = 256u64
+pub const PSRAM_PAGE_BYTES: u64 = 65_536u64
+pub const PSRAM_MAX_PAGES: u64 = 256u64
+/// Default Waveshare ESP32-S3R8 octal PSRAM size (8 MiB).
+pub const PSRAM_DEFAULT_BYTES: u64 = 8_388_608u64
+pub const PSRAM_DEFAULT_PAGES: u64 = 128u64
+/// Physical PSRAM address space base used in ESP32-S3 MMU entries.
+pub const PSRAM_PHYS_BASE: u64 = 0u64
+
+/// Data-bus MMU index for `base`, or None when `base` is outside the external
+/// RAM window or not 64 KiB aligned.
+@section(".iram1.text")
+pub fn psram_vaddr_index(base: u64) -> Option<u64> {
+    if base < soc.EXTRAM_DATA_LOW || base >= soc.EXTRAM_DATA_HIGH { return .None }
+    if (base & (PSRAM_PAGE_BYTES - 1u64)) != 0u64 { return .None }
+    .Some((base - soc.EXTRAM_DATA_LOW) / PSRAM_PAGE_BYTES)
+}
+
+/// Whether `first_index..first_index+pages` fits the 512-entry MMU table.
+@section(".iram1.text")
+pub fn psram_map_valid(first_index: u64, pages: u64) -> bool {
+    pages > 0u64 && pages <= soc.MMU_ENTRY_COUNT && first_index <= soc.MMU_ENTRY_COUNT - pages
+}
+
+/// Maps `pages` consecutive physical PSRAM pages from physical page 0 to
+/// `base`. Returns the number of pages mapped (0 on invalid geometry).
+@section(".iram1.text")
+pub fn psram_map_at(base: u64, pages: u64) -> u64 needs { soc.Mmio } {
+    psram_map_physical(base, PSRAM_PHYS_BASE, pages)
+}
+
+/// Maps `pages` from a chosen physical PSRAM base (64 KiB aligned) to `base`.
+@section(".iram1.text")
+pub fn psram_map_physical(base: u64, physical_base: u64, pages: u64) -> u64 needs { soc.Mmio } {
+    if pages == 0u64 || pages > PSRAM_MAX_PAGES { return 0u64 }
+    let Some(first) = psram_vaddr_index(base) else { return 0u64 }
+    if !psram_map_valid(first, pages) { return 0u64 }
+    if (physical_base & (PSRAM_PAGE_BYTES - 1u64)) != 0u64 { return 0u64 }
+    let phys_end: u64 = physical_base + pages * PSRAM_PAGE_BYTES
+    if phys_end < physical_base || phys_end > PSRAM_MAX_PAGES * PSRAM_PAGE_BYTES { return 0u64 }
+    let i: u64 = 0u64
+    while i < pages {
+        soc.mmu_map(first + i, physical_base + i * PSRAM_PAGE_BYTES, .Psram)
+        i += 1u64
+    }
+    pages
+}
+
+/// Whether the MMU table already contains mapped PSRAM pages (for example
+/// initialized by a preceding ESP-IDF bootloader). Does not probe the chip.
+@section(".iram1.text")
+pub fn psram_has_mapping() -> bool needs { soc.Mmio } {
+    let (pages, _) = runtime.mapped_psram()
+    pages > 0u64
+}
+
+/// Hardware presence probe: writes/reads a test word through an existing PSRAM
+/// mapping if one exists (safe after psram_init). Returns false when unmapped.
+@section(".iram1.text")
+pub fn psram_probe_mapped(base: u64) -> bool needs { soc.Mmio } {
+    let Some(first) = psram_vaddr_index(base) else { return false }
+    if first >= soc.MMU_ENTRY_COUNT { return false }
+    let raw: u32 = soc.mmu_read(first)
+    if !soc.mmu_entry_valid(raw) || !(soc.mmu_entry_target(raw) is .Psram) { return false }
+    let word: u32 = 0x5A6B_7C8Du32
+    soc.reg_write32(base, word)
+    soc.reg_read32(base) == word
+}
+
+/// Brings up octal PSRAM and maps `pages` pages at `base`.
+///
+/// Returns true when the mapping covers `pages` pages. When PSRAM is already
+/// initialized and mapped (e.g. booted under a PSRAM-initializing bootloader),
+/// the existing chip setup is reused and pages are mapped to `base`.
+/// For a cold Blood bootloader start, octal PSRAM hardware setup is performed
+/// by `psram_octal_init`; if that fails the function returns false.
+@section(".iram1.text")
+pub fn psram_init_and_map(base: u64, pages: u64) -> bool needs { soc.Mmio } {
+    if pages == 0u64 || pages > PSRAM_MAX_PAGES { return false }
+    let Some(first) = psram_vaddr_index(base) else { return false }
+    if !psram_map_valid(first, pages) { return false }
+    if !psram_has_mapping() {
+        if !psram_octal_init() { return false }
+    }
+    psram_map_at(base, pages) == pages
+}
+
+// ---------------------------------------------------------------------------
+// SPI_MEM register map and OPI DTR user transaction (SPI1 / SPI0).
+// ---------------------------------------------------------------------------
+
+priv const S1_CMD: u64 = soc.SPI1_BASE + 0x00u64
+priv const S1_ADDR: u64 = soc.SPI1_BASE + 0x04u64
+priv const S1_CTRL: u64 = soc.SPI1_BASE + 0x08u64
+priv const S1_CLOCK: u64 = soc.SPI1_BASE + 0x14u64
+priv const S1_USER: u64 = soc.SPI1_BASE + 0x18u64
+priv const S1_USER1: u64 = soc.SPI1_BASE + 0x1Cu64
+priv const S1_USER2: u64 = soc.SPI1_BASE + 0x20u64
+priv const S1_MOSI_DLEN: u64 = soc.SPI1_BASE + 0x24u64
+priv const S1_MISO_DLEN: u64 = soc.SPI1_BASE + 0x28u64
+priv const S1_MISC: u64 = soc.SPI1_BASE + 0x34u64
+priv const S1_CACHE_FCTRL: u64 = soc.SPI1_BASE + 0x3Cu64
+priv const S1_W0: u64 = soc.SPI1_BASE + 0x58u64
+priv const S1_DDR: u64 = soc.SPI1_BASE + 0xE0u64
+
+priv const S0_CTRL: u64 = soc.SPI0_BASE + 0x40u64
+priv const S0_SRAM_CMD: u64 = soc.SPI0_BASE + 0x44u64
+priv const S0_SRAM_DRD_CMD: u64 = soc.SPI0_BASE + 0x48u64
+priv const S0_SRAM_DWR_CMD: u64 = soc.SPI0_BASE + 0x4Cu64
+priv const S0_SRAM_CLK: u64 = soc.SPI0_BASE + 0x50u64
+priv const S0_TIMING_CALI: u64 = soc.SPI0_BASE + 0xA8u64
+priv const S0_DIN_MODE: u64 = soc.SPI0_BASE + 0xACu64
+priv const S0_DIN_NUM: u64 = soc.SPI0_BASE + 0xB0u64
+priv const S0_SMEM_TIMING_CALI: u64 = soc.SPI0_BASE + 0xBCu64
+priv const S0_SMEM_DIN_MODE: u64 = soc.SPI0_BASE + 0xC0u64
+priv const S0_SMEM_DIN_NUM: u64 = soc.SPI0_BASE + 0xC4u64
+priv const S0_SMEM_AC: u64 = soc.SPI0_BASE + 0xDCu64
+priv const S0_SMEM_DDR: u64 = soc.SPI0_BASE + 0xE4u64
+priv const S0_CORE_CLK_SEL: u64 = soc.SPI0_BASE + 0xECu64
+priv const S0_DATE: u64 = soc.SPI0_BASE + 0x3FCu64
+priv const S0_MISC: u64 = soc.SPI0_BASE + 0x34u64
+priv const S0_CACHE_FCTRL: u64 = soc.SPI0_BASE + 0x3Cu64
+priv const SYSTEM_CACHE_CONTROL_REG: u64 = soc.SYSTEM_BASE + 0x48u64
+priv const SYSTEM_DCACHE_CLK_ON: u32 = 1u32 << 2u32
+priv const SYSTEM_DCACHE_RESET: u32 = 1u32 << 3u32
+priv const EXTMEM_CACHE_WRAP_AROUND_CTRL_REG: u64 = soc.EXTMEM_BASE + 0x128u64
+priv const SENSITIVE_CACHE_DATAARRAY_CONNECT_1_REG: u64 = soc.SENSITIVE_BASE + 0x04u64
+priv const SENSITIVE_INTERNAL_SRAM_USAGE_1_REG: u64 = soc.SENSITIVE_BASE + 0x14u64
+
+priv const SPI_USR: u32 = 1u32 << 18u32
+priv const SPI_USR_COMMAND: u32 = 1u32 << 31u32
+priv const SPI_USR_ADDR: u32 = 1u32 << 30u32
+priv const SPI_USR_DUMMY: u32 = 1u32 << 29u32
+priv const SPI_USR_MISO: u32 = 1u32 << 28u32
+priv const SPI_USR_MOSI: u32 = 1u32 << 27u32
+priv const SPI_USER_PHASES: u32 = SPI_USR_COMMAND | SPI_USR_ADDR | SPI_USR_DUMMY
+    | SPI_USR_MISO | SPI_USR_MOSI
+priv const SPI_OPI_DTR_CTRL: u32 = (1u32 << 13u32) | (1u32 << 9u32) | (1u32 << 6u32)
+    | (1u32 << 5u32) | (1u32 << 4u32)
+priv const SPI_CMD_SPIN: u64 = 100_000u64
+
+priv const OPI_PSRAM_SYNC_READ: u32 = 0x0000u32
+priv const OPI_PSRAM_SYNC_WRITE: u32 = 0x8080u32
+priv const OPI_PSRAM_REG_READ: u32 = 0x4040u32
+priv const OPI_PSRAM_REG_WRITE: u32 = 0xC0C0u32
+priv const OCT_PSRAM_RD_DUMMY: u32 = 18u32
+priv const OCT_PSRAM_WR_DUMMY: u32 = 8u32
+priv const OCT_PSRAM_RD_REG_DUMMY: u32 = 8u32
+
+priv const MISC_CS1_ENABLE: u32 = 1u32
+priv const MISC_CS0_ENABLE: u32 = 2u32
+priv const CACHE_USR_CMD_4BYTE: u32 = 2u32
+
+@section(".iram1.text")
+priv fn pad_configure(pin: u8, func: u32, drv: u32) needs { soc.Mmio } {
+    let Some(addr) = soc.io_mux_addr(pin) else { return }
+    let v: u32 = soc.reg_read32(addr)
+    let cleared: u32 = v & ~((7u32 << 12u32) | (3u32 << 10u32) | (1u32 << 9u32)
+        | (1u32 << 8u32) | (1u32 << 7u32))
+    soc.reg_write32(addr, cleared | (func << 12u32) | ((drv & 3u32) << 10u32)
+        | (1u32 << 9u32) | (1u32 << 8u32))
+}
+
+@section(".iram1.text")
+priv fn psram_init_pins() needs { soc.Mmio } {
+    // Default ESP32-S3 SPI flash/PSRAM pads (matches ESP-IDF s_mspi_io_num_default).
+    pad_configure(26u8, 0u32, 3u32) // SPICS1 (PSRAM)
+    pad_configure(27u8, 0u32, 3u32) // SPIHD
+    pad_configure(28u8, 0u32, 3u32) // SPIWP
+    pad_configure(29u8, 0u32, 3u32) // SPICS0 (flash)
+    pad_configure(30u8, 0u32, 3u32) // SPICLK
+    pad_configure(31u8, 0u32, 3u32) // SPIQ
+    pad_configure(32u8, 0u32, 3u32) // SPID
+    pad_configure(33u8, 4u32, 3u32) // SPIIO4
+    pad_configure(34u8, 4u32, 3u32) // SPIIO5
+    pad_configure(35u8, 4u32, 3u32) // SPIIO6
+    pad_configure(36u8, 4u32, 3u32) // SPIIO7
+    pad_configure(37u8, 4u32, 3u32) // SPIDQS
+    // Route SPI_CLK pad drive strength through the MSPI date register for both
+    // flash and PSRAM phases.
+    let date: u32 = soc.reg_read32(S0_DATE)
+    let date_cleared: u32 = date & ~0x1Fu32
+    soc.reg_write32(S0_DATE, date_cleared | 0x1Fu32)
+}
+
+@section(".iram1.text")
+priv fn psram_set_cs_timing() needs { soc.Mmio } {
+    // User-mode CS bits and SPI1 CS timing fields (shared with flash config).
+    soc.reg_set_bits(S1_USER, (1u32 << 7u32) | (1u32 << 6u32))
+    let c2: u32 = soc.reg_read32(soc.SPI1_BASE + 0x10u64)
+    let c2_mask: u32 = (0x3Fu32 << 25u32) | (0x1Fu32 << 5u32) | 0x1Fu32
+    soc.reg_write32(soc.SPI1_BASE + 0x10u64,
+        (c2 & ~c2_mask) | (2u32 << 25u32) | (3u32 << 5u32) | 3u32)
+    let ac: u32 = soc.reg_read32(S0_SMEM_AC)
+    let mask: u32 = (0x3Fu32 << 25u32) | (0x1Fu32 << 7u32) | (0x1Fu32 << 2u32) | 0x3u32
+    let v: u32 = (ac & ~mask)
+        | (2u32 << 25u32) // CS hold delay: 2
+        | (3u32 << 7u32) // CS hold time: 3
+        | (3u32 << 2u32) // CS setup time: 3
+        | 0x3u32 // CS_HOLD | CS_SETUP
+    soc.reg_write32(S0_SMEM_AC, v)
+    // ECC is disabled: clear SRAM_ACE0_ATTR bit 8.
+    soc.reg_clear_bits(soc.SYSCON_BASE + 0x58u64, 1u32 << 8u32)
+}
+
+@section(".iram1.text")
+priv fn psram_wait_idle() -> bool needs { soc.Mmio } {
+    soc.reg_wait_mask(S1_CMD, SPI_USR, false, SPI_CMD_SPIN)
+}
+
+/// One SPI1 OPI DTR user transaction (command/address/dummy/data) mirroring
+/// the ESP32-S3 ROM `esp_rom_spi_cmd_config` + `esp_rom_spi_cmd_start` path.
+@section(".iram1.text")
+priv fn psram_spi_exec(cmd: u32, cmd_bits: u32, addr: u32, addr_bits: u32, dummy_bits: u32,
+    tx: [u8], mut rx: [u8]) -> bool needs { soc.Mmio }
+{
+    if !psram_wait_idle() { return false }
+    // OPI DTR mode on SPI1: oct command/address/input/output, fast read, DDR.
+    soc.reg_clear_bits(S1_CTRL, (1u32 << 24u32) | (1u32 << 23u32) | (1u32 << 20u32) | (1u32 << 14u32))
+    soc.reg_set_bits(S1_CTRL, SPI_OPI_DTR_CTRL)
+    soc.reg_clear_bits(S1_DDR, 1u32 << 4u32)
+    soc.reg_set_bits(S1_DDR, 1u32)
+
+    // Select CS1 (PSRAM); MISC bits are active-high disable bits.
+    let misc0: u32 = soc.reg_read32(S1_MISC)
+    soc.reg_write32(S1_MISC, (misc0 & ~3u32) | MISC_CS1_ENABLE)
+
+    let user_in: u32 = soc.reg_read32(S1_USER)
+    let user: u32 = user_in & ~SPI_USER_PHASES
+    let user1_in: u32 = soc.reg_read32(S1_USER1)
+    let user1: u32 = user1_in
+    let user2_in: u32 = soc.reg_read32(S1_USER2)
+    let user2: u32 = user2_in
+    let fctrl: u32 = soc.reg_read32(S1_CACHE_FCTRL)
+
+    if cmd_bits > 0u32 {
+        user |= SPI_USR_COMMAND
+        user2 = (user2 & 0x0FFF_FFFFu32) | ((cmd_bits - 1u32) << 28u32)
+        user2 = (user2 & 0xFFFF_0000u32) | (cmd & 0xFFFFu32)
+    } else {
+        user2 = user2 & 0x0FFF_FFFFu32
+    }
+
+    if addr_bits > 0u32 {
+        user |= SPI_USR_ADDR
+        user1 = (user1 & 0x03FF_FFFFu32) | ((addr_bits - 1u32) << 26u32)
+        soc.reg_write32(S1_ADDR, addr)
+        if addr_bits == 32u32 {
+            soc.reg_write32(S1_CACHE_FCTRL, fctrl | CACHE_USR_CMD_4BYTE)
+        } else {
+            soc.reg_write32(S1_CACHE_FCTRL, fctrl & ~CACHE_USR_CMD_4BYTE)
+        }
+    } else {
+        user1 = user1 & 0x03FF_FFFFu32
+        soc.reg_write32(S1_CACHE_FCTRL, fctrl & ~CACHE_USR_CMD_4BYTE)
+    }
+
+    let tx_bits: u32 = (tx.len() * 8u64).to_u32()
+    if tx_bits > 0u32 {
+        user |= SPI_USR_MOSI
+        let words: u64 = (tx.len() + 3u64) / 4u64
+        let w: u64 = 0u64
+        while w < words {
+            let word: u32 = 0u32
+            let j: u64 = 0u64
+            while j < 4u64 {
+                let idx: u64 = w * 4u64 + j
+                if idx < tx.len() {
+                    word |= tx[idx].to_u32() << (j.to_u32() * 8u32)
+                }
+                j += 1u64
+            }
+            soc.reg_write32(S1_W0 + w * 4u64, word)
+            w += 1u64
+        }
+        soc.reg_write32(S1_MOSI_DLEN, (tx_bits - 1u32) & 0x3FFu32)
+    } else {
+        soc.reg_write32(S1_MOSI_DLEN, 0u32)
+    }
+
+    let rx_bits: u32 = (rx.len() * 8u64).to_u32()
+    if rx_bits > 0u32 {
+        user |= SPI_USR_MISO
+        soc.reg_write32(S1_MISO_DLEN, (rx_bits - 1u32) & 0x3FFu32)
+    } else {
+        soc.reg_write32(S1_MISO_DLEN, 0u32)
+    }
+
+    if dummy_bits > 0u32 {
+        user |= SPI_USR_DUMMY
+        user1 = (user1 & ~0x3Fu32) | ((dummy_bits - 1u32) & 0x3Fu32)
+    } else {
+        user1 = user1 & ~0x3Fu32
+    }
+
+    soc.reg_write32(S1_USER, user)
+    soc.reg_write32(S1_USER1, user1)
+    soc.reg_write32(S1_USER2, user2)
+    soc.reg_write32(S1_CMD, SPI_USR)
+    if !psram_wait_idle() { return false }
+
+    // Restore CS0 selection for flash accesses.
+    let misc1: u32 = soc.reg_read32(S1_MISC)
+    soc.reg_write32(S1_MISC, (misc1 & ~3u32) | MISC_CS0_ENABLE)
+
+    if rx_bits > 0u32 {
+        let words: u64 = (rx.len() + 3u64) / 4u64
+        let w: u64 = 0u64
+        while w < words {
+            let word: u32 = soc.reg_read32(S1_W0 + w * 4u64)
+            let j: u64 = 0u64
+            while j < 4u64 {
+                let idx: u64 = w * 4u64 + j
+                if idx < rx.len() {
+                    rx[idx] = ((word >> (j.to_u32() * 8u32)) & 0xFFu32).to_u8()
+                }
+                j += 1u64
+            }
+            w += 1u64
+        }
+    }
+    true
+}
+
+@section(".iram1.text")
+priv fn psram_read_reg(addr: u32, extra_dummy: u32, mut rx: [u8]) -> bool needs { soc.Mmio } {
+    let empty: [u8; 0] = []
+    psram_spi_exec(OPI_PSRAM_REG_READ, 16u32, addr, 32u32,
+        OCT_PSRAM_RD_REG_DUMMY + extra_dummy, empty, mut rx)
+}
+
+@section(".iram1.text")
+priv fn psram_write_reg(addr: u32, value: u32, extra_dummy: u32) -> bool needs { soc.Mmio } {
+    let tx: [u8; 2] = [
+        (value & 0xFFu32).to_u8(),
+        ((value >> 8u32) & 0xFFu32).to_u8(),
+    ]
+    let empty: [u8; 0] = []
+    psram_spi_exec(OPI_PSRAM_REG_WRITE, 16u32, addr, 32u32, extra_dummy, tx, mut empty)
+}
+
+@section(".iram1.text")
+priv fn psram_sync_write(addr: u32, data: [u8], extra_dummy: u32) -> bool needs { soc.Mmio } {
+    let empty: [u8; 0] = []
+    psram_spi_exec(OPI_PSRAM_SYNC_WRITE, 16u32, addr, 32u32,
+        OCT_PSRAM_WR_DUMMY + extra_dummy, data, mut empty)
+}
+
+@section(".iram1.text")
+priv fn psram_sync_read(addr: u32, extra_dummy: u32, mut rx: [u8]) -> bool needs { soc.Mmio } {
+    let empty: [u8; 0] = []
+    psram_spi_exec(OPI_PSRAM_SYNC_READ, 16u32, addr, 32u32,
+        OCT_PSRAM_RD_DUMMY + extra_dummy, empty, mut rx)
+}
+
+@section(".iram1.text")
+priv fn psram_check_connected() -> (bool, u32) needs { soc.Mmio } {
+    let tx: [u8; 4] = [0x8Du8, 0x7Cu8, 0x6Bu8, 0x5Au8]
+    if !psram_sync_write(0u32, tx, 0u32) { return (false, 0u32) }
+    let rx: [u8; 4] = [0u8; 4]
+    if !psram_sync_read(0u32, 0u32, mut rx) { return (false, 0u32) }
+    let rx_word: u32 = rx[0u64].to_u32() | (rx[1u64].to_u32() << 8u32)
+        | (rx[2u64].to_u32() << 16u32) | (rx[3u64].to_u32() << 24u32)
+    let ok: bool = rx[0u64] == tx[0u64] && rx[1u64] == tx[1u64]
+        && rx[2u64] == tx[2u64] && rx[3u64] == tx[3u64]
+    (ok, rx_word)
+}
+
+// ---------------------------------------------------------------------------
+// Cache suspend/restore and MSPI clock/timing programming.
+// ---------------------------------------------------------------------------
+
+@section(".iram1.text")
+priv fn cache_suspend() -> (u32, u32, u32, u32) needs { soc.Mmio } {
+    let dc: u32 = soc.reg_read32(soc.EXTMEM_DCACHE_CTRL_REG)
+    let dc1: u32 = soc.reg_read32(soc.EXTMEM_DCACHE_CTRL1_REG)
+    let ic: u32 = soc.reg_read32(soc.EXTMEM_ICACHE_CTRL_REG)
+    let ic1: u32 = soc.reg_read32(soc.EXTMEM_ICACHE_CTRL1_REG)
+    soc.reg_write32(soc.EXTMEM_DCACHE_CTRL1_REG, dc1 | 3u32)
+    soc.reg_write32(soc.EXTMEM_DCACHE_CTRL_REG, dc & ~1u32)
+    soc.reg_write32(soc.EXTMEM_ICACHE_CTRL1_REG, ic1 | 3u32)
+    soc.reg_write32(soc.EXTMEM_ICACHE_CTRL_REG, ic & ~1u32)
+    (dc, dc1, ic, ic1)
+}
+
+@section(".iram1.text")
+priv fn cache_restore(state: (u32, u32, u32, u32)) needs { soc.Mmio } {
+    let (dc, dc1, ic, ic1) = state
+    soc.reg_write32(soc.EXTMEM_DCACHE_CTRL_REG, dc)
+    soc.reg_write32(soc.EXTMEM_DCACHE_CTRL1_REG, dc1)
+    soc.reg_write32(soc.EXTMEM_ICACHE_CTRL_REG, ic)
+    soc.reg_write32(soc.EXTMEM_ICACHE_CTRL1_REG, ic1)
+}
+
+@section(".iram1.text")
+priv fn mspi_set_core_clk(sel: u32) needs { soc.Mmio } {
+    let v: u32 = soc.reg_read32(S0_CORE_CLK_SEL)
+    soc.reg_write32(S0_CORE_CLK_SEL, (v & ~3u32) | (sel & 3u32))
+}
+
+@section(".iram1.text")
+priv fn mspi_clock_div(div: u32) -> u32 {
+    if div <= 1u32 { return 1u32 << 31u32 }
+    let n: u32 = div - 1u32
+    let h: u32 = (div / 2u32) - 1u32
+    n | ((h & 0xFFu32) << 8u32) | (((n & 0xFFu32)) << 16u32)
+}
+
+@section(".iram1.text")
+priv fn mspi_set_flash_clock(div: u32) needs { soc.Mmio } {
+    let reg: u32 = mspi_clock_div(div)
+    soc.reg_write32(soc.SPI0_BASE + 0x14u64, reg)
+    soc.reg_write32(S1_CLOCK, reg)
+}
+
+@section(".iram1.text")
+priv fn mspi_set_psram_clock(div: u32) needs { soc.Mmio } {
+    let reg: u32 = mspi_clock_div(div)
+    soc.reg_write32(S0_SRAM_CLK, reg)
+}
+
+@section(".iram1.text")
+priv fn mspi_clear_flash_tuning() needs { soc.Mmio } {
+    let dm: u32 = soc.reg_read32(S0_DIN_MODE)
+    soc.reg_write32(S0_DIN_MODE, dm & ~0x07FF_FFFFu32)
+    let dn: u32 = soc.reg_read32(S0_DIN_NUM)
+    soc.reg_write32(S0_DIN_NUM, dn & ~0x0003_FFFFu32)
+    let tc0: u32 = soc.reg_read32(S0_TIMING_CALI)
+    soc.reg_write32(S0_TIMING_CALI, tc0 & ~0x1Eu32)
+    let tc1: u32 = soc.reg_read32(soc.SPI1_BASE + 0xA8u64)
+    soc.reg_write32(soc.SPI1_BASE + 0xA8u64, tc1 & ~0x1Eu32)
+}
+
+@section(".iram1.text")
+priv fn mspi_clear_psram_tuning() needs { soc.Mmio } {
+    let dm: u32 = soc.reg_read32(S0_SMEM_DIN_MODE)
+    soc.reg_write32(S0_SMEM_DIN_MODE, dm & ~0x07FF_FFFFu32)
+    let dn: u32 = soc.reg_read32(S0_SMEM_DIN_NUM)
+    soc.reg_write32(S0_SMEM_DIN_NUM, dn & ~0x0003_FFFFu32)
+    let tc: u32 = soc.reg_read32(S0_SMEM_TIMING_CALI)
+    soc.reg_write32(S0_SMEM_TIMING_CALI, tc & ~0x1Eu32)
+}
+
+@section(".iram1.text")
+priv fn mspi_low_speed_early() needs { soc.Mmio } {
+    let state = cache_suspend()
+    mspi_set_core_clk(0u32) // MSPI core 80 MHz
+    mspi_set_flash_clock(4u32) // 20 MHz
+    mspi_set_psram_clock(4u32) // 20 MHz
+    mspi_clear_flash_tuning()
+    mspi_clear_psram_tuning()
+    cache_restore(state)
+}
+
+@section(".iram1.text")
+priv fn psram_set_din_config(mode: u32, num: u32) needs { soc.Mmio } {
+    let dm_in: u32 = soc.reg_read32(S0_SMEM_DIN_MODE)
+    let dm: u32 = dm_in & ~0x07FF_FFFFu32
+    let i: u32 = 0u32
+    while i < 9u32 {
+        dm |= (mode & 7u32) << (i * 3u32)
+        i += 1u32
+    }
+    // SPI0 SMEM DIN fields are shared with SPI1 cache timing (ESP-IDF mspi_timing_ll_set_psram_din_mode).
+    soc.reg_write32(S0_SMEM_DIN_MODE, dm)
+    let dn_in: u32 = soc.reg_read32(S0_SMEM_DIN_NUM)
+    let dn: u32 = dn_in & ~0x0003_FFFFu32
+    i = 0u32
+    while i < 9u32 {
+        dn |= (num & 3u32) << (i * 2u32)
+        i += 1u32
+    }
+    soc.reg_write32(S0_SMEM_DIN_NUM, dn)
+}
+
+@section(".iram1.text")
+priv fn psram_set_smem_extra_dummy(extra: u32) needs { soc.Mmio } {
+    let tc: u32 = soc.reg_read32(S0_SMEM_TIMING_CALI)
+    let v: u32 = tc & ~0x1Eu32
+    if extra > 0u32 {
+        v |= (1u32 << 1u32) | ((extra & 7u32) << 2u32)
+    }
+    soc.reg_write32(S0_SMEM_TIMING_CALI, v)
+}
+
+@section(".iram1.text")
+priv fn mspi_high_speed_early() needs { soc.Mmio } {
+    let state = cache_suspend()
+    mspi_set_core_clk(2u32) // MSPI core 160 MHz
+    mspi_set_flash_clock(2u32) // 80 MHz flash
+    mspi_set_psram_clock(2u32) // 80 MHz PSRAM
+    mspi_clear_flash_tuning()
+    // Fixed default sampling config (din_mode 0, din_num 0, extra_dummy 0).
+    // Ceiling: the ESP-IDF 14-point DTR sweep drives SPI1 user reads, whose
+    // sampling is not altered by the PSRAM DIN delay registers on this path;
+    // a one-word-per-page write/read probe passed at 80 MHz on one Waveshare
+    // ESP32-S3R8 board. This is not a timing-margin qualification. Upgrade
+    // path: sweep configs through mapped cache accesses or a full IDF
+    // timing-tuning port once hardware test hooks exist.
+    psram_set_din_config(0u32, 0u32)
+    psram_set_smem_extra_dummy(0u32)
+    cache_restore(state)
+}
+
+// ---------------------------------------------------------------------------
+// Public cold-start bring-up.
+// ---------------------------------------------------------------------------
+
+/// DCache mode register value for 64 KiB, 64-byte line cache, matching ROM
+/// `Cache_Set_DCache_Mode(CACHE_SIZE_FULL, ..., CACHE_LINE_SIZE_64B)`.
+priv fn dcache_ctrl_64k(ctrl: u32) -> u32 {
+    (ctrl & ~((1u32 << 2u32) | (3u32 << 3u32))) | (1u32 << 2u32) | (2u32 << 3u32)
+}
+
+/// DCache data-array connect value for banks 0 and 1 (64 KiB), matching ROM
+/// `Cache_Occupy_DCache_MEMORY(CACHE_MEMORY_DBANK0, CACHE_MEMORY_DBANK1)`.
+priv fn dcache_dataarray_64k(flat: u32) -> u32 {
+    (flat & ~0xF0u32) | 0x90u32
+}
+
+/// SRAM usage bits for the 64 KiB DCache bank pair (clears the single-bank
+/// bit set by the 32 KiB configuration).
+priv fn dcache_usage_64k(usage: u32) -> u32 {
+    usage & ~0x0Cu32
+}
+
+/// Cold-start octal PSRAM device initialization.
+///
+/// Programs MR0 (fixed latency, read latency 2, drive strength 0), verifies
+/// the device is connected, uses the fixed 160 MHz core / 80 MHz DTR phase configuration,
+/// installs the fixed SPI0 PSRAM cache phase configuration, and resumes
+/// DCache. Returns false when the PSRAM device does not answer or the result
+/// does not verify.
+@section(".iram1.text")
+pub fn psram_octal_init() -> bool needs { soc.Mmio } {
+    psram_octal_init_impl().0 == 0u32
+}
+
+@section(".iram1.text")
+priv fn psram_octal_init_impl() -> (u32, u32, u32) needs { soc.Mmio } {
+    psram_init_pins()
+    psram_set_cs_timing()
+    mspi_low_speed_early()
+
+    // Variable dummy on SPI1 and no DTR data swap, then OPI DTR MR access.
+    soc.reg_set_bits(S1_DDR, 1u32 << 1u32)
+    soc.reg_clear_bits(S1_DDR, (1u32 << 2u32) | (1u32 << 3u32))
+
+    let mr0: [u8; 2] = [0u8; 2]
+    if !psram_read_reg(0u32, 0u32, mut mr0) { return (1u32, 0u32, 0u32) }
+    let mr0_word: u32 = mr0[0u64].to_u32() | (mr0[1u64].to_u32() << 8u32)
+    // MR0: lt=1 (fixed latency), read_latency=2, drive_str=0; preserve rsvd.
+    let mr0_new: u32 = (mr0[0u64].to_u32() & 0xC0u32) | (1u32 << 5u32) | (2u32 << 2u32)
+    let mr0_out: u32 = mr0_new | (mr0[1u64].to_u32() << 8u32)
+    if !psram_write_reg(0u32, mr0_out, 0u32) { return (2u32, mr0_word, 0u32) }
+
+    let mr0_rb: [u8; 2] = [0u8; 2]
+    if !psram_read_reg(0u32, 0u32, mut mr0_rb) { return (9u32, mr0_word, 0u32) }
+    let mr0_rb_word: u32 = mr0_rb[0u64].to_u32() | (mr0_rb[1u64].to_u32() << 8u32)
+    if mr0_rb_word != mr0_out { return (9u32, mr0_word, mr0_rb_word) }
+
+    let (conn_ok, conn_word) = psram_check_connected()
+    if !conn_ok { return (3u32, mr0_rb_word, conn_word) }
+
+    let mr01: [u8; 2] = [0u8; 2]
+    if !psram_read_reg(0u32, 0u32, mut mr01) { return (4u32, mr0_word, 0u32) }
+    let mr01_word: u32 = mr01[0u64].to_u32() | (mr01[1u64].to_u32() << 8u32)
+    let vendor: u32 = mr01[1u64].to_u32() & 0x1Fu32
+    let mr23: [u8; 2] = [0u8; 2]
+    if !psram_read_reg(2u32, 0u32, mut mr23) { return (5u32, mr01_word, 0u32) }
+    let mr23_word: u32 = mr23[0u64].to_u32() | (mr23[1u64].to_u32() << 8u32)
+    let density: u32 = mr23[0u64].to_u32() & 0x07u32
+    let mr4: [u8; 1] = [0u8; 1]
+    if !psram_read_reg(4u32, 0u32, mut mr4) { return (6u32, mr01_word, mr23_word) }
+    let mr8: [u8; 1] = [0u8; 1]
+    if !psram_read_reg(8u32, 0u32, mut mr8) { return (7u32, mr01_word, mr23_word) }
+    if density != 1u32 && density != 3u32 && density != 5u32
+        && density != 6u32 && density != 7u32 {
+        return (8u32, mr01_word, mr23_word)
+    }
+    let _ = vendor
+
+    mspi_high_speed_early()
+    // Non-octal flash: SPI1 returns to flash mode with 32-bit user address off.
+    soc.reg_clear_bits(S1_CACHE_FCTRL, CACHE_USR_CMD_4BYTE)
+    soc.reg_write32(S1_DDR, 0u32)
+
+    // Configure SPI0 PSRAM cache phases (ESP-IDF s_config_psram_spi_phases).
+    let sctrl: u32 = soc.reg_read32(S0_CTRL)
+    let mask_addr: u32 = 0x3Fu32 << 14u32
+    let mask_rd: u32 = 0x3Fu32 << 6u32
+    let mask_wr: u32 = 0x3Fu32 << 22u32
+    let sctrl_new: u32 = sctrl
+    sctrl_new |= (1u32 << 20u32) | (1u32 << 5u32) | 1u32
+        | (1u32 << 4u32) | (1u32 << 3u32) | (1u32 << 21u32)
+    sctrl_new = (sctrl_new & ~mask_addr) | (31u32 << 14u32)
+    sctrl_new = (sctrl_new & ~mask_rd) | (17u32 << 6u32)
+    sctrl_new = (sctrl_new & ~mask_wr) | (7u32 << 22u32)
+    soc.reg_write32(S0_CTRL, sctrl_new)
+
+    let drd: u32 = soc.reg_read32(S0_SRAM_DRD_CMD)
+    soc.reg_write32(S0_SRAM_DRD_CMD,
+        (drd & ~((0xFu32 << 28u32) | 0xFFFFu32)) | (15u32 << 28u32) | OPI_PSRAM_SYNC_READ)
+    let dwr: u32 = soc.reg_read32(S0_SRAM_DWR_CMD)
+    soc.reg_write32(S0_SRAM_DWR_CMD,
+        (dwr & ~((0xFu32 << 28u32) | 0xFFFFu32)) | (15u32 << 28u32) | OPI_PSRAM_SYNC_WRITE)
+
+    let ddr_in: u32 = soc.reg_read32(S0_SMEM_DDR)
+    let ddr_new: u32 = (ddr_in & ~((1u32 << 3u32) | (1u32 << 2u32)))
+        | (1u32 << 1u32) | 1u32
+    soc.reg_write32(S0_SMEM_DDR, ddr_new)
+
+    let scmd: u32 = soc.reg_read32(S0_SRAM_CMD)
+    soc.reg_write32(S0_SRAM_CMD,
+        scmd | (1u32 << 22u32) | (1u32 << 21u32) | (1u32 << 20u32)
+            | (1u32 << 19u32) | (1u32 << 18u32))
+
+    // Configure and reset DCache like ROM_Boot_Cache_Init before enabling it:
+    // enable the DCache clock, assert DCache reset, then release reset.
+    let sysctl: u32 = soc.reg_read32(SYSTEM_CACHE_CONTROL_REG)
+    soc.reg_write32(SYSTEM_CACHE_CONTROL_REG, sysctl | SYSTEM_DCACHE_CLK_ON)
+    soc.reg_write32(SYSTEM_CACHE_CONTROL_REG, (sysctl | SYSTEM_DCACHE_CLK_ON) | SYSTEM_DCACHE_RESET)
+    soc.reg_write32(SYSTEM_CACHE_CONTROL_REG, (sysctl | SYSTEM_DCACHE_CLK_ON) & ~SYSTEM_DCACHE_RESET)
+    soc.reg_set_bits(soc.EXTMEM_CACHE_MMU_OWNER_REG, 0x00FF_FFFFu32)
+    // Cache_Occupy_DCache_MEMORY(DBANK0=1, DBANK1=2): occupy both 32 KiB
+    // data banks for a 64 KiB DCache. ROM encodes low bank in bits 5:4 and
+    // high bank in bits 7:6 (masked to 8 bits: 0x10 | 0x80 = 0x90), then
+    // updates SRAM usage bits 3:2 from the combined bank mask.
+    let flat: u32 = soc.reg_read32(SENSITIVE_CACHE_DATAARRAY_CONNECT_1_REG)
+    soc.reg_write32(SENSITIVE_CACHE_DATAARRAY_CONNECT_1_REG, dcache_dataarray_64k(flat))
+    let usage: u32 = soc.reg_read32(SENSITIVE_INTERNAL_SRAM_USAGE_1_REG)
+    soc.reg_write32(SENSITIVE_INTERNAL_SRAM_USAGE_1_REG, dcache_usage_64k(usage))
+    soc.reg_clear_bits(EXTMEM_CACHE_WRAP_AROUND_CTRL_REG, 3u32)
+    // Cache_Set_DCache_Mode(FULL 64 KiB, 8-way, 64 B line): size mode 1,
+    // block-size mode 2 (matches ESP-IDF CONFIG_ESP32S3_DATA_CACHE_64KB and
+    // DATA_CACHE_LINE_64B).
+    let ctrl: u32 = soc.reg_read32(soc.EXTMEM_DCACHE_CTRL_REG)
+    soc.reg_write32(soc.EXTMEM_DCACHE_CTRL_REG, dcache_ctrl_64k(ctrl))
+    soc.reg_write32(soc.EXTMEM_DCACHE_SYNC_ADDR_REG, 0u32)
+    soc.reg_write32(soc.EXTMEM_DCACHE_SYNC_SIZE_REG, 0u32)
+    soc.reg_set_bits(soc.EXTMEM_DCACHE_SYNC_CTRL_REG, 1u32)
+    if !soc.reg_wait_mask(soc.EXTMEM_DCACHE_SYNC_CTRL_REG, 1u32 << 3u32, true, 100_000u64) {
+        return (10u32, mr01_word, mr23_word)
+    }
+    // Enable SPI0 CS1 for PSRAM cache accesses (CS0 stays enabled for flash).
+    soc.reg_clear_bits(S0_MISC, 1u32 << 1u32)
+    // Enable SPI0 cache requests so cache fills can reach PSRAM/flash.
+    soc.reg_set_bits(S0_CACHE_FCTRL, 1u32)
+    // Cache_Resume_DCache(0): enable DCache and open core0/1 data buses.
+    soc.reg_set_bits(soc.EXTMEM_DCACHE_CTRL_REG, 1u32)
+    soc.reg_clear_bits(soc.EXTMEM_DCACHE_CTRL1_REG, 3u32)
+    (0u32, mr01_word, mr23_word)
+}

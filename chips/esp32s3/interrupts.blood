@@ -1,0 +1,238 @@
+/// Live interrupt wiring for runtime.InterruptTable, soc.interrupt, and the target port.
+///
+/// `runtime.InterruptTable` remains caller-owned. These helpers keep its registration/enable
+/// state synchronized with `std.port`'s CPU-interrupt table (whose ISR entry path dispatches
+/// hardware interrupts on the device) and with `soc.interrupt` peripheral routing.
+namespace esp32s3
+
+/// Registers `handler` for CPU interrupt `source` in both the caller's table and `std.port`.
+pub fn irq_attach(mut table: runtime.InterruptTable, source: u32, priority: u32, handler: fn(u32) -> ()) -> bool {
+    if !table.register(source, handler) { return false }
+    if !std.port.irq_register(source, priority, handler) {
+        let _ = table.unregister(source)
+        return false
+    }
+    true
+}
+
+/// Unregisters and disables CPU interrupt `source` in the table and the hardware port.
+pub fn irq_detach(mut table: runtime.InterruptTable, source: u32) -> bool {
+    if !table.unregister(source) { return false }
+    if runtime.irq_valid(source) {
+        std.port.irq_disable(source)
+        std.port.irq_unregister(source)
+    }
+    true
+}
+
+/// Enables CPU interrupt `source` in the table and masks it in on this core.
+pub fn irq_enable(mut table: runtime.InterruptTable, source: u32) -> bool {
+    if !table.enable(source) { return false }
+    std.port.irq_enable(source)
+    true
+}
+
+/// Disables CPU interrupt `source` in the table and masks it off on this core.
+pub fn irq_disable(mut table: runtime.InterruptTable, source: u32) -> bool {
+    if !table.disable(source) { return false }
+    std.port.irq_disable(source)
+    true
+}
+
+/// Clears a pending CPU interrupt on this core.
+pub fn irq_clear_pending(source: u32) {
+    if runtime.irq_valid(source) { std.port.irq_clear_pending(source) }
+}
+
+/// Attaches `handler` on `cpu_irq` and routes peripheral `peripheral_source` to it.
+///
+/// Does not enable the CPU interrupt; call `irq_enable` after the peripheral is configured.
+pub fn irq_route(mut table: runtime.InterruptTable, peripheral_source: u64, cpu_irq: u32, priority: u32, handler: fn(u32) -> ()) -> bool needs { soc.Mmio } {
+    if peripheral_source >= soc.INTR_SOURCE_COUNT { return false }
+    if !runtime.irq_valid(cpu_irq) { return false }
+    if cpu_irq == runtime.CROSSCORE_IRQ || cpu_irq == runtime.TICK_IRQ_CORE0 || cpu_irq == runtime.TICK_IRQ_CORE1 {
+        return false
+    }
+    if !irq_attach(mut table, cpu_irq, priority, handler) { return false }
+    soc.intr_route(peripheral_source, cpu_irq)
+    true
+}
+
+/// Disconnects a peripheral interrupt source from all CPU interrupts.
+pub fn irq_disconnect(peripheral_source: u64) needs { soc.Mmio } {
+    if peripheral_source < soc.INTR_SOURCE_COUNT {
+        soc.intr_disconnect(peripheral_source)
+    }
+}
+
+/// Starts the per-core CCOMPARE tick timer through `std.port`.
+pub fn tick_start(core: u32, hz: u32, handler: fn() -> ()) -> bool {
+    std.port.tick_timer_start(core, hz, handler)
+}
+
+/// Stops the per-core CCOMPARE tick timer through `std.port`.
+pub fn tick_stop(core: u32) {
+    std.port.tick_timer_stop(core)
+}
+
+/// Registers the cross-core yield handler on this core through `std.port`.
+pub fn crosscore_register(handler: fn() -> ()) {
+    std.port.register_crosscore_handler(handler)
+}
+
+/// Requests a cross-core yield on `core` through `std.port`.
+pub fn crosscore_send(core: u32) -> bool {
+    std.port.send_crosscore_yield(core)
+}
+
+
+/// Address of the per-core interrupt-matrix map register for `source`.
+/// Core 0 maps at INTERRUPT_BASE + source*4; core 1 adds 0x800.
+pub fn irq_map_addr(core: u32, source: u64) -> Option<u64> {
+    if core >= 2u32 || source >= soc.INTR_SOURCE_COUNT { return Option.None }
+    Option.Some(soc.INTERRUPT_BASE + core.to_u64() * 0x800u64 + source * 4u64)
+}
+
+/// Routes a peripheral source to a CPU interrupt on `core` (0 or 1). CPU IRQ 0
+/// and tick IRQs 6/15 are reserved by the target port; returns false for invalid
+/// or reserved selections.
+pub fn irq_route_core(core: u32, peripheral_source: u64, cpu_irq: u32) -> bool needs { soc.Mmio } {
+    if peripheral_source >= soc.INTR_SOURCE_COUNT || cpu_irq >= runtime.CPU_IRQ_COUNT { return false }
+    if cpu_irq == runtime.CROSSCORE_IRQ || cpu_irq == runtime.TICK_IRQ_CORE0 || cpu_irq == runtime.TICK_IRQ_CORE1 {
+        return false
+    }
+    match irq_map_addr(core, peripheral_source) {
+        .Some(addr) => {
+            soc.reg_write32(addr, cpu_irq & 0x1Fu32)
+            true
+        },
+        .None => false,
+    }
+}
+
+/// Disconnects `peripheral_source` on a specific core.
+pub fn irq_unroute_core(core: u32, peripheral_source: u64) -> bool needs { soc.Mmio } {
+    match irq_map_addr(core, peripheral_source) {
+        .Some(addr) => {
+            soc.reg_write32(addr, soc.CPU_INTR_INVALID)
+            true
+        },
+        .None => false,
+    }
+}
+
+@derive(Copy)
+pub struct LevelIrqSource {
+    pub source: u64,
+    pub handler: fn(u32) -> (),
+    pub enabled: bool,
+}
+
+/// Generic level-triggered interrupt group: multiple peripheral sources share
+/// one CPU interrupt on a selected core. The caller installs one dispatcher
+/// that calls `LevelIrqGroup.service` and acknowledges with `ack_cpu_irq`;
+/// pending sources retrigger until their peripheral handler clears status.
+pub struct LevelIrqGroup {
+    pub core: u32,
+    pub cpu_irq: u32,
+    pub sources: Vec<LevelIrqSource>,
+}
+
+pub fn level_irq_group_new(core: u32, cpu_irq: u32) -> Option<LevelIrqGroup> {
+    if core >= 2u32 || cpu_irq >= runtime.CPU_IRQ_COUNT { return Option.None }
+    if cpu_irq == runtime.CROSSCORE_IRQ || cpu_irq == runtime.TICK_IRQ_CORE0 || cpu_irq == runtime.TICK_IRQ_CORE1 {
+        return Option.None
+    }
+    Option.Some(LevelIrqGroup { core: core, cpu_irq: cpu_irq, sources: [] })
+}
+
+/// Adds a source to the group and routes it to the group's CPU interrupt.
+pub fn LevelIrqGroup.add_source(mut g: LevelIrqGroup, source: u64, handler: fn(u32) -> ()) -> bool needs { soc.Mmio } {
+    if source >= soc.INTR_SOURCE_COUNT { return false }
+    let i: u64 = 0u64
+    while i < g.sources.len() {
+        if g.sources[i].source == source { return false }
+        i += 1u64
+    }
+    if !irq_route_core(g.core, source, g.cpu_irq) { return false }
+    g.sources.push(LevelIrqSource { source: source, handler: handler, enabled: true })
+    true
+}
+
+/// Removes a source and disconnects it from the interrupt matrix.
+pub fn LevelIrqGroup.remove_source(mut g: LevelIrqGroup, source: u64) -> bool needs { soc.Mmio } {
+    let kept: Vec<LevelIrqSource> = []
+    let removed = false
+    let i: u64 = 0u64
+    while i < g.sources.len() {
+        let s = g.sources[i]
+        if s.source == source {
+            removed = true
+        } else {
+            kept.push(s)
+        }
+        i += 1u64
+    }
+    if !removed { return false }
+    g.sources = kept
+    irq_unroute_core(g.core, source)
+}
+
+pub fn LevelIrqGroup.enable_source(mut g: LevelIrqGroup, source: u64) -> bool {
+    let i: u64 = 0u64
+    while i < g.sources.len() {
+        if g.sources[i].source == source {
+            g.sources[i].enabled = true
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+pub fn LevelIrqGroup.disable_source(mut g: LevelIrqGroup, source: u64) -> bool {
+    let i: u64 = 0u64
+    while i < g.sources.len() {
+        if g.sources[i].source == source {
+            g.sources[i].enabled = false
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// CPU interrupt latch clear seam (hardware layer clears Intclear; tests fake it).
+pub service CpuIrqControl {
+    fn clear_pending(source: u32);
+}
+
+pub layer CpuIrqControl.Esp32: CpuIrqControl {
+    fn clear_pending(source: u32) {
+        irq_clear_pending(source)
+    }
+}
+
+/// Acknowledges/clears the CPU interrupt latch after servicing. Peripheral
+/// level status is owned by each source handler.
+pub fn LevelIrqGroup.ack_cpu_irq(g: LevelIrqGroup) needs { CpuIrqControl } {
+    CpuIrqControl.clear_pending(g.cpu_irq)
+}
+
+/// Services every enabled source that is currently pending. Returns the number
+/// of handlers invoked; pending sources remain pending until their handler clears
+/// the peripheral status, preserving level-triggered semantics.
+pub fn LevelIrqGroup.service(g: LevelIrqGroup) -> u32 needs { soc.Mmio } {
+    let count: u32 = 0u32
+    let i: u64 = 0u64
+    while i < g.sources.len() {
+        let s = g.sources[i]
+        if s.enabled && soc.intr_is_pending(s.source) {
+            let f = s.handler
+            f(s.source.to_u32())
+            count += 1u32
+        }
+        i += 1u64
+    }
+    count
+}

@@ -1,0 +1,25 @@
+/// Board backlight layer: LEDC PWM on GPIO5.
+namespace waveshare_esp32s3_touch_lcd_1_85c
+
+pub layer Backlight: bsp.Backlight needs { drivers.Ledc } {
+    fn init() fails { bsp.BoardError } {
+        let timer_cfg = drivers.LedcTimerConfig {
+            timer: BL_LEDC_TIMER
+            duty_bits: BL_DUTY_BITS
+            freq_hz: BL_FREQ_HZ
+        }
+        let _ = try { drivers.Ledc.configure_timer(timer_cfg)? } catch { _ => fail .Ledc }
+        let channel_cfg = drivers.LedcChannelConfig {
+            channel: BL_LEDC_CHANNEL
+            timer: BL_LEDC_TIMER
+            pin: BL_PWM_PIN
+            idle_high: false
+        }
+        let _ = try { drivers.Ledc.configure_channel(channel_cfg)? } catch { _ => fail .Ledc }
+    }
+
+    fn set_percent(percent: u32) fails { bsp.BoardError } {
+        let duty: u32 = bsp.backlight_duty(percent)
+        let _ = try { drivers.Ledc.set_duty(BL_LEDC_CHANNEL, duty)? } catch { _ => fail .Ledc }
+    }
+}

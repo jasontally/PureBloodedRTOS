@@ -1,0 +1,592 @@
+namespace runtime
+
+/// One recorded register word for the host MMIO mock.
+@derive(Copy, Eq, Show)
+priv struct RegWord {
+    addr: u64
+    value: u32
+}
+
+priv service MockMmioControl {
+    fn reset();
+    fn poke(addr: u64, value: u32);
+    fn peek(addr: u64) -> u32;
+}
+
+priv layer Mmio.Mock: soc.Mmio, MockMmioControl {
+    let state: std.sync.Shared<std.sync.Mutex<Vec<RegWord>>> =
+        std.sync.Shared.new_mutex<Vec<RegWord>>(Vec.new<RegWord>())
+
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<Vec<RegWord>, u32>(state, |mut st: Vec<RegWord>| -> u32 {
+            let out: u32 = 0u32
+            for w in st {
+                if w.addr == addr { out = w.value }
+            }
+            out
+        })
+    }
+
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<Vec<RegWord>, ()>(state, |mut st: Vec<RegWord>| {
+            let found = false
+            for w in mut st {
+                if w.addr == addr {
+                    w.value = value
+                    found = true
+                }
+            }
+            if !found { st.push(RegWord { addr: addr, value: value }) }
+        })
+    }
+
+    fn fence() {}
+
+    fn reset() {
+        std.sync.Shared.with_mutex<Vec<RegWord>, ()>(state, |mut st: Vec<RegWord>| {
+            st.clear()
+        })
+    }
+
+    fn poke(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<Vec<RegWord>, ()>(state, |mut st: Vec<RegWord>| {
+            let found = false
+            for w in mut st {
+                if w.addr == addr {
+                    w.value = value
+                    found = true
+                }
+            }
+            if !found { st.push(RegWord { addr: addr, value: value }) }
+        })
+    }
+
+    fn peek(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<Vec<RegWord>, u32>(state, |mut st: Vec<RegWord>| -> u32 {
+            let out: u32 = 0u32
+            for w in st {
+                if w.addr == addr { out = w.value }
+            }
+            out
+        })
+    }
+}
+
+@derive(Copy, Show)
+priv struct CpuMockState {
+    saved: u32
+    core: u32
+    in_isr: bool
+    cycles: u32
+    thread_ptr: u32
+    halted: bool
+    saves: u32
+    restores: u32
+    last_restore: u32
+    fences: u32
+}
+
+priv service CpuControl {
+    fn reset();
+    fn halted() -> bool;
+    fn restores() -> u32;
+    fn last_restore() -> u32;
+}
+
+priv layer Cpu.Mock: Cpu, CpuControl {
+    let state: std.sync.Shared<std.sync.Mutex<CpuMockState>> =
+        std.sync.Shared.new_mutex<CpuMockState>(CpuMockState {
+            saved: 0u32, core: 0u32, in_isr: false, cycles: 100u32,
+            thread_ptr: 0x1111_2222u32, halted: false, saves: 0u32, restores: 0u32,
+            last_restore: 0u32, fences: 0u32,
+        })
+
+    fn interrupt_save() -> u32 {
+        std.sync.Shared.with_mutex<CpuMockState, u32>(state, |mut st: CpuMockState| -> u32 {
+            st.saves += 1u32
+            let prior: u32 = 0x100u32 + st.saves
+            st.saved = prior
+            prior
+        })
+    }
+
+    fn interrupt_restore(value: u32) {
+        std.sync.Shared.with_mutex<CpuMockState, ()>(state, |mut st: CpuMockState| {
+            st.restores += 1u32
+            st.last_restore = value
+        })
+    }
+
+    fn core_id() -> u32 {
+        std.sync.Shared.with_mutex<CpuMockState, u32>(state, |mut st: CpuMockState| -> u32 { st.core })
+    }
+
+    fn in_isr() -> bool {
+        std.sync.Shared.with_mutex<CpuMockState, bool>(state, |mut st: CpuMockState| -> bool { st.in_isr })
+    }
+
+    fn cycle_count() -> u32 {
+        std.sync.Shared.with_mutex<CpuMockState, u32>(state, |mut st: CpuMockState| -> u32 { st.cycles })
+    }
+
+    fn thread_ptr() -> u32 {
+        std.sync.Shared.with_mutex<CpuMockState, u32>(state, |mut st: CpuMockState| -> u32 { st.thread_ptr })
+    }
+
+    fn set_thread_ptr(value: u32) {
+        std.sync.Shared.with_mutex<CpuMockState, ()>(state, |mut st: CpuMockState| {
+            st.thread_ptr = value
+        })
+    }
+
+    fn fence() {
+        std.sync.Shared.with_mutex<CpuMockState, ()>(state, |mut st: CpuMockState| {
+            st.fences += 1u32
+        })
+    }
+
+    fn halt() {
+        std.sync.Shared.with_mutex<CpuMockState, ()>(state, |mut st: CpuMockState| {
+            st.halted = true
+        })
+    }
+
+    fn reset() {
+        std.sync.Shared.with_mutex<CpuMockState, ()>(state, |mut st: CpuMockState| {
+            st.halted = false
+            st.saves = 0u32
+            st.restores = 0u32
+            st.last_restore = 0u32
+            st.core = 0u32
+            st.in_isr = false
+            st.thread_ptr = 0x1111_2222u32
+            st.cycles = 100u32
+            st.fences = 0u32
+        })
+    }
+
+    fn halted() -> bool {
+        std.sync.Shared.with_mutex<CpuMockState, bool>(state, |mut st: CpuMockState| -> bool { st.halted })
+    }
+
+    fn restores() -> u32 {
+        std.sync.Shared.with_mutex<CpuMockState, u32>(state, |mut st: CpuMockState| -> u32 { st.restores })
+    }
+
+    fn last_restore() -> u32 {
+        std.sync.Shared.with_mutex<CpuMockState, u32>(state, |mut st: CpuMockState| -> u32 { st.last_restore })
+    }
+
+}
+
+@derive(Copy, Show)
+priv struct TimeMockState {
+    now_ns: u64
+    slept_us: u64
+    sleep_calls: u64
+}
+
+priv service TimeControl {
+    fn reset();
+    fn advance_us(us: u64);
+    fn slept_us() -> u64;
+    fn sleep_calls() -> u64;
+}
+
+priv layer Time.Mock: Time, TimeControl {
+    let state: std.sync.Shared<std.sync.Mutex<TimeMockState>> =
+        std.sync.Shared.new_mutex<TimeMockState>(TimeMockState { now_ns: 0u64, slept_us: 0u64, sleep_calls: 0u64 })
+
+    fn now_ns() -> u64 {
+        std.sync.Shared.with_mutex<TimeMockState, u64>(state, |mut st: TimeMockState| -> u64 { st.now_ns })
+    }
+
+    fn sleep_us(us: u64) {
+        std.sync.Shared.with_mutex<TimeMockState, ()>(state, |mut st: TimeMockState| {
+            st.sleep_calls += 1u64
+            st.slept_us += us
+            st.now_ns += us * NS_PER_US
+        })
+    }
+
+    fn reset() {
+        std.sync.Shared.with_mutex<TimeMockState, ()>(state, |mut st: TimeMockState| {
+            st.now_ns = 0u64
+            st.slept_us = 0u64
+            st.sleep_calls = 0u64
+        })
+    }
+
+    fn advance_us(us: u64) {
+        std.sync.Shared.with_mutex<TimeMockState, ()>(state, |mut st: TimeMockState| {
+            st.now_ns += us * NS_PER_US
+        })
+    }
+
+    fn slept_us() -> u64 {
+        std.sync.Shared.with_mutex<TimeMockState, u64>(state, |mut st: TimeMockState| -> u64 { st.slept_us })
+    }
+
+    fn sleep_calls() -> u64 {
+        std.sync.Shared.with_mutex<TimeMockState, u64>(state, |mut st: TimeMockState| -> u64 { st.sleep_calls })
+    }
+}
+
+priv struct ConsoleMockState {
+    bytes: Vec<u8>
+}
+
+priv service ConsoleControl {
+    fn reset();
+    fn output() -> str fails { std.Malformed };
+}
+
+priv layer Console.Mock: Console, ConsoleControl {
+    let state: std.sync.Shared<std.sync.Mutex<ConsoleMockState>> =
+        std.sync.Shared.new_mutex<ConsoleMockState>(ConsoleMockState { bytes: Vec.new<u8>() })
+
+    fn write(text: str) {
+        std.sync.Shared.with_mutex<ConsoleMockState, ()>(state, |mut st: ConsoleMockState| {
+            st.bytes.push_bytes(std.bytes.of_str(text).view_of())
+        })
+    }
+
+    fn write_line(text: str) {
+        std.sync.Shared.with_mutex<ConsoleMockState, ()>(state, |mut st: ConsoleMockState| {
+            st.bytes.push_bytes(std.bytes.of_str(text).view_of())
+            st.bytes.push(10u8)
+        })
+    }
+
+    fn write_u64(value: u64) {
+        std.sync.Shared.with_mutex<ConsoleMockState, ()>(state, |mut st: ConsoleMockState| {
+            if value == 0u64 {
+                st.bytes.push(48u8)
+                return
+            }
+            let digits: [u8; 20] = [0u8; 20]
+            let x: u64 = value
+            let count: u64 = 0u64
+            while x > 0u64 {
+                let pos: u64 = 19u64 - count
+                digits[pos] = 48u8 + (x % 10u64).to_u8()
+                x = x / 10u64
+                count += 1u64
+            }
+            for j: u64 in (20u64 - count)..20u64 {
+                st.bytes.push(digits[j])
+            }
+        })
+    }
+
+    fn reset() {
+        std.sync.Shared.with_mutex<ConsoleMockState, ()>(state, |mut st: ConsoleMockState| {
+            st.bytes.clear()
+        })
+    }
+
+    fn output() -> str fails { std.Malformed } {
+        let raw: Vec<u8> = std.sync.Shared.with_mutex<ConsoleMockState, Vec<u8>>(
+            state, |mut st: ConsoleMockState| -> Vec<u8> { st.bytes.clone() })
+        std.bytes.to_str(raw)?
+    }
+}
+
+test "alignment helpers and valid alignments" {
+    assert align_up(0u64, 16u64) == 0u64
+    assert align_up(1u64, 16u64) == 16u64
+    assert align_up(16u64, 16u64) == 16u64
+    assert align_up(17u64, 16u64) == 32u64
+    assert align_up(7u64, 8u64) == 8u64
+    assert heap_align_valid(1u64) && heap_align_valid(4u64) && heap_align_valid(16u64)
+    assert heap_align_valid(32u64) && heap_align_valid(64u64)
+    assert !heap_align_valid(0u64) && !heap_align_valid(3u64) && !heap_align_valid(128u64)
+}
+
+test "heap allocates splits frees and coalesces" {
+    provide { Mmio.Mock } {
+        MockMmioControl.reset()
+        let base: u64 = 0x3FC8_8000u64
+        let size: u64 = 1024u64
+        let Some(heap) = Heap.init(base, size) else { assert false }
+        assert Heap.check(heap)
+        let p1 = heap.alloc(24u64, 16u64) ?? 0u64
+        assert p1 == base + HEAP_HEADER_BYTES
+        assert (p1 & (HEAP_ALIGN - 1u64)) == 0u64
+        let p2 = heap.alloc(100u64, 16u64) ?? 0u64
+        assert p2 >= p1 + HEAP_HEADER_BYTES + HEAP_ALIGN
+        assert (p2 & (HEAP_ALIGN - 1u64)) == 0u64
+        let st = heap.stats()
+        assert st.used_bytes == 64u64 + 128u64
+        assert st.total_bytes == 1024u64
+        assert st.free_blocks == 1u64
+        assert heap.free(p2)
+        assert !heap.free(p2)
+        assert !heap.free(p1 + 1u64)
+        assert heap.free(p1)
+        let st2 = heap.stats()
+        assert st2.used_bytes == 0u64
+        assert st2.free_bytes == size - HEAP_HEADER_BYTES
+        assert st2.blocks == 1u64
+        assert st2.free_blocks == 1u64
+        assert Heap.check(heap)
+        // Corrupt a free-list link: a lost free block must fail check.
+        let q1 = heap.alloc(16u64, 16u64) ?? 0u64
+        let q2 = heap.alloc(16u64, 16u64) ?? 0u64
+        assert q1 != q2
+        assert Heap.check(heap)
+        assert heap.free(q1)
+        assert Heap.check(heap)
+        MockMmioControl.poke((base + 2u64 * HEAP_MIN_BLOCK_BYTES) + OFF_NEXT, 0u32)
+        assert !Heap.check(heap)
+        // Restore by freeing the other block; free rebuilds the list.
+        assert heap.free(q2)
+        assert Heap.check(heap)
+        // Full-region allocation fits exactly, then fails.
+        let all = heap.alloc(size - HEAP_HEADER_BYTES, 16u64) ?? 0u64
+        assert all == base + HEAP_HEADER_BYTES
+        assert heap.alloc(1u64, 16u64) is .None
+        assert Heap.check(heap)
+    }
+}
+
+test "heap init rejects bad geometry and exhaustion returns none" {
+    provide { Mmio.Mock } {
+        MockMmioControl.reset()
+        assert Heap.init(0u64, 1024u64) is .None
+        assert Heap.init(0x3FC8_8001u64, 1024u64) is .None
+        assert Heap.init(0x3FC8_8000u64, 64u64) is .None
+        assert Heap.init(0xFFFF_FF00u64, 1024u64) is .None
+        let Some(heap) = Heap.init(0x3FC8_8000u64, 128u64) else { assert false }
+        assert heap.alloc(32u64, 64u64) is .Some(_)
+        assert heap.alloc(16u64, 16u64) is .None
+    }
+}
+
+priv fn rt_noop_handler(source: u32) {
+    let _ = source
+}
+
+test "heap alloc bounds a corrupt free-list cycle" {
+    provide { Mmio.Mock } {
+        MockMmioControl.reset()
+        let base: u64 = 0x3FC8_8000u64
+        let Some(heap) = Heap.init(base, 384u64) else { assert false }
+        let a = heap.alloc(16u64, 16u64) ?? 0u64
+        let b = heap.alloc(16u64, 16u64) ?? 0u64
+        let c = heap.alloc(16u64, 16u64) ?? 0u64
+        let _ = b
+        assert heap.free(a)
+        assert heap.free(c)
+        assert Heap.check(heap)
+        // Link the two free blocks into a two-node cycle.
+        MockMmioControl.poke((a - HEAP_HEADER_BYTES) + OFF_NEXT, (c - HEAP_HEADER_BYTES).to_u32())
+        MockMmioControl.poke((c - HEAP_HEADER_BYTES) + OFF_NEXT, (a - HEAP_HEADER_BYTES).to_u32())
+        // A request larger than either free block must traverse the cycle and fail.
+        assert heap.alloc(200u64, 64u64) is .None
+    }
+}
+
+test "interrupt constants follow the ESP32-S3 target contract" {
+    assert TICK_IRQ_CORE0 == 6u32
+    assert TICK_IRQ_CORE1 == 15u32
+    assert CROSSCORE_IRQ == 0u32
+    assert CORE_COUNT == 2u32
+}
+
+test "interrupt table register enable dispatch and unregister" {
+    let t: InterruptTable = InterruptTable.new()
+    assert !t.register(32u32, rt_noop_handler)
+    assert t.register(5u32, rt_noop_handler)
+    assert !t.register(5u32, rt_noop_handler)
+    assert t.is_registered(5u32)
+    assert !t.is_enabled(5u32)
+    assert !t.dispatch(5u32)
+    assert t.enable(5u32)
+    assert t.is_enabled(5u32)
+    assert t.dispatch(5u32)
+    assert !t.dispatch(6u32)
+    assert t.disable(5u32)
+    assert !t.dispatch(5u32)
+    assert t.unregister(5u32)
+    assert !t.is_registered(5u32)
+    assert !t.unregister(5u32)
+    assert !t.enable(32u32)
+    assert !t.disable(32u32)
+    assert !t.is_enabled(32u32)
+    assert t.enabled_mask() == 0u32
+}
+
+priv fn rt_clock_sleep_ms(ms: i64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(ms))
+}
+
+test "clock runtime adapter reads advances and sleeps" {
+    provide { Time.Mock, Clock.Runtime } {
+        TimeControl.reset()
+        assert std.sys.Clock.now() == 0u64
+        assert std.sys.Clock.wall().ns == 0i64
+        delay_ms(3u64)
+        assert TimeControl.slept_us() == 3000u64
+        assert TimeControl.sleep_calls() == 1u64
+        assert std.sys.Clock.now() == 3_000_000u64
+        rt_clock_sleep_ms(2i64)
+        assert TimeControl.slept_us() == 5000u64
+        let failed = try {
+            let _ = std.sys.Clock.zone_offset(std.time.Timestamp { ns: 0i64 })?
+            false
+        } catch { std.sys.IoError { .. } => true }
+        assert failed
+    }
+}
+
+test "time conversion helpers" {
+    assert ticks_to_ns(1_000_000u64, 1_000_000u32) == NS_PER_S
+    assert ticks_to_ns(1u64, 3u32) == 333_333_333u64
+    assert ns_to_ticks(NS_PER_S, 1_000_000u32) == 1_000_000u64
+    assert ns_to_ticks(333_333_333u64, 3u32) == 0u64
+    assert us_to_ns(5u64) == 5000u64
+    assert mhz_to_hz(80u32) == 80_000_000u32
+    assert cycle_delta(0xFFFF_FFF0u32, 0x10u32) == 0x20u32
+    assert cycles_to_ns(1_000_000u32, 1u32) == 1_000_000_000u64
+}
+
+test "platform helpers use cpu service and restore critical state" {
+    provide { Cpu.Mock } {
+        CpuControl.reset()
+        assert core() == 0u32
+        assert !in_isr()
+        assert cycles() == 100u32
+        assert thread_ptr() == 0x1111_2222u32
+        set_thread_ptr(0xABCD_0001u32)
+        assert thread_ptr() == 0xABCD_0001u32
+        fence()
+        let a = critical_enter()
+        let b = critical_enter()
+        assert a != b
+        critical_exit(b)
+        critical_exit(a)
+        assert CpuControl.restores() == 2u32
+        assert CpuControl.last_restore() == 0x101u32
+        let ran = without_interrupts() { core() + 1u32 }
+        assert ran == 1u32
+        assert CpuControl.restores() == 3u32
+        let id = current_thread()
+        assert id.core == 0u32 && id.thread_ptr == 0xABCD_0001u32
+        assert on_core(0u32) && !on_core(1u32)
+        assert core_valid(0u32) && core_valid(1u32) && !core_valid(2u32)
+    }
+}
+
+test "panic formats reports and halts" {
+    provide { Cpu.Mock, Console.Mock } {
+        CpuControl.reset()
+        ConsoleControl.reset()
+        panic_message(.Trap, "bad state")
+        assert CpuControl.halted()
+        assert ConsoleControl.output()? == "PANIC [Trap] core 0: bad state\n"
+        CpuControl.reset()
+        ConsoleControl.reset()
+        panic_oom(128u64)
+        assert CpuControl.halted()
+        assert ConsoleControl.output()? == "PANIC [OutOfMemory] core 0: allocation of 128 bytes failed\n"
+    }
+}
+
+test "std sys stdio adapter forwards to console and rejects stdin" {
+    provide { Console.Mock, Stdio.FromConsole } {
+        ConsoleControl.reset()
+        std.sys.Stdio.eprintln("hello")
+        std.sys.Stdio.write_out(std.bytes.of_str("out"))?
+        assert ConsoleControl.output()? == "hello\nout"
+        let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+        let failed = try {
+            let _ = std.sys.Stdio.read_in(mut bytes)?
+            false
+        } catch { std.sys.IoError { .. } => true }
+        assert failed
+        assert !std.sys.Stdio.is_tty(1i32)
+    }
+}
+
+test "machine probe decodes reset clocks caches and psram" {
+    provide { Mmio.Mock } {
+        MockMmioControl.reset()
+        // RTC reset state: PRO power-on (0x01), APP core-sw (0x03 << 6).
+        MockMmioControl.poke(soc.RTC_CNTL_RESET_STATE_REG, 0x01u32 | (0x03u32 << 6u32))
+        // SYSCLK_CONF: PLL (1 << 10), divider 3 -> field 2.
+        MockMmioControl.poke(soc.SYSTEM_SYSCLK_CONF_REG, (1u32 << 10u32) | 2u32)
+        // CPU_PER_CONF: Mhz160 -> CPUPERIOD_SEL 1 (bits 0..1).
+        MockMmioControl.poke(soc.SYSTEM_CPU_PER_CONF_REG, 1u32)
+        MockMmioControl.poke(soc.EXTMEM_ICACHE_CTRL_REG, 1u32)
+        MockMmioControl.poke(soc.EXTMEM_DCACHE_CTRL_REG, 1u32)
+        // Two valid PSRAM MMU entries at indices 0 and 1.
+        let psram_raw: u32 = soc.MMU_ENTRY_TYPE_BIT
+        MockMmioControl.poke(soc.MMU_TABLE_BASE, psram_raw)
+        MockMmioControl.poke(soc.MMU_TABLE_BASE + 4u64, psram_raw)
+        let info = probe_machine()
+        assert info.pro_reset is .PowerOn
+        assert info.app_reset is .CoreSw
+        assert info.cpu_source is .Some(.Pll)
+        assert info.pll_freq is .Some(.Mhz160)
+        assert info.pre_divider == 3u32
+        assert info.icache_enabled && info.dcache_enabled
+        assert info.mmu_psram_pages == 2u64
+        assert info.psram_bytes == 131_072u64
+        assert psram_region_valid(10u64, 2u64, 0x3C00_0000u64)
+        assert !psram_region_valid(512u64, 1u64, 0x3C00_0000u64)
+        assert !psram_region_valid(511u64, 2u64, 0x3C00_0000u64)
+        assert !psram_region_valid(0u64, 1u64, 0x3C00_0001u64)
+        assert !psram_region_valid(0u64, 1u64, 0x1000_0000u64)
+        assert !psram_region_valid(0u64, 0u64, 0x3C00_0000u64)
+        // Map two more PSRAM pages at index 10.
+        assert map_psram_region(10u64, 2u64, 0x3C00_0000u64) == 2u64
+        let raw0: u32 = soc.mmu_read(10u64)
+        assert soc.mmu_entry_valid(raw0) && soc.mmu_entry_target(raw0) is .Psram
+        assert soc.mmu_decode_page_addr(raw0) == 0x3C00_0000u64
+        let raw1: u32 = soc.mmu_read(11u64)
+        assert soc.mmu_decode_page_addr(raw1) == 0x3C01_0000u64
+        let (pages, bytes) = mapped_psram()
+        assert pages == 4u64 && bytes == 262_144u64
+    }
+}
+
+test "enable peripherals sets clock and clears reset" {
+    provide { Mmio.Mock } {
+        MockMmioControl.reset()
+        let periphs: [soc.Periph] = [soc.Periph.Uart, soc.Periph.Timerg]
+        assert enable_peripherals(periphs) == 2u64
+        assert soc.periph_clk_enabled(.Uart)
+        assert soc.periph_clk_enabled(.Timerg)
+        assert !soc.periph_clk_enabled(.Spi2)
+        soc.periph_reset_assert(.Uart)
+        assert (MockMmioControl.peek(soc.SYSTEM_PERIP_RST_EN0_REG) & (1u32 << 2u32)) != 0u32
+        assert enable_peripherals([soc.Periph.Uart]) == 1u64
+        assert (MockMmioControl.peek(soc.SYSTEM_PERIP_RST_EN0_REG) & (1u32 << 2u32)) == 0u32
+        assert soc.periph_clk_enabled(.Uart)
+    }
+}
+test "memory capability validates owned ranges against the root map" {
+    let m = std.mem.MemoryMap.empty()
+    assert std.mem.MemoryMap.add(mut m, 0x1000u64, 0x2000u64)
+    assert std.mem.MemoryMap.add(mut m, 0x4000u64, 0x1000u64)
+    assert !std.mem.MemoryMap.add(mut m, 0x2000u64, 0x100u64)
+    assert !std.mem.MemoryMap.add(mut m, 0x5000u64, 0u64)
+    assert !std.mem.MemoryMap.add(mut m, 0xFFFF_FFFF_FFFF_FF00u64, 0x200u64)
+    assert std.mem.MemoryMap.count(m) == 2u64
+    assert std.mem.MemoryMap.contains(m, 0x1000u64, 0x2000u64, 64u64)
+    assert std.mem.MemoryMap.contains(m, 0x1100u64, 0x100u64, 16u64)
+    assert !std.mem.MemoryMap.contains(m, 0x2000u64, 0x1001u64, 1u64)
+    assert !std.mem.MemoryMap.contains(m, 0x1004u64, 16u64, 8u64)
+    assert !std.mem.MemoryMap.contains(m, 0x1000u64, 0u64, 1u64)
+    provide { std.mem.AddressedMemory.Regions(m), Memory.Live } {
+        assert Memory.contains(0x1000u64, 0x2000u64, 64u64)
+        assert !Memory.contains(0x3000u64, 0x10u64, 1u64)
+        let Some(owned) = Memory.open(0x1100u64, 0x200u64, 16u64) else { assert false; return }
+        assert std.mem.OwnedMemory.base(owned) == 0x1100u64
+        assert std.mem.OwnedMemory.bytes(owned) == 0x200u64
+        assert Memory.open(0x1108u64, 0x100u64, 16u64) is .None
+        assert Memory.open(0x4200u64, 0x200u64, 16u64) is .Some(_)
+        assert Memory.open(0x5000u64, 0x10u64, 8u64) is .None
+    }
+}

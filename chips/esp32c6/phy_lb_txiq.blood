@@ -1,0 +1,88 @@
+/// Pure-Blood ESP32-C6 LO TXIQ helpers from libphy phy_rx_cal.o and ROM:
+/// `get_iq_value` and `set_lb_txiq_new` (uses c6_rom_txiq_set_reg from
+/// phy_cal_leaves.blood).
+namespace esp32c6
+
+/// `get_iq_value(out2, value)` from phy_rx_cal.o: h=sign8((value>>7)&0xFF);
+/// lo=h&0x3F, subtract 64 if h&0x20; l=sign8(value&0xFF); hi=l&0x7F,
+/// subtract 128 if l&0x40. Returns [lo,hi] signed bytes.
+pub fn c6_rom_get_iq_value(value: u32) -> [i8; 2] {
+    let h_u: u32 = (value >> 7u32) & 0xFFu32
+    let h: i32 = if h_u >= 0x80u32 { h_u.to_i32() - 256i32 } else { h_u.to_i32() }
+    let mut_lo: i32 = h & 0x3Fi32
+    let lo: i32 = if (h & 0x20i32) != 0i32 { mut_lo - 64i32 } else { mut_lo }
+    let l_u: u32 = value & 0xFFu32
+    let l: i32 = if l_u >= 0x80u32 { l_u.to_i32() - 256i32 } else { l_u.to_i32() }
+    let mut_hi: i32 = l & 0x7Fi32
+    let hi: i32 = if (l & 0x40i32) != 0i32 { mut_hi - 128i32 } else { mut_hi }
+    [lo.to_i8(), hi.to_i8()]
+}
+
+/// `set_lb_txiq_new(value)` from phy_rx_cal.o: iq=get_iq_value(value);
+/// txiq_set_reg(iq[0],1); txiq_set_reg(sign8(iq[1]-4),0). Returns iq pair.
+pub fn c6_rom_set_lb_txiq_new(value: u32) -> [i8; 2] needs { soc.Mmio } {
+    let iq: [i8; 2] = c6_rom_get_iq_value(value)
+    let _ = c6_rom_txiq_set_reg(iq[0u64].to_i32(), true)
+    let v: i32 = iq[1u64].to_i32() - 4i32
+    let low: u32 = v.to_u32() & 0xFFu32
+    let s: i32 = if low >= 0x80u32 { low.to_i32() - 256i32 } else { low.to_i32() }
+    let _ = c6_rom_txiq_set_reg(s, false)
+    iq
+}
+
+@derive(Copy)
+priv struct LbTxiqMockState {
+    reg: u32,
+    writes: u32,
+}
+
+priv service LbTxiqMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer LbTxiqMockMmio: soc.Mmio, LbTxiqMock {
+    let state: std.sync.Shared<std.sync.Mutex<LbTxiqMockState>> =
+        std.sync.Shared.new_mutex<LbTxiqMockState>(LbTxiqMockState { reg: 0xFFFF_FFFFu32, writes: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<LbTxiqMockState, u32>(state, |mut s: LbTxiqMockState| -> u32 {
+            if addr == C6_PHY_IQ_SWAP_REG { return s.reg }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<LbTxiqMockState, ()>(state, |mut s: LbTxiqMockState| {
+            if addr == C6_PHY_IQ_SWAP_REG { s.reg = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<LbTxiqMockState, ()>(state, |mut s: LbTxiqMockState| {
+            s.reg = 0xFFFF_FFFFu32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<LbTxiqMockState, u32>(state, |mut s: LbTxiqMockState| -> u32 {
+            if kind == 0u32 { return s.reg }
+            s.writes
+        })
+    }
+}
+
+test "C6 ROM get_iq_value, txiq_set_reg, set_lb_txiq_new" {
+    let iq = c6_rom_get_iq_value(0x44u32)
+    assert iq[0] == 0i8
+    assert iq[1] == -60i8
+    provide { LbTxiqMockMmio } {
+        LbTxiqMock.reset()
+        assert c6_rom_txiq_set_reg(100i32, true) == 31i32
+        assert LbTxiqMock.get(0u32) == 0xFFFF_FFDFu32
+        LbTxiqMock.reset()
+        let r = c6_rom_set_lb_txiq_new(0x44u32)
+        assert r[0] == 0i8
+        assert r[1] == -60i8
+        assert LbTxiqMock.get(0u32) == 0xFFFF_F040u32
+        assert LbTxiqMock.get(1u32) == 2u32
+    }
+}

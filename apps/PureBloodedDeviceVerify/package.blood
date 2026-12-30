@@ -1,0 +1,16 @@
+Package {
+    name: "purebloodeddeviceverify"
+    version: "0.1.0"
+    entry: "purebloodeddeviceverify.main"
+    deps: [
+        Dep { name: "purebloodedrtos", caps: [.Stdio] }
+        Dep { name: "bsp" }
+        Dep { name: "waveshare_esp32c6_touch_amoled_1_8" }
+        Dep { name: "esp32c6" }
+        Dep { name: "drivers" }
+        Dep { name: "runtime" }
+        Dep { name: "soc" }
+        Dep { name: "flac", source: .Blood }
+    ]
+    caps: [.Stdio]
+}

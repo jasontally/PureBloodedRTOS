@@ -1,0 +1,109 @@
+/// Pure-Blood ESP32-C6 register_chipv7_phy leaves: ROM `phy_byte_to_word`,
+/// `phy_set_mac_data` (with explicit mac8 input), and `phy_get_xtal_freq`.
+namespace esp32c6
+
+pub const C6_XTAL_FREQ_REG: u64 = 0x6009_6130u64
+
+/// `phy_byte_to_word(a0)` from C6 ROM (0x40002eba): little-endian u32 from
+/// four bytes.
+pub fn c6_rom_phy_byte_to_word(b: [u8; 4]) -> u32 {
+    b[0u64].to_u32() | (b[1u64].to_u32() << 8u32) | (b[2u64].to_u32() << 16u32) | (b[3u64].to_u32() << 24u32)
+}
+
+/// `phy_set_mac_data(a0=buf, a1=word)` from phy_init.o: writes word
+/// little-endian at buf[0..4], calls phy_get_mac_addr into 8 bytes, copies
+/// those 8 bytes to buf[4..12]. Blood takes the 8 MAC bytes explicitly and
+/// returns the 12-byte result (slice prefix).
+pub fn c6_rom_phy_set_mac_data(word: u32, mac8: [u8; 8]) -> [u8; 12] {
+    let out: [u8; 12] = [
+        (word & 0xFFu32).to_u8(), ((word >> 8u32) & 0xFFu32).to_u8(),
+        ((word >> 16u32) & 0xFFu32).to_u8(), ((word >> 24u32) & 0xFFu32).to_u8(),
+        mac8[0u64], mac8[1u64], mac8[2u64], mac8[3u64],
+        mac8[4u64], mac8[5u64], mac8[6u64], mac8[7u64],
+    ]
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub struct XtalFreqResult {
+    pub param_51: u8,
+    pub ret: u32,
+}
+
+/// `phy_get_xtal_freq()` from phy_init.o .iram1: calls external
+/// rtc_clk_xtal_freq_get (explicit xtal_mhz input); maps 32->2, 26->1, else0
+/// and stores it at phy_param+0x51 (returned); updates 0x60096130 low byte to
+/// (xtal_mhz-1)&0xFF preserving other bits; returns (xtal_mhz-1)&0xFF.
+pub fn c6_phy_get_xtal_freq(xtal_mhz: u32) -> XtalFreqResult needs { soc.Mmio } {
+    let flag: u8 = if xtal_mhz == 32u32 { 2u8 } else if xtal_mhz == 26u32 { 1u8 } else { 0u8 }
+    let old = soc.reg_read32(C6_XTAL_FREQ_REG)
+    let low: u32 = xtal_mhz.wrapping_sub(1u32) & 0xFFu32
+    soc.reg_write32(C6_XTAL_FREQ_REG, (old & 0xFFFF_FF00u32) | low)
+    XtalFreqResult { param_51: flag, ret: low }
+}
+
+@derive(Copy)
+priv struct XtalMockState {
+    reg: u32,
+    writes: u32,
+}
+
+priv service XtalMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer XtalMockMmio: soc.Mmio, XtalMock {
+    let state: std.sync.Shared<std.sync.Mutex<XtalMockState>> =
+        std.sync.Shared.new_mutex<XtalMockState>(XtalMockState { reg: 0x1234_5678u32, writes: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<XtalMockState, u32>(state, |mut s: XtalMockState| -> u32 {
+            if addr == C6_XTAL_FREQ_REG { return s.reg }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<XtalMockState, ()>(state, |mut s: XtalMockState| {
+            if addr == C6_XTAL_FREQ_REG { s.reg = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<XtalMockState, ()>(state, |mut s: XtalMockState| {
+            s.reg = 0x1234_5678u32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<XtalMockState, u32>(state, |mut s: XtalMockState| -> u32 {
+            if kind == 0u32 { return s.reg }
+            s.writes
+        })
+    }
+}
+
+test "C6 phy_byte_to_word, phy_set_mac_data, phy_get_xtal_freq" {
+    assert c6_rom_phy_byte_to_word([0x78u8, 0x56u8, 0x34u8, 0x12u8]) == 0x1234_5678u32
+    let mac: [u8; 8] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+    let out = c6_rom_phy_set_mac_data(0x1122_3344u32, mac)
+    assert out[0u64] == 0x44u8
+    assert out[1u64] == 0x33u8
+    assert out[2u64] == 0x22u8
+    assert out[3u64] == 0x11u8
+    assert out[4u64] == 1u8
+    assert out[11u64] == 8u8
+    provide { XtalMockMmio } {
+        XtalMock.reset()
+        let r = c6_phy_get_xtal_freq(32u32)
+        assert r == XtalFreqResult { param_51: 2u8, ret: 31u32 }
+        assert XtalMock.get(0u32) == 0x1234_561Fu32
+        XtalMock.reset()
+        let r2 = c6_phy_get_xtal_freq(26u32)
+        assert r2 == XtalFreqResult { param_51: 1u8, ret: 25u32 }
+        assert XtalMock.get(0u32) == 0x1234_5619u32
+        XtalMock.reset()
+        let r3 = c6_phy_get_xtal_freq(40u32)
+        assert r3 == XtalFreqResult { param_51: 0u8, ret: 39u32 }
+        assert XtalMock.get(0u32) == 0x1234_5627u32
+    }
+}

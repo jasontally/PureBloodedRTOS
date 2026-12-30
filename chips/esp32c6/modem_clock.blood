@@ -1,0 +1,174 @@
+/// ESP32-C6 modem/PHY power and clock enable (pure-Blood counterpart of the
+/// power/clock portion of esp_phy_enable / esp_wifi_bt_power_domain_on).
+/// Hardware probe: PHY/BB register writes stay masked until these clocks,
+/// memory force-ups, and PMU clock-power bits are applied.
+/// Addresses/fields come from IDF C6 headers
+/// components/soc/esp32c6/include/modem/{modem_syscon,modem_lpcon}_reg.h,
+/// components/soc/esp32c6/include/modem/{modem_syscon,modem_lpcon}_struct.h,
+/// components/hal/esp32c6/include/hal/modem_syscon_ll.h,
+/// components/esp_hw_support/modem/port/esp32c6/modem_clock_impl.c,
+/// components/soc/esp32c6/include/modem/reg_base.h (LPCON base), and
+/// components/soc/esp32c6/register/soc/pmu_reg.h (PMU fields).
+/// PMU base 0x600B0000 and PMU register offsets are from pmu_reg.h; SYSCON/LPCON
+/// bases are from components/soc/esp32c6/include/modem/reg_base.h.
+namespace esp32c6
+
+pub const C6_PMU_BASE: u64 = 0x600B_0000u64
+pub const C6_PMU_HP_ACTIVE_DIG_POWER_REG: u64 = C6_PMU_BASE + 0x00u64
+pub const C6_PMU_HP_ACTIVE_ICG_HP_FUNC_REG: u64 = C6_PMU_BASE + 0x04u64
+pub const C6_PMU_HP_ACTIVE_ICG_HP_APB_REG: u64 = C6_PMU_BASE + 0x08u64
+pub const C6_PMU_HP_ACTIVE_HP_CK_POWER_REG: u64 = C6_PMU_BASE + 0x14u64
+pub const C6_PMU_HP_ACTIVE_BIAS_REG: u64 = C6_PMU_BASE + 0x18u64
+pub const C6_PMU_HP_ACTIVE_XTAL_REG: u64 = C6_PMU_BASE + 0x30u64
+pub const C6_PMU_IMM_MODEM_ICG_REG: u64 = C6_PMU_BASE + 0xDCu64
+pub const C6_PMU_RF_PWC_REG: u64 = C6_PMU_BASE + 0x154u64
+/// PMU_HP_ACTIVE_HP_CK_POWER bits 30:28: XPD_BBPLL (30), XPD_BBPLL_I2C (29),
+/// XPD_BB_I2C (28).
+pub const C6_PMU_HP_CK_POWER_MASK: u32 = 0x7000_0000u32
+/// PMU_HP_ACTIVE_BIAS bit 25: XPD_BIAS.
+pub const C6_PMU_HP_BIAS_MASK: u32 = 0x0200_0000u32
+/// PMU_RF_PWC bits 31:26: XPD_PLL_I2C (31), XPD_CKGEN_I2C (30),
+/// XPD_RFRX_PBUS (29), XPD_TXRF_I2C (28), XPD_PERIF_I2C (27),
+/// PERIF_I2C_RSTB (26).
+pub const C6_PMU_RF_PWC_ENABLE_MASK: u32 = 0xFC00_0000u32
+/// PMU_HP_ACTIVE_XTAL bit 31: XPD_XTAL (default 1). Earlier bit-0 write was
+/// a reserved bit; see pmu_reg.h:447-452.
+pub const C6_PMU_HP_XTAL_MASK: u32 = 1u32 << 31u32
+/// PMU_HP_ACTIVE_ICG_HP_FUNC/APB [31:0]: DIG_ICG_FUNC_EN/APB_EN all gates
+/// (default all ones), pmu_reg.h:70-87.
+pub const C6_PMU_HP_ICG_ALL_MASK: u32 = 0xFFFF_FFFFu32
+/// PMU_IMM_MODEM_ICG bit 31: PMU_UPDATE_DIG_ICG_MODEM_EN (pmu_reg.h:1678).
+pub const C6_PMU_IMM_MODEM_ICG_UPDATE: u32 = 1u32 << 31u32
+/// MODEM_SYSCON CLK_CONF1/CLK_CONF1_FORCE_ON bits 23:0: all 24 clock fields
+/// clk_wifibb_22m_en..clk_fe_anamode_160m_en (including clk_bt_apb_en bit17
+/// and clk_bt_en bit18), with bits 31:24 reserved (modem_syscon_struct.h
+/// fields lines 106-124 and 130-154).
+pub const C6_MODEM_SYSCON_CLK_ALL_MASK: u32 = 0x00FF_FFFFu32
+/// MODEM_LPCON CLK_CONF bits 3:0 and FORCE_ON bits 3:0: wifipwr, coex,
+/// i2c_mst, lp_timer enables / force-ons (modem_lpcon_struct.h:74-100).
+pub const C6_MODEM_LPCON_LP_CLK_MASK: u32 = 0xFu32
+/// MODEM_LPCON MEM_CONF 0x555: force-power-up (pu) for dc/agc/pbus/bc/
+/// i2c_mst/chan_freq memories at bits 0,2,4,6,8,10; pd bits 1,3,5,7,9,11
+/// stay 0 (modem_lpcon_struct.h:125-141). Bits 12..31 (modem_pwr_mem_wp/
+/// wa/ra, modem_lpcon_reg.h:350-371) are preserved by read-modify-write.
+pub const C6_MODEM_LPCON_MEM_PU_MASK: u32 = 0x555u32
+pub const C6_MODEM_SYSCON_BASE: u64 = 0x600A_9800u64
+pub const C6_MODEM_SYSCON_CLK_CONF1_REG: u64 = C6_MODEM_SYSCON_BASE + 0x14u64
+pub const C6_MODEM_SYSCON_CLK_CONF1_FORCE_ON_REG: u64 = C6_MODEM_SYSCON_BASE + 0x18u64
+pub const C6_MODEM_LPCON_BASE: u64 = 0x600A_F000u64
+pub const C6_MODEM_LPCON_I2C_MST_CLK_CONF_REG: u64 = C6_MODEM_LPCON_BASE + 0x10u64
+pub const C6_MODEM_LPCON_CLK_CONF_REG: u64 = C6_MODEM_LPCON_BASE + 0x18u64
+pub const C6_MODEM_LPCON_CLK_CONF_FORCE_ON_REG: u64 = C6_MODEM_LPCON_BASE + 0x1Cu64
+pub const C6_MODEM_LPCON_MEM_CONF_REG: u64 = C6_MODEM_LPCON_BASE + 0x28u64
+
+/// Enables the modem/PHY power, clock and memory domains needed before
+/// PHY/BT baseband register writes take effect. Idempotent bring-up sequence.
+pub fn c6_modem_phy_enable() needs { soc.Mmio } {
+    // PMU HP active: ungate PHY/BT analog supplies (bbpll, bb_i2c), bias, xtal.
+    let ckp: u32 = soc.reg_read32(C6_PMU_HP_ACTIVE_HP_CK_POWER_REG)
+    soc.reg_write32(C6_PMU_HP_ACTIVE_HP_CK_POWER_REG, ckp | C6_PMU_HP_CK_POWER_MASK)
+    let bias: u32 = soc.reg_read32(C6_PMU_HP_ACTIVE_BIAS_REG)
+    soc.reg_write32(C6_PMU_HP_ACTIVE_BIAS_REG, bias | C6_PMU_HP_BIAS_MASK)
+    let xtal: u32 = soc.reg_read32(C6_PMU_HP_ACTIVE_XTAL_REG)
+    soc.reg_write32(C6_PMU_HP_ACTIVE_XTAL_REG, xtal | C6_PMU_HP_XTAL_MASK)
+    // RF analog I2C slaves: set bits 26..31 (PERIF_I2C reset release/enable and
+    // TXRF/RFRX/CKGEN/PLL power, 0xFC000000); without bits 28..31 the
+    // PLL/SDM/TXRF analog blocks read back 0.
+    let rf_pwc: u32 = soc.reg_read32(C6_PMU_RF_PWC_REG)
+    soc.reg_write32(C6_PMU_RF_PWC_REG, rf_pwc | C6_PMU_RF_PWC_ENABLE_MASK)
+    // HP active function/APB clock gates all open.
+    soc.reg_write32(C6_PMU_HP_ACTIVE_ICG_HP_FUNC_REG, C6_PMU_HP_ICG_ALL_MASK)
+    soc.reg_write32(C6_PMU_HP_ACTIVE_ICG_HP_APB_REG, C6_PMU_HP_ICG_ALL_MASK)
+    // Apply the active modem ICG code (WT trigger field: plain write).
+    soc.reg_write32(C6_PMU_IMM_MODEM_ICG_REG, C6_PMU_IMM_MODEM_ICG_UPDATE)
+    // MODEM_SYSCON: all WiFi/BT/PHY clock branches on and forced on.
+    let sc1: u32 = soc.reg_read32(C6_MODEM_SYSCON_CLK_CONF1_REG)
+    soc.reg_write32(C6_MODEM_SYSCON_CLK_CONF1_REG, sc1 | C6_MODEM_SYSCON_CLK_ALL_MASK)
+    let sc1_fo: u32 = soc.reg_read32(C6_MODEM_SYSCON_CLK_CONF1_FORCE_ON_REG)
+    soc.reg_write32(C6_MODEM_SYSCON_CLK_CONF1_FORCE_ON_REG, sc1_fo | C6_MODEM_SYSCON_CLK_ALL_MASK)
+    // MODEM_LPCON: I2C master 160 MHz select, LP modem clocks on/forced,
+    // force power-up all modem memories (dc/agc/pbus/bc/i2c/chan_freq).
+    // The measured sequence writes the four LP-con clock enable bits directly.
+    soc.reg_set_bits(C6_MODEM_LPCON_I2C_MST_CLK_CONF_REG, 1u32)
+    let lpclk: u32 = soc.reg_read32(C6_MODEM_LPCON_CLK_CONF_REG)
+    soc.reg_write32(C6_MODEM_LPCON_CLK_CONF_REG, lpclk | C6_MODEM_LPCON_LP_CLK_MASK)
+    let lpclk_fo: u32 = soc.reg_read32(C6_MODEM_LPCON_CLK_CONF_FORCE_ON_REG)
+    soc.reg_write32(C6_MODEM_LPCON_CLK_CONF_FORCE_ON_REG, lpclk_fo | C6_MODEM_LPCON_LP_CLK_MASK)
+    let memconf: u32 = soc.reg_read32(C6_MODEM_LPCON_MEM_CONF_REG)
+    soc.reg_write32(C6_MODEM_LPCON_MEM_CONF_REG, (memconf & 0xFFFF_F000u32) | C6_MODEM_LPCON_MEM_PU_MASK)
+    soc.reg_fence()
+}
+
+test "modem/PHY clock enable register bitmap constants" {
+    assert C6_MODEM_SYSCON_CLK_CONF1_REG == 0x600A_9814u64
+    assert C6_MODEM_LPCON_MEM_CONF_REG == 0x600A_F028u64
+    assert C6_PMU_HP_ACTIVE_HP_CK_POWER_REG == 0x600B_0014u64
+    assert C6_PMU_RF_PWC_REG == 0x600B_0154u64
+    assert C6_PMU_RF_PWC_ENABLE_MASK == 0xFC00_0000u32
+    assert C6_PMU_HP_CK_POWER_MASK == 0x7000_0000u32
+    assert C6_PMU_HP_BIAS_MASK == 0x0200_0000u32
+    assert C6_PMU_HP_XTAL_MASK == 0x8000_0000u32
+    assert C6_PMU_HP_ICG_ALL_MASK == 0xFFFF_FFFFu32
+    assert C6_PMU_IMM_MODEM_ICG_UPDATE == 0x8000_0000u32
+    assert C6_MODEM_SYSCON_CLK_ALL_MASK == 0x00FF_FFFFu32
+    assert C6_MODEM_LPCON_LP_CLK_MASK == 0xFu32
+    assert C6_MODEM_LPCON_MEM_PU_MASK == 0x555u32
+}
+
+pub const C6_MODEM_SYSCON_CLK_CONF_REG: u64 = C6_MODEM_SYSCON_BASE + 0x4u64
+pub const C6_MODEM_SYSCON_CLK_CONF_FORCE_ON_REG: u64 = C6_MODEM_SYSCON_BASE + 0x8u64
+pub const C6_MODEM_SYSCON_MODEM_RST_CONF_REG: u64 = C6_MODEM_SYSCON_BASE + 0x10u64
+/// CLK_CONF bits for the BLE module clock deps: ETM bit22; modem_sec_ecb/
+/// ccm/bah/apb bits25..28 and modem_sec_en bit29 (enable_modem_sec_clock +
+/// enable_modem_sec_apb_clock); ble_timer bit30. Field order per
+/// modem_syscon_struct.h clk_conf (lines 22-35); IDF C6
+/// modem_clock_impl.c BLE_CLOCK_DEPS names these dependencies.
+pub const C6_BT_CLK_CONF_BITS: u32 = (1u32 << 22u32) | (0x3Fu32 << 25u32)
+/// CLK_CONF1 bits for BT APB (bit17) and BT baseband (bit18).
+pub const C6_BT_CLK_CONF1_BITS: u32 = 3u32 << 17u32
+/// MODEM_LPCON CLK_CONF bit1 (clk_coex_en).
+pub const C6_BT_COEX_CLK_CONF_BIT: u32 = 1u32 << 1u32
+/// MODEM_RST_CONF reset fields: rst_btbb_apb/rst_btbb bits 17..18,
+/// rst_btmac_apb/rst_btmac bits 15..16.
+pub const C6_BT_RST_BB_BITS: u32 = 3u32 << 17u32
+pub const C6_BT_RST_MAC_BITS: u32 = 3u32 << 15u32
+
+/// `modem_clock_module_enable(PERIPH_BT_MODULE)` register writes: enables the
+/// BLE clock dependencies in MODEM_SYSCON/MODEM_LPCON (BT APB/BB, ETM,
+/// modem_sec/ble_timer, coexistence) and their force-on bits.
+pub fn c6_bt_modem_clock_enable() needs { soc.Mmio } {
+    let conf: u32 = soc.reg_read32(C6_MODEM_SYSCON_CLK_CONF_REG)
+    soc.reg_write32(C6_MODEM_SYSCON_CLK_CONF_REG, conf | C6_BT_CLK_CONF_BITS)
+    let conf_fo: u32 = soc.reg_read32(C6_MODEM_SYSCON_CLK_CONF_FORCE_ON_REG)
+    soc.reg_write32(C6_MODEM_SYSCON_CLK_CONF_FORCE_ON_REG, conf_fo | C6_BT_CLK_CONF_BITS)
+    let conf1: u32 = soc.reg_read32(C6_MODEM_SYSCON_CLK_CONF1_REG)
+    soc.reg_write32(C6_MODEM_SYSCON_CLK_CONF1_REG, conf1 | C6_BT_CLK_CONF1_BITS)
+    let conf1_fo: u32 = soc.reg_read32(C6_MODEM_SYSCON_CLK_CONF1_FORCE_ON_REG)
+    soc.reg_write32(C6_MODEM_SYSCON_CLK_CONF1_FORCE_ON_REG, conf1_fo | C6_BT_CLK_CONF1_BITS)
+    soc.reg_set_bits(C6_MODEM_LPCON_CLK_CONF_REG, C6_BT_COEX_CLK_CONF_BIT)
+    soc.reg_fence()
+}
+
+/// Set then clear the reset field bits in MODEM_SYSCON_MODEM_RST_CONF. The
+/// measured doc sequence writes the saved value back; this code writes
+/// old & ~bits instead so the bits always end clear, even if already set.
+pub fn c6_bt_reset_field(bits: u32) needs { soc.Mmio } {
+    let old: u32 = soc.reg_read32(C6_MODEM_SYSCON_MODEM_RST_CONF_REG)
+    soc.reg_write32(C6_MODEM_SYSCON_MODEM_RST_CONF_REG, old | bits)
+    soc.reg_write32(C6_MODEM_SYSCON_MODEM_RST_CONF_REG, old & ~bits)
+    soc.reg_fence()
+}
+
+pub fn c6_bt_reset_baseband() needs { soc.Mmio } { c6_bt_reset_field(C6_BT_RST_BB_BITS) }
+pub fn c6_bt_reset_mac() needs { soc.Mmio } { c6_bt_reset_field(C6_BT_RST_MAC_BITS) }
+
+test "BLE module clock dependency bits match IDF C6 layout" {
+    assert C6_BT_CLK_CONF_BITS == 0x7E40_0000u32
+    assert C6_BT_CLK_CONF1_BITS == 0x0006_0000u32
+    assert C6_BT_COEX_CLK_CONF_BIT == 2u32
+    assert C6_BT_RST_BB_BITS == 0x0006_0000u32
+    assert C6_BT_RST_MAC_BITS == 0x0001_8000u32
+    assert C6_MODEM_SYSCON_CLK_CONF_REG == 0x600A_9804u64
+    assert C6_MODEM_SYSCON_CLK_CONF_FORCE_ON_REG == 0x600A_9808u64
+    assert C6_MODEM_SYSCON_MODEM_RST_CONF_REG == 0x600A_9810u64
+}

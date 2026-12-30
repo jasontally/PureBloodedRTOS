@@ -1,0 +1,222 @@
+=== libphy write_pbus_mem ===
+
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_pbus.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.write_pbus_mem:
+
+00000000 <write_pbus_mem>:
+   0:	7139                	addi	sp,sp,-64
+   2:	ffe00f37          	lui	t5,0xffe00
+   6:	dc26                	sw	s1,56(sp)
+   8:	7fff0493          	addi	s1,t5,2047 # ffe007ff <.L63+0xffe0069d>
+   c:	00200f37          	lui	t5,0x200
+  10:	600a1e37          	lui	t3,0x600a1
+  14:	c426                	sw	s1,8(sp)
+  16:	800f0493          	addi	s1,t5,-2048 # 1ff800 <.L63+0x1ff69e>
+  1a:	600a12b7          	lui	t0,0x600a1
+  1e:	de22                	sw	s0,60(sp)
+  20:	da4a                	sw	s2,52(sp)
+  22:	8e0e0e13          	addi	t3,t3,-1824 # 600a08e0 <.L63+0x600a077e>
+  26:	6441                	lui	s0,0x10
+  28:	c626                	sw	s1,12(sp)
+  2a:	00000937          	lui	s2,0x0
+			2a: R_RISCV_HI20	.L51
+			2a: R_RISCV_RELAX	*ABS*
+  2e:	6485                	lui	s1,0x1
+  30:	d652                	sw	s4,44(sp)
+  32:	d456                	sw	s5,40(sp)
+  34:	d25a                	sw	s6,36(sp)
+  36:	d05e                	sw	s7,32(sp)
+  38:	ce62                	sw	s8,28(sp)
+  3a:	cc66                	sw	s9,24(sp)
+  3c:	ca6a                	sw	s10,20(sp)
+  3e:	d84e                	sw	s3,48(sp)
+  40:	c86e                	sw	s11,16(sp)
+  42:	4f81                	li	t6,0
+  44:	4381                	li	t2,0
+  46:	4ea1                	li	t4,8
+  48:	4301                	li	t1,0
+  4a:	147d                	addi	s0,s0,-1 # ffff <.L63+0xfe9d>
+  4c:	80048493          	addi	s1,s1,-2048 # 800 <.L63+0x69e>
+  50:	4ca5                	li	s9,9
+  52:	8f428a13          	addi	s4,t0,-1804 # 600a08f4 <.L63+0x600a0792>
+  56:	00090913          	mv	s2,s2
+			56: R_RISCV_LO12_I	.L51
+			56: R_RISCV_RELAX	*ABS*
+  5a:	8e428a93          	addi	s5,t0,-1820
+  5e:	8f028b13          	addi	s6,t0,-1808
+  62:	8ec28b93          	addi	s7,t0,-1812
+  66:	8e828c13          	addi	s8,t0,-1816
+  6a:	8d72                	mv	s10,t3
+
+0000006c <.L48>:
+  6c:	01fe89b3          	add	s3,t4,t6
+  70:	fff98f13          	addi	t5,s3,-1
+  74:	0f22                	slli	t5,t5,0x8
+  76:	01ff6f33          	or	t5,t5,t6
+  7a:	000e2d83          	lw	s11,0(t3)
+  7e:	008f7f33          	and	t5,t5,s0
+  82:	006f1f33          	sll	t5,t5,t1
+  86:	00641333          	sll	t1,s0,t1
+  8a:	fff34313          	not	t1,t1
+  8e:	01b37333          	and	t1,t1,s11
+  92:	006f6333          	or	t1,t5,t1
+  96:	200f8f93          	addi	t6,t6,512
+  9a:	006e2023          	sw	t1,0(t3)
+  9e:	0fae                	slli	t6,t6,0xb
+  a0:	4e01                	li	t3,0
+
+000000a2 <.L61>:
+  a2:	002e1313          	slli	t1,t3,0x2
+  a6:	932a                	add	t1,t1,a0
+  a8:	00032303          	lw	t1,0(t1)
+  ac:	4f22                	lw	t5,8(sp)
+  ae:	0e05                	addi	t3,t3,1
+  b0:	8c62a623          	sw	t1,-1844(t0)
+  b4:	8c82a303          	lw	t1,-1848(t0)
+  b8:	01e37333          	and	t1,t1,t5
+  bc:	4f32                	lw	t5,12(sp)
+  be:	01efff33          	and	t5,t6,t5
+  c2:	01e36333          	or	t1,t1,t5
+  c6:	8c62a423          	sw	t1,-1848(t0)
+  ca:	9fa6                	add	t6,t6,s1
+  cc:	fdce9be3          	bne	t4,t3,a2 <.L61>
+			cc: R_RISCV_BRANCH	.L61
+  d0:	0385                	addi	t2,t2,1
+  d2:	4531                	li	a0,12
+  d4:	02a39063          	bne	t2,a0,f4 <.L62>
+			d4: R_RISCV_BRANCH	.L62
+  d8:	5472                	lw	s0,60(sp)
+  da:	54e2                	lw	s1,56(sp)
+  dc:	5952                	lw	s2,52(sp)
+  de:	59c2                	lw	s3,48(sp)
+  e0:	5a32                	lw	s4,44(sp)
+  e2:	5aa2                	lw	s5,40(sp)
+  e4:	5b12                	lw	s6,36(sp)
+  e6:	5b82                	lw	s7,32(sp)
+  e8:	4c72                	lw	s8,28(sp)
+  ea:	4ce2                	lw	s9,24(sp)
+  ec:	4d52                	lw	s10,20(sp)
+  ee:	4dc2                	lw	s11,16(sp)
+  f0:	6121                	addi	sp,sp,64
+  f2:	8082                	ret
+
+000000f4 <.L62>:
+  f4:	fff38513          	addi	a0,t2,-1
+  f8:	06ace163          	bltu	s9,a0,15a <.L49>
+			f8: R_RISCV_BRANCH	.L49
+  fc:	050a                	slli	a0,a0,0x2
+  fe:	954a                	add	a0,a0,s2
+ 100:	4108                	lw	a0,0(a0)
+ 102:	8502                	jr	a0
+
+00000104 <.L60>:
+ 104:	852e                	mv	a0,a1
+ 106:	4e95                	li	t4,5
+ 108:	4341                	li	t1,16
+ 10a:	8e6a                	mv	t3,s10
+
+0000010c <.L59>:
+ 10c:	8fce                	mv	t6,s3
+ 10e:	bfb9                	j	6c <.L48>
+			10e: R_RISCV_RVC_JUMP	.L48
+
+00000110 <.L58>:
+ 110:	8536                	mv	a0,a3
+ 112:	4e95                	li	t4,5
+ 114:	4341                	li	t1,16
+
+00000116 <.L67>:
+ 116:	8e56                	mv	t3,s5
+ 118:	bfd5                	j	10c <.L59>
+			118: R_RISCV_RVC_JUMP	.L59
+
+0000011a <.L57>:
+ 11a:	853a                	mv	a0,a4
+ 11c:	4e8d                	li	t4,3
+ 11e:	4301                	li	t1,0
+
+00000120 <.L69>:
+ 120:	8e62                	mv	t3,s8
+ 122:	b7ed                	j	10c <.L59>
+			122: R_RISCV_RVC_JUMP	.L59
+
+00000124 <.L56>:
+ 124:	853e                	mv	a0,a5
+ 126:	4e85                	li	t4,1
+ 128:	4341                	li	t1,16
+ 12a:	bfdd                	j	120 <.L69>
+			12a: R_RISCV_RVC_JUMP	.L69
+
+0000012c <.L55>:
+ 12c:	8542                	mv	a0,a6
+ 12e:	4ea1                	li	t4,8
+ 130:	4301                	li	t1,0
+
+00000132 <.L70>:
+ 132:	8e5e                	mv	t3,s7
+ 134:	bfe1                	j	10c <.L59>
+			134: R_RISCV_RVC_JUMP	.L59
+
+00000136 <.L54>:
+ 136:	8546                	mv	a0,a7
+ 138:	4e95                	li	t4,5
+ 13a:	4341                	li	t1,16
+ 13c:	bfdd                	j	132 <.L70>
+			13c: R_RISCV_RVC_JUMP	.L70
+
+0000013e <.L53>:
+ 13e:	4506                	lw	a0,64(sp)
+ 140:	8e9e                	mv	t4,t2
+ 142:	4301                	li	t1,0
+
+00000144 <.L68>:
+ 144:	8e5a                	mv	t3,s6
+ 146:	b7d9                	j	10c <.L59>
+			146: R_RISCV_RVC_JUMP	.L59
+
+00000148 <.L52>:
+ 148:	4516                	lw	a0,68(sp)
+ 14a:	4e95                	li	t4,5
+ 14c:	4341                	li	t1,16
+ 14e:	bfdd                	j	144 <.L68>
+			14e: R_RISCV_RVC_JUMP	.L68
+
+00000150 <.L50>:
+ 150:	4526                	lw	a0,72(sp)
+ 152:	4e8d                	li	t4,3
+ 154:	4301                	li	t1,0
+
+00000156 <.L66>:
+ 156:	8e52                	mv	t3,s4
+ 158:	bf55                	j	10c <.L59>
+			158: R_RISCV_RVC_JUMP	.L59
+
+0000015a <.L49>:
+ 15a:	4536                	lw	a0,76(sp)
+ 15c:	4e85                	li	t4,1
+ 15e:	4341                	li	t1,16
+ 160:	bfdd                	j	156 <.L66>
+			160: R_RISCV_RVC_JUMP	.L66
+
+00000162 <.L63>:
+ 162:	8532                	mv	a0,a2
+ 164:	4ea1                	li	t4,8
+ 166:	4301                	li	t1,0
+ 168:	b77d                	j	116 <.L67>
+			168: R_RISCV_RVC_JUMP	.L67
+=== jump table relocations (index 0..9 => .L60,.L63,.L58,.L57,.L56,.L55,.L54,.L53,.L52,.L50; index10 => .L49 fallthrough) ===
+RELOCATION RECORDS FOR [.rodata.write_pbus_mem]:
+OFFSET   TYPE              VALUE
+00000000 R_RISCV_32        .L60
+00000004 R_RISCV_32        .L63
+00000008 R_RISCV_32        .L58
+0000000c R_RISCV_32        .L57
+00000010 R_RISCV_32        .L56
+00000014 R_RISCV_32        .L55
+00000018 R_RISCV_32        .L54
+0000001c R_RISCV_32        .L53
+00000020 R_RISCV_32        .L52
+00000024 R_RISCV_32        .L50
+

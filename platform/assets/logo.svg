@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="PureBloodedPlatform drop-die mark">
+  <title>PureBloodedPlatform</title>
+  <desc>A blood-drop chip die with three separated dependency bands, six balanced rim bond pads and a pin-1 eyelet notch. A cream scan rises through the layers, the output pad fires one red I/O bead, and a return scan taps each tier down to pin 1.</desc>
+
+  <defs>
+    <clipPath id="dieClip">
+      <path d="M127.5 42 C159.48 81.36 189 115.8 189 147.78 C189 179.76 161.94 201.9 127.5 201.9 C93.06 201.9 66 179.76 66 147.78 C66 115.8 95.52 81.36 127.5 42 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Shared platform furniture -->
+  <rect x="0" y="0" width="256" height="256" rx="36" fill="#0b0a0a"/>
+  <rect x="14" y="14" width="228" height="228" rx="22" fill="none" stroke="#f2ebde" stroke-width="4" opacity="0.78"/>
+  <rect x="180" y="216" width="34" height="8" rx="4" fill="#dc1f3a"/>
+
+  <!-- die body fill (beneath the clipped bands) -->
+  <path d="M127.5 42 C159.48 81.36 189 115.8 189 147.78 C189 179.76 161.94 201.9 127.5 201.9 C93.06 201.9 66 179.76 66 147.78 C66 115.8 95.52 81.36 127.5 42 Z" fill="#2a1014"/>
+
+  <!-- soc / runtime / driver bands, clipped to the die; separated by 8-unit panel gaps; dim in the anchor, relight as the scan passes -->
+  <rect x="60" y="148" width="136" height="54" fill="#dc1f3a" fill-opacity="1" clip-path="url(#dieClip)">
+    <animate attributeName="fill-opacity" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+      values="1; 1; 0; 0; 1; 1" keyTimes="0; 0.0625; 0.104167; 0.145833; 0.1875; 1"
+      keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+  </rect>
+  <rect x="60" y="104" width="136" height="36" fill="#dc1f3a" fill-opacity="1" clip-path="url(#dieClip)">
+    <animate attributeName="fill-opacity" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+      values="1; 1; 0; 0; 1; 1" keyTimes="0; 0.072917; 0.114583; 0.15625; 0.208333; 1"
+      keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+  </rect>
+  <rect x="60" y="42" width="136" height="54" fill="#dc1f3a" fill-opacity="1" clip-path="url(#dieClip)">
+    <animate attributeName="fill-opacity" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+      values="1; 1; 0; 0; 1; 1" keyTimes="0; 0.083333; 0.125; 0.166667; 0.25; 1"
+      keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+  </rect>
+
+  <!-- clean strata separators: fine cream rules clipped to the die, centered in the band gaps -->
+  <g clip-path="url(#dieClip)" opacity="0.55">
+    <path d="M62 100 H193 M62 144 H193" fill="none" stroke="#f2ebde" stroke-width="2.5"/>
+  </g>
+
+  <!-- scan bar: appears, rises with the primary pass, returns down through the tiers, hides again.
+       The clip lives on a static wrapper so it stays fixed to the die in every renderer. -->
+  <g clip-path="url(#dieClip)">
+    <rect x="68" y="196" width="120" height="10" rx="5" fill="#f2ebde" opacity="0">
+      <animateTransform attributeName="transform" type="translate" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+        values="0 0; 0 0; 0 -128; 0 -128; 0 0; 0 0"
+        keyTimes="0; 0.125; 0.3125; 0.552083; 0.708333; 1"
+        keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+      <animate attributeName="opacity" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+        values="0; 0; 1; 1; 0; 0; 1; 1; 0; 0"
+        keyTimes="0; 0.125; 0.135417; 0.3125; 0.375; 0.541667; 0.552083; 0.708333; 0.75; 1"
+        keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+    </rect>
+  </g>
+
+  <!-- die rim: round join keeps the pointed tip's stroke inside the art zone -->
+  <path d="M127.5 42 C159.48 81.36 189 115.8 189 147.78 C189 179.76 161.94 201.9 127.5 201.9 C93.06 201.9 66 179.76 66 147.78 C66 115.8 95.52 81.36 127.5 42 Z"
+    fill="none" stroke="#f2ebde" stroke-width="10" stroke-linejoin="round"/>
+
+  <!-- six balanced bond pads (20x12 rx4), one pair per tier, centered on the rim; each pulses as the return scan passes -->
+  <g transform="translate(100.4,76)">
+    <g>
+      <animateTransform attributeName="transform" type="scale" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+        values="1; 1; 1.15; 1; 1" keyTimes="0; 0.548; 0.558; 0.574; 1"
+        keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+      <rect x="-10" y="-6" width="20" height="12" rx="4" fill="#f2ebde"/>
+    </g>
+  </g>
+  <g transform="translate(154.6,76)">
+    <g>
+      <animateTransform attributeName="transform" type="scale" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+        values="1; 1; 1.15; 1; 1" keyTimes="0; 0.548; 0.558; 0.574; 1"
+        keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+      <rect x="-10" y="-6" width="20" height="12" rx="4" fill="#f2ebde"/>
+    </g>
+  </g>
+  <g transform="translate(71.5,122)">
+    <g>
+      <animateTransform attributeName="transform" type="scale" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+        values="1; 1; 1.15; 1; 1" keyTimes="0; 0.583; 0.593; 0.609; 1"
+        keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+      <rect x="-10" y="-6" width="20" height="12" rx="4" fill="#f2ebde"/>
+    </g>
+  </g>
+  <!-- output pad (right middle): fires the I/O bead, then answers the return scan -->
+  <g transform="translate(183.5,122)">
+    <g>
+      <animateTransform attributeName="transform" type="scale" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+        values="1; 1; 1.3; 1; 1; 1.15; 1; 1"
+        keyTimes="0; 0.3125; 0.354167; 0.375; 0.583; 0.593; 0.609; 1"
+        keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+      <rect x="-10" y="-6" width="20" height="12" rx="4" fill="#f2ebde"/>
+    </g>
+  </g>
+  <g transform="translate(74.4,176)">
+    <g>
+      <animateTransform attributeName="transform" type="scale" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+        values="1; 1; 1.15; 1; 1" keyTimes="0; 0.619; 0.629; 0.645; 1"
+        keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+      <rect x="-10" y="-6" width="20" height="12" rx="4" fill="#f2ebde"/>
+    </g>
+  </g>
+  <g transform="translate(180.6,176)">
+    <g>
+      <animateTransform attributeName="transform" type="scale" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+        values="1; 1; 1.15; 1; 1" keyTimes="0; 0.619; 0.629; 0.645; 1"
+        keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+      <rect x="-10" y="-6" width="20" height="12" rx="4" fill="#f2ebde"/>
+    </g>
+  </g>
+
+  <!-- pin-1 eyelet notch on the lower-left rim: cream ring with dark dimple; takes the return scan's landing tap -->
+  <g transform="translate(86,192)">
+    <g>
+      <animateTransform attributeName="transform" type="scale" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+        values="1; 1; 1.4; 1; 1" keyTimes="0; 0.646; 0.656; 0.672; 1"
+        keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+      <circle cx="0" cy="0" r="6.5" fill="#f2ebde"/>
+      <circle cx="0" cy="0" r="2.6" fill="#2a1014"/>
+    </g>
+  </g>
+
+  <!-- red I/O bead: center path 195 to 209, resets while hidden -->
+  <g opacity="0">
+    <animateTransform attributeName="transform" type="translate" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+      values="195 122; 195 122; 209 122; 209 122; 195 122; 195 122"
+      keyTimes="0; 0.34375; 0.385417; 0.970833; 0.979167; 1"
+      keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+    <animate attributeName="opacity" begin="0s" dur="4.8s" repeatCount="indefinite" calcMode="spline"
+      values="0; 0; 1; 0; 0" keyTimes="0; 0.322917; 0.34375; 0.385417; 1"
+      keySplines="0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0.4 0 0.2 1"/>
+    <circle cx="0" cy="0" r="7" fill="#dc1f3a"/>
+  </g>
+</svg>

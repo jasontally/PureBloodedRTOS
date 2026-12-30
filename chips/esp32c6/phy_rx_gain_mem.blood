@@ -1,0 +1,193 @@
+/// Pure-Blood ESP32-C6 `wr_rx_gain_mem` from libphy phy_rx_gain.o.
+namespace esp32c6
+
+pub const C6_PHY_RX_WR_Y: [u8; 8] = [11u8, 10u8, 6u8, 6u8, 6u8, 6u8, 8u8, 0u8]
+pub const C6_PHY_RX_WR_X: [u8; 8] = [3u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8, 8u8]
+pub const C6_PHY_RX_WR_Z: [u8; 8] = [0x40u8, 0x41u8, 0x43u8, 0x6Bu8, 0x77u8, 0x79u8, 0x7Bu8, 0x7Fu8]
+pub const C6_PHY_RX_WR_T: [u16; 7] = [0x0000u16, 0x0020u16, 0x0030u16, 0x0038u16, 0x003Cu16, 0x003Eu16, 0x003Fu16]
+
+/// `wr_rx_gain_mem(mode, count, table85, aux_pairs, dco_pair, roots,
+/// flag_s5, param_2, param_d4)` from phy_rx_gain.o. Copies rodata T table and
+/// local Y/X/Z arrays (Y=[11,10,6,6,6,6,8,0], X=[3,8,8,8,8,8,8,8],
+/// Z=[0x40,0x41,0x43,0x6b,0x77,0x79,0x7b,0x7f]). Starts pbus debug mode,
+/// xpd_rx_on(0,param_2), rx/tx clock enable. For s8 from flag?53:0 while
+/// s8<count: obtains packed value a5 from table85[s8] (flag false) or
+/// advances s10 (0..7) using Y[s10]+X[s10] vs s9 and builds
+/// ((T[s9/6]<<4)+s9%6)|(Z[s10]<<12), incrementing s9 (bounded 0..41);
+/// idx=rfrx_gain_index_new(mode,(a5>>12)&0xFFFF). flag false: roots pair;
+/// flag true: aux_pairs[idx] pair. mode!=0 uses dco (256,256), t6=0; mode==0
+/// uses dco_pair and param_d4. Bit-packs write_gain_mem_new(a0,a1,a2,
+/// zext8(s8+(mode!=0?80:0))) per ROM. Cleanup rounds rx/tx clock off,
+/// xpd_rx_on(0,param_2), pbus work mode. Returns Some(s8 final processed
+/// count), or None on bounded wait failure or count>85/s9>41 guard (Blood
+/// additions).
+pub fn c6_rom_wr_rx_gain_mem(
+        mode: u32,
+        count: u32,
+        table85: [u32; 85],
+        aux_pairs: [[u16; 2]; 9],
+        dco_pair: [u16; 2],
+        roots: [u16; 2],
+        flag_s5: bool,
+        param_2: u8,
+        param_d4: u16,
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<u32> needs { soc.Mmio } {
+    c6_phy_pbus_force_mode(true, delay_us)
+    let ok: bool = true
+    if !c6_rom_pbus_xpd_rx_on(0u32, param_2, max_polls) { ok = false }
+    c6_rom_set_rxclk_en(true)
+    c6_phy_set_txclk_en(true)
+    let sum_y: i32 = 53i32
+    let s8: u32 = if flag_s5 { sum_y.to_u32() } else { 0u32 }
+    let s10: u32 = if flag_s5 { 7u32 } else { 0u32 }
+    let s9: u32 = if flag_s5 { C6_PHY_RX_WR_X[7u64].to_u32() } else { C6_PHY_RX_WR_X[0u64].to_u32() }
+    let done: bool = false
+    if count > 85u32 { ok = false; done = true }
+    while !done && s8 < count {
+        let a5_val: u32 = if !flag_s5 {
+            table85[s8.to_u64()]
+        } else {
+            let yv: i32 = C6_PHY_RX_WR_Y[s10.to_u64()].to_i32()
+            let xv: i32 = C6_PHY_RX_WR_X[s10.to_u64()].to_i32()
+            let sum: i32 = yv + xv
+            if !(s9.to_i32() < sum) && s10 != 7u32 {
+                s10 = (s10 + 1u32) & 0xFFFFu32
+                s9 = C6_PHY_RX_WR_X[s10.to_u64()].to_u32()
+            }
+            if s9 > 41u32 { ok = false; done = true; 0u32 }
+            else {
+                let div: u32 = s9 / 6u32
+                let rem: u32 = s9 % 6u32
+                let tv: u32 = (C6_PHY_RX_WR_T[div.to_u64()].to_u32() << 4u32) & 0xFFFFu32
+                s9 = (s9 + 1u32) & 0xFFFFu32
+                ((tv + rem) & 0xFFFFu32) | (C6_PHY_RX_WR_Z[s10.to_u64()].to_u32() << 12u32)
+            }
+        }
+        if !done {
+            let gain_hi: u32 = (a5_val >> 12u32) & 0xFFFFu32
+            let idx: u32 = c6_rom_rfrx_gain_index_new(mode, gain_hi)
+            let a0v: u16 = if !flag_s5 { aux_pairs[idx.to_u64()][0u64] } else { roots[0u64] }
+            let t0v: u16 = if !flag_s5 { aux_pairs[idx.to_u64()][1u64] } else { roots[1u64] }
+            let t4v: u32 = if mode != 0u32 { 256u32 } else { dco_pair[0u64].to_u32() }
+            let t2v: u32 = if mode != 0u32 { 256u32 } else { dco_pair[1u64].to_u32() }
+            let t6v: u32 = if mode != 0u32 { 0u32 } else { param_d4.to_u32() }
+            let p2: u32 = param_2.to_u32()
+            let a6_orig: u32 = (a5_val >> 12u32) & 0xFFFFu32
+            let x1: u32 = (p2 << 29u32) | ((a5_val & 7u32) << 17u32)
+            let x2: u32 = ((a5_val >> 4u32) & 0x7Fu32) << 20u32
+            let x3: u32 = a0v.to_u32() << 8u32
+            let a1: u32 = (t4v >> 1u32) | x1 | x2 | x3
+            let a2: u32 = (((a5_val >> 10u32) & 0xE0u32) | ((a6_orig & 7u32) << 2u32)) | (p2 >> 6u32)
+            let a0: u32 = ((t4v << 31u32) | (t2v << 13u32) | (t0v.to_u32() << 22u32)) | (t6v & 0x1FFFu32)
+            let a3: u32 = ((s8 + (if mode != 0u32 { 80u32 } else { 0u32 })) & 0xFFu32)
+            c6_phy_write_gain_mem_new(a0, a1, a2, a3)
+            s8 = (s8 + 1u32) & 0xFFu32
+        }
+    }
+    c6_rom_set_rxclk_en(false)
+    c6_phy_set_txclk_en(false)
+    if !c6_rom_pbus_xpd_rx_on(0u32, param_2, max_polls) { ok = false }
+    c6_phy_pbus_force_mode(false, delay_us)
+    if !ok { return .None }
+    .Some(s8)
+}
+
+@derive(Copy)
+priv struct WrRxMockState {
+    pbus_mode: u32,
+    pbus_test: u32,
+    pbus_status: u32,
+    clk1: u32,
+    top2c: u32,
+    g0: u32,
+    g1: u32,
+    g2: u32,
+    ctrl: u32,
+    writes: u32,
+}
+
+priv service WrRxMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer WrRxMockMmio: soc.Mmio, WrRxMock {
+    let state: std.sync.Shared<std.sync.Mutex<WrRxMockState>> =
+        std.sync.Shared.new_mutex<WrRxMockState>(WrRxMockState {
+            pbus_mode: 0u32, pbus_test: 0u32, pbus_status: 0u32, clk1: 0u32, top2c: 0u32,
+            g0: 0u32, g1: 0u32, g2: 0u32, ctrl: 0xABC0_0123u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<WrRxMockState, u32>(state, |mut s: WrRxMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.pbus_mode }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.pbus_test }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.pbus_status }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { return s.clk1 }
+            if addr == C6_PHY_TOP_REG_2C { return s.top2c }
+            if addr == C6_PHY_GAIN_MEM0_REG { return s.g0 }
+            if addr == C6_PHY_GAIN_MEM1_REG { return s.g1 }
+            if addr == C6_PHY_GAIN_MEM2_REG { return s.g2 }
+            if addr == C6_PHY_GAIN_CTRL_REG { return s.ctrl }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<WrRxMockState, ()>(state, |mut s: WrRxMockState| {
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { s.pbus_mode = value }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.pbus_test = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.pbus_status = value }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { s.clk1 = value }
+            if addr == C6_PHY_TOP_REG_2C { s.top2c = value }
+            if addr == C6_PHY_GAIN_MEM0_REG { s.g0 = value }
+            if addr == C6_PHY_GAIN_MEM1_REG { s.g1 = value }
+            if addr == C6_PHY_GAIN_MEM2_REG { s.g2 = value }
+            if addr == C6_PHY_GAIN_CTRL_REG { s.ctrl = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<WrRxMockState, ()>(state, |mut s: WrRxMockState| {
+            s.pbus_mode = 0u32; s.pbus_test = 0u32; s.pbus_status = 0u32; s.clk1 = 0u32; s.top2c = 0u32
+            s.g0 = 0u32; s.g1 = 0u32; s.g2 = 0u32; s.ctrl = 0xABC0_0123u32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<WrRxMockState, u32>(state, |mut s: WrRxMockState| -> u32 {
+            if kind == 0u32 { return s.g0 }
+            if kind == 1u32 { return s.g1 }
+            if kind == 2u32 { return s.g2 }
+            if kind == 3u32 { return s.ctrl }
+            s.writes
+        })
+    }
+}
+
+priv fn wr_rx_no_delay(_us: u32) {}
+
+test "C6 ROM wr_rx_gain_mem table and flag-true packing paths" {
+    provide { WrRxMockMmio } {
+        WrRxMock.reset()
+        let tab: [u32; 85] = [0x00041000u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+        let aux: [[u16; 2]; 9] = [[0x1234u16, 0x5678u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16]]
+        let dco: [u16; 2] = [0u16, 0u16]
+        let roots: [u16; 2] = [0u16, 0u16]
+        let r = c6_rom_wr_rx_gain_mem(1u32, 1u32, tab, aux, dco, roots, false, 0x02u8, 0u16, wr_rx_no_delay, 4u64)
+        assert r == .Some(1u32)
+        assert WrRxMock.get(0u32) == 0x9E20_0000u32
+        assert WrRxMock.get(1u32) == 0x4012_3480u32
+        assert WrRxMock.get(2u32) == 0x0000_0004u32
+        assert WrRxMock.get(3u32) == 0xABCA_8000u32
+        WrRxMock.reset()
+        let zeros: [u32; 85] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+        let roots2: [u16; 2] = [0x1234u16, 0x5678u16]
+        let aux0: [[u16; 2]; 9] = [[0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16]]
+        let r2 = c6_rom_wr_rx_gain_mem(1u32, 54u32, zeros, aux0, dco, roots2, true, 0x02u8, 0u16, wr_rx_no_delay, 4u64)
+        assert r2 == .Some(54u32)
+        assert WrRxMock.get(0u32) == 0x9E20_0000u32
+        assert WrRxMock.get(1u32) == 0x4216_3480u32
+        assert WrRxMock.get(2u32) == 0x0000_00FCu32
+        assert WrRxMock.get(3u32) == 0xABCC_2800u32
+    }
+}

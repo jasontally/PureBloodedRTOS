@@ -1,0 +1,126 @@
+/// Pure-Blood ESP32-C6 `ram_txcal_debuge_mode` from phy_pbus.o: pbus debug
+/// mode, TX XPD with phy_param+0x12, DCO entry 0 (phy_param+0xA8), tx clock
+/// enable, and ROM power-detect enable.
+namespace esp32c6
+
+/// `ram_txcal_debuge_mode` from phy_pbus.o: reads phy_param+0x12 (passed as
+/// `param_12`) and enters pbus debug mode; calls `ram_pbus_xpd_tx_on(a0=
+/// param_12, a1=0)`; converts gain 0 with `txbbgain_to_index` (always index
+/// 0) and runs `pbus_set_dco` on the four u16 at phy_param+0xA8 (passed as
+/// `dco_entry0`); sets `set_txclk_en(true)`; then tail-calls ROM
+/// `en_pwdet`. Returns true only if all bounded force-test waits succeed.
+pub fn c6_rom_ram_txcal_debuge_mode(param_12: u8, dco_entry0: [u16; 4], delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    c6_phy_pbus_force_mode(true, delay_us)
+    let ok: bool = true
+    if !c6_rom_pbus_xpd_tx_on(param_12.to_u32(), 0u32, delay_us, max_polls) { ok = false }
+    if !c6_phy_pbus_set_dco(dco_entry0, max_polls) { ok = false }
+    c6_phy_set_txclk_en(true)
+    c6_phy_rom_en_pwdet()
+    ok
+}
+
+@derive(Copy)
+priv struct TxcalModeMockState {
+    force_mode: u32,
+    force_test: u32,
+    status: u32,
+    clk1: u32,
+    top2c: u32,
+    pwdet0: u32,
+    pwdet1: u32,
+    pwdet4: u32,
+    wdt54: u32,
+}
+
+priv service TxcalModeMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer TxcalModeMockMmio: soc.Mmio, TxcalModeMock {
+    let state: std.sync.Shared<std.sync.Mutex<TxcalModeMockState>> =
+        std.sync.Shared.new_mutex<TxcalModeMockState>(TxcalModeMockState {
+            force_mode: 0u32, force_test: 0u32, status: 0u32, clk1: 0u32, top2c: 0u32,
+            pwdet0: 0u32, pwdet1: 0u32, pwdet4: 0u32, wdt54: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TxcalModeMockState, u32>(state, |mut s: TxcalModeMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.force_mode }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.force_test }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.status }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { return s.clk1 }
+            if addr == C6_PHY_TOP_REG_2C { return s.top2c }
+            if addr == C6_PHY_PWDET_CFG0_REG { return s.pwdet0 }
+            if addr == C6_PHY_PWDET_CFG1_REG { return s.pwdet1 }
+            if addr == C6_PHY_PWDET_CFG4_REG { return s.pwdet4 }
+            if addr == C6_PHY_LP_WDT_54_REG { return s.wdt54 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<TxcalModeMockState, ()>(state, |mut s: TxcalModeMockState| {
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { s.force_mode = value }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.force_test = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.status = value }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { s.clk1 = value }
+            if addr == C6_PHY_TOP_REG_2C { s.top2c = value }
+            if addr == C6_PHY_PWDET_CFG0_REG { s.pwdet0 = value }
+            if addr == C6_PHY_PWDET_CFG1_REG { s.pwdet1 = value }
+            if addr == C6_PHY_PWDET_CFG4_REG { s.pwdet4 = value }
+            if addr == C6_PHY_LP_WDT_54_REG { s.wdt54 = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<TxcalModeMockState, ()>(state, |mut s: TxcalModeMockState| {
+            s.force_mode = 0u32; s.force_test = 0u32; s.status = 0u32; s.clk1 = 0u32; s.top2c = 0u32
+            s.pwdet0 = 0u32; s.pwdet1 = 0u32; s.pwdet4 = 0u32; s.wdt54 = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<TxcalModeMockState, ()>(state, |mut s: TxcalModeMockState| {
+            if kind == 0u32 { s.status = v }
+            if kind == 1u32 { s.pwdet0 = v }
+            if kind == 2u32 { s.pwdet1 = v }
+            if kind == 3u32 { s.wdt54 = v }
+            if kind == 4u32 { s.force_mode = v }
+            if kind == 5u32 { s.force_test = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<TxcalModeMockState, u32>(state, |mut s: TxcalModeMockState| -> u32 {
+            if kind == 0u32 { return s.force_mode }
+            if kind == 1u32 { return s.force_test }
+            if kind == 2u32 { return s.status }
+            if kind == 3u32 { return s.pwdet0 }
+            if kind == 4u32 { return s.pwdet4 }
+            s.wdt54
+        })
+    }
+}
+
+priv fn txcal_mode_no_delay(_us: u32) {}
+
+test "C6 ROM txcal_debuge_mode sequence with fake Mmio" {
+    provide { TxcalModeMockMmio } {
+        TxcalModeMock.reset()
+        TxcalModeMock.set(1u32, 0xFFFF_FFFFu32)
+        TxcalModeMock.set(2u32, 0xFFFF_FFFFu32)
+        TxcalModeMock.set(3u32, 0xFFFF_FFFFu32)
+        TxcalModeMock.set(4u32, 0x0800_0000u32)
+        TxcalModeMock.set(5u32, 1u32)
+        assert c6_rom_ram_txcal_debuge_mode(12u8, [256u16, 256u16, 256u16, 256u16], txcal_mode_no_delay, 4u64)
+        // debug mode clears force_mode bit27, keeps force_test bit0; final
+        // force-test (3,2,256) ORs 0x1400C with preserved bit0 -> 0x1400D.
+        assert (TxcalModeMock.get(0u32) & 0x0800_0000u32) == 0u32
+        assert (TxcalModeMock.get(1u32) & 0x0001_400Du32) == 0x0001_400Du32
+        // set_txclk_en(true) sets bits 17:16 of FORCE_STATUS (0x600A0910).
+        assert (TxcalModeMock.get(2u32) & 0x0003_0000u32) == 0x0003_0000u32
+        // en_pwdet clears CFG0 bits 2,1,3 -> 0xFFFFFFF1, CFG4=0x16A,
+        // WDT54 bits 29..31 cleared then bit31 set -> 0x9FFFFFFF.
+        assert TxcalModeMock.get(3u32) == 0xFFFF_FFF1u32
+        assert TxcalModeMock.get(4u32) == 0x0000_016Au32
+        assert TxcalModeMock.get(5u32) == 0x9FFF_FFFFu32
+    }
+}

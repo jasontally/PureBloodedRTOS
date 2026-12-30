@@ -1,0 +1,78 @@
+[![PureBloodedDeviceVerify — Hardware checks for the board family](assets/og.svg)](https://github.com/jasontally/PureBloodedDeviceVerify)
+
+# PureBloodedDeviceVerify
+
+Cross-device hardware verification image for the PureBlooded board family,
+first running on the Waveshare ESP32-C6-Touch-AMOLED-1.8 (368x448 CO5300/CST820).
+
+Current milestone:
+- `font.blood`: compact 3x5 uppercase/positional glyph table and text metrics.
+- `verify.blood`: adaptive verification menu layout, pure input/action state
+  machine, synthetic touch shim (`sim_touch_check`), 5-point registration
+  checks with pixel error, and microphone metrics. The TONE tile decodes the
+  first-party flac sweep (100 Hz..16 kHz, 48 kHz mono s16).
+- `render.blood`: RGB565 row renderer for the seven-tile menu (MIC, TONE,
+  TOUCH, REG, WIFI, BLE, MOTION), registration, compact Wi-Fi provisioning,
+  BLE pairing, and live motion readings.
+- `lp_core/` + `lp_core_image.blood`: Blood LP-core self-test program linked
+  at LP SRAM 0x50000000 (668 bytes); generated word image is loaded by the
+  verification boot self-test and `L` command. It writes marker 0xC6C0B007 and
+  keeps incrementing a shared counter so the HP core can prove LP-core
+  execution while the HP core stays active.
+- `main.blood`: C6 wiring over the board package (streams 16-row batches
+  through the SPI2 GDMA display path):
+  - Silent boot self-test: simulated touch taps on `MIC` and `TOUCH` run a
+    microphone capture and touch-shim check with no sound.
+  - Menu tiles: `MIC` (capture + level check), `TONE` (user-triggered
+    FLAC frequency-sweep playback at volume 50 after the amplifier startup
+    wait, always restores volume 0, mute, amplifier off), `TOUCH` (synthetic shim), `REG` (manual
+    touch/display registration with a ~250 ms cooldown between points),
+    `WIFI` (compact character-picker SSID/password input with a large
+    two-column PREV/NEXT, ADD/DEL, FIELD/SCAN grid, full-width CONNECT and
+    BACK), `BLE` (full-width stacked ADV/PAIR and BACK pairing screen), and
+    `MOTION` (live QMI8658 accelerometer milli-g / gyro dps readout and
+    ACC 1G OK check, with NO IMU / READ FAIL error state).
+  - BLE advertising (`ble.blood`): builds the plain legacy ADV_IND PDU
+    (flags + complete local name PUREBLOOD-C6) that the C6 MAC block whitens
+    and CRCs. `ADV` writes the PDU to the display DMA window tail and runs the
+    pure-Blood C6 BLE MAC driver (`esp32c6/ble.blood`: BT clock/reset, four
+    BTBB enables, packet format/access address/buffer registers, chain=1,
+    start-transmit, End/Disabled events); it logs `pdu=1 len=25 mac=<0|1>
+    ok=0 backend=mac-event` (or `backend=missing` if the MAC path fails). The
+    RF PHY front-end enable (`esp_phy_enable`) is
+    not ported yet, so this is not claimed as over-the-air success and the
+    screen stays `NO RADIO`.
+  - Wi-Fi scan frame prep (`wifi.blood`): builds a broadcast 802.11 probe
+    request (wildcard SSID, basic rates, DS channel) and FCS; `SCAN` logs
+    `pdu=1 len=43 ch=6 crc=<crc>` before reporting backend=missing.
+  - Radio bring-up: boot enables the modem/PHY power+clock domains
+    (`c6_modem_phy_enable`) and runs the pure-Blood BT baseband v2 init
+    (`c6_bt_bb_v2_init`), reporting `bt_bb_init=1 bb2008=... bb2018=...`.
+    Boot also runs the pure-Blood BLE MAC TX event path and reports
+    `ble_mac_tx=1`; the over-the-air RF front-end enable is not ported yet.
+    Wi-Fi scan/connect and BLE pair are not implemented yet: live
+    SCAN/CONNECT/PAIR log `ok=0 backend=missing`, ADV logs
+    `backend=mac-event`, and the screen displays `NO RADIO`; no success is
+    faked.
+  - Registration screen: 5 targets; each tap logs target, touch coordinate,
+    pixel error, max error, and final pass/fail against 40 px tolerance.
+  - Audio stays silent by default; only a `TONE` tap enables the amplifier.
+  - Silent LP-core boot self-test: loads/starts the LP program and checks the
+    marker plus counter advance (`lp_core=1 lp_counter=...`). UART `L` rechecks
+    liveness (`ack lp ok=1 counter=... us=...`); measured ~3-6 us for the check.
+  - UART harness (USB-Serial-JTAG, 115200 8N1, newline-terminated):
+    `H` help, `S` status, `L` LP-core check, `T <x> <y> <down>` single touch
+    down/up, `P <x> <y>` simulated tap. Commands use the same touch shim/state machine
+    as the panel and reply `ack ... us=<first-byte-to-ack> draw_us=<redraw>`
+    (or `err ...`). Measured on C6: status ~0.03 ms, full redraw ~151 ms
+    (optimized from ~226 ms by row-fill/text fast paths), plus action time
+    for MIC capture or TONE playback.
+
+The UI uses the 448 px row-buffer ceiling and rejects smaller than 200x200,
+wider than 448 px, or odd-height panels with a serial message.
+
+Hardware verification logs are recorded after each flash gate.
+
+## Stack layers
+
+See [Stack layers](../../README.md#stack-layers) in the root README for the diagram, layer map, and dependency table.

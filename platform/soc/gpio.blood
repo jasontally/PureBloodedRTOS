@@ -1,0 +1,348 @@
+/// ESP32-S3 GPIO pad (IO_MUX) and GPIO matrix fundamentals.
+///
+/// Register offsets follow ESP-IDF `soc/esp32s3/register/soc/{gpio_reg,io_mux_reg}.h`
+/// and `include/soc/gpio_sig_map.h`. Higher-level pin modes and peripheral
+/// drivers build on these primitives.
+namespace soc
+
+/// Number of GPIO indices (0..48; 22..25 do not exist).
+pub const GPIO_PIN_COUNT: u8 = 49u8
+/// IO_MUX function value selecting the GPIO function.
+pub const GPIO_PIN_FUNC_GPIO: u32 = 1u32
+/// Input signal index for constant 1 through the GPIO matrix.
+pub const GPIO_MATRIX_CONST_ONE_INPUT: u32 = 0x38u32
+/// Input signal index for constant 0 through the GPIO matrix.
+pub const GPIO_MATRIX_CONST_ZERO_INPUT: u32 = 0x3Cu32
+/// Output signal index that hands an output pad back to the GPIO registers.
+pub const SIG_GPIO_OUT_IDX: u32 = 256u32
+/// Number of GPIO matrix input signal slots.
+pub const GPIO_MATRIX_SIGNAL_COUNT: u32 = 256u32
+
+pub const GPIO_OUT_REG: u64 = GPIO_BASE + 0x04
+pub const GPIO_OUT_W1TS_REG: u64 = GPIO_BASE + 0x08
+pub const GPIO_OUT_W1TC_REG: u64 = GPIO_BASE + 0x0C
+pub const GPIO_OUT1_REG: u64 = GPIO_BASE + 0x10
+pub const GPIO_OUT1_W1TS_REG: u64 = GPIO_BASE + 0x14
+pub const GPIO_OUT1_W1TC_REG: u64 = GPIO_BASE + 0x18
+pub const GPIO_ENABLE_REG: u64 = GPIO_BASE + 0x20
+pub const GPIO_ENABLE_W1TS_REG: u64 = GPIO_BASE + 0x24
+pub const GPIO_ENABLE_W1TC_REG: u64 = GPIO_BASE + 0x28
+pub const GPIO_ENABLE1_REG: u64 = GPIO_BASE + 0x2C
+pub const GPIO_ENABLE1_W1TS_REG: u64 = GPIO_BASE + 0x30
+pub const GPIO_ENABLE1_W1TC_REG: u64 = GPIO_BASE + 0x34
+pub const GPIO_IN_REG: u64 = GPIO_BASE + 0x3C
+pub const GPIO_IN1_REG: u64 = GPIO_BASE + 0x40
+pub const GPIO_STATUS_REG: u64 = GPIO_BASE + 0x44
+pub const GPIO_STATUS_W1TC_REG: u64 = GPIO_BASE + 0x4C
+pub const GPIO_STATUS1_REG: u64 = GPIO_BASE + 0x50
+pub const GPIO_STATUS1_W1TC_REG: u64 = GPIO_BASE + 0x58
+pub const GPIO_PCPU_INT_REG: u64 = GPIO_BASE + 0x5C
+pub const GPIO_PCPU_INT1_REG: u64 = GPIO_BASE + 0x68
+pub const GPIO_PIN0_REG: u64 = GPIO_BASE + 0x74
+pub const GPIO_FUNC_IN_SEL0_REG: u64 = GPIO_BASE + 0x154
+pub const GPIO_FUNC_OUT_SEL0_REG: u64 = GPIO_BASE + 0x554
+
+/// GPIO pad (IO_MUX) fields.
+pub const FIELD_PAD_MCU_SEL: Field = Field { shift: 12u32, width: 3u32 }
+pub const FIELD_PAD_DRIVE: Field = Field { shift: 10u32, width: 2u32 }
+pub const FIELD_PAD_INPUT_ENABLE: Field = Field { shift: 9u32, width: 1u32 }
+pub const FIELD_PAD_PULLUP: Field = Field { shift: 8u32, width: 1u32 }
+pub const FIELD_PAD_PULLDOWN: Field = Field { shift: 7u32, width: 1u32 }
+pub const FIELD_PAD_FILTER_ENABLE: Field = Field { shift: 15u32, width: 1u32 }
+
+/// Per-pin GPIO configuration register fields.
+pub const FIELD_GPIO_PIN_INT_ENA: Field = Field { shift: 13u32, width: 5u32 }
+pub const FIELD_GPIO_PIN_INT_TYPE: Field = Field { shift: 7u32, width: 3u32 }
+pub const FIELD_GPIO_PIN_PAD_DRIVER: Field = Field { shift: 2u32, width: 1u32 }
+
+/// GPIO matrix input select register fields.
+pub const FIELD_GPIO_FUNC_IN_SEL: Field = Field { shift: 0u32, width: 6u32 }
+pub const FIELD_GPIO_FUNC_IN_INV: Field = Field { shift: 6u32, width: 1u32 }
+pub const FIELD_GPIO_FUNC_SIG_IN_SEL: Field = Field { shift: 7u32, width: 1u32 }
+
+/// GPIO matrix output select register fields.
+pub const FIELD_GPIO_FUNC_OUT_SEL: Field = Field { shift: 0u32, width: 9u32 }
+pub const FIELD_GPIO_FUNC_OUT_INV: Field = Field { shift: 9u32, width: 1u32 }
+pub const FIELD_GPIO_FUNC_OEN_SEL: Field = Field { shift: 10u32, width: 1u32 }
+pub const FIELD_GPIO_FUNC_OEN_INV: Field = Field { shift: 11u32, width: 1u32 }
+
+/// GPIO interrupt trigger type.
+@derive(Copy, Eq, Show)
+pub enum GpioIntr {
+    Disabled
+    PosEdge
+    NegEdge
+    AnyEdge
+    LowLevel
+    HighLevel
+}
+
+/// Hardware encoding of a GPIO interrupt trigger type.
+pub fn GpioIntr.raw(t: GpioIntr) -> u32 {
+    match t {
+        .Disabled => 0u32,
+        .PosEdge => 1u32,
+        .NegEdge => 2u32,
+        .AnyEdge => 3u32,
+        .LowLevel => 4u32,
+        .HighLevel => 5u32,
+    }
+}
+
+/// Whether `pin` is a real ESP32-S3 GPIO (0..21 or 26..48).
+pub fn gpio_pin_valid(pin: u8) -> bool {
+    pin < GPIO_PIN_COUNT && !(pin >= 22u8 && pin <= 25u8)
+}
+
+/// IO_MUX pad register address for `pin`, or None when `pin` is not valid.
+pub fn io_mux_addr(pin: u8) -> Option<u64> {
+    if gpio_pin_valid(pin) { .Some(IO_MUX_BASE + 0x04u64 + pin.to_u64() * 4u64) } else { .None }
+}
+
+/// Per-pin GPIO configuration register address, or None when `pin` is not valid.
+pub fn gpio_pin_reg(pin: u8) -> Option<u64> {
+    if gpio_pin_valid(pin) { .Some(GPIO_PIN0_REG + pin.to_u64() * 4u64) } else { .None }
+}
+
+/// GPIO matrix input-signal select register address for `signal`.
+pub fn gpio_matrix_in_addr(signal: u8) -> Option<u64> {
+    if signal.to_u32() < GPIO_MATRIX_SIGNAL_COUNT {
+        .Some(GPIO_FUNC_IN_SEL0_REG + signal.to_u64() * 4u64)
+    } else {
+        .None
+    }
+}
+
+/// GPIO matrix output select register address for `pin`, or None when invalid.
+pub fn gpio_matrix_out_addr(pin: u8) -> Option<u64> {
+    if gpio_pin_valid(pin) { .Some(GPIO_FUNC_OUT_SEL0_REG + pin.to_u64() * 4u64) } else { .None }
+}
+
+/// Bit index within the 32-bit GPIO word for `pin`.
+pub fn gpio_pin_bit(pin: u8) -> u32 requires gpio_pin_valid(pin) {
+    if pin < 32u8 { pin.to_u32() } else { (pin - 32u8).to_u32() }
+}
+
+/// Single-bit mask within the 32-bit GPIO word for `pin`.
+pub fn gpio_pin_mask(pin: u8) -> u32 requires gpio_pin_valid(pin) {
+    1u32 << gpio_pin_bit(pin)
+}
+
+/// Hardware drive field value for `pin` and `strength` (0..3). GPIO17 and
+/// GPIO18 have their low two drive bits swapped in hardware.
+pub fn gpio_drive_bits(pin: u8, strength: u32) -> u32 requires gpio_pin_valid(pin) && strength <= 3u32 {
+    if pin == 17u8 || pin == 18u8 {
+        ((strength & 1u32) << 1u32) | ((strength >> 1u32) & 1u32)
+    } else {
+        strength
+    }
+}
+
+/// Selects the GPIO function on the pin's IO_MUX pad.
+pub fn gpio_pad_select_gpio(pin: u8) needs { Mmio } requires gpio_pin_valid(pin) {
+    match io_mux_addr(pin) {
+        .Some(addr) => FIELD_PAD_MCU_SEL.write(addr, GPIO_PIN_FUNC_GPIO),
+        .None => (),
+    }
+}
+
+/// Enables or disables the pad input buffer.
+pub fn gpio_set_input_enable(pin: u8, on: bool) needs { Mmio } requires gpio_pin_valid(pin) {
+    match io_mux_addr(pin) {
+        .Some(addr) => FIELD_PAD_INPUT_ENABLE.write(addr, if on { 1u32 } else { 0u32 }),
+        .None => (),
+    }
+}
+
+/// Enables or disables the pad pull-up resistor.
+pub fn gpio_set_pullup(pin: u8, on: bool) needs { Mmio } requires gpio_pin_valid(pin) {
+    match io_mux_addr(pin) {
+        .Some(addr) => FIELD_PAD_PULLUP.write(addr, if on { 1u32 } else { 0u32 }),
+        .None => (),
+    }
+}
+
+/// Enables or disables the pad pull-down resistor.
+pub fn gpio_set_pulldown(pin: u8, on: bool) needs { Mmio } requires gpio_pin_valid(pin) {
+    match io_mux_addr(pin) {
+        .Some(addr) => FIELD_PAD_PULLDOWN.write(addr, if on { 1u32 } else { 0u32 }),
+        .None => (),
+    }
+}
+
+/// Enables or disables the pad input glitch filter.
+pub fn gpio_set_filter_enable(pin: u8, on: bool) needs { Mmio } requires gpio_pin_valid(pin) {
+    match io_mux_addr(pin) {
+        .Some(addr) => FIELD_PAD_FILTER_ENABLE.write(addr, if on { 1u32 } else { 0u32 }),
+        .None => (),
+    }
+}
+
+/// Sets the pad drive strength (0..3).
+pub fn gpio_set_drive_strength(pin: u8, strength: u32) needs { Mmio }
+    requires gpio_pin_valid(pin) && strength <= 3u32
+{
+    match io_mux_addr(pin) {
+        .Some(addr) => FIELD_PAD_DRIVE.write(addr, gpio_drive_bits(pin, strength)),
+        .None => (),
+    }
+}
+
+/// Enables or disables the output driver bit for `pin`.
+pub fn gpio_set_output_enable(pin: u8, on: bool) needs { Mmio } requires gpio_pin_valid(pin) {
+    let mask: u32 = gpio_pin_mask(pin)
+    if pin < 32u8 {
+        if on { reg_write32(GPIO_ENABLE_W1TS_REG, mask) } else { reg_write32(GPIO_ENABLE_W1TC_REG, mask) }
+    } else {
+        if on { reg_write32(GPIO_ENABLE1_W1TS_REG, mask) } else { reg_write32(GPIO_ENABLE1_W1TC_REG, mask) }
+    }
+}
+
+/// Enables or disables open-drain mode on `pin`.
+pub fn gpio_set_open_drain(pin: u8, on: bool) needs { Mmio } requires gpio_pin_valid(pin) {
+    match gpio_pin_reg(pin) {
+        .Some(addr) => FIELD_GPIO_PIN_PAD_DRIVER.write(addr, if on { 1u32 } else { 0u32 }),
+        .None => (),
+    }
+}
+
+/// Sets the output level bit for `pin`.
+pub fn gpio_set_level(pin: u8, high: bool) needs { Mmio } requires gpio_pin_valid(pin) {
+    let mask: u32 = gpio_pin_mask(pin)
+    if pin < 32u8 {
+        if high { reg_write32(GPIO_OUT_W1TS_REG, mask) } else { reg_write32(GPIO_OUT_W1TC_REG, mask) }
+    } else {
+        if high { reg_write32(GPIO_OUT1_W1TS_REG, mask) } else { reg_write32(GPIO_OUT1_W1TC_REG, mask) }
+    }
+}
+
+/// Reads the input level bit for `pin`.
+pub fn gpio_get_level(pin: u8) -> bool needs { Mmio } requires gpio_pin_valid(pin) {
+    let word: u32 = if pin < 32u8 { reg_read32(GPIO_IN_REG) } else { reg_read32(GPIO_IN1_REG) }
+    (word & gpio_pin_mask(pin)) != 0u32
+}
+
+/// Sets the interrupt trigger type for `pin`.
+pub fn gpio_set_intr_type(pin: u8, kind: GpioIntr) needs { Mmio } requires gpio_pin_valid(pin) {
+    match gpio_pin_reg(pin) {
+        .Some(addr) => FIELD_GPIO_PIN_INT_TYPE.write(addr, kind.raw()),
+        .None => (),
+    }
+}
+
+/// Enables or disables the GPIO interrupt enable for `pin`.
+pub fn gpio_intr_enable(pin: u8, on: bool) needs { Mmio } requires gpio_pin_valid(pin) {
+    match gpio_pin_reg(pin) {
+        .Some(addr) => FIELD_GPIO_PIN_INT_ENA.write(addr, if on { 1u32 } else { 0u32 }),
+        .None => (),
+    }
+}
+
+/// GPIO interrupt status for pins 0..31 (per-CPU interrupt status view).
+pub fn gpio_intr_status_low() -> u32 needs { Mmio } { reg_read32(GPIO_PCPU_INT_REG) }
+
+/// GPIO interrupt status for pins 32..48 (per-CPU interrupt status view).
+pub fn gpio_intr_status_high() -> u32 needs { Mmio } { reg_read32(GPIO_PCPU_INT1_REG) }
+
+/// Clears latched interrupt status bits for pins 0..31.
+pub fn gpio_intr_clear_low(mask: u32) needs { Mmio } { reg_write32(GPIO_STATUS_W1TC_REG, mask) }
+
+/// Clears latched interrupt status bits for pins 32..48.
+pub fn gpio_intr_clear_high(mask: u32) needs { Mmio } { reg_write32(GPIO_STATUS1_W1TC_REG, mask) }
+
+/// Clears the latched interrupt status bit for `pin`.
+pub fn gpio_intr_clear(pin: u8) needs { Mmio } requires gpio_pin_valid(pin) {
+    let mask: u32 = gpio_pin_mask(pin)
+    if pin < 32u8 { gpio_intr_clear_low(mask) } else { gpio_intr_clear_high(mask) }
+}
+
+/// Selects the output signal routed through the GPIO matrix for `pin`.
+/// `signal` must fit the 9-bit output select field (< 512).
+pub fn gpio_matrix_out_select(pin: u8, signal: u16) needs { Mmio }
+    requires gpio_pin_valid(pin) && signal.to_u32() < 512u32
+{
+    match gpio_matrix_out_addr(pin) {
+        .Some(addr) => FIELD_GPIO_FUNC_OUT_SEL.write(addr, signal.to_u32()),
+        .None => (),
+    }
+}
+
+/// Enables or disables output inversion for `pin`'s matrix route.
+pub fn gpio_matrix_out_set_invert(pin: u8, invert: bool) needs { Mmio } requires gpio_pin_valid(pin) {
+    match gpio_matrix_out_addr(pin) {
+        .Some(addr) => FIELD_GPIO_FUNC_OUT_INV.write(addr, if invert { 1u32 } else { 0u32 }),
+        .None => (),
+    }
+}
+
+/// Source of the output-enable signal for a matrix-routed output pad.
+@derive(Copy, Eq, Show)
+pub enum OenSource {
+    Peripheral
+    GpioRegister
+}
+
+/// Chooses the output-enable source for `pin`'s matrix route and whether the
+/// selected enable is inverted.
+pub fn gpio_matrix_out_set_oen(pin: u8, source: OenSource, invert: bool) needs { Mmio }
+    requires gpio_pin_valid(pin)
+{
+    match gpio_matrix_out_addr(pin) {
+        .Some(addr) => {
+            let sel: u32 = match source {
+                .Peripheral => 0u32,
+                .GpioRegister => 1u32,
+            }
+            FIELD_GPIO_FUNC_OEN_SEL.write(addr, sel)
+            FIELD_GPIO_FUNC_OEN_INV.write(addr, if invert { 1u32 } else { 0u32 })
+        },
+        .None => (),
+    }
+}
+
+/// Resets `pin`'s matrix output to the GPIO register path without inversion:
+/// output signal `SIG_GPIO_OUT_IDX`, output-enable from `GPIO_ENABLE_REG`
+/// (`OEN_SEL=1`), no output inversion, and no enable inversion. Writes the
+/// whole matrix-out register, clearing any other fields in it.
+pub fn gpio_matrix_out_connect_gpio(pin: u8) needs { Mmio } requires gpio_pin_valid(pin) {
+    match gpio_matrix_out_addr(pin) {
+        .Some(addr) => {
+            reg_write32(addr, SIG_GPIO_OUT_IDX | (1u32 << FIELD_GPIO_FUNC_OEN_SEL.shift))
+        },
+        .None => (),
+    }
+}
+
+/// Input matrix register value for routing a GPIO pin (or constant index).
+pub fn gpio_matrix_in_value(pin_or_const: u8, invert: bool) -> u32 {
+    let inv: u32 = if invert { 1u32 } else { 0u32 }
+    (pin_or_const.to_u32() & 0x3Fu32) | (inv << 6u32) | (1u32 << 7u32)
+}
+
+/// Routes `pin` into peripheral input signal `signal`, optionally inverted.
+pub fn gpio_matrix_in_connect(signal: u8, pin: u8, invert: bool) needs { Mmio }
+    requires gpio_pin_valid(pin)
+{
+    match gpio_matrix_in_addr(signal) {
+        .Some(addr) => reg_write32(addr, gpio_matrix_in_value(pin, invert)),
+        .None => (),
+    }
+}
+
+/// Routes constant 1 (`one` true) or 0 into peripheral input signal `signal`.
+pub fn gpio_matrix_in_connect_const(signal: u8, one: bool) needs { Mmio } {
+    let source: u8 = if one { GPIO_MATRIX_CONST_ONE_INPUT.to_u8() } else { GPIO_MATRIX_CONST_ZERO_INPUT.to_u8() }
+    match gpio_matrix_in_addr(signal) {
+        .Some(addr) => reg_write32(addr, gpio_matrix_in_value(source, false)),
+        .None => (),
+    }
+}
+
+/// Bypasses the GPIO matrix for input `signal` so the IO_MUX direct function
+/// supplies it.
+pub fn gpio_matrix_in_bypass(signal: u8) needs { Mmio } {
+    match gpio_matrix_in_addr(signal) {
+        .Some(addr) => FIELD_GPIO_FUNC_SIG_IN_SEL.write(addr, 0u32),
+        .None => (),
+    }
+}

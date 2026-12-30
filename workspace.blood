@@ -1,0 +1,19 @@
+Workspace {
+    members: [
+        "rtos",
+        "platform/soc",
+        "platform/runtime",
+        "platform/drivers",
+        "platform/boot",
+        "chips/esp32s3",
+        "chips/esp32c6",
+        "bsp/bsp",
+        "bsp/components/*",
+        "bsp/boards/*",
+        "apps/blood-esp32-demo/core",
+        "apps/blood-esp32-demo/blood",
+        "apps/PureBloodedDeviceVerify",
+        "apps/PureBloodedAdaptiveDemo",
+    ]
+    toolchain: "0.0.26"
+}

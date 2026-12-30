@@ -1,0 +1,126 @@
+/// Pure-Blood ESP32-C6 RX saturation trigger/check from libphy
+/// phy_rx_cal.o (`phy_force_rx_gain_trig`, `phy_check_rx_sat`).
+namespace esp32c6
+
+pub const C6_PHY_RX_SAT_REG: u64 = 0x600A_708Cu64
+
+/// `phy_force_rx_gain_trig()` from phy_rx_cal.o: if bit0 of 0x600A0904 is
+/// clear, returns immediately. Otherwise on 0x600A702C: keep low24 bits and
+/// OR 0x4600_0000; read/OR 0x0080_0000; delay 1 us; read/AND 0xFF7F_FFFF.
+pub fn c6_phy_force_rx_gain_trig(delay_us: fn(u32) -> ()) needs { soc.Mmio } {
+    if (soc.reg_read32(C6_PHY_PBUS_FORCE_TEST_REG) & 1u32) == 0u32 { return }
+    let a = soc.reg_read32(C6_PHY_TOP_REG_2C)
+    soc.reg_write32(C6_PHY_TOP_REG_2C, (a & 0x00FF_FFFFu32) | 0x4600_0000u32)
+    let b = soc.reg_read32(C6_PHY_TOP_REG_2C)
+    soc.reg_write32(C6_PHY_TOP_REG_2C, b | 0x0080_0000u32)
+    delay_us(1u32)
+    let c = soc.reg_read32(C6_PHY_TOP_REG_2C)
+    soc.reg_write32(C6_PHY_TOP_REG_2C, c & 0xFF7F_FFFFu32)
+}
+
+/// `phy_check_rx_sat()` from phy_rx_cal.o: pbus debug mode; xpd_rx_on(0,
+/// param_2); pbus_set_dco([0x0100;4] = [256;4]); force_rx_gain_trig; delay 5 us; sample
+/// 100 times: ((reg 0x600A708C >> 12) & 0x7F) > 69 increments a wrapping u16
+/// counter. Returns Some(detected) where detected is true when counter != 0
+/// (ROM stores byte 1 at phy_param+0x1A4 only when nonzero); always leaves via
+/// pbus work mode. Returns None if a bounded force-test wait fails (ROM
+/// ignores; Blood addition; work mode still runs).
+pub fn c6_phy_check_rx_sat(param_2: u8, delay_us: fn(u32) -> (), max_polls: u64) -> Option<bool> needs { soc.Mmio } {
+    c6_phy_pbus_force_mode(true, delay_us)
+    let ok: bool = true
+    if !c6_rom_pbus_xpd_rx_on(0u32, param_2, max_polls) { ok = false }
+    if !c6_phy_pbus_set_dco([256u16, 256u16, 256u16, 256u16], max_polls) { ok = false }
+    c6_phy_force_rx_gain_trig(delay_us)
+    delay_us(5u32)
+    let hits: u16 = 0u16
+    let i: u32 = 0u32
+    while i < 100u32 {
+        let v: u32 = (soc.reg_read32(C6_PHY_RX_SAT_REG) >> 12u32) & 0x7Fu32
+        if v > 69u32 { hits = hits.wrapping_add(1u16) }
+        i += 1u32
+    }
+    c6_phy_pbus_force_mode(false, delay_us)
+    if !ok { return .None }
+    .Some(hits != 0u16)
+}
+
+@derive(Copy)
+priv struct RxSatMockState {
+    pbus_mode: u32,
+    pbus_test: u32,
+    pbus_status: u32,
+    top2c: u32,
+    sat: u32,
+    clk_conf1: u32,
+    writes: u32,
+}
+
+priv service RxSatMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer RxSatMockMmio: soc.Mmio, RxSatMock {
+    let state: std.sync.Shared<std.sync.Mutex<RxSatMockState>> =
+        std.sync.Shared.new_mutex<RxSatMockState>(RxSatMockState {
+            pbus_mode: 0u32, pbus_test: 1u32, pbus_status: 0u32, top2c: 0u32,
+            sat: 0x0004_6000u32, clk_conf1: 0u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RxSatMockState, u32>(state, |mut s: RxSatMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.pbus_mode }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.pbus_test }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.pbus_status }
+            if addr == C6_PHY_TOP_REG_2C { return s.top2c }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { return s.clk_conf1 }
+            if addr == C6_PHY_RX_SAT_REG { return s.sat }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RxSatMockState, ()>(state, |mut s: RxSatMockState| {
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { s.pbus_mode = value }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.pbus_test = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.pbus_status = value }
+            if addr == C6_PHY_TOP_REG_2C { s.top2c = value }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { s.clk_conf1 = value }
+            if addr == C6_PHY_RX_SAT_REG { s.sat = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RxSatMockState, ()>(state, |mut s: RxSatMockState| {
+            s.pbus_mode = 0u32; s.pbus_test = 1u32; s.pbus_status = 0u32; s.top2c = 0u32
+            s.sat = 0x0004_6000u32; s.clk_conf1 = 0u32; s.writes = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<RxSatMockState, ()>(state, |mut s: RxSatMockState| {
+            if kind == 0u32 { s.sat = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<RxSatMockState, u32>(state, |mut s: RxSatMockState| -> u32 {
+            if kind == 0u32 { return s.top2c }
+            s.writes
+        })
+    }
+}
+
+priv fn rx_sat_no_delay(_us: u32) {}
+
+test "C6 ROM phy_check_rx_sat detects saturation and clears trigger bit" {
+    provide { RxSatMockMmio } {
+        RxSatMock.reset()
+        assert c6_phy_check_rx_sat(5u8, rx_sat_no_delay, 4u64) == .Some(true)
+        // top2c after trig: low24 preserved|0x46000000, bit23 set then cleared
+        assert RxSatMock.get(0u32) == 0x4600_0000u32
+        assert RxSatMock.get(1u32) > 0u32
+        RxSatMock.reset()
+        // 69 does not trigger (>69 required); set sat field to 69<<12.
+        RxSatMock.set(0u32, 0x0004_5000u32)
+        assert c6_phy_check_rx_sat(5u8, rx_sat_no_delay, 4u64) == .Some(false)
+    }
+}

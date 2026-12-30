@@ -1,0 +1,123 @@
+/// AXP2101 PMIC power/battery layer on I2C0 (address 0x34).
+namespace esp32c6
+
+pub const AXP2101_ADDR: u8 = 0x34u8
+pub const AXP2101_CHIP_ID: u8 = 0x4Au8
+
+pub const AXP2101_REG_STATUS1: u8 = 0x00u8
+pub const AXP2101_REG_STATUS2: u8 = 0x01u8
+pub const AXP2101_REG_IC_TYPE: u8 = 0x03u8
+pub const AXP2101_REG_COMMON_CONFIG: u8 = 0x10u8
+pub const AXP2101_REG_ADC_CHANNEL_CTRL: u8 = 0x30u8
+pub const AXP2101_REG_ADC_BATT_H: u8 = 0x34u8
+pub const AXP2101_REG_ADC_BATT_L: u8 = 0x35u8
+pub const AXP2101_REG_ADC_VBUS_H: u8 = 0x38u8
+pub const AXP2101_REG_ADC_VBUS_L: u8 = 0x39u8
+pub const AXP2101_REG_ADC_SYS_H: u8 = 0x3Au8
+pub const AXP2101_REG_ADC_SYS_L: u8 = 0x3Bu8
+pub const AXP2101_REG_INTEN1: u8 = 0x40u8
+pub const AXP2101_REG_INTSTS1: u8 = 0x48u8
+pub const AXP2101_REG_BAT_PERCENT: u8 = 0xA4u8
+
+@derive(Copy, Eq, Show)
+pub enum PowerError {
+    I2c
+    WrongChip
+}
+
+@derive(Copy, Eq, Show)
+pub struct Status {
+    pub vbus_good: bool
+    pub battery_connected: bool
+    pub charging: bool
+    pub discharging: bool
+}
+
+/// Parses AXP2101 STATUS1/STATUS2 bits.
+pub fn axp2101_parse_status(s1: u8, s2: u8) -> Status {
+    Status {
+        vbus_good: (s1 & (1u8 << 5u8)) != 0u8
+        battery_connected: (s1 & (1u8 << 3u8)) != 0u8
+        charging: ((s2 >> 5u8) & 0x03u8) == 1u8
+        discharging: ((s2 >> 5u8) & 0x03u8) == 2u8
+    }
+}
+
+pub fn axp2101_batt_mv(h: u8, l: u8) -> u32 {
+    ((h & 0x1Fu8).to_u32() << 8u32) | l.to_u32()
+}
+
+pub fn axp2101_adc_mv(h: u8, l: u8) -> u32 {
+    ((h & 0x3Fu8).to_u32() << 8u32) | l.to_u32()
+}
+
+pub fn axp2101_chip_id(port: u8) -> u8 needs { drivers.I2c } fails { PowerError } {
+    try { drivers.read_reg(port, AXP2101_ADDR, AXP2101_REG_IC_TYPE)? } catch { _ => fail .I2c }
+}
+
+/// Verifies the PMIC and enables battery/VBUS/system/temperature ADC channels
+/// while disabling the unused TS-pin NTC measurement (per vendor bring-up).
+/// This also disables all three PMIC interrupt enables and clears latched IRQ
+/// status (the board polls status rather than using a PMIC IRQ line).
+/// ADC registers can read zero briefly after enabling; callers that need an
+/// immediate conversion should delay ~500 ms after init.
+pub fn axp2101_init(port: u8) needs { drivers.I2c } fails { PowerError } {
+    if axp2101_chip_id(port)? != AXP2101_CHIP_ID { fail .WrongChip }
+    let adc = try { drivers.read_reg(port, AXP2101_ADDR, AXP2101_REG_ADC_CHANNEL_CTRL)? } catch { _ => fail .I2c }
+    let next: u8 = (adc & ~0x02u8) | 0x1Du8 // batt + vbus + system + temp, TS off
+    let _ = try { drivers.write_reg(port, AXP2101_ADDR, AXP2101_REG_ADC_CHANNEL_CTRL, next)? } catch { _ => fail .I2c }
+    for reg in [AXP2101_REG_INTEN1, AXP2101_REG_INTEN1 + 1u8, AXP2101_REG_INTEN1 + 2u8] {
+        let _ = try { drivers.write_reg(port, AXP2101_ADDR, reg, 0u8)? } catch { _ => fail .I2c }
+    }
+    for reg in [AXP2101_REG_INTSTS1, AXP2101_REG_INTSTS1 + 1u8, AXP2101_REG_INTSTS1 + 2u8] {
+        let _ = try { drivers.write_reg(port, AXP2101_ADDR, reg, 0xFFu8)? } catch { _ => fail .I2c }
+    }
+}
+
+pub fn axp2101_status(port: u8) -> Status needs { drivers.I2c } fails { PowerError } {
+    let s1 = try { drivers.read_reg(port, AXP2101_ADDR, AXP2101_REG_STATUS1)? } catch { _ => fail .I2c }
+    let s2 = try { drivers.read_reg(port, AXP2101_ADDR, AXP2101_REG_STATUS2)? } catch { _ => fail .I2c }
+    axp2101_parse_status(s1, s2)
+}
+
+pub fn axp2101_battery_mv(port: u8) -> u32 needs { drivers.I2c } fails { PowerError } {
+    let st = axp2101_status(port)?
+    if !st.battery_connected { return 0u32 }
+    let h = try { drivers.read_reg(port, AXP2101_ADDR, AXP2101_REG_ADC_BATT_H)? } catch { _ => fail .I2c }
+    let l = try { drivers.read_reg(port, AXP2101_ADDR, AXP2101_REG_ADC_BATT_L)? } catch { _ => fail .I2c }
+    axp2101_batt_mv(h, l)
+}
+
+pub fn axp2101_system_mv(port: u8) -> u32 needs { drivers.I2c } fails { PowerError } {
+    let h = try { drivers.read_reg(port, AXP2101_ADDR, AXP2101_REG_ADC_SYS_H)? } catch { _ => fail .I2c }
+    let l = try { drivers.read_reg(port, AXP2101_ADDR, AXP2101_REG_ADC_SYS_L)? } catch { _ => fail .I2c }
+    axp2101_adc_mv(h, l)
+}
+
+pub fn axp2101_vbus_mv(port: u8) -> u32 needs { drivers.I2c } fails { PowerError } {
+    let st = axp2101_status(port)?
+    if !st.vbus_good { return 0u32 }
+    let h = try { drivers.read_reg(port, AXP2101_ADDR, AXP2101_REG_ADC_VBUS_H)? } catch { _ => fail .I2c }
+    let l = try { drivers.read_reg(port, AXP2101_ADDR, AXP2101_REG_ADC_VBUS_L)? } catch { _ => fail .I2c }
+    axp2101_adc_mv(h, l)
+}
+
+pub fn axp2101_battery_percent(port: u8) -> i32 needs { drivers.I2c } fails { PowerError } {
+    let st = axp2101_status(port)?
+    if !st.battery_connected { return -1i32 }
+    let p = try { drivers.read_reg(port, AXP2101_ADDR, AXP2101_REG_BAT_PERCENT)? } catch { _ => fail .I2c }
+    if p <= 100u8 { p.to_i32() } else { -1i32 }
+}
+
+pub fn axp2101_shutdown(port: u8) needs { drivers.I2c } fails { PowerError } {
+    let cur = try { drivers.read_reg(port, AXP2101_ADDR, AXP2101_REG_COMMON_CONFIG)? } catch { _ => fail .I2c }
+    let _ = try { drivers.write_reg(port, AXP2101_ADDR, AXP2101_REG_COMMON_CONFIG, cur | 0x01u8)? } catch { _ => fail .I2c }
+}
+
+test "AXP2101 status and ADC voltage decoding" {
+    let st = axp2101_parse_status(0x28u8, 0x20u8)
+    assert st.vbus_good && st.battery_connected && st.charging && !st.discharging
+    assert axp2101_batt_mv(0x0Fu8, 0x40u8) == 3904u32
+    assert axp2101_adc_mv(0x10u8, 0x00u8) == 4096u32
+    assert axp2101_parse_status(0x00u8, 0x40u8).discharging
+}

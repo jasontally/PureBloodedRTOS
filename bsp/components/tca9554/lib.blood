@@ -1,0 +1,84 @@
+/// Reusable TCA9554PWR 8-bit I2C I/O expander component.
+///
+/// Register `0x00` inputs, `0x01` outputs, `0x02` polarity, `0x03`
+/// configuration (0 = output, 1 = input). All functions are stateless and
+/// operate through the platform `drivers.I2c` service, so host tests provide a
+/// fake I2C layer.
+namespace tca9554
+
+/// Default 7-bit I2C address (A2..A0 grounded on the reference board).
+pub const DEFAULT_ADDR: u8 = 0x20u8
+
+pub const REG_INPUT: u8 = 0x00u8
+pub const REG_OUTPUT: u8 = 0x01u8
+pub const REG_POLARITY: u8 = 0x02u8
+pub const REG_CONFIG: u8 = 0x03u8
+pub const PIN_COUNT: u8 = 8u8
+
+/// I2C port and address selection.
+@derive(Copy, Eq, Show)
+pub struct Config {
+    pub port: u8 = 0u8
+    pub addr: u8 = DEFAULT_ADDR
+}
+
+/// TCA9554 component failures.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    I2c
+    InvalidPin { pin: u8 }
+}
+
+/// Reads one expander register.
+pub fn read_reg(cfg: Config, reg: u8) -> u8 needs { drivers.I2c } fails { Error } {
+    try { drivers.read_reg(cfg.port, cfg.addr, reg)? } catch { _ => fail .I2c }
+}
+
+/// Writes one expander register.
+pub fn write_reg(cfg: Config, reg: u8, value: u8) needs { drivers.I2c } fails { Error } {
+    try { drivers.write_reg(cfg.port, cfg.addr, reg, value)? } catch { _ => fail .I2c }
+}
+
+/// Sets the per-pin direction mask: a 1 bit configures an input, 0 an output.
+pub fn set_direction(cfg: Config, input_mask: u8) needs { drivers.I2c } fails { Error } {
+    write_reg(cfg, REG_CONFIG, input_mask)?
+}
+
+/// Configures all eight pins as outputs.
+pub fn configure_outputs(cfg: Config) needs { drivers.I2c } fails { Error } {
+    set_direction(cfg, 0u8)?
+}
+
+/// Sets pin 1..8 high or low, preserving the other output bits.
+pub fn set_output(cfg: Config, pin: u8, high: bool) needs { drivers.I2c } fails { Error } {
+    check_pin(pin)?
+    let bit: u8 = (1u32 << (pin.to_u32() - 1u32)).to_u8()
+    let current: u8 = read_reg(cfg, REG_OUTPUT)?
+    let next: u8 = if high { current | bit } else { current & (0xFFu8 ^ bit) }
+    write_reg(cfg, REG_OUTPUT, next)?
+}
+
+/// Reads input pin 1..8.
+pub fn read_input(cfg: Config, pin: u8) -> bool needs { drivers.I2c } fails { Error } {
+    check_pin(pin)?
+    let bit: u8 = (1u32 << (pin.to_u32() - 1u32)).to_u8()
+    let current: u8 = read_reg(cfg, REG_INPUT)?
+    (current & bit) != 0u8
+}
+
+/// Drives pin 1..8 low for `low_ms`, then high for `high_ms`.
+pub fn reset_output(
+    cfg: Config,
+    pin: u8,
+    low_ms: u64,
+    high_ms: u64,
+) needs { drivers.I2c, runtime.Time } fails { Error } {
+    set_output(cfg, pin, false)?
+    runtime.delay_ms(low_ms)
+    set_output(cfg, pin, true)?
+    runtime.delay_ms(high_ms)
+}
+
+priv fn check_pin(pin: u8) fails { Error } {
+    if pin < 1u8 || pin > PIN_COUNT { fail .InvalidPin(pin) }
+}

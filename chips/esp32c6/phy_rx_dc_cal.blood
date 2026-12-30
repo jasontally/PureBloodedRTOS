@@ -1,0 +1,309 @@
+/// Pure-Blood ESP32-C6 `set_rx_gain_cal_dc_new` from libphy phy_rx_cal.o.
+/// Uses reviewed pbus aux, pbus_rx_dco_cal_1step_new, I2C, channel-ana,
+/// pbus force/clock helpers.
+namespace esp32c6
+
+@derive(Eq, Show)
+pub struct RxGainCalDcResult {
+    pub s11: [u16; 16],
+    pub s9: [u16; 2],
+    pub s3: [u16; 14],
+    pub chan_ana: Option<u16>,
+    pub param_1a2: u16,
+}
+
+/// `set_rx_gain_cal_dc_new(a0, a1, a2, a3, a4)` from phy_rx_cal.o:
+/// s7 outer count = 1 if a0==0 else 7; s8 inner count = 8 if (a1==0) else 7,
+/// except a0==1 sets s8=1; pbus1step mode = 2 if a0==1 else 0. Outer
+/// iterations: channel=14 if a0==0 else ro64[outer] [1,3,5,7,9,11,13];
+/// chip_v7_set_chan_ana(channel,param_4f); pbus debug mode;
+/// pbus_xpd_tx_off; pbus_xpd_rx_off; pbus_xpd_rx_on(0,param_2);
+/// set_rxclk_en(true); set_txclk_en(true). If a1!=0 write I2C 0x67 reg3
+/// bits[2:2]=0; if a0==1 copy s11 halfwords [8],[10] bytes (indices 4,5) into
+/// initial buf32. If a1==0 and a0!=1 and outer index 0: pbus_set_rxgain(
+/// 0x43000,param_2), rx_pbus_reset(false), force_test(2,2,256),(3,2,256),
+/// pbus1step(a0=0,mode=0,0x800,buf32), pbus1step(a0=0,mode=1,0x800,buf40)
+/// -> copy result pair to s9. Note param_2 is the phy_param+2 byte read by
+/// the ROM callees (rom_pbus_set_rxgain / ram_pbus_xpd_rx_on); param_4f is
+/// phy_param+0x4F band read by chip_v7_set_chan_ana. Vendor passes a4=sp+31
+/// (write-only flag byte pointer; this caller never reads it back) to
+/// pbus1step at 0x174/0x258/0x26c/0x278; Blood pbus1step replaces that with
+/// its done/Option return. Blood pbus1step also takes explicit param_1a2 /
+/// param_1a4 = phy_param+0x1A2 halfword / +0x1A4 byte globals read/updated
+/// internally by its rxdc_est_min_new chain; those are not vendor call
+/// arguments (vendor a4 stack flag byte is unrelated despite the same name).
+/// Initial buf32/buf40 are four 0x01000100 words at sp+32..47 => both buffers
+/// are `[0x0100, 0x0100]` = `[256, 256]`. Inner loop s8 times: channel gain value =
+/// a0==0 ? ro80[s6] [0x40,0x41,0x43,0x6b,0x77,0x79,0x7b,0x7f] : (a1==0 ?
+/// 127 : ro46[s6] [0x41,0x43,0x6b,0x77,0x79,0x7b,0x7f]); pbus_set_rxgain(
+/// val<<12,param_2); rx_pbus_reset(a1!=0); if a1==1 force_test(2,2,256),
+/// (3,2,256) else force_test(2,2,s9[0]),(3,2,s9[1]); pbus1step(a1, mode,
+/// 0x800, buf32) result stored to s11 pairs if a0==0 else to s3 pair at outer
+/// index. After inner: if a1!=0 write I2C 0x67 reg3 bits[2:2]=1; rxclk off;
+/// txclk off; pbus_xpd_rx_off; pbus work mode. Returns updated arrays,
+/// last chan_ana, updated param_1a2, or None if any bounded wait failed
+/// (ROM ignores returns). Debug prints: none in this function.
+pub fn c6_rom_set_rx_gain_cal_dc_new(
+        a0: u32,
+        a1: u32,
+        s11_in: [u16; 16],
+        s9_in: [u16; 2],
+        s3_in: [u16; 14],
+        param_2: u8,
+        param_4f: u8,
+        param_1a2_in: u16,
+        param_1a4: u8,
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<RxGainCalDcResult> needs { soc.Mmio } {
+    let ok: bool = true
+    let ro46: [u16; 7] = [0x41u16, 0x43u16, 0x6bu16, 0x77u16, 0x79u16, 0x7bu16, 0x7fu16]
+    let ro64: [u16; 7] = [1u16, 3u16, 5u16, 7u16, 9u16, 11u16, 13u16]
+    let ro80: [u16; 8] = [0x40u16, 0x41u16, 0x43u16, 0x6bu16, 0x77u16, 0x79u16, 0x7bu16, 0x7fu16]
+    let s8: u32 = if a1 == 0u32 { 8u32 } else { 7u32 }
+    let s7: u32 = if a0 == 0u32 { 1u32 } else { 7u32 }
+    let s8f: u32 = if a0 == 1u32 { 1u32 } else { s8 }
+    let pbus_mode: u32 = if a0 == 1u32 { 2u32 } else { 0u32 }
+    let s11: [u16; 16] = s11_in
+    let s9: [u16; 2] = s9_in
+    let s3: [u16; 14] = s3_in
+    let buf32: [i16; 2] = [256i16, 256i16]
+    let buf40: [i16; 2] = [256i16, 256i16]
+    let p1a2: u16 = param_1a2_in
+    let chan_ana: Option<u16> = .None
+    let s4: u32 = 0u32
+    while (s4 & 0xFFu32) < s7 {
+        let chan: u32 = if a0 == 0u32 { 14u32 } else { ro64[s4.to_u64()].to_u32() }
+        let ca = c6_rom_chip_v7_set_chan_ana(chan, param_4f, delay_us, max_polls)
+        if ca is .None { ok = false }
+        chan_ana = ca
+        c6_phy_pbus_force_mode(true, delay_us)
+        if !c6_rom_pbus_xpd_tx_off(max_polls) { ok = false }
+        if !c6_rom_pbus_xpd_rx_off(max_polls) { ok = false }
+        if !c6_rom_pbus_xpd_rx_on(0u32, param_2, max_polls) { ok = false }
+        c6_rom_set_rxclk_en(true)
+        c6_phy_set_txclk_en(true)
+        if a1 != 0u32 {
+            if !c6_phy_i2c_write_reg_mask(0x67u32, 3u32, 2u32, 2u32, 0u32, max_polls) { ok = false }
+        }
+        if a1 == 0u32 {
+            if a0 == 1u32 {
+                buf32[0u64] = s11[4u64].to_i16()
+                buf32[1u64] = s11[5u64].to_i16()
+            } else if (a0 | s4) == 0u32 {
+                if !c6_rom_pbus_set_rxgain(0x43_000u32, param_2, max_polls) { ok = false }
+                if !c6_rom_rx_pbus_reset(false, max_polls) { ok = false }
+                if !c6_phy_pbus_force_test(2u32, 2u32, 256u32, max_polls) { ok = false }
+                if !c6_phy_pbus_force_test(3u32, 2u32, 256u32, max_polls) { ok = false }
+                let r1 = c6_phy_pbus_rx_dco_cal_1step_new(0u32, 0u32, 0x800u32, buf32, p1a2, param_1a4, false, delay_us, max_polls)
+                let rr1: PbusRxDco1StepResult = match r1 {
+                    .Some(v) => v,
+                    .None => { ok = false; PbusRxDco1StepResult { buf: buf32, done: false, param_1a2: p1a2 } },
+                }
+                p1a2 = rr1.param_1a2
+                buf32 = rr1.buf
+                let r2 = c6_phy_pbus_rx_dco_cal_1step_new(0u32, 1u32, 0x800u32, buf40, p1a2, param_1a4, false, delay_us, max_polls)
+                let rr2: PbusRxDco1StepResult = match r2 {
+                    .Some(v) => v,
+                    .None => { ok = false; PbusRxDco1StepResult { buf: buf40, done: false, param_1a2: p1a2 } },
+                }
+                p1a2 = rr2.param_1a2
+                buf40 = rr2.buf
+                s9[0u64] = rr2.buf[0u64].to_u32().to_u16()
+                s9[1u64] = rr2.buf[1u64].to_u32().to_u16()
+            }
+        } else {
+            if a0 == 1u32 {
+                buf32[0u64] = s11[4u64].to_i16()
+                buf32[1u64] = s11[5u64].to_i16()
+            }
+        }
+        let s6: u32 = 0u32
+        while (s6 & 0xFFu32) < s8f {
+            let gain_val: u32 = if a1 == 0u32 {
+                if a0 != 0u32 { 127u32 } else { ro80[s6.to_u64()].to_u32() }
+            } else {
+                ro46[s6.to_u64()].to_u32()
+            }
+            if !c6_rom_pbus_set_rxgain(gain_val << 12u32, param_2, max_polls) { ok = false }
+            if !c6_rom_rx_pbus_reset(a1 != 0u32, max_polls) { ok = false }
+            if a1 == 1u32 {
+                if !c6_phy_pbus_force_test(2u32, 2u32, 256u32, max_polls) { ok = false }
+                if !c6_phy_pbus_force_test(3u32, 2u32, 256u32, max_polls) { ok = false }
+            } else {
+                if !c6_phy_pbus_force_test(2u32, 2u32, s9[0u64].to_u32(), max_polls) { ok = false }
+                if !c6_phy_pbus_force_test(3u32, 2u32, s9[1u64].to_u32(), max_polls) { ok = false }
+            }
+            let rstep = c6_phy_pbus_rx_dco_cal_1step_new(a1, pbus_mode, 0x800u32, buf32, p1a2, param_1a4, false, delay_us, max_polls)
+            let rr: PbusRxDco1StepResult = match rstep {
+                .Some(v) => v,
+                .None => { ok = false; PbusRxDco1StepResult { buf: buf32, done: false, param_1a2: p1a2 } },
+            }
+            p1a2 = rr.param_1a2
+            buf32 = rr.buf
+            let p0: u16 = rr.buf[0u64].to_u32().to_u16()
+            let p1: u16 = rr.buf[1u64].to_u32().to_u16()
+            if a0 == 0u32 {
+                s11[(2u32 * s6).to_u64()] = p0
+                s11[(2u32 * s6 + 1u32).to_u64()] = p1
+            } else {
+                s3[(2u32 * s4).to_u64()] = p0
+                s3[(2u32 * s4 + 1u32).to_u64()] = p1
+            }
+            s6 = s6 + 1u32
+        }
+        if a1 != 0u32 {
+            if !c6_phy_i2c_write_reg_mask(0x67u32, 3u32, 2u32, 2u32, 1u32, max_polls) { ok = false }
+        }
+        c6_rom_set_rxclk_en(false)
+        c6_phy_set_txclk_en(false)
+        if !c6_rom_pbus_xpd_rx_off(max_polls) { ok = false }
+        s4 = s4 + 1u32
+        c6_phy_pbus_force_mode(false, delay_us)
+    }
+    if !ok { return .None }
+    .Some(RxGainCalDcResult { s11: s11, s9: s9, s3: s3, chan_ana: chan_ana, param_1a2: p1a2 })
+}
+
+priv struct RxDcCalMockState {
+    test_reg: u32,
+    status: u32,
+    mode: u32,
+    freq_ctrl: u32,
+    nrx: u32,
+    iq470: u32,
+    iq474: u32,
+    r488: u32,
+    r48c: u32,
+    r490: u32,
+    r914: u32,
+    i2c_ctrl: u32,
+    i2c_conf2: u32,
+    i2c_cmd1: u32,
+    polls: u32,
+    ready_after: u32,
+    status_checks: u32,
+}
+
+priv service RxDcCalMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer RxDcCalMockMmio: soc.Mmio, RxDcCalMock {
+    let state: std.sync.Shared<std.sync.Mutex<RxDcCalMockState>> =
+        std.sync.Shared.new_mutex<RxDcCalMockState>(RxDcCalMockState {
+            test_reg: 0u32, status: 0u32, mode: 0u32, freq_ctrl: 0u32, nrx: 0u32,
+            iq470: 0u32, iq474: 0u32, r488: 2048u32, r48c: 1536u32, r490: 160u32,
+            r914: 0u32, i2c_ctrl: 0u32, i2c_conf2: 4u32, i2c_cmd1: 0u32,
+            polls: 0u32, ready_after: 0u32, status_checks: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RxDcCalMockState, u32>(state, |mut s: RxDcCalMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.test_reg }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.status }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.mode }
+            if addr == C6_PHY_FREQ_CTRL_REG { return s.freq_ctrl }
+            if addr == C6_PHY_FREQ_BUSY_REG { return 0x100u32 }
+            if addr == C6_PHY_NRX_FREQ_REG { return s.nrx }
+            if addr == C6_PHY_IQ_EST_CFG0_REG { return s.iq470 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { return s.iq474 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG {
+                s.status_checks += 1u32
+                if s.polls < s.ready_after {
+                    s.polls += 1u32
+                    return 0u32
+                }
+                return 0x0001_0000u32
+            }
+            if addr == C6_PHY_IQ_EST_0_REG { return s.r488 }
+            if addr == C6_PHY_IQ_EST_1_REG { return s.r48c }
+            if addr == C6_PHY_IQ_EST_2_REG { return s.r490 }
+            if addr == 0x600A_0914u64 { return s.r914 }
+            if addr == C6_PHY_I2C_CTRL_REG { return s.i2c_ctrl }
+            if addr == C6_PHY_I2C_CONF2_REG { return s.i2c_conf2 }
+            if addr == C6_PHY_I2C_BASE + 4u64 {
+                if (s.i2c_cmd1 & 0x0100_0000u32) == 0u32 { return 0x005C_0000u32 }
+                return 0u32
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RxDcCalMockState, ()>(state, |mut s: RxDcCalMockState| {
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.test_reg = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.status = value }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { s.mode = value }
+            if addr == C6_PHY_FREQ_CTRL_REG { s.freq_ctrl = value }
+            if addr == C6_PHY_NRX_FREQ_REG { s.nrx = value }
+            if addr == C6_PHY_IQ_EST_CFG0_REG { s.iq470 = value; s.polls = 0u32 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { s.iq474 = value }
+            if addr == C6_PHY_I2C_CTRL_REG { s.i2c_ctrl = value }
+            if addr == C6_PHY_I2C_BASE + 4u64 { s.i2c_cmd1 = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RxDcCalMockState, ()>(state, |mut s: RxDcCalMockState| {
+            s.test_reg = 0u32; s.status = 0u32; s.mode = 0u32; s.freq_ctrl = 0u32; s.nrx = 0u32
+            s.iq470 = 0u32; s.iq474 = 0u32; s.r488 = 2048u32; s.r48c = 1536u32; s.r490 = 160u32
+            s.r914 = 0u32; s.i2c_ctrl = 0u32; s.i2c_conf2 = 4u32; s.i2c_cmd1 = 0u32
+            s.polls = 0u32; s.ready_after = 0u32; s.status_checks = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<RxDcCalMockState, u32>(state, |mut s: RxDcCalMockState| -> u32 {
+            if kind == 0u32 { return s.status_checks }
+            s.i2c_cmd1
+        })
+    }
+}
+
+priv fn rxdccal_no_delay(_us: u32) {}
+
+test "C6 set_rx_gain_cal_dc_new mode paths" {
+    provide { RxDcCalMockMmio } {
+        RxDcCalMock.reset()
+        let s11a: [u16; 16] = [0u16, 1u16, 2u16, 3u16, 4u16, 5u16, 6u16, 7u16, 8u16, 9u16, 10u16, 11u16, 12u16, 13u16, 14u16, 15u16]
+        let s9a: [u16; 2] = [7u16, 8u16]
+        let s3a: [u16; 14] = [0u16; 14]
+        let r0 = c6_rom_set_rx_gain_cal_dc_new(0u32, 1u32, s11a, s9a, s3a, 0u8, 1u8, 0u16, 0u8, rxdccal_no_delay, 4u64)
+        assert r0 is .Some
+        let v0 = r0 ?? RxGainCalDcResult { s11: s11a, s9: s9a, s3: s3a, chan_ana: .None, param_1a2: 0u16 }
+        assert v0.s11[0u64] == 256u16
+        assert v0.s11[1u64] == 256u16
+        assert v0.s11[12u64] == 256u16
+        assert v0.s11[13u64] == 256u16
+        assert v0.s11[14u64] == 14u16
+        assert v0.s9 == s9a
+        assert v0.s3 == s3a
+        assert v0.chan_ana == .Some(14u16)
+        assert RxDcCalMock.get(0u32) == 14u32
+        assert RxDcCalMock.get(1u32) == 0x055C_0367u32
+        RxDcCalMock.reset()
+        let s11b: [u16; 16] = [0u16, 1u16, 2u16, 3u16, 10u16, 20u16, 6u16, 7u16, 8u16, 9u16, 10u16, 11u16, 12u16, 13u16, 14u16, 15u16]
+        let r1 = c6_rom_set_rx_gain_cal_dc_new(1u32, 0u32, s11b, s9a, s3a, 0u8, 1u8, 0u16, 0u8, rxdccal_no_delay, 4u64)
+        assert r1 is .Some
+        let v1 = r1 ?? RxGainCalDcResult { s11: s11b, s9: s9a, s3: s3a, chan_ana: .None, param_1a2: 0u16 }
+        assert v1.s11 == s11b
+        assert v1.s9 == s9a
+        assert v1.s3[0u64] == 10u16
+        assert v1.s3[1u64] == 20u16
+        assert v1.s3[12u64] == 10u16
+        assert v1.s3[13u64] == 20u16
+        assert v1.chan_ana == .Some(13u16)
+        assert RxDcCalMock.get(0u32) == 14u32
+        RxDcCalMock.reset()
+        let r2 = c6_rom_set_rx_gain_cal_dc_new(0u32, 0u32, s11a, s9a, s3a, 0u8, 1u8, 0u16, 0u8, rxdccal_no_delay, 4u64)
+        assert r2 is .Some
+        let v2 = r2 ?? RxGainCalDcResult { s11: s11a, s9: s9a, s3: s3a, chan_ana: .None, param_1a2: 0u16 }
+        for i in 0..8u64 {
+            assert v2.s11[i * 2u64] == 256u16
+            assert v2.s11[i * 2u64 + 1u64] == 256u16
+        }
+        assert v2.s9[0u64] == 256u16
+        assert v2.s9[1u64] == 256u16
+        assert v2.s3 == s3a
+        assert v2.chan_ana == .Some(14u16)
+        assert RxDcCalMock.get(0u32) == 19u32
+    }
+}

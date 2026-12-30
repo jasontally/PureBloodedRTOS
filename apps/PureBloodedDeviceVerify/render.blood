@@ -1,0 +1,492 @@
+/// Row renderer for the device verification UI (RGB565 big-endian bytes).
+namespace purebloodeddeviceverify
+
+priv const COLOR_BG: u16 = 0x10A4u16
+priv const COLOR_BAR: u16 = 0x2125u16
+priv const COLOR_TILE: u16 = 0x1A6Du16
+priv const COLOR_TILE_ACTIVE: u16 = 0x3D6Fu16
+priv const COLOR_ACCENT: u16 = 0x4D7Fu16
+priv const COLOR_WHITE: u16 = 0xFFFFu16
+priv const COLOR_YELLOW: u16 = 0xFFE0u16
+priv const COLOR_GREEN: u16 = 0x07E0u16
+priv const COLOR_RED: u16 = 0xF800u16
+priv const COLOR_BACK: u16 = 0x7800u16
+
+priv fn put_px(mut row: [u8], width: u32, x: u32, color: u16) {
+    if x >= width { return }
+    let i: u64 = x.to_u64() * 2u64
+    if i + 1u64 < row.len() {
+        row[i] = ((color.to_u32() >> 8u32) & 0xFFu32).to_u8()
+        row[i + 1u64] = (color.to_u32() & 0xFFu32).to_u8()
+    }
+}
+
+priv fn fill_rect(mut row: [u8], width: u32, r: Rect, y: u32, color: u16) {
+    if y < r.y || y >= r.y + r.h { return }
+    let hi: u8 = ((color.to_u32() >> 8u32) & 0xFFu32).to_u8()
+    let lo: u8 = (color.to_u32() & 0xFFu32).to_u8()
+    let x: u32 = r.x
+    let end: u32 = if r.x + r.w < width { r.x + r.w } else { width }
+    let i: u64 = x.to_u64() * 2u64
+    while x < end && i + 1u64 < row.len() {
+        row[i] = hi
+        row[i + 1u64] = lo
+        x += 1u32
+        i += 2u64
+    }
+}
+
+priv fn outline_rect(mut row: [u8], width: u32, r: Rect, y: u32, color: u16) {
+    if y < r.y || y >= r.y + r.h || r.w == 0u32 || r.h == 0u32 { return }
+    if y == r.y || y == r.y + r.h - 1u32 {
+        fill_rect(mut row, width, r, y, color)
+        return
+    }
+    put_px(mut row, width, r.x, color)
+    if r.w > 1u32 { put_px(mut row, width, r.x + r.w - 1u32, color) }
+}
+
+priv fn draw_char_row(mut row: [u8], width: u32, y: u32, x0: u32, y0: u32, scale: u32, color: u16, ch: u8) {
+    if scale == 0u32 { return }
+    if y < y0 || y >= y0 + 5u32 * scale { return }
+    let g = glyph(ch)
+    if g == 0u16 { return }
+    let gy: u32 = (y - y0) / scale
+    let bits: u32 = glyph_row(ch, gy).to_u32()
+    let col: u32 = 0u32
+    while col < 3u32 {
+        if ((bits >> (2u32 - col)) & 1u32) != 0u32 {
+            let cx: u32 = x0 + col * scale
+            let hi: u8 = ((color.to_u32() >> 8u32) & 0xFFu32).to_u8()
+            let lo: u8 = (color.to_u32() & 0xFFu32).to_u8()
+            let sx: u32 = 0u32
+            if cx < width {
+                let n: u32 = if cx + scale < width { scale } else { width - cx }
+                let i: u64 = cx.to_u64() * 2u64
+                while sx < n && i + 1u64 < row.len() {
+                    row[i] = hi
+                    row[i + 1u64] = lo
+                    sx += 1u32
+                    i += 2u64
+                }
+            }
+        }
+        col += 1u32
+    }
+}
+
+priv fn draw_text_at(mut row: [u8], width: u32, y: u32, x0: u32, y0: u32, scale: u32, color: u16, text: str) -> u32 {
+    let end_x: u32 = x0 + text.len().to_u32() * 4u32 * scale
+    if scale == 0u32 || y < y0 || y >= y0 + 5u32 * scale { return end_x }
+    let ci: u64 = 0u64
+    while ci < text.len() {
+        let cx: u32 = x0 + ci.to_u32() * 4u32 * scale
+        draw_char_row(mut row, width, y, cx, y0, scale, color, text.byte(ci))
+        ci += 1u64
+    }
+    end_x
+}
+
+priv fn digit_count(value: u32) -> u32 {
+    if value == 0u32 { return 1u32 }
+    let n: u32 = value
+    let count: u32 = 0u32
+    while n > 0u32 {
+        count += 1u32
+        n /= 10u32
+    }
+    count
+}
+
+priv fn draw_u32_at(mut row: [u8], width: u32, y: u32, x0: u32, y0: u32, scale: u32, color: u16, value: u32) -> u32 {
+    let digits: [u8; 10] = ['0', '0', '0', '0', '0', '0', '0', '0', '0', '0']
+    let len: u32 = digit_count(value)
+    if value == 0u32 {
+        digits[9] = '0'
+    } else {
+        let n: u32 = value
+        let pos: u32 = 0u32
+        while n > 0u32 && pos < 10u32 {
+            digits[9u32 - pos] = '0' + (n % 10u32).to_u8()
+            n /= 10u32
+            pos += 1u32
+        }
+    }
+    let i: u32 = 0u32
+    while i < len {
+        let start: u32 = 10u32 - len
+        let cx: u32 = x0 + i * 4u32 * scale
+        draw_char_row(mut row, width, y, cx, y0, scale, color, digits[(start + i).to_u64()])
+        i += 1u32
+    }
+    x0 + len * 4u32 * scale
+}
+
+priv fn draw_i32_at(mut row: [u8], width: u32, y: u32, x0: u32, y0: u32, scale: u32, color: u16, value: i32) -> u32 {
+    if value < 0i32 {
+        draw_char_row(mut row, width, y, x0, y0, scale, color, '-')
+        draw_u32_at(mut row, width, y, x0 + 4u32 * scale, y0, scale, color, (0i32 - value).to_u32())
+    } else {
+        draw_u32_at(mut row, width, y, x0, y0, scale, color, value.to_u32())
+    }
+}
+
+priv fn draw_rect_text(mut row: [u8], width: u32, r: Rect, y: u32, scale: u32, color: u16, text: str) {
+    let tw: u32 = text_width(text, scale)
+    let th: u32 = 5u32 * scale
+    let x0: u32 = if r.w > tw { r.x + (r.w - tw) / 2u32 } else { r.x }
+    let y0: u32 = if r.h > th { r.y + (r.h - th) / 2u32 } else { r.y }
+    let _ = draw_text_at(mut row, width, y, x0, y0, scale, color, text)
+}
+
+priv fn draw_cross(mut row: [u8], width: u32, y: u32, cx: i32, cy: i32, radius: i32, color: u16) {
+    let yi: i32 = y.to_i32()
+    let dy: i32 = yi - cy
+    if dy < -radius || dy > radius { return }
+    let xi: i32 = cx - radius
+    let xr: i32 = cx + radius
+    while xi <= xr {
+        let on: bool = dy == 0i32 || xi == cx
+        if on && xi >= 0i32 && xi < width.to_i32() {
+            put_px(mut row, width, xi.to_u32(), color)
+        }
+        xi += 1i32
+    }
+}
+
+priv fn draw_target(mut row: [u8], width: u32, y: u32, tx: i32, ty: i32, color: u16) {
+    if tx < 8i32 || ty < 8i32 || tx > width.to_i32() - 8i32 { return }
+    let r = Rect { x: (tx - 8i32).to_u32(), y: (ty - 8i32).to_u32(), w: 17u32, h: 17u32 }
+    outline_rect(mut row, width, r, y, color)
+    draw_cross(mut row, width, y, tx, ty, 6i32, color)
+    let c = Rect { x: (tx - 1i32).to_u32(), y: (ty - 1i32).to_u32(), w: 3u32, h: 3u32 }
+    fill_rect(mut row, width, c, y, color)
+}
+
+priv fn draw_tile(mut row: [u8], width: u32, r: Rect, y: u32, active: bool, color: u16, text: str, scale: u32) {
+    fill_rect(mut row, width, r, y, if active { COLOR_TILE_ACTIVE } else { COLOR_TILE })
+    outline_rect(mut row, width, r, y, if active { COLOR_YELLOW } else { COLOR_WHITE })
+    draw_rect_text(mut row, width, r, y, scale, if active { COLOR_YELLOW } else { COLOR_WHITE }, text)
+}
+
+priv fn render_menu(mut row: [u8], l: VerifyLayout, s: State, y: u32) {
+    let header_bottom: u32 = l.margin + l.header_h
+    if y < header_bottom { fill_rect(mut row, l.width, Rect { x: 0u32, y: 0u32, w: l.width, h: header_bottom }, y, COLOR_BAR) }
+    let _ = draw_text_at(mut row, l.width, y, l.title_x, l.title_y, l.title_scale, COLOR_WHITE, TITLE)
+    draw_tile(mut row, l.width, l.mic, y, s.active is .Mic, COLOR_WHITE, "MIC", l.tile_scale)
+    draw_tile(mut row, l.width, l.tone, y, s.active is .Tone, COLOR_WHITE, "TONE", l.tile_scale)
+    draw_tile(mut row, l.width, l.touch, y, s.active is .Touch, COLOR_WHITE, "TOUCH", l.tile_scale)
+    draw_tile(mut row, l.width, l.register, y, s.active is .Register, COLOR_WHITE, "REG", l.tile_scale)
+    draw_tile(mut row, l.width, l.wifi, y, s.active is .Wifi, COLOR_WHITE, "WIFI", l.tile_scale)
+    draw_tile(mut row, l.width, l.ble, y, s.active is .Ble, COLOR_WHITE, "BLE", l.tile_scale)
+    draw_tile(mut row, l.width, l.motion, y, s.active is .Motion, COLOR_WHITE, "MOTION", l.tile_scale)
+
+    let sx: u32 = l.status_x
+    let sc: u32 = l.text_scale
+    let line0: u32 = l.status_y
+    let line1: u32 = line0 + l.line_h
+    let line2: u32 = line1 + l.line_h
+    let line3: u32 = line2 + l.line_h
+    let x: u32 = sx
+    x = draw_text_at(mut row, l.width, y, x, line0, sc, COLOR_WHITE, "MIC ")
+    if s.mic_runs == 0u32 {
+        let _ = draw_text_at(mut row, l.width, y, x, line0, sc, COLOR_YELLOW, "READY")
+    } else {
+        x = draw_text_at(mut row, l.width, y, x, line0, sc, if s.mic_ok { COLOR_GREEN } else { COLOR_RED }, if s.mic_ok { "OK" } else { "FAIL" })
+        x = draw_text_at(mut row, l.width, y, x, line0, sc, COLOR_WHITE, " PK=")
+        x = draw_u32_at(mut row, l.width, y, x, line0, sc, COLOR_WHITE, s.mic_peak)
+        x = draw_text_at(mut row, l.width, y, x, line0, sc, COLOR_WHITE, " NZ=")
+        let _ = draw_u32_at(mut row, l.width, y, x, line0, sc, COLOR_WHITE, s.mic_nonzero)
+    }
+
+    x = draw_text_at(mut row, l.width, y, sx, line1, sc, COLOR_WHITE, "TOUCH SIM ")
+    if s.touch_sim_runs == 0u32 {
+        let _ = draw_text_at(mut row, l.width, y, x, line1, sc, COLOR_YELLOW, "READY")
+    } else {
+        x = draw_text_at(mut row, l.width, y, x, line1, sc, if s.touch_sim_ok { COLOR_GREEN } else { COLOR_RED }, if s.touch_sim_ok { "OK" } else { "FAIL" })
+        x = draw_text_at(mut row, l.width, y, x, line1, sc, COLOR_WHITE, " RUNS=")
+        let _ = draw_u32_at(mut row, l.width, y, x, line1, sc, COLOR_WHITE, s.touch_sim_runs)
+    }
+
+    x = draw_text_at(mut row, l.width, y, sx, line2, sc, COLOR_WHITE, "TONE ")
+    if s.tone_runs == 0u32 {
+        let _ = draw_text_at(mut row, l.width, y, x, line2, sc, COLOR_YELLOW, "READY TAP")
+    } else {
+        x = draw_text_at(mut row, l.width, y, x, line2, sc, if s.tone_ok { COLOR_GREEN } else { COLOR_RED }, if s.tone_ok { "OK" } else { "FAIL" })
+        x = draw_text_at(mut row, l.width, y, x, line2, sc, COLOR_WHITE, " RUNS=")
+        let _ = draw_u32_at(mut row, l.width, y, x, line2, sc, COLOR_WHITE, s.tone_runs)
+    }
+
+    x = draw_text_at(mut row, l.width, y, sx, line3, sc, COLOR_WHITE, "TAPS=")
+    x = draw_u32_at(mut row, l.width, y, x, line3, sc, COLOR_WHITE, s.taps)
+    x = draw_text_at(mut row, l.width, y, x, line3, sc, COLOR_WHITE, " REG=")
+    x = draw_u32_at(mut row, l.width, y, x, line3, sc, COLOR_WHITE, s.reg_taps)
+    let _ = draw_text_at(mut row, l.width, y, x, line3, sc, COLOR_WHITE, "/5")
+    if s.reg_ok {
+        let _ = draw_text_at(mut row, l.width, y, x, line3, sc, COLOR_GREEN, " OK")
+    }
+
+    if s.last_x >= 0i32 && s.last_y >= 0i32 {
+        draw_cross(mut row, l.width, y, s.last_x, s.last_y, 5i32, COLOR_WHITE)
+    }
+}
+
+priv fn render_registration(mut row: [u8], l: VerifyLayout, s: State, y: u32) {
+    let header_bottom: u32 = l.margin + l.header_h
+    if y < header_bottom { fill_rect(mut row, l.width, Rect { x: 0u32, y: 0u32, w: l.width, h: header_bottom }, y, COLOR_BAR) }
+    let tw: u32 = text_width("TOUCH REG", l.title_scale)
+    let tx: u32 = if l.width > tw { (l.width - tw) / 2u32 } else { 0u32 }
+    let _ = draw_text_at(mut row, l.width, y, tx, l.title_y, l.title_scale, COLOR_WHITE, "TOUCH REG")
+
+    let sc: u32 = l.text_scale
+    let info_y: u32 = l.margin + l.header_h + l.margin / 2u32
+    let line0: u32 = info_y
+    let line1: u32 = info_y + l.line_h
+    let x: u32 = l.status_x
+    if s.reg_index >= REG_POINTS {
+        x = draw_text_at(mut row, l.width, y, x, line0, sc, COLOR_WHITE, "REG DONE")
+    } else {
+        x = draw_text_at(mut row, l.width, y, x, line0, sc, COLOR_WHITE, "TARGET ")
+        x = draw_u32_at(mut row, l.width, y, x, line0, sc, COLOR_WHITE, s.reg_index + 1u32)
+        x = draw_text_at(mut row, l.width, y, x, line0, sc, COLOR_WHITE, "/5")
+    }
+    x = draw_text_at(mut row, l.width, y, x, line0, sc, COLOR_WHITE, " LAST=")
+    x = draw_u32_at(mut row, l.width, y, x, line0, sc, COLOR_WHITE, s.reg_last_err)
+    x = draw_text_at(mut row, l.width, y, x, line0, sc, COLOR_WHITE, " MAX=")
+    let _ = draw_u32_at(mut row, l.width, y, x, line0, sc, COLOR_WHITE, s.reg_max_err)
+
+    x = l.status_x
+    if s.reg_index >= REG_POINTS {
+        x = draw_text_at(mut row, l.width, y, x, line1, sc, if s.reg_ok { COLOR_GREEN } else { COLOR_RED }, if s.reg_ok { "PASS" } else { "FAIL" })
+        x = draw_text_at(mut row, l.width, y, x, line1, sc, COLOR_WHITE, " TOL=")
+        let _ = draw_u32_at(mut row, l.width, y, x, line1, sc, COLOR_WHITE, REG_TOL)
+    } else {
+        x = draw_text_at(mut row, l.width, y, x, line1, sc, COLOR_YELLOW, "TAP EACH MARK TOL=")
+        let _ = draw_u32_at(mut row, l.width, y, x, line1, sc, COLOR_YELLOW, REG_TOL)
+    }
+
+    let i: u32 = 0u32
+    while i < REG_POINTS {
+        let t = reg_target(l, i)
+        let color: u16 = if i < s.reg_index { COLOR_GREEN } else if i == s.reg_index { COLOR_YELLOW } else { COLOR_ACCENT }
+        draw_target(mut row, l.width, y, t.x, t.y, color)
+        if t.x + 12i32 >= 0i32 && t.y - 16i32 >= 0i32 {
+            let label_x: u32 = (t.x + 12i32).to_u32()
+            let label_y: u32 = (t.y - 16i32).to_u32()
+            let _ = draw_u32_at(mut row, l.width, y, label_x, label_y, sc, color, i + 1u32)
+        }
+        i += 1u32
+    }
+
+    let back_scale: u32 = if l.back_h >= 30u32 { 3u32 } else { 2u32 }
+    fill_rect(mut row, l.width, l.back, y, COLOR_BACK)
+    outline_rect(mut row, l.width, l.back, y, COLOR_WHITE)
+    draw_rect_text(mut row, l.width, l.back, y, back_scale, COLOR_WHITE, "BACK")
+
+    if s.last_x >= 0i32 && s.last_y >= 0i32 {
+        draw_cross(mut row, l.width, y, s.last_x, s.last_y, 4i32, COLOR_WHITE)
+    }
+}
+
+priv fn state_text(st: LinkState) -> str {
+    match st {
+        .Idle => "IDLE",
+        .Scanning => "SCAN",
+        .Connecting => "CONN",
+        .Connected => "OK",
+        .Failed => "FAIL",
+        .Advertising => "ADV",
+        .Pairing => "PAIRING",
+        .Paired => "PAIRED",
+        .NoRadio => "NO RADIO",
+    }
+}
+
+priv fn draw_button(mut row: [u8], l: VerifyLayout, r: Rect, y: u32, fill: u16, text: str) {
+    fill_rect(mut row, l.width, r, y, fill)
+    outline_rect(mut row, l.width, r, y, COLOR_WHITE)
+    draw_rect_text(mut row, l.width, r, y, l.button_scale, COLOR_WHITE, text)
+}
+
+priv fn draw_bytes_at(mut row: [u8], width: u32, y: u32, x0: u32, y0: u32, scale: u32, color: u16, data: [u8], len: u32) -> u32 {
+    let i: u32 = 0u32
+    while i < len {
+        let cx: u32 = x0 + i * 4u32 * scale
+        draw_char_row(mut row, width, y, cx, y0, scale, color, data[i.to_u64()])
+        i += 1u32
+    }
+    x0 + len * 4u32 * scale
+}
+
+priv fn draw_mask_at(mut row: [u8], width: u32, y: u32, x0: u32, y0: u32, scale: u32, color: u16, len: u32) -> u32 {
+    let i: u32 = 0u32
+    while i < len {
+        let cx: u32 = x0 + i * 4u32 * scale
+        draw_char_row(mut row, width, y, cx, y0, scale, color, '*')
+        i += 1u32
+    }
+    x0 + len * 4u32 * scale
+}
+
+priv fn render_wifi(mut row: [u8], l: VerifyLayout, s: State, y: u32) {
+    let header_bottom: u32 = l.margin + l.header_h
+    if y < header_bottom { fill_rect(mut row, l.width, Rect { x: 0u32, y: 0u32, w: l.width, h: header_bottom }, y, COLOR_BAR) }
+    let tw: u32 = text_width("WIFI SETUP", l.title_scale)
+    let tx: u32 = if l.width > tw { (l.width - tw) / 2u32 } else { 0u32 }
+    let _ = draw_text_at(mut row, l.width, y, tx, l.title_y, l.title_scale, COLOR_WHITE, "WIFI SETUP")
+    let pick_idx: u32 = s.wifi_char % CHARSET.len().to_u32()
+    let pick_ch: u8 = CHARSET.byte(pick_idx.to_u64())
+    let pick_scale: u32 = if l.tile_scale >= 4u32 { 6u32 } else { 4u32 }
+    let pick_w: u32 = 3u32 * pick_scale
+    let pick_h: u32 = 5u32 * pick_scale
+    let pick_x: u32 = if l.width > l.margin + pick_w { l.width - l.margin - pick_w } else { 0u32 }
+    let pick_y: u32 = l.margin + if l.header_h > pick_h { (l.header_h - pick_h) / 2u32 } else { 0u32 }
+    draw_char_row(mut row, l.width, y, pick_x, pick_y, pick_scale, COLOR_YELLOW, pick_ch)
+    let box = Rect { x: if pick_x > 4u32 { pick_x - 4u32 } else { 0u32 }, y: if pick_y > 4u32 { pick_y - 4u32 } else { 0u32 }, w: pick_w + 8u32, h: pick_h + 8u32 }
+    outline_rect(mut row, l.width, box, y, COLOR_ACCENT)
+    let sc: u32 = l.text_scale
+    let y0: u32 = l.info_y
+    let y1: u32 = y0 + l.line_h
+    let y2: u32 = y1 + l.line_h
+    let y3: u32 = y2 + l.line_h
+    let x: u32 = l.status_x
+    x = draw_text_at(mut row, l.width, y, x, y0, sc, COLOR_WHITE, "SSID=")
+    if s.wifi_ssid_len == 0u32 {
+        let _ = draw_text_at(mut row, l.width, y, x, y0, sc, COLOR_YELLOW, "(EMPTY)")
+    } else {
+        let _ = draw_bytes_at(mut row, l.width, y, x, y0, sc, COLOR_WHITE, s.wifi_ssid, s.wifi_ssid_len)
+    }
+    x = draw_text_at(mut row, l.width, y, l.status_x, y1, sc, COLOR_WHITE, "PASS=")
+    if s.wifi_pass_len == 0u32 {
+        let _ = draw_text_at(mut row, l.width, y, x, y1, sc, COLOR_YELLOW, "(EMPTY)")
+    } else {
+        let _ = draw_mask_at(mut row, l.width, y, x, y1, sc, COLOR_WHITE, s.wifi_pass_len)
+    }
+    x = draw_text_at(mut row, l.width, y, l.status_x, y2, sc, COLOR_WHITE, "FIELD ")
+    x = draw_text_at(mut row, l.width, y, x, y2, sc, COLOR_YELLOW, if s.wifi_field == 0u32 { "SSID" } else { "PASS" })
+    x = draw_text_at(mut row, l.width, y, x, y2, sc, COLOR_WHITE, " PICK ")
+    draw_char_row(mut row, l.width, y, x, y2, sc, COLOR_YELLOW, pick_ch)
+    x += 4u32 * sc
+    x = draw_text_at(mut row, l.width, y, x, y2, sc, COLOR_WHITE, " #")
+    let _ = draw_u32_at(mut row, l.width, y, x, y2, sc, COLOR_WHITE, s.wifi_char)
+    x = draw_text_at(mut row, l.width, y, l.status_x, y3, sc, COLOR_WHITE, "STATE ")
+    x = draw_text_at(mut row, l.width, y, x, y3, sc, if s.wifi_state is .NoRadio { COLOR_RED } else if s.wifi_state is .Connected { COLOR_GREEN } else { COLOR_YELLOW }, state_text(s.wifi_state))
+    x = draw_text_at(mut row, l.width, y, x, y3, sc, COLOR_WHITE, " SCANS=")
+    x = draw_u32_at(mut row, l.width, y, x, y3, sc, COLOR_WHITE, s.wifi_scans)
+    x = draw_text_at(mut row, l.width, y, x, y3, sc, COLOR_WHITE, " TRY=")
+    let _ = draw_u32_at(mut row, l.width, y, x, y3, sc, COLOR_WHITE, s.wifi_attempts)
+
+    draw_button(mut row, l, l.btn_prev, y, COLOR_TILE, "PREV")
+    draw_button(mut row, l, l.btn_next, y, COLOR_TILE, "NEXT")
+    draw_button(mut row, l, l.btn_add, y, COLOR_TILE, "ADD")
+    draw_button(mut row, l, l.btn_del, y, COLOR_TILE, "DEL")
+    draw_button(mut row, l, l.btn_field, y, COLOR_TILE, "FIELD")
+    draw_button(mut row, l, l.btn_scan, y, COLOR_TILE, "SCAN")
+    draw_button(mut row, l, l.btn_connect, y, COLOR_TILE, "CONNECT")
+    draw_button(mut row, l, l.back, y, COLOR_BACK, "BACK")
+}
+
+priv fn render_ble(mut row: [u8], l: VerifyLayout, s: State, y: u32) {
+    let header_bottom: u32 = l.margin + l.header_h
+    if y < header_bottom { fill_rect(mut row, l.width, Rect { x: 0u32, y: 0u32, w: l.width, h: header_bottom }, y, COLOR_BAR) }
+    let tw: u32 = text_width("BLE PAIR", l.title_scale)
+    let tx: u32 = if l.width > tw { (l.width - tw) / 2u32 } else { 0u32 }
+    let _ = draw_text_at(mut row, l.width, y, tx, l.title_y, l.title_scale, COLOR_WHITE, "BLE PAIR")
+    let sc: u32 = l.text_scale
+    let y0: u32 = l.info_y
+    let y1: u32 = y0 + l.line_h
+    let y2: u32 = y1 + l.line_h
+    let y3: u32 = y2 + l.line_h
+    let x: u32 = l.status_x
+    x = draw_text_at(mut row, l.width, y, x, y0, sc, COLOR_WHITE, "STATE ")
+    x = draw_text_at(mut row, l.width, y, x, y0, sc, if s.ble_state is .NoRadio { COLOR_RED } else if s.ble_state is .Paired { COLOR_GREEN } else { COLOR_YELLOW }, state_text(s.ble_state))
+    x = draw_text_at(mut row, l.width, y, x, y0, sc, COLOR_WHITE, " PAIRS=")
+    let _ = draw_u32_at(mut row, l.width, y, x, y0, sc, COLOR_WHITE, s.ble_pairs)
+    x = draw_text_at(mut row, l.width, y, l.status_x, y1, sc, COLOR_WHITE, "CODE ")
+    let _ = draw_u32_at(mut row, l.width, y, x, y1, sc, COLOR_YELLOW, s.ble_code)
+    let _ = draw_text_at(mut row, l.width, y, l.status_x, y2, sc, COLOR_YELLOW, "TAP ADV THEN PAIR")
+    let _ = draw_text_at(mut row, l.width, y, l.status_x, y3, sc, COLOR_WHITE, "TAPS=")
+    let _ = draw_u32_at(mut row, l.width, y, l.status_x + 5u32 * 4u32 * sc, y3, sc, COLOR_WHITE, s.taps)
+    draw_button(mut row, l, l.ble_adv, y, COLOR_TILE, "ADV")
+    draw_button(mut row, l, l.ble_pair, y, COLOR_TILE, "PAIR")
+    draw_button(mut row, l, l.back, y, COLOR_BACK, "BACK")
+}
+
+priv fn render_motion(mut row: [u8], l: VerifyLayout, s: State, y: u32) {
+    let header_bottom: u32 = l.margin + l.header_h
+    if y < header_bottom { fill_rect(mut row, l.width, Rect { x: 0u32, y: 0u32, w: l.width, h: header_bottom }, y, COLOR_BAR) }
+    let tw: u32 = text_width("MOTION", l.title_scale)
+    let tx: u32 = if l.width > tw { (l.width - tw) / 2u32 } else { 0u32 }
+    let _ = draw_text_at(mut row, l.width, y, tx, l.title_y, l.title_scale, COLOR_WHITE, "MOTION")
+    let sc: u32 = l.text_scale
+    let y0: u32 = l.info_y
+    let y1: u32 = y0 + l.line_h
+    let y2: u32 = y1 + l.line_h
+    let y3: u32 = y2 + l.line_h
+    if s.motion_runs == 0u32 {
+        let _ = draw_text_at(mut row, l.width, y, l.status_x, y0, sc, COLOR_YELLOW, "READING IMU...")
+    } else if s.motion_error {
+        let _ = draw_text_at(mut row, l.width, y, l.status_x, y0, sc, COLOR_RED, "NO IMU / READ FAIL")
+    } else {
+        let x: u32 = draw_text_at(mut row, l.width, y, l.status_x, y0, sc, COLOR_WHITE, "A ")
+        x = draw_text_at(mut row, l.width, y, x, y0, sc, COLOR_WHITE, "X"); x = draw_i32_at(mut row, l.width, y, x, y0, sc, COLOR_WHITE, s.ax_mg)
+        x = draw_text_at(mut row, l.width, y, x, y0, sc, COLOR_WHITE, " Y"); x = draw_i32_at(mut row, l.width, y, x, y0, sc, COLOR_WHITE, s.ay_mg)
+        x = draw_text_at(mut row, l.width, y, x, y0, sc, COLOR_WHITE, " Z"); let _ = draw_i32_at(mut row, l.width, y, x, y0, sc, COLOR_WHITE, s.az_mg)
+        let gx: u32 = draw_text_at(mut row, l.width, y, l.status_x, y1, sc, COLOR_WHITE, "G ")
+        gx = draw_text_at(mut row, l.width, y, gx, y1, sc, COLOR_WHITE, "X"); gx = draw_i32_at(mut row, l.width, y, gx, y1, sc, COLOR_WHITE, s.gx_dps)
+        gx = draw_text_at(mut row, l.width, y, gx, y1, sc, COLOR_WHITE, " Y"); gx = draw_i32_at(mut row, l.width, y, gx, y1, sc, COLOR_WHITE, s.gy_dps)
+        gx = draw_text_at(mut row, l.width, y, gx, y1, sc, COLOR_WHITE, " Z"); let _ = draw_i32_at(mut row, l.width, y, gx, y1, sc, COLOR_WHITE, s.gz_dps)
+        let _ = draw_text_at(mut row, l.width, y, l.status_x, y2, sc, COLOR_WHITE, "UNITS: MG / DPS")
+        let _ = draw_text_at(mut row, l.width, y, l.status_x, y3, sc, if s.motion_ok { COLOR_GREEN } else { COLOR_RED }, if s.motion_ok { "ACC 1G OK" } else { "TILT/CHECK" })
+    }
+    draw_button(mut row, l, l.back, y, COLOR_BACK, "BACK")
+}
+
+pub fn render_row(l: VerifyLayout, s: State, y: u32, mut row: [u8]) requires row.len() >= l.width.to_u64() * 2u64 {
+    fill_rect(mut row, l.width, Rect { x: 0u32, y: 0u32, w: l.width, h: l.height }, y, COLOR_BG)
+    if s.screen is .Menu {
+        render_menu(mut row, l, s, y)
+    } else if s.screen is .Registration {
+        render_registration(mut row, l, s, y)
+    } else if s.screen is .Wifi {
+        render_wifi(mut row, l, s, y)
+    } else if s.screen is .Ble {
+        render_ble(mut row, l, s, y)
+    } else {
+        render_motion(mut row, l, s, y)
+    }
+}
+
+test "render_row writes menu and registration screens within panel width" {
+    for (w, h) in [(368u32, 448u32), (360u32, 360u32)] {
+        let l = layout_for(w, h)
+        let row: [u8; 1024] = [0xAAu8; 1024]
+        let s = initial()
+        render_row(l, s, 0u32, mut row)
+        let last = ((w - 1u32) * 2u32).to_u64()
+        assert row[0] != 0xAAu8 || row[1] != 0xAAu8
+        assert row[last] != 0xAAu8 || row[last + 1u64] != 0xAAu8
+        let edge = (w * 2u32).to_u64()
+        assert row[edge] == 0xAAu8 && row[edge + 1u64] == 0xAAu8
+        let reg = start_registration(initial())
+        let t0 = reg_target(l, 0u32)
+        render_row(l, reg, t0.y.to_u32(), mut row)
+        let pi = (t0.x.to_u32() * 2u32).to_u64()
+        assert row[pi] == 0xFFu8 && row[pi + 1u64] == 0xE0u8
+    }
+}
+
+test "row fast paths clip fill rect and scaled glyph at right edge" {
+    let row: [u8; 16] = [0u8; 16]
+    fill_rect(mut row, 8u32, Rect { x: 6u32, y: 0u32, w: 5u32, h: 1u32 }, 0u32, 0x1234u16)
+    assert row[12] == 0x12u8 && row[13] == 0x34u8
+    assert row[14] == 0x12u8 && row[15] == 0x34u8
+    let g: [u8; 8] = [0u8; 8]
+    draw_char_row(mut g, 4u32, 0u32, 2u32, 0u32, 2u32, 0xABCDu16, 'T')
+    assert g[0] == 0u8 && g[1] == 0u8
+    assert g[4] == 0xABu8 && g[5] == 0xCDu8
+    assert g[6] == 0xABu8 && g[7] == 0xCDu8
+    let off: [u8; 8] = [0u8; 8]
+    draw_char_row(mut off, 4u32, 10u32, 0u32, 0u32, 2u32, 0xABCDu16, 'T')
+    assert off[0] == 0u8 && off[7] == 0u8
+}

@@ -1,0 +1,13 @@
+/// Board lifecycle layer composing the display, touch, audio, and backlight
+/// services in reference bring-up order.
+namespace waveshare_esp32s3_touch_lcd_1_85c
+
+pub layer Board: bsp.Board needs { bsp.Display, bsp.Touch, bsp.Audio, bsp.Backlight } {
+    fn init() fails { bsp.BoardError } {
+        bsp.Display.init()?
+        bsp.Touch.init()?
+        bsp.Audio.init()?
+        bsp.Backlight.init()?
+        bsp.Backlight.set_percent(bsp.BACKLIGHT_DEFAULT_PERCENT)?
+    }
+}

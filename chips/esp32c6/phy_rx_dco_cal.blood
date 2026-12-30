@@ -1,0 +1,197 @@
+/// Pure-Blood ESP32-C6 RX DC offset calibration from the C6 ROM (0x400062a2):
+/// `pbus_rx_dco_cal`.
+namespace esp32c6
+
+/// `pbus_rx_dco_cal(samples, buf2, delay_us_val, a3, a4)` from the C6 ROM:
+/// reads `rd=pbus_rd(1,2)`, counts low-6-bit popcount `s5`, high byte `hi =
+/// (rd>>6)&0xFF`; writes buf halfwords via force_test (2,1,h0),(3,1,h1),
+/// (2,2,0x100),(3,2,0x100); threshold s0 = (a3!=0 ? (s5==0 ? 10 :
+/// (20*s5)&0xFF) : (s5<=1 ? 2 : s5<=3 ? 4 : 10)); up to 12 iterations: write
+/// current signed i/q via force_test(2,1,zext16(i)),(3,1,zext16(q)), delay
+/// delay_us_val; dc_iq_est(samples) (debug prints when a4!=0 omitted); if
+/// |i|>s0 compensate i by get_dco_comp(1,a3,i_low16,sext16(prev_i),s5,hi);
+/// if |q|>s0 compensate q by get_dco_comp(1,a3,q_low16,sext16(prev_q),s5,hi);
+/// where prev_i/prev_q is the current estimate on iteration 0 and the prior
+/// iteration's estimate thereafter (ROM reloads s11/s10 from sp+20/+24 each
+/// loop tail). ROM writes buf2 each iteration; Blood only writes its returned
+/// value, so buf2 is unchanged if a bounded wait returns None.
+/// clamp both with get_data_sat(v,500,20) as signed16; stop when both within
+/// s0. Writes final signed i/q back to buf. Returns None if a bounded
+/// force_test or IQ estimate wait fails (ROM ignores; Blood addition).
+pub fn c6_rom_pbus_rx_dco_cal(
+        samples: u32,
+        buf2: [i16; 2],
+        delay_us_val: u32,
+        a3: u32,
+        a4: u32,
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<[i16; 2]> needs { soc.Mmio } {
+    let ok: bool = true
+    let rd: u32 = c6_rom_pbus_rd(1u32, 2u32).to_u32()
+    let hi: u32 = (rd >> 6u32) & 0xFFu32
+    let low6: u32 = rd & 63u32
+    let pc: u32 = 0u32
+    let bits: u32 = low6
+    while bits != 0u32 {
+        pc += bits & 1u32
+        bits = bits >> 1u32
+    }
+    let h0: i16 = buf2[0u64]
+    let h1: i16 = buf2[1u64]
+    let si: i32 = h0.to_i32()
+    let sq: i32 = h1.to_i32()
+    if !c6_phy_pbus_force_test(2u32, 1u32, h0.to_u32() & 0xFFFFu32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(3u32, 1u32, h1.to_u32() & 0xFFFFu32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(2u32, 2u32, 0x100u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(3u32, 2u32, 0x100u32, max_polls) { ok = false }
+    let threshold: i32 = if a3 != 0u32 {
+        if pc == 0u32 { 10i32 } else { ((20u32 * pc) & 0xFFu32).to_i32() }
+    } else if pc <= 1u32 {
+        2i32
+    } else if pc <= 3u32 {
+        4i32
+    } else {
+        10i32
+    }
+    let prev_i: i32 = 0i32
+    let prev_q: i32 = 0i32
+    let iter: u32 = 0u32
+    let done: bool = false
+    while iter < 12u32 && !done {
+        if !c6_phy_pbus_force_test(2u32, 1u32, si.to_u32() & 0xFFFFu32, max_polls) { ok = false }
+        if !c6_phy_pbus_force_test(3u32, 1u32, sq.to_u32() & 0xFFFFu32, max_polls) { ok = false }
+        delay_us(delay_us_val)
+        let est = match c6_rom_dc_iq_est(samples, delay_us, max_polls) {
+            .Some(e) => e,
+            .None => { ok = false; DcIqEstimate { i: 0i32, q: 0i32, power: 0i32 } },
+        }
+        let _ = a4
+        if !ok { break }
+        let lo_i: i32 = est.i & 0xFFFFi32
+        let lo_i_s: i32 = if lo_i >= 0x8000i32 { lo_i - 65536i32 } else { lo_i }
+        let lo_q: i32 = est.q & 0xFFFFi32
+        let lo_q_s: i32 = if lo_q >= 0x8000i32 { lo_q - 65536i32 } else { lo_q }
+        if iter == 0u32 {
+            prev_i = lo_i_s
+            prev_q = lo_q_s
+        }
+        if c6_rom_abs_temp(est.i) <= threshold && c6_rom_abs_temp(est.q) <= threshold {
+            done = true
+        } else {
+            if c6_rom_abs_temp(est.i) > threshold {
+                let comp: i32 = c6_rom_get_dco_comp(1u32, a3, lo_i_s, prev_i, pc, hi)
+                let v: i32 = si - comp
+                let u: u32 = v.to_u32() & 0xFFFFu32
+                si = if u >= 0x8000u32 { u.to_i32() - 65536i32 } else { u.to_i32() }
+            }
+            if c6_rom_abs_temp(est.q) > threshold {
+                let comp: i32 = c6_rom_get_dco_comp(1u32, a3, lo_q_s, prev_q, pc, hi)
+                let v: i32 = sq - comp
+                let u: u32 = v.to_u32() & 0xFFFFu32
+                sq = if u >= 0x8000u32 { u.to_i32() - 65536i32 } else { u.to_i32() }
+            }
+            let ci: i32 = phy_get_data_sat(si, 500i32, 20i32)
+            let cq: i32 = phy_get_data_sat(sq, 500i32, 20i32)
+            let ui: u32 = ci.to_u32() & 0xFFFFu32
+            si = if ui >= 0x8000u32 { ui.to_i32() - 65536i32 } else { ui.to_i32() }
+            let uq: u32 = cq.to_u32() & 0xFFFFu32
+            sq = if uq >= 0x8000u32 { uq.to_i32() - 65536i32 } else { uq.to_i32() }
+            prev_i = lo_i_s
+            prev_q = lo_q_s
+            iter += 1u32
+        }
+    }
+    if !ok { return .None }
+    .Some([si.to_i16(), sq.to_i16()])
+}
+
+@derive(Copy)
+priv struct RxDcoMockState {
+    pbus_status: u32,
+    r914: u32,
+    r488: u32,
+    r48c: u32,
+    r490: u32,
+    iq470: u32,
+    iq474: u32,
+    iq4a0: u32,
+    writes: u32,
+}
+
+priv service RxDcoMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer RxDcoMockMmio: soc.Mmio, RxDcoMock {
+    let state: std.sync.Shared<std.sync.Mutex<RxDcoMockState>> =
+        std.sync.Shared.new_mutex<RxDcoMockState>(RxDcoMockState {
+            pbus_status: 0u32, r914: 0u32, r488: 0u32, r48c: 0u32, r490: 0u32,
+            iq470: 0u32, iq474: 0u32, iq4a0: 0x0001_0000u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RxDcoMockState, u32>(state, |mut s: RxDcoMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.pbus_status }
+            if addr == 0x600A_0914u64 { return s.r914 }
+            if addr == C6_PHY_IQ_EST_0_REG { return s.r488 }
+            if addr == C6_PHY_IQ_EST_1_REG { return s.r48c }
+            if addr == C6_PHY_IQ_EST_2_REG { return s.r490 }
+            if addr == C6_PHY_IQ_EST_CFG0_REG { return s.iq470 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { return s.iq474 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG { return s.iq4a0 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RxDcoMockState, ()>(state, |mut s: RxDcoMockState| {
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.pbus_status = value }
+            if addr == 0x600A_0914u64 { s.r914 = value }
+            if addr == C6_PHY_IQ_EST_0_REG { s.r488 = value }
+            if addr == C6_PHY_IQ_EST_1_REG { s.r48c = value }
+            if addr == C6_PHY_IQ_EST_2_REG { s.r490 = value }
+            if addr == C6_PHY_IQ_EST_CFG0_REG { s.iq470 = value }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { s.iq474 = value }
+            if addr == C6_PHY_IQ_EST_STATUS_REG { s.iq4a0 = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RxDcoMockState, ()>(state, |mut s: RxDcoMockState| {
+            s.pbus_status = 0u32; s.r914 = 0u32; s.r488 = 0u32; s.r48c = 0u32; s.r490 = 0u32
+            s.iq470 = 0u32; s.iq474 = 0u32; s.iq4a0 = 0x0001_0000u32; s.writes = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<RxDcoMockState, ()>(state, |mut s: RxDcoMockState| {
+            if kind == 0u32 { s.r488 = v }
+            if kind == 1u32 { s.r48c = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<RxDcoMockState, u32>(state, |mut s: RxDcoMockState| -> u32 {
+            if kind == 0u32 { return s.writes }
+            s.pbus_status
+        })
+    }
+}
+
+priv fn rx_dco_no_delay(_us: u32) {}
+
+test "C6 ROM pbus_rx_dco_cal zero estimate returns buffered calibration" {
+    provide { RxDcoMockMmio } {
+        RxDcoMock.reset()
+        let r = c6_rom_pbus_rx_dco_cal(0x800u32, [1i16, 1i16], 10u32, 0u32, 0u32, rx_dco_no_delay, 4u64)
+        assert r == .Some([1i16, 1i16])
+        assert RxDcoMock.get(0u32) > 0u32
+        RxDcoMock.reset()
+        // i=1000 (>threshold 2): 12 compensation iterations clamp both i and q to 20.
+        RxDcoMock.set(0u32, 131_136_000u32)
+        let r2 = c6_rom_pbus_rx_dco_cal(0x800u32, [1i16, 1i16], 10u32, 0u32, 0u32, rx_dco_no_delay, 4u64)
+        let vi: i32 = match r2 { .Some(v) => v[0].to_i32(), .None => -999i32 }
+        let vq: i32 = match r2 { .Some(v) => v[1].to_i32(), .None => -999i32 }
+        assert vi == 20i32
+        assert vq == 20i32
+    }
+}

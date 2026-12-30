@@ -1,0 +1,39 @@
+/// Pure-Blood Bluetooth LE legacy ADV_IND PDU builder for the C6 hardware MAC:
+/// the MAC block whiten and appends the CRC-24, so the TX buffer bytes are the
+/// plain PDU header, length and payload.
+namespace purebloodeddeviceverify
+
+/// PDU header (ADV_IND, public address) + length + AdvA + flags + name.
+pub const BLE_ADV_PDU_LEN: u64 = 25u64
+pub const BLE_ADV_PAYLOAD_LEN: u8 = 23u8
+
+/// Builds the plain ADV_IND PDU (public address C6:00:00:00:00:06, flags +
+/// complete local name PUREBLOOD-C6) into `out`. Returns true when written.
+pub fn ble_adv_pdu(mut out: [u8]) -> bool {
+    if out.len() < BLE_ADV_PDU_LEN { return false }
+    let pdu: [u8; 25] = [
+        0x00u8, 23u8,
+        0xC6u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x06u8,
+        0x02u8, 0x01u8, 0x06u8,
+        0x0Du8, 0x09u8,
+        'P', 'U', 'R', 'E', 'B', 'L', 'O', 'O', 'D', '-', 'C', '6',
+    ]
+    let i: u64 = 0u64
+    while i < BLE_ADV_PDU_LEN {
+        out[i] = pdu[i]
+        i += 1u64
+    }
+    true
+}
+
+test "BLE ADV_IND PDU bytes match the C6 hardware MAC buffer format" {
+    let pkt: [u8; 25] = [0u8; 25]
+    assert ble_adv_pdu(mut pkt[0..25u64])
+    assert pkt[0] == 0x00u8 && pkt[1] == BLE_ADV_PAYLOAD_LEN
+    assert pkt[2] == 0xC6u8 && pkt[7] == 0x06u8
+    assert pkt[8] == 0x02u8 && pkt[10] == 0x06u8
+    assert pkt[11] == 0x0Du8 && pkt[12] == 0x09u8
+    assert pkt[13] == 'P' && pkt[24] == '6'
+    let short: [u8; 8] = [0u8; 8]
+    assert !ble_adv_pdu(mut short[0..8u64])
+}

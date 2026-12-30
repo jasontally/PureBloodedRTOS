@@ -1,0 +1,213 @@
+/// Pure-Blood ESP32-C6 pbus power-up/calibration sequences from libphy
+/// phy_pbus.o and ROM: `pbus_set_dco`, `ram_pbus_xpd_rx_on`,
+/// `ram_pbus_xpd_tx_on`, and `txcal_work_mode`.
+namespace esp32c6
+
+/// `pbus_set_dco(a0)` from the C6 ROM: calls `rom_pbus_force_test` four times
+/// with (a0=2,a1=1,a2=halfword0), (3,1,halfword1), (2,2,halfword2),
+/// (3,2,halfword3) where the halfwords come from the 8-byte buffer at a0.
+/// Vendor force_test waits unbounded; Blood uses the reviewed bounded
+/// `c6_phy_pbus_force_test` with `max_polls` and returns true only if all
+/// four waits succeed.
+pub fn c6_phy_pbus_set_dco(vals: [u16; 4], max_polls: u64) -> bool needs { soc.Mmio } {
+    let ok: bool = true
+    if !c6_phy_pbus_force_test(2u32, 1u32, vals[0u64].to_u32(), max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(3u32, 1u32, vals[1u64].to_u32(), max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(2u32, 2u32, vals[2u64].to_u32(), max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(3u32, 2u32, vals[3u64].to_u32(), max_polls) { ok = false }
+    ok
+}
+
+/// `ram_pbus_xpd_rx_on(a0)` from phy_pbus.o: seven
+/// `rom_pbus_force_test` writes: (4,1,0), (4,2,1), (5,1,0), (0,1,64),
+/// (0,2,phy_param+2), (1,1,393), (1,2,a0). `param_2` is the phy_param+0x02
+/// byte. Returns true only if all bounded waits succeed.
+pub fn c6_rom_pbus_xpd_rx_on(a0: u32, param_2: u8, max_polls: u64) -> bool needs { soc.Mmio } {
+    let ok: bool = true
+    if !c6_phy_pbus_force_test(4u32, 1u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(4u32, 2u32, 1u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(5u32, 1u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(0u32, 1u32, 64u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(0u32, 2u32, param_2.to_u32(), max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 1u32, 393u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 2u32, a0, max_polls) { ok = false }
+    ok
+}
+
+/// `ram_pbus_xpd_tx_on(a0, a1)` from phy_pbus.o: force-test (0,1,128),
+/// (0,2,0), (4,2,0); `pbus_set_dco` with the vendor .rodata four little-endian
+/// halfwords `[0x0100,0x0100,0x0100,0x0100]` (bytes 00 01 repeated); (1,1,124);
+/// `pbus_set_dco([0x0100;4])`; (1,2,a1);
+/// (4,1,11); (5,1,448); delay 20us; (5,1,(a0+448) as u16); delay 20us.
+/// Returns true only if all bounded waits succeed.
+pub fn c6_rom_pbus_xpd_tx_on(a0: u32, a1: u32, delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let ok: bool = true
+    if !c6_phy_pbus_force_test(0u32, 1u32, 128u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(0u32, 2u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(4u32, 2u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_set_dco([256u16, 256u16, 256u16, 256u16], max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 1u32, 124u32, max_polls) { ok = false }
+    if !c6_phy_pbus_set_dco([256u16, 256u16, 256u16, 256u16], max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 2u32, a1, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(4u32, 1u32, 11u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(5u32, 1u32, 448u32, max_polls) { ok = false }
+    delay_us(20u32)
+    let a2: u32 = a0.wrapping_add(448u32) & 0xFFFFu32
+    if !c6_phy_pbus_force_test(5u32, 1u32, a2, max_polls) { ok = false }
+    delay_us(20u32)
+    ok
+}
+
+/// `txcal_work_mode` from the C6 ROM: `rom_stop_tx_tone` (libphy
+/// `ram_stop_tx_tone` ignores its argument), `set_txclk_en(false)`, an
+/// indirect call through rom_phyFuns offset 132 with a0=0 (the table slot is
+/// `ram_pbus_xpd_rx_on` after phy_get_romfunc_addr overrides it during PHY
+/// init; base ROM slot is rom_pbus_xpd_rx_on), then `pbus_workmode` (pbus
+/// force mode false with explicit delay callback). Blood calls
+/// `c6_rom_pbus_xpd_rx_on(0, param_2)` directly with the phy_param+2 byte
+/// passed explicitly instead of reading global storage.
+pub fn c6_rom_txcal_work_mode(param_2: u8, delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    c6_phy_ram_stop_tx_tone()
+    c6_phy_set_txclk_en(false)
+    let ok = c6_rom_pbus_xpd_rx_on(0u32, param_2, max_polls)
+    c6_phy_pbus_force_mode(false, delay_us)
+    ok
+}
+
+/// `rom_pbus_xpd_tx_off()` from the C6 ROM (0x400045a2): five bounded
+/// force_test writes (4,1,0), (5,1,0), (1,1,0), (1,2,0), (0,1,0). Returns
+/// true only if all waits succeed (ROM ignores the slot116 return).
+pub fn c6_rom_pbus_xpd_tx_off(max_polls: u64) -> bool needs { soc.Mmio } {
+    let ok: bool = true
+    if !c6_phy_pbus_force_test(4u32, 1u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(5u32, 1u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 1u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 2u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(0u32, 1u32, 0u32, max_polls) { ok = false }
+    ok
+}
+
+/// `rom_set_loopback_gain(a0, a1, a2)` from the C6 ROM (0x400046f2): `a1` is
+/// unused; seven bounded force_test writes (4,2,0), (4,1,131),
+/// (5,1,(a0+448)&0xFFFF), (0,1,65), (0,2,135), (1,1,505), (1,2,a2).
+pub fn c6_rom_set_loopback_gain(a0: u32, a2: u32, max_polls: u64) -> bool needs { soc.Mmio } {
+    let ok: bool = true
+    if !c6_phy_pbus_force_test(4u32, 2u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(4u32, 1u32, 131u32, max_polls) { ok = false }
+    let v: u32 = (a0.wrapping_add(448u32)) & 0xFFFFu32
+    if !c6_phy_pbus_force_test(5u32, 1u32, v, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(0u32, 1u32, 65u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(0u32, 2u32, 135u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 1u32, 505u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 2u32, a2, max_polls) { ok = false }
+    ok
+}
+
+/// `save_pbus_reg()` from phy_pbus.o: copies six u32 registers
+/// 0x600A08E0..0x600A08F4 to phy_param+0x30..0x44 (returned as array since
+/// Blood has no global phy_param).
+pub fn c6_phy_save_pbus_reg() -> [u32; 6] needs { soc.Mmio } {
+    let out: [u32; 6] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let i: u32 = 0u32
+    while i < 6u32 {
+        out[i.to_u64()] = soc.reg_read32(0x600A_08E0u64 + (i.to_u64() << 2u64))
+        i += 1u32
+    }
+    out
+}
+
+@derive(Copy)
+priv struct PbusInitMockState {
+    force_mode: u32,
+    force_test: u32,
+    status: u32,
+    polls: u64,
+    delays: u32,
+}
+
+priv service PbusInitMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+    fn set(kind: u32, v: u32)
+}
+
+priv layer PbusInitMockMmio: soc.Mmio, PbusInitMock {
+    let state: std.sync.Shared<std.sync.Mutex<PbusInitMockState>> =
+        std.sync.Shared.new_mutex<PbusInitMockState>(PbusInitMockState {
+            force_mode: 0u32, force_test: 0u32, status: 0u32, polls: 0u64, delays: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PbusInitMockState, u32>(state, |mut s: PbusInitMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.force_mode }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.force_test }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG {
+                s.polls += 1u64
+                return s.status
+            }
+            if addr >= 0x600A_08E0u64 && addr <= 0x600A_08F4u64 {
+                return 100u32 + ((addr - 0x600A_08E0u64) >> 2u64).to_u32()
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PbusInitMockState, ()>(state, |mut s: PbusInitMockState| {
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { s.force_mode = value }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.force_test = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.status = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PbusInitMockState, ()>(state, |mut s: PbusInitMockState| {
+            s.force_mode = 0u32; s.force_test = 0u32; s.status = 0u32; s.polls = 0u64; s.delays = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<PbusInitMockState, u32>(state, |mut s: PbusInitMockState| -> u32 {
+            if kind == 0u32 { return s.force_mode }
+            if kind == 1u32 { return s.force_test }
+            if kind == 2u32 { return s.delays }
+            s.polls.to_u32()
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<PbusInitMockState, ()>(state, |mut s: PbusInitMockState| {
+            if kind == 3u32 { s.delays = v }
+        })
+    }
+}
+
+priv fn pbus_no_delay(_us: u32) {}
+
+test "C6 pbus xpd/calibration sequences match libphy/ROM with fake Mmio" {
+    provide { PbusInitMockMmio } {
+        PbusInitMock.reset()
+        assert c6_phy_pbus_set_dco([256u16, 256u16, 256u16, 256u16], 4u64)
+        // last force_test: (a0=3,a1=2,a2=256) -> (256<<6)|(3<<2)|(2<<15) = 0x1400C
+        assert PbusInitMock.get(1u32) == 0x0001_400Cu32
+        PbusInitMock.reset()
+        assert c6_rom_pbus_xpd_rx_on(1u32, 5u8, 4u64)
+        // last force_test: (1,2,1) -> 0x10044
+        assert PbusInitMock.get(1u32) == 0x0001_0044u32
+        PbusInitMock.reset()
+        assert c6_rom_pbus_xpd_tx_on(0u32, 0u32, pbus_no_delay, 4u64)
+        // last force_test: (5,1,448) -> (448<<6)|(5<<2)|(1<<15)=0xF014
+        assert PbusInitMock.get(1u32) == 0x0000_F014u32
+        assert PbusInitMock.get(4u32) >= 16u32
+        PbusInitMock.reset()
+        assert c6_rom_txcal_work_mode(5u8, pbus_no_delay, 4u64)
+        assert (PbusInitMock.get(0u32) & 0x0800_0000u32) == 0x0800_0000u32
+        assert (PbusInitMock.get(1u32) & 0x0000_0001u32) == 0u32
+        assert PbusInitMock.get(4u32) >= 8u32
+        PbusInitMock.reset()
+        assert c6_rom_pbus_xpd_tx_off(4u64)
+        // last force_test: (0,1,0) -> bits include a1<<15 = 0x8000
+        assert PbusInitMock.get(1u32) == 0x0000_8000u32
+        PbusInitMock.reset()
+        assert c6_rom_set_loopback_gain(0u32, 32u32, 4u64)
+        // last force_test: (1,2,32) -> (32<<6)|(1<<2)|(2<<15)=0x10804
+        assert PbusInitMock.get(1u32) == 0x0001_0804u32
+        assert c6_phy_save_pbus_reg() == [100u32, 101u32, 102u32, 103u32, 104u32, 105u32]
+    }
+}

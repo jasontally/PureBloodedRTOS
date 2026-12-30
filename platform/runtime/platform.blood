@@ -1,0 +1,98 @@
+/// CPU and target-level primitives needed by the runtime and its consumers.
+///
+/// This service is the stable seam over the ESP32-S3 target primitives
+/// (`std.target`/`std.port` on the target toolchain): interrupt masking, core
+/// identity, cycle counter, thread pointer, memory fence, and halt. The live
+/// layer is supplied by the target integration; host tests provide a mock.
+///
+/// `Cpu` is per-context, not `shareable`: ISR and cross-core paths use the
+/// target primitives or pinned state directly, not this service.
+namespace runtime
+
+/// Target CPU operations used by critical sections, delays, panic, and state.
+pub service Cpu {
+    /// Saves PS and masks low/medium interrupts (Xtensa `rsil` level 3).
+    fn interrupt_save() -> u32;
+    /// Restores the PS state returned by `interrupt_save`.
+    fn interrupt_restore(state: u32);
+    /// Current core id: 0 = PRO_CPU, 1 = APP_CPU.
+    fn core_id() -> u32;
+    /// Whether execution is inside an interrupt/exception frame (PS.EXCM).
+    fn in_isr() -> bool;
+    /// Current 32-bit cycle counter (Xtensa CCOUNT).
+    fn cycle_count() -> u32;
+    /// Current thread pointer special register (Xtensa THREADPTR).
+    fn thread_ptr() -> u32;
+    /// Writes the thread pointer special register.
+    fn set_thread_ptr(value: u32);
+    /// Compiler and CPU ordering barrier.
+    fn fence();
+    /// Halts this core permanently (`waiti 0` loop).
+    fn halt();
+}
+
+/// Number of hardware cores on ESP32-S3.
+pub const CORE_COUNT: u32 = 2u32
+
+/// PRO_CPU core id.
+pub const PRO_CORE: u32 = 0u32
+
+/// APP_CPU core id.
+pub const APP_CORE: u32 = 1u32
+
+/// Whether `core` is a valid ESP32-S3 core id.
+pub fn core_valid(core: u32) -> bool {
+    core < CORE_COUNT
+}
+
+/// Current core id.
+pub fn core() -> u32 needs { Cpu } {
+    Cpu.core_id()
+}
+
+/// Enters a critical section, returning the saved interrupt state.
+pub fn critical_enter() -> u32 needs { Cpu } {
+    Cpu.interrupt_save()
+}
+
+/// Leaves a critical section, restoring the state from `critical_enter`.
+pub fn critical_exit(state: u32) needs { Cpu } {
+    Cpu.interrupt_restore(state)
+}
+
+/// Whether the current context is an interrupt handler.
+pub fn in_isr() -> bool needs { Cpu } {
+    Cpu.in_isr()
+}
+
+/// Current cycle counter value.
+pub fn cycles() -> u32 needs { Cpu } {
+    Cpu.cycle_count()
+}
+
+/// Current thread pointer value.
+pub fn thread_ptr() -> u32 needs { Cpu } {
+    Cpu.thread_ptr()
+}
+
+/// Replaces the thread pointer value.
+pub fn set_thread_ptr(value: u32) needs { Cpu } {
+    Cpu.set_thread_ptr(value)
+}
+
+/// Compiler and CPU ordering barrier.
+pub fn fence() needs { Cpu } {
+    Cpu.fence()
+}
+
+/// Halts the calling core permanently.
+pub fn halt() needs { Cpu } {
+    Cpu.halt()
+}
+
+/// Runs `body` with low/medium interrupts masked and restores the prior state.
+pub fn without_interrupts<R>(body: () -> R) -> R needs { Cpu } {
+    let saved: u32 = Cpu.interrupt_save()
+    defer Cpu.interrupt_restore(saved)
+    body()
+}

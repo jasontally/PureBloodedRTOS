@@ -1,0 +1,132 @@
+/// Startup probes and initialization helpers over the SoC register layer.
+namespace runtime
+
+/// Reset cause decoded from `soc.clock.reset_cause`.
+@derive(Copy, Eq, Show)
+pub enum ResetCause {
+    PowerOn
+    CoreSw
+    CoreDeepSleep
+    CoreMwdt0
+    CoreMwdt1
+    CoreRtcWdt
+    CpuMwdt0
+    CpuSw
+    CpuRtcWdt
+    SysBrownOut
+    SysRtcWdt
+    CpuMwdt1
+    SysSuperWdt
+    SysClkGlitch
+    CoreEfuseCrc
+    CoreUsbUart
+    CoreUsbJtag
+    CorePwrGlitch
+    Unknown { raw: u8 }
+}
+
+/// Decodes a raw reset-cause code from `soc.clock.reset_cause`.
+pub fn ResetCause.from_raw(raw: u8) -> ResetCause {
+    match raw {
+        soc.RESET_CAUSE_POWER_ON => .PowerOn,
+        soc.RESET_CAUSE_CORE_SW => .CoreSw,
+        soc.RESET_CAUSE_CORE_DEEP_SLEEP => .CoreDeepSleep,
+        soc.RESET_CAUSE_CORE_MWDT0 => .CoreMwdt0,
+        soc.RESET_CAUSE_CORE_MWDT1 => .CoreMwdt1,
+        soc.RESET_CAUSE_CORE_RTC_WDT => .CoreRtcWdt,
+        soc.RESET_CAUSE_CPU_MWDT0 => .CpuMwdt0,
+        soc.RESET_CAUSE_CPU_SW => .CpuSw,
+        soc.RESET_CAUSE_CPU_RTC_WDT => .CpuRtcWdt,
+        soc.RESET_CAUSE_SYS_BROWN_OUT => .SysBrownOut,
+        soc.RESET_CAUSE_SYS_RTC_WDT => .SysRtcWdt,
+        soc.RESET_CAUSE_CPU_MWDT1 => .CpuMwdt1,
+        soc.RESET_CAUSE_SYS_SUPER_WDT => .SysSuperWdt,
+        soc.RESET_CAUSE_SYS_CLK_GLITCH => .SysClkGlitch,
+        soc.RESET_CAUSE_CORE_EFUSE_CRC => .CoreEfuseCrc,
+        soc.RESET_CAUSE_CORE_USB_UART => .CoreUsbUart,
+        soc.RESET_CAUSE_CORE_USB_JTAG => .CoreUsbJtag,
+        soc.RESET_CAUSE_CORE_PWR_GLITCH => .CorePwrGlitch,
+        _ => .Unknown { raw: raw },
+    }
+}
+
+/// A snapshot of the machine state gathered during startup.
+@derive(Copy, Eq, Show)
+pub struct MachineInfo {
+    pub pro_reset: ResetCause
+    pub app_reset: ResetCause
+    pub cpu_source: Option<soc.CpuClkSrc>
+    pub pll_freq: Option<soc.CpuPllFreq>
+    pub pre_divider: u32
+    pub icache_enabled: bool
+    pub dcache_enabled: bool
+    pub mmu_psram_pages: u64
+    pub psram_bytes: u64
+}
+
+/// Counts valid PSRAM pages mapped in the data-bus MMU table and their bytes.
+pub fn mapped_psram() -> (u64, u64) needs { soc.Mmio } {
+    let pages: u64 = 0u64
+    for i: u64 in 0u64..soc.MMU_ENTRY_COUNT {
+        let raw: u32 = soc.mmu_read(i)
+        if soc.mmu_entry_valid(raw) && soc.mmu_entry_target(raw) is .Psram {
+            pages += 1u64
+        }
+    }
+    (pages, pages * soc.MMU_PAGE_SIZE)
+}
+
+/// Probes reset cause, CPU clock configuration, cache state, and mapped PSRAM.
+pub fn probe_machine() -> MachineInfo needs { soc.Mmio } {
+    let pro_raw: u8 = soc.reset_cause(soc.PRO_CPU)
+    let app_raw: u8 = soc.reset_cause(soc.APP_CPU)
+    let (pages, psram_bytes) = mapped_psram()
+    MachineInfo {
+        pro_reset: ResetCause.from_raw(pro_raw),
+        app_reset: ResetCause.from_raw(app_raw),
+        cpu_source: soc.cpu_clock_source(),
+        pll_freq: soc.cpu_pll_freq(),
+        pre_divider: soc.cpu_pre_divider(),
+        icache_enabled: soc.cache_is_enabled(.Instruction),
+        dcache_enabled: soc.cache_is_enabled(.Data),
+        mmu_psram_pages: pages,
+        psram_bytes: psram_bytes,
+    }
+}
+
+/// Whether a PSRAM map request fits the MMU table and the external-RAM window.
+pub fn psram_region_valid(first_index: u64, pages: u64, phys_base: u64) -> bool {
+    if pages == 0u64 || pages > soc.MMU_ENTRY_COUNT { return false }
+    if first_index > soc.MMU_ENTRY_COUNT - pages { return false }
+    if phys_base < soc.EXTRAM_DATA_LOW || phys_base >= soc.EXTRAM_DATA_HIGH { return false }
+    if (phys_base & (soc.MMU_PAGE_SIZE - 1u64)) != 0u64 { return false }
+    pages <= (soc.EXTRAM_DATA_HIGH - phys_base) / soc.MMU_PAGE_SIZE
+}
+
+/// Maps `pages` consecutive 64 KiB physical PSRAM pages starting at `phys_base`
+/// into data-bus MMU entries `first_index..`. Returns the number mapped.
+pub fn map_psram_region(first_index: u64, pages: u64, phys_base: u64) -> u64 needs { soc.Mmio }
+    requires psram_region_valid(first_index, pages, phys_base)
+{
+    for i: u64 in 0u64..pages {
+        soc.mmu_map(first_index + i, phys_base + i * soc.MMU_PAGE_SIZE, .Psram)
+    }
+    pages
+}
+
+/// Enables clocks and releases reset for each peripheral in `periphs`. Returns
+/// the number of peripherals configured.
+pub fn enable_peripherals(periphs: [soc.Periph]) -> u64 needs { soc.Mmio } {
+    let count: u64 = 0u64
+    for p in periphs {
+        soc.periph_clk_enable(p)
+        soc.periph_reset_release(p)
+        count += 1u64
+    }
+    count
+}
+
+/// Triggers a system software reset through `soc.clock.reset_system`.
+pub fn reset_system() needs { soc.Mmio } {
+    soc.reset_system()
+}

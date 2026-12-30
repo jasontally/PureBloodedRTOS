@@ -1,0 +1,39 @@
+=== ROM rom_set_chan_cal_interp ===
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+40002e2e <rom_set_chan_cal_interp>:
+40002e2e:	15fd                	addi	a1,a1,-1
+40002e30:	05c2                	slli	a1,a1,0x10
+40002e32:	81c1                	srli	a1,a1,0x10
+40002e34:	4695                	li	a3,5
+40002e36:	02b6e063          	bltu	a3,a1,40002e56 <rom_set_chan_cal_interp+0x28>
+40002e3a:	00050603          	lb	a2,0(a0)
+40002e3e:	00150703          	lb	a4,1(a0)
+40002e42:	8f11                	sub	a4,a4,a2
+40002e44:	02b707b3          	mul	a5,a4,a1
+40002e48:	02d7c7b3          	div	a5,a5,a3
+40002e4c:	97b2                	add	a5,a5,a2
+40002e4e:	07e2                	slli	a5,a5,0x18
+40002e50:	87e1                	srai	a5,a5,0x18
+40002e52:	853e                	mv	a0,a5
+40002e54:	8082                	ret
+40002e56:	4729                	li	a4,10
+40002e58:	00250783          	lb	a5,2(a0)
+40002e5c:	feb76be3          	bltu	a4,a1,40002e52 <rom_set_chan_cal_interp+0x24>
+40002e60:	00150503          	lb	a0,1(a0)
+40002e64:	15ed                	addi	a1,a1,-5
+40002e66:	8f89                	sub	a5,a5,a0
+40002e68:	02b787b3          	mul	a5,a5,a1
+40002e6c:	02d7c7b3          	div	a5,a5,a3
+40002e70:	97aa                	add	a5,a5,a0
+40002e72:	bff1                	j	40002e4e <rom_set_chan_cal_interp+0x20>
+
+Disassembly of section .iram1.4:

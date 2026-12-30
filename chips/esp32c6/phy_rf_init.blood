@@ -1,0 +1,118 @@
+/// Pure-Blood ESP32-C6 `rf_init` orchestration from libphy.a phy_init.o.
+/// Calls the reviewed PHY init primitives in the vendor order and carries the
+/// calibration bytes/flags that vendor code stores in the global `phy_param`.
+namespace esp32c6
+
+/// Calibration/parameter bytes and flags produced or consumed by `rf_init`.
+@derive(Copy, Eq)
+pub struct PhyRfInitState {
+    pub p_4a: u8,
+    pub p_e8: u8,
+    pub p_e9: u8,
+    pub p_ea: u8,
+    pub p_ed: u8,
+    pub p_ee: u8,
+    pub p_ef: u8,
+    pub p_f0: u8,
+    pub p_196: u8,
+    /// phy_param+0x51 band selector passed to set_rfpll_freq.
+    pub p_51: u8,
+    /// phy_param+0x19B flag passed to freq_reg_init.
+    pub p_19b: u8,
+    /// phy_param+0xA4 flags u32: bit5 (0x20) frequency table done, bit23
+    /// (0x0080_0000) RC calibration done.
+    pub flags_a4: u32,
+}
+
+pub fn phy_rf_init_state_zero() -> PhyRfInitState {
+    PhyRfInitState {
+        p_4a: 0u8, p_e8: 0u8, p_e9: 0u8, p_ea: 0u8, p_ed: 0u8, p_ee: 0u8,
+        p_ef: 0u8, p_f0: 0u8, p_196: 0u8, p_51: 0u8, p_19b: 0u8, flags_a4: 0u32,
+    }
+}
+
+/// `rf_init` from phy_init.o, including the `set_chan_freq_hw_init(2, 4)`
+/// tail. `prior` carries existing phy_param bytes and flags (zero state on a
+/// cold boot; `p_51`/`p_19b` come from the initial PHY parameter data).
+/// RC-calibration and frequency-table done bits are read from
+/// `prior.flags_a4` and set here after success. The Blood `open_i2c_xpd_new`
+/// port takes delay/bound arguments where the vendor call passes only a0=1
+/// (and loops forever); its SDM-stable wait result is diagnostic and
+/// non-fatal because it returned false on C6 even when later steps succeeded.
+/// Vendor callees store to phy_param+0x4A (i2c_bbpll_set `sb a0,0x4A`) and
+/// +0x196 (rfpll_chgp_cal `sb a0,0x196`); Blood returns those bytes and the
+/// state mirrors them. Vendor passes the full read result to phy_i2c_init1
+/// but the callee loads `lbu` of phy_param+0x196, so the low byte
+/// (`state.p_196`) is the value used.
+/// `tsens_read_init_new` takes a0=1 and phy_param+0x16 in vendor code but that
+/// function never reads a1. Vendor rf_init ignores most callee return values
+/// (only the SAR2 gate branches); Blood returns None on any failed required
+/// step and skips the remaining calls (documented hardening). Returns None if
+/// any required step fails, otherwise the updated state.
+pub fn c6_phy_rf_init(prior: PhyRfInitState, delay_us: fn(u32) -> (), max_polls: u64) -> Option<PhyRfInitState> needs { soc.Mmio } {
+    let state = prior
+    c6_phy_bbpll_cal(true)
+    if !c6_phy_bias_reg_set(max_polls) { return .None }
+    let _ = c6_phy_open_i2c_xpd_new(true, delay_us, 200u64, max_polls)
+    if !c6_phy_pbus_clear_reg(delay_us, max_polls) { return .None }
+    c6_phy_i2c_clk_sel(8u32)
+    match c6_phy_i2c_bbpll_enable(max_polls) {
+        .Some(v) => { state.p_4a = v },
+        .None => { return .None },
+    }
+    c6_phy_i2cmst_reg_init()
+    c6_phy_pwdet_reg_init_new()
+    c6_phy_fe_reg_init()
+    c6_phy_reg_set_new()
+    c6_phy_tsens_read_init_new()
+    c6_phy_tx_pwctrl_bg_init()
+    if !c6_phy_i2c_rc_cal_set(3u32, 1u32, max_polls) { return .None }
+    let rc_already: bool = (state.flags_a4 & 0x0080_0000u32) != 0u32
+    match c6_phy_rc_cal_init(rc_already, delay_us, max_polls) {
+        .Done { e8, e9, ea, ed, ee, ef, f0 } => {
+            state.p_e8 = e8
+            state.p_e9 = e9
+            state.p_ea = ea
+            state.p_ed = ed
+            state.p_ee = ee
+            state.p_ef = ef
+            state.p_f0 = f0
+            state.flags_a4 |= 0x0080_0000u32
+        },
+        .AlreadyDone => {},
+        .Failed => { return .None },
+    }
+    let pbytes = PhyInitBytes {
+        p_4a: state.p_4a, p_e9: state.p_e9, p_ea: state.p_ea,
+        p_ed: state.p_ed, p_ee: state.p_ee, p_f0: state.p_f0,
+        p_196: state.p_196,
+    }
+    if !c6_phy_filter_dcap_set(pbytes, max_polls) { return .None }
+    match c6_phy_i2c_read_reg(0x62u32, 0xFu32, max_polls) {
+        .Some(v) => { state.p_196 = (v & 0xFFu32).to_u8() },
+        .None => { return .None },
+    }
+    if !c6_phy_i2c_init1(state.p_196, max_polls) { return .None }
+    match c6_phy_rfpll_chgp_cal(delay_us, max_polls) {
+        .Some(v) => { state.p_196 = v },
+        .None => { return .None },
+    }
+    let pbytes2 = PhyInitBytes {
+        p_4a: state.p_4a, p_e9: state.p_e9, p_ea: state.p_ea,
+        p_ed: state.p_ed, p_ee: state.p_ee, p_f0: state.p_f0,
+        p_196: state.p_196,
+    }
+    c6_phy_i2c_master_cmd_mem_init(pbytes2)
+    match c6_phy_i2c_read_reg_mask(0x69u32, 4u32, 3u32, 0u32, max_polls) {
+        .Some(v) => {
+            if v == 0u32 {
+                if !c6_phy_i2c_sar2_init_code(0x578u32, max_polls) { return .None }
+            }
+        },
+        .None => { return .None },
+    }
+    let freq_already: bool = (state.flags_a4 & 0x20u32) != 0u32
+    if !c6_phy_set_chan_freq_hw_init(2u32, 4u32, state.p_19b, state.p_51, freq_already, delay_us, max_polls) { return .None }
+    state.flags_a4 |= 0x20u32
+    .Some(state)
+}

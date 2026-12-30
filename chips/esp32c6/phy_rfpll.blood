@@ -1,0 +1,369 @@
+/// Pure-Blood ports of the C6 ROM/libphy RF PLL and SDM frequency synthesis
+/// path: frequency-to-SDM word math, SDM register programming, PLL restart and
+/// calibration wait, and PLL capacitor calibration over the analog I2C bus.
+namespace esp32c6
+
+pub const C6_PHY_RFBLK_PLL: u32 = 0x62u32
+pub const C6_PHY_RFBLK_SDM: u32 = 0x63u32
+pub const C6_PHY_RFPLL_DIV_BAND1: u32 = 0x1Au32
+pub const C6_PHY_RFPLL_DIV_BAND2: u32 = 0x20u32
+pub const C6_PHY_RFPLL_DIV_BAND3: u32 = 0x28u32
+
+/// `ram_rfpll_set_freq` frequency word math. Returns the 5-byte SDM payload
+/// (bytes 4..0). `band` selects divider 0x1A/0x20/0x28 (band 1/2/other),
+/// `pow` is the nonzero phy_param[0x1A7] step (1 or 10), `offset` is a signed
+/// kHz-like correction. Matches ROM 32-bit wrap on `freq << 20`.
+pub fn phy_rfpll_sdm_bytes(freq: u32, band: u32, offset: i32, pow: u32) -> [u8; 5] {
+    let base: u32 = if band == 1u32 {
+        C6_PHY_RFPLL_DIV_BAND1
+    } else if band == 2u32 {
+        C6_PHY_RFPLL_DIV_BAND2
+    } else {
+        C6_PHY_RFPLL_DIV_BAND3
+    }
+    let divisor: i64 = (base * 3u32).to_i64()
+    let q: i64 = ((offset.to_i64() << 20i64) / 1000i64) / pow.to_i64()
+    let low_q: u32 = q.to_u32()
+    let high_q: u32 = (q >> 32i64).to_u32()
+    let fl: u32 = freq << 20u32
+    let low: u32 = fl.wrapping_add(low_q)
+    let carry: u32 = if low < low_q { 1u32 } else { 0u32 }
+    let high: u32 = high_q.wrapping_add(carry)
+    let num_bits: u64 = (high.to_u64() << 32u64) | low.to_u64()
+    let quot: i64 = num_bits.to_i64() / divisor
+    let res: u32 = quot.to_u32().wrapping_sub(0x0100_0000u32)
+    [
+        (res & 7u32).to_u8(),
+        ((res >> 3u32) & 0xFFu32).to_u8(),
+        ((res >> 11u32) & 0xFFu32).to_u8(),
+        ((res >> 19u32) & 0xFFu32).to_u8(),
+        ((res >> 27u32) & 1u32).to_u8(),
+    ]
+}
+
+/// `write_rfpll_sdm` from the C6 ROM: clear SDM reg0 bit3, write payload bytes
+/// 3..0 to SDM regs 3..6, then set SDM reg0 bit3.
+pub fn c6_rfpll_write_sdm(bytes: [u8; 5], max_polls: u64) -> bool needs { soc.Mmio } {
+    if !c6_phy_i2c_write_reg_mask(C6_PHY_RFBLK_SDM, 0u32, 3u32, 3u32, 0u32, max_polls) { return false }
+    if !c6_phy_i2c_write_reg(C6_PHY_RFBLK_SDM, 3u32, bytes[3].to_u32(), max_polls) { return false }
+    if !c6_phy_i2c_write_reg(C6_PHY_RFBLK_SDM, 4u32, bytes[2].to_u32(), max_polls) { return false }
+    if !c6_phy_i2c_write_reg(C6_PHY_RFBLK_SDM, 5u32, bytes[1].to_u32(), max_polls) { return false }
+    if !c6_phy_i2c_write_reg(C6_PHY_RFBLK_SDM, 6u32, bytes[0].to_u32(), max_polls) { return false }
+    c6_phy_i2c_write_reg_mask(C6_PHY_RFBLK_SDM, 0u32, 3u32, 3u32, 1u32, max_polls)
+}
+
+/// `restart_cal` from the C6 ROM: clear PLL reg0 bit6 and bit5, pulse bit5,
+/// then set bit6.
+pub fn c6_rfpll_restart_cal(max_polls: u64) -> bool needs { soc.Mmio } {
+    if !c6_phy_i2c_write_reg_mask(C6_PHY_RFBLK_PLL, 0u32, 6u32, 6u32, 0u32, max_polls) { return false }
+    if !c6_phy_i2c_write_reg_mask(C6_PHY_RFBLK_PLL, 0u32, 5u32, 5u32, 0u32, max_polls) { return false }
+    if !c6_phy_i2c_write_reg_mask(C6_PHY_RFBLK_PLL, 0u32, 5u32, 5u32, 1u32, max_polls) { return false }
+    c6_phy_i2c_write_reg_mask(C6_PHY_RFBLK_PLL, 0u32, 6u32, 6u32, 1u32, max_polls)
+}
+
+/// `wait_rfpll_cal_end` from the C6 ROM: poll PLL reg7 bit1 after a 20 us
+/// delay, up to `max_iters` times (ROM uses 100).
+pub fn c6_rfpll_wait_cal_end(delay_us: fn(u32) -> (), max_iters: u32, max_polls: u64) -> bool needs { soc.Mmio } {
+    let i: u32 = 0u32
+    while i < max_iters {
+        delay_us(20u32)
+        if c6_phy_i2c_read_reg_mask(C6_PHY_RFBLK_PLL, 7u32, 1u32, 1u32, max_polls) is .Some(v) {
+            if v != 0u32 { return true }
+        }
+        i += 1u32
+    }
+    false
+}
+
+/// `read_pll_cap` from the C6 ROM: PLL reg5 low byte plus PLL reg7 bit2 as the
+/// ninth bit.
+pub fn c6_rfpll_read_pll_cap(max_polls: u64) -> Option<u32> needs { soc.Mmio } {
+    if c6_phy_i2c_read_reg(C6_PHY_RFBLK_PLL, 5u32, max_polls) is .Some(lo) {
+        if c6_phy_i2c_read_reg_mask(C6_PHY_RFBLK_PLL, 7u32, 2u32, 2u32, max_polls) is .Some(hi) {
+            return .Some(((hi & 1u32) << 8u32) | (lo & 0xFFu32))
+        }
+    }
+    .None
+}
+
+/// `write_pll_cap` from the C6 ROM: clamp negative to 0, PLL reg1 = low byte,
+/// PLL reg2 bit4 = bit8.
+pub fn c6_rfpll_write_pll_cap(v: i32, max_polls: u64) -> bool needs { soc.Mmio } {
+    let val: i32 = if v < 0i32 { 0i32 } else { v }
+    let u: u32 = val.to_u32() & 0xFFFFu32
+    if !c6_phy_i2c_write_reg(C6_PHY_RFBLK_PLL, 1u32, u & 0xFFu32, max_polls) { return false }
+    c6_phy_i2c_write_reg_mask(C6_PHY_RFBLK_PLL, 2u32, 4u32, 4u32, (u >> 8u32) & 1u32, max_polls)
+}
+
+/// `rfpll_cap_init_cal` from the C6 ROM: scan PLL capacitor codes in two
+/// passes over a +/-10 window around the current cap code, average the codes
+/// that read a zero calibration field in PLL reg0xc bits3..2, write the
+/// average and return (current_cap << 16) | average.
+pub fn c6_rfpll_cap_init_cal(delay_us: fn(u32) -> (), max_polls: u64) -> Option<u32> needs { soc.Mmio } {
+    let .Some(cap0) = c6_rfpll_read_pll_cap(max_polls) else { return .None }
+    let s2: u32 = cap0 & 0xFFFFu32
+    if !c6_phy_i2c_write_reg_mask(C6_PHY_RFBLK_PLL, 0xBu32, 6u32, 6u32, 1u32, max_polls) { return .None }
+    let s0: u32 = 0u32
+    let s3: u32 = 0u32
+    let s7: u32 = (s2 + 1u32) & 0xFFFFu32
+    let pass: u32 = 0u32
+    while pass < 2u32 {
+        let s4: u32 = 0u32
+        let stop: bool = false
+        while !stop && s4 < 10u32 {
+            let s1: u32 = if pass == 0u32 {
+                s2.wrapping_sub(s4) & 0xFFFFu32
+            } else {
+                s7.wrapping_add(s4) & 0xFFFFu32
+            }
+            let sv: i32 = if (s1 & 0x8000u32) != 0u32 { s1.to_i32() - 65536i32 } else { s1.to_i32() }
+            if !c6_rfpll_write_pll_cap(sv, max_polls) { return .None }
+            delay_us(5u32)
+            let .Some(rd) = c6_phy_i2c_read_reg(C6_PHY_RFBLK_PLL, 0xCu32, max_polls) else { return .None }
+            let field: u32 = (rd >> 2u32) & 3u32
+            if field != 0u32 {
+                if s0 != 0u32 {
+                    stop = true
+                } else {
+                    s4 += 1u32
+                }
+            } else {
+                s3 = s3.wrapping_add(s1) & 0xFFFFu32
+                s0 = (s0 + 1u32) & 0xFFu32
+                s4 += 1u32
+            }
+        }
+        pass += 1u32
+    }
+    let avg: u32 = if s0 == 0u32 { s2 } else { (s3 / s0) & 0xFFFFu32 }
+    let av: i32 = if (avg & 0x8000u32) != 0u32 { avg.to_i32() - 65536i32 } else { avg.to_i32() }
+    if !c6_rfpll_write_pll_cap(av, max_polls) { return .None }
+    delay_us(5u32)
+    .Some(((s2 << 16u32) | avg) & 0xFFFF_FFFFu32)
+}
+
+/// `set_rfpll_freq` from the C6 ROM: clear PLL reg0xb bit6, program SDM from
+/// the frequency word, restart PLL calibration, wait for lock, then run the
+/// PLL cap init calibration.
+pub fn c6_rfpll_set_freq(freq: u32, band: u32, offset: i32, pow: u32, delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if !c6_phy_i2c_write_reg_mask(C6_PHY_RFBLK_PLL, 0xBu32, 6u32, 6u32, 0u32, max_polls) { return false }
+    let bytes: [u8; 5] = phy_rfpll_sdm_bytes(freq, band, offset, pow)
+    if !c6_rfpll_write_sdm(bytes, max_polls) { return false }
+    if !c6_rfpll_restart_cal(max_polls) { return false }
+    if !c6_rfpll_wait_cal_end(delay_us, 100u32, max_polls) { return false }
+    if c6_rfpll_cap_init_cal(delay_us, max_polls) is .Some(_) { true } else { false }
+}
+
+/// `set_rf_freq_offset(a0=band, a1=freq, a2=offset)` from the C6 ROM: allocates
+/// a stack out-buffer, calls `set_rfpll_freq(a0=band, a1=freq, a2=offset,
+/// a3=out)`, and returns. The ROM reads the pow step from phy_param+0x1A7
+/// inside the PLL callee; Blood passes `pow` (1 or 10) explicitly.
+pub fn c6_phy_set_rf_freq_offset(band: u32, freq: u32, offset: i32, pow: u32, delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    c6_rfpll_set_freq(freq, band, offset, pow, delay_us, max_polls)
+}
+
+/// `set_channel_rfpll_freq(a0=channel, a1=band, a2=offset)` from the C6 ROM:
+/// channel -> frequency in MHz. When (freq - 0x960) as u16 is <= 0x54, the ROM
+/// jumps through rom_phyFuns offset 0x14 (`ram_set_chan_freq_sw_start` per
+/// phy_get_romfunc_addr) with a0=delta; the other two argument registers
+/// (a1=offset, a2=band) are passed through but ignored by the callee body
+/// (see phy_freq.blood and docs/reviews/c6-bt-gain-wrap-evidence.txt). It skips PLL/SDM programming;
+/// otherwise it calls `set_rf_freq_offset(band, freq, offset)`. Both paths end
+/// with `nrx_freq_set(freq)` unconditionally. The ROM returns the frequency;
+/// Blood returns true only if the switch wait or PLL step succeeds.
+pub fn c6_rfpll_set_channel(channel: u32, band: u32, offset: i32, pow: u32, delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let freq: u32 = phy_chan_to_freq(channel)
+    let field: u32 = freq.wrapping_sub(0x960u32) & 0xFFFFu32
+    if field <= 0x54u32 {
+        let ok = c6_phy_freq_set_chan_sw_start(field, delay_us, max_polls)
+        c6_phy_nrx_freq_set(freq)
+        return ok
+    }
+    let ok = c6_phy_set_rf_freq_offset(band, freq, offset, pow, delay_us, max_polls)
+    c6_phy_nrx_freq_set(freq)
+    ok
+}
+
+test "PHY RF PLL SDM frequency word math" {
+    // channel 6 (2437 MHz): freq word 0x985, band 1, no offset, pow 1
+    let b = phy_rfpll_sdm_bytes(0x985u32, 1u32, 0i32, 1u32)
+    assert b[0] == 6u8
+    assert b[1] == 0xB7u8
+    assert b[2] == 0x7Cu8
+    assert b[3] == 0x1Eu8
+    assert b[4] == 0x00u8
+    // band 2 uses divisor 96, band 3 uses divisor 120
+    let b2 = phy_rfpll_sdm_bytes(0x985u32, 2u32, 0i32, 1u32)
+    assert b2[3] == 0x12u8
+    let b3 = phy_rfpll_sdm_bytes(0x985u32, 3u32, 0i32, 1u32)
+    assert b3[2] == 0x9Du8
+    // pow 10 scales the offset correction
+    let bp = phy_rfpll_sdm_bytes(0x985u32, 1u32, 1000i32, 10u32)
+    let b1 = phy_rfpll_sdm_bytes(0x985u32, 1u32, 1000i32, 1u32)
+    assert bp != b1
+}
+
+@derive(Copy)
+priv struct RfpllMockState {
+    resp: [u32; 2],
+    busy_left: [u32; 2],
+    pll: [u8; 16],
+    sdm: [u8; 16],
+    nrx: u32,
+    ctrl: u32,
+    busy: u32,
+    fail: bool,
+}
+
+priv service RfpllMock {
+    fn reg(block: u32, reg: u32) -> u32
+    fn nrx() -> u32
+    fn ctrl() -> u32
+    fn set_fail(v: bool)
+}
+
+priv layer RfpllMockMmio: soc.Mmio, RfpllMock {
+    let state: std.sync.Shared<std.sync.Mutex<RfpllMockState>> =
+        std.sync.Shared.new_mutex<RfpllMockState>(RfpllMockState {
+            resp: [0u32, 0u32], busy_left: [0u32, 0u32],
+            pll: [0u8; 16], sdm: [0u8; 16], nrx: 0x1000_0000u32,
+            ctrl: 0u32, busy: C6_PHY_FREQ_BUSY_BIT, fail: false,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RfpllMockState, u32>(state, |mut s: RfpllMockState| -> u32 {
+            if addr == C6_PHY_I2C_CTRL_REG { return 0u32 }
+            if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
+            if addr == C6_PHY_NRX_FREQ_REG { return s.nrx }
+            if addr == C6_PHY_FREQ_CTRL_REG { return s.ctrl }
+            if addr == C6_PHY_FREQ_BUSY_REG { return s.busy }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                let idx: u64 = if addr == C6_PHY_I2C_BASE { 0u64 } else { 1u64 }
+                if s.fail { return C6_PHY_I2C_BUSY_BIT | s.resp[idx] }
+                if s.busy_left[idx] > 0u32 {
+                    s.busy_left[idx] -= 1u32
+                    return C6_PHY_I2C_BUSY_BIT | s.resp[idx]
+                }
+                return s.resp[idx]
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RfpllMockState, ()>(state, |mut s: RfpllMockState| {
+            if addr == C6_PHY_I2C_CTRL_REG { return }
+            if addr == C6_PHY_NRX_FREQ_REG { s.nrx = value; return }
+            if addr == C6_PHY_FREQ_CTRL_REG { s.ctrl = value; return }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                let idx: u64 = if addr == C6_PHY_I2C_BASE { 0u64 } else { 1u64 }
+                s.busy_left[idx] = 1u32
+                let block: u32 = value & 0xFFu32
+                let reg: u32 = (value >> 8u32) & 0xFFu32
+                let data: u32 = (value >> 16u32) & 0xFFu32
+                if (value & 0x0100_0000u32) == 0u32 {
+                    let b: u32 = if block == 0x62u32 && reg < 16u32 {
+                        s.pll[reg.to_u64()].to_u32()
+                    } else if block == 0x63u32 && reg < 16u32 {
+                        s.sdm[reg.to_u64()].to_u32()
+                    } else { 0u32 }
+                    s.resp[idx] = b << 16u32
+                } else {
+                    if block == 0x62u32 && reg < 16u32 {
+                        s.pll[reg.to_u64()] = data.to_u8()
+                        if reg == 0u32 {
+                            if (data & 0x40u32) != 0u32 { s.pll[7] = s.pll[7] | 2u8 } else { s.pll[7] = s.pll[7] & 0xFDu8 }
+                        }
+                        if reg == 1u32 || reg == 2u32 {
+                            let cap: u32 = s.pll[1].to_u32() | (((s.pll[2].to_u32() >> 4u32) & 1u32) << 8u32)
+                            let field: u32 = if cap > 0x12u32 { 2u32 } else { 0u32 }
+                            s.pll[0xCu64] = (s.pll[0xCu64] & 0xF3u8) | (field.to_u8() << 2u8)
+                        }
+                    } else if block == 0x63u32 && reg < 16u32 {
+                        s.sdm[reg.to_u64()] = data.to_u8()
+                    }
+                    s.resp[idx] = 0u32
+                }
+            }
+        })
+    }
+    fn fence() {}
+    fn reg(block: u32, reg: u32) -> u32 {
+        std.sync.Shared.with_mutex<RfpllMockState, u32>(state, |mut s: RfpllMockState| -> u32 {
+            if reg >= 16u32 { return 0u32 }
+            if block == 0x62u32 { return s.pll[reg.to_u64()].to_u32() }
+            if block == 0x63u32 { return s.sdm[reg.to_u64()].to_u32() }
+            0u32
+        })
+    }
+    fn nrx() -> u32 {
+        std.sync.Shared.with_mutex<RfpllMockState, u32>(state, |mut s: RfpllMockState| -> u32 { s.nrx })
+    }
+    fn ctrl() -> u32 {
+        std.sync.Shared.with_mutex<RfpllMockState, u32>(state, |mut s: RfpllMockState| -> u32 { s.ctrl })
+    }
+    fn set_fail(v: bool) {
+        std.sync.Shared.with_mutex<RfpllMockState, ()>(state, |mut s: RfpllMockState| { s.fail = v })
+    }
+}
+
+priv fn rfpll_no_delay(_us: u32) {}
+
+test "PHY RF PLL SDM/restart/wait/channel sequence with fake Mmio" {
+    provide { RfpllMockMmio } {
+        let b: [u8; 5] = [6u8, 183u8, 124u8, 30u8, 0u8]
+        assert c6_rfpll_write_sdm(b, 10u64)
+        assert RfpllMock.reg(0x63u32, 3u32) == 30u32
+        assert RfpllMock.reg(0x63u32, 4u32) == 124u32
+        assert RfpllMock.reg(0x63u32, 5u32) == 183u32
+        assert RfpllMock.reg(0x63u32, 6u32) == 6u32
+        assert (RfpllMock.reg(0x63u32, 0u32) & 8u32) == 8u32
+        assert c6_rfpll_restart_cal(10u64)
+        assert (RfpllMock.reg(0x62u32, 0u32) & 0x60u32) == 0x60u32
+        assert c6_rfpll_wait_cal_end(rfpll_no_delay, 3u32, 10u64)
+        let _ = c6_phy_i2c_write_reg_mask(0x62u32, 0u32, 6u32, 6u32, 0u32, 10u64)
+        assert !c6_rfpll_wait_cal_end(rfpll_no_delay, 3u32, 10u64)
+    }
+}
+
+test "PHY RF PLL cap init calibration scans and averages with fake Mmio" {
+    provide { RfpllMockMmio } {
+        // initial cap read: reg5 = 0x12, reg7 bit2 = 0
+        assert c6_phy_i2c_write_reg(0x62u32, 5u32, 0x12u32, 10u64)
+        assert c6_phy_i2c_write_reg(0x62u32, 1u32, 0x12u32, 10u64)
+        assert c6_rfpll_read_pll_cap(10u64) == .Some(0x12u32)
+        assert c6_rfpll_cap_init_cal(rfpll_no_delay, 10u64) == .Some(0x0012_000Du32)
+        assert RfpllMock.reg(0x62u32, 1u32) == 0x0Du32
+        assert (RfpllMock.reg(0x62u32, 0xBu32) & 0x40u32) == 0x40u32
+        assert c6_rfpll_write_pll_cap(0x123i32, 10u64)
+        assert RfpllMock.reg(0x62u32, 1u32) == 0x23u32
+        assert (RfpllMock.reg(0x62u32, 2u32) & 0x10u32) == 0x10u32
+    }
+}
+
+test "PHY RF PLL set channel 2.4 GHz uses switch-start branch" {
+    provide { RfpllMockMmio } {
+        assert c6_rfpll_set_channel(6u32, 1u32, 0i32, 1u32, rfpll_no_delay, 10u64)
+        assert (RfpllMock.ctrl() & 0x3FF0u32) == 0x1280u32
+        assert RfpllMock.reg(0x63u32, 3u32) == 0u32
+        assert RfpllMock.reg(0x63u32, 6u32) == 0u32
+        assert RfpllMock.nrx() == 0x1000_0867u32
+    }
+}
+
+test "PHY RF PLL set channel above 2484 uses PLL/SDM path" {
+    provide { RfpllMockMmio } {
+        assert c6_rfpll_set_channel(2485u32, 1u32, 0i32, 1u32, rfpll_no_delay, 10u64)
+        assert RfpllMock.reg(0x63u32, 3u32) == 0x1Fu32
+        assert RfpllMock.reg(0x63u32, 4u32) == 0xB7u32
+        assert RfpllMock.reg(0x63u32, 5u32) == 0xCBu32
+        assert RfpllMock.reg(0x63u32, 6u32) == 3u32
+        assert RfpllMock.nrx() == 0x1000_083Du32
+    }
+}
+
+test "PHY RF PLL set channel still updates NRX when PLL fails" {
+    provide { RfpllMockMmio } {
+        RfpllMock.set_fail(true)
+        assert !c6_rfpll_set_channel(2485u32, 1u32, 0i32, 1u32, rfpll_no_delay, 2u64)
+        assert RfpllMock.nrx() == 0x1000_083Du32
+    }
+}

@@ -1,0 +1,123 @@
+/// Pure-Blood ESP32-C6 calibration data helpers from libphy phy_init.o:
+/// `phy_rfcal_data_sub`, `rf_cal_data_backup`, `rf_cal_data_recovery`,
+/// `phy_rfcal_data_check`.
+namespace esp32c6
+
+/// `phy_rfcal_data_sub(a0=buf436, a1=mode)` from phy_init.o: loops 106 words
+/// with s1=12..432 step4. mode!=0 (backup): copies phy_param words [0..106]
+/// little-endian into buf[12+4i..+4]; mode==0 (recovery): reads
+/// phy_byte_to_word(buf[12+4i..]) into words[i]. Requires buf.len>=436;
+/// returns false on short buffer (Blood guard; ROM unchecked).
+pub fn c6_rom_phy_rfcal_data_sub(mode: u32, mut buf: [u8], mut words: [u32; 106]) -> bool {
+    if buf.len() < 436u64 { return false }
+    let i: u64 = 0u64
+    while i < 106u64 {
+        let off: u64 = 12u64 + i * 4u64
+        if mode != 0u32 {
+            let w: u32 = words[i]
+            buf[off] = (w & 0xFFu32).to_u8()
+            buf[off + 1u64] = ((w >> 8u32) & 0xFFu32).to_u8()
+            buf[off + 2u64] = ((w >> 16u32) & 0xFFu32).to_u8()
+            buf[off + 3u64] = ((w >> 24u32) & 0xFFu32).to_u8()
+        } else {
+            let b: [u8; 4] = [buf[off], buf[off + 1u64], buf[off + 2u64], buf[off + 3u64]]
+            words[i] = c6_rom_phy_byte_to_word(b)
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// `rf_cal_data_backup(a0=buf)` from phy_init.o: calls phy_rfcal_data_sub(buf,1)
+/// and returns 0 (ROM return value ignored). Blood requires words input.
+pub fn c6_rom_rf_cal_data_backup(mut buf: [u8], mut words: [u32; 106]) -> u32 {
+    let _ = c6_rom_phy_rfcal_data_sub(1u32, mut buf, mut words)
+    0u32
+}
+
+/// `rf_cal_data_recovery(a0=src)` from phy_init.o: memcpy 244 bytes from
+/// src+176 to phy_param+0xA4, then src+38 halfword -> phy_param+0x1A and
+/// src+40 halfword -> phy_param+0x1C. Blood writes into caller `phy_param`
+/// buffer at those offsets; requires src.len>=420 and phy_param.len>=0x198
+/// (guard returns false; ROM unchecked).
+pub fn c6_rom_rf_cal_data_recovery(src: [u8], mut phy_param: [u8]) -> bool {
+    if src.len() < 420u64 || phy_param.len() < 0x198u64 { return false }
+    for i in 0..244u64 { phy_param[0xA4u64 + i] = src[176u64 + i] }
+    phy_param[0x1Au64] = src[38u64]
+    phy_param[0x1Bu64] = src[39u64]
+    phy_param[0x1Cu64] = src[40u64]
+    phy_param[0x1Du64] = src[41u64]
+    true
+}
+
+/// `phy_rfcal_data_check(a0=flag, a1=buf440, a2 unused, a3=word)` from
+/// phy_init.o: writes first 12 bytes via phy_set_mac_data(buf,word,mac8);
+/// sums phy_byte_to_word over buf[0..436] 109 words; ~sum. If flag==0 writes
+/// ~sum little-endian at buf[436..440] and returns 0; if flag!=0 compares
+/// with word at buf[436..440] and returns 1 if (~sum - word)!=0 else 0.
+/// Requires buf.len>=440 (None; ROM unchecked); mac8 explicit for
+/// phy_get_mac_addr external.
+pub fn c6_rom_phy_rfcal_data_check(flag: u32, mut buf: [u8], word: u32, mac8: [u8; 8]) -> Option<u32> {
+    if buf.len() < 440u64 { return .None }
+    let first: [u8; 12] = c6_rom_phy_set_mac_data(word, mac8)
+    for i in 0..12u64 { buf[i] = first[i] }
+    let sum: u32 = 0u32
+    let i: u64 = 0u64
+    while i < 109u64 {
+        let off: u64 = i * 4u64
+        let b: [u8; 4] = [buf[off], buf[off + 1u64], buf[off + 2u64], buf[off + 3u64]]
+        sum = sum.wrapping_add(c6_rom_phy_byte_to_word(b))
+        i += 1u64
+    }
+    let inv: u32 = ~sum
+    let b436: [u8; 4] = [buf[436u64], buf[437u64], buf[438u64], buf[439u64]]
+    let stored: u32 = c6_rom_phy_byte_to_word(b436)
+    if flag == 0u32 {
+        buf[436u64] = (inv & 0xFFu32).to_u8()
+        buf[437u64] = ((inv >> 8u32) & 0xFFu32).to_u8()
+        buf[438u64] = ((inv >> 16u32) & 0xFFu32).to_u8()
+        buf[439u64] = ((inv >> 24u32) & 0xFFu32).to_u8()
+        return .Some(0u32)
+    }
+    let diff: u32 = inv.wrapping_sub(stored)
+    .Some(if diff != 0u32 { 1u32 } else { 0u32 })
+}
+
+test "C6 cal data sub/backup/recovery and rfcal check" {
+    let buf: [u8; 436] = [0u8; 436]
+    let words: [u32; 106] = [0u32; 106]
+    words[0u64] = 0x1122_3344u32
+    words[105u64] = 0xAABB_CCDDu32
+    let ok = c6_rom_phy_rfcal_data_sub(1u32, mut buf, mut words)
+    assert ok
+    assert buf[12u64] == 0x44u8
+    assert buf[13u64] == 0x33u8
+    assert buf[14u64] == 0x22u8
+    assert buf[15u64] == 0x11u8
+    assert buf[432u64] == 0xDDu8
+    assert buf[433u64] == 0xCCu8
+    assert buf[434u64] == 0xBBu8
+    assert buf[435u64] == 0xAAu8
+    let words2: [u32; 106] = [0u32; 106]
+    assert c6_rom_phy_rfcal_data_sub(0u32, mut buf, mut words2)
+    assert words2[0u64] == 0x1122_3344u32
+    assert words2[105u64] == 0xAABB_CCDDu32
+    let p: [u8; 0x198] = [0u8; 0x198]
+    let src2: [u8; 420] = [7u8; 420]
+    let okr = c6_rom_rf_cal_data_recovery(src2, mut p)
+    assert okr
+    assert p[0xA4u64] == 7u8
+    assert p[0xA4u64 + 243u64] == 7u8
+    assert p[0x1Au64] == 7u8
+    assert p[0x1Du64] == 7u8
+    let b440: [u8; 440] = [0u8; 440]
+    let mac: [u8; 8] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+    let check = c6_rom_phy_rfcal_data_check(0u32, mut b440, 0x1234_5678u32, mac)
+    assert check == .Some(0u32)
+    assert b440[0u64] == 0x78u8
+    assert b440[4u64] == 1u8
+    let verify = c6_rom_phy_rfcal_data_check(1u32, mut b440, 0x1234_5678u32, mac)
+    assert verify == .Some(0u32)
+    let bad = c6_rom_phy_rfcal_data_check(1u32, mut b440, 1u32, mac)
+    assert bad == .Some(1u32)
+}

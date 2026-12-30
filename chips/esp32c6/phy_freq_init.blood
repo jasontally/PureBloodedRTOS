@@ -1,0 +1,251 @@
+/// Pure-Blood ESP32-C6 PHY frequency-register helpers from `libphy.a`
+/// phy_hw_freq.o: `freq_reg_init`, `freq_i2c_mem_write_new`, and
+/// `read_rf_freq_mem_new` (the lower layers used by set_chan_freq_hw_init).
+namespace esp32c6
+
+pub const C6_PHY_FREQ_C0_REG: u64 = 0x600A_00C0u64
+pub const C6_PHY_FREQ_C4_REG: u64 = 0x600A_00C4u64
+pub const C6_PHY_FREQ_C8_REG: u64 = 0x600A_00C8u64
+pub const C6_PHY_FREQ_CC_REG: u64 = 0x600A_00CCu64
+pub const C6_PHY_FREQ_D0_REG: u64 = 0x600A_00D0u64
+pub const C6_PHY_FREQ_D4_REG: u64 = 0x600A_00D4u64
+pub const C6_PHY_FREQ_D8_REG: u64 = 0x600A_00D8u64
+pub const C6_PHY_FREQ_DC_REG: u64 = 0x600A_00DCu64
+pub const C6_PHY_FREQ_E0_REG: u64 = 0x600A_00E0u64
+pub const C6_PHY_FREQ_E4_REG: u64 = 0x600A_00E4u64
+
+/// `freq_reg_init(a0, a1)` from phy_hw_freq.o. Reads phy_param+0x19B: if
+/// nonzero it forces a0=0, a1=2 before the field computation.
+pub fn c6_phy_freq_reg_init(a0: u32, a1: u32, param_19b: u8) needs { soc.Mmio } {
+    let r0 = soc.reg_read32(C6_PHY_FREQ_C0_REG)
+    soc.reg_write32(C6_PHY_FREQ_C0_REG, phy_freq_reg_init_value(r0))
+    let a0v: u32 = if param_19b != 0u8 { 0u32 } else { a0 }
+    let a1v: u32 = if param_19b != 0u8 { 2u32 } else { a1 }
+    let field: u32 = (((a1v << 4u32) | a0v) << 17u32) & 0x01FE_0000u32
+    let r1 = soc.reg_read32(C6_PHY_FREQ_C0_REG)
+    soc.reg_write32(C6_PHY_FREQ_C0_REG, (r1 & 0xFE01_FFFFu32) | field)
+    let r2 = soc.reg_read32(C6_PHY_FREQ_D4_REG)
+    soc.reg_write32(C6_PHY_FREQ_D4_REG, (r2 & 0xFFFF_F87Fu32) | 0x0000_0300u32)
+    soc.reg_write32(C6_PHY_FREQ_C8_REG, 0x1980_0249u32)
+    soc.reg_write32(C6_PHY_FREQ_CC_REG, 0x2582_4E50u32)
+}
+
+/// `freq_i2c_mem_write_new(a0, a1, a2)` from phy_hw_freq.o: writes a0 into
+/// C0 bits 13:4, a1/a2 into D0 ((a2<<24)|a1), sets C0 bit 15, then clears
+/// C0 bit 15.
+pub fn c6_phy_freq_i2c_mem_write_new(a0: u32, a1: u32, a2: u32) needs { soc.Mmio } {
+    let r0 = soc.reg_read32(C6_PHY_FREQ_C0_REG)
+    let v0: u32 = (r0 & 0xFFFF_C00Fu32) | ((a0 << 4u32) & 0x0000_3FF0u32)
+    soc.reg_write32(C6_PHY_FREQ_C0_REG, v0)
+    soc.reg_write32(C6_PHY_FREQ_D0_REG, (a2 << 24u32) | a1)
+    let r1 = soc.reg_read32(C6_PHY_FREQ_C0_REG)
+    soc.reg_write32(C6_PHY_FREQ_C0_REG, r1 | 0x0000_8000u32)
+    let r2 = soc.reg_read32(C6_PHY_FREQ_C0_REG)
+    soc.reg_write32(C6_PHY_FREQ_C0_REG, r2 & 0xFFFF_7FFFu32)
+}
+
+/// `read_rf_freq_mem_new(a0, a1)` from phy_hw_freq.o: writes a0 into C0 bits
+/// 13:4, writes a1&3 into D4 bits 1:0, pulses C4 bit 0, and returns E4.
+pub fn c6_phy_read_rf_freq_mem_new(a0: u32, a1: u32) -> u32 needs { soc.Mmio } {
+    let r0 = soc.reg_read32(C6_PHY_FREQ_C0_REG)
+    soc.reg_write32(C6_PHY_FREQ_C0_REG, (r0 & 0xFFFF_C00Fu32) | ((a0 << 4u32) & 0x0000_3FF0u32))
+    let r1 = soc.reg_read32(C6_PHY_FREQ_D4_REG)
+    soc.reg_write32(C6_PHY_FREQ_D4_REG, (r1 & 0xFFFF_FFFCu32) | (a1 & 3u32))
+    let r2 = soc.reg_read32(C6_PHY_FREQ_C4_REG)
+    soc.reg_write32(C6_PHY_FREQ_C4_REG, r2 | 1u32)
+    let r3 = soc.reg_read32(C6_PHY_FREQ_C4_REG)
+    soc.reg_write32(C6_PHY_FREQ_C4_REG, r3 & 0xFFFF_FFFEu32)
+    soc.reg_read32(C6_PHY_FREQ_E4_REG)
+}
+
+/// `get_freq_mem_param(a0)` from ROM: combines frequency-memory config bits
+/// from C8 (a0==0) or CC (a0==1 or other). Pure helper; caller supplies C8/CC.
+pub fn phy_get_freq_mem_param(a0: u32, c8: u32, cc: u32) -> u32 {
+    if a0 == 0u32 { return (c8 & 7u32) << 8u32 }
+    if a0 == 1u32 {
+        return ((cc >> 26u32) & 0xFFu32) | (((cc >> 23u32) & 7u32) << 8u32)
+    }
+    let low: u32 = (cc >> 13u32) & 0xFFu32
+    let stride: u32 = (cc >> 9u32) & 15u32
+    let high: u32 = (low.wrapping_add(stride * 2u32)) & 0xFFu32
+    low | (stride << 8u32) | (high << 16u32)
+}
+
+/// `get_freq_mem_addr(base, stride, index, extra)` from ROM: wraps the sum
+/// modulo 2^32 then truncates to 16 bits.
+pub fn phy_get_freq_mem_addr(base: u32, stride: u32, index: u32, extra: u32) -> u32 {
+    base.wrapping_add(index.wrapping_mul(stride)).wrapping_add(extra) & 0xFFFFu32
+}
+
+/// `wr_rf_freq_mem_new(index, w0, w1)` from phy_hw_freq.o: derives base
+/// and stride from `get_freq_mem_param(2)` (C8/CC passed in) and writes two
+/// words at addresses base + index*stride and base + index*stride + 3 with
+/// command byte 7 through `freq_i2c_mem_write_new`.
+pub fn c6_phy_wr_rf_freq_mem_new(index: u32, w0: u32, w1: u32, c8: u32, cc: u32) needs { soc.Mmio } {
+    let param: u32 = phy_get_freq_mem_param(2u32, c8, cc)
+    let base: u32 = param >> 16u32
+    let stride: u32 = (param >> 8u32) & 0xFFu32
+    let addr0: u32 = phy_get_freq_mem_addr(base, stride, index, 0u32)
+    c6_phy_freq_i2c_mem_write_new(addr0, w0, 7u32)
+    let addr1: u32 = phy_get_freq_mem_addr(base, stride, index, 3u32)
+    c6_phy_freq_i2c_mem_write_new(addr1, w1, 7u32)
+}
+
+
+/// `freq_num_get_data(start, data, count)` from ROM: six 5-bit groups from
+/// `data[start + k]` packed at bit shifts 5*k for k=0..5, reading only while
+/// the index is below `count` (out-of-range bytes contribute zero).
+pub fn phy_freq_num_get_data(start: u32, data: [u8], count: u32) -> u32 {
+    let out: u32 = 0u32
+    let shift: u32 = 0u32
+    let idx: u32 = start
+    while shift != 30u32 {
+        if idx < count && idx.to_u64() < data.len() {
+            out |= data[idx.to_u64()].to_u32() << shift
+        }
+        shift += 5u32
+        idx += 1u32
+    }
+    out
+}
+
+/// `freq_i2c_num_addr(data, count)` from ROM: writes data[1:0] field into D4
+/// bits 20:11, then writes packed 5-bit groups starting at indices 2, 8, 14
+/// into D8, DC, E0 respectively.
+pub fn c6_phy_freq_i2c_num_addr(data: [u8], count: u32) needs { soc.Mmio } {
+    let b0: u32 = if data.len() > 0u64 { data[0u64].to_u32() } else { 0u32 }
+    let b1: u32 = if data.len() > 1u64 { data[1u64].to_u32() } else { 0u32 }
+    let word: u32 = (((b1 << 5u32) | b0) << 11u32) & 0x001F_F800u32
+    let d4 = soc.reg_read32(C6_PHY_FREQ_D4_REG)
+    soc.reg_write32(C6_PHY_FREQ_D4_REG, (d4 & 0xFFE0_07FFu32) | word)
+    soc.reg_write32(C6_PHY_FREQ_D8_REG, phy_freq_num_get_data(2u32, data, count))
+    soc.reg_write32(C6_PHY_FREQ_DC_REG, phy_freq_num_get_data(8u32, data, count))
+    soc.reg_write32(C6_PHY_FREQ_E0_REG, phy_freq_num_get_data(14u32, data, count))
+}
+
+@derive(Copy)
+priv struct FreqInitMockState {
+    c0: u32,
+    c4: u32,
+    c8: u32,
+    cc: u32,
+    d0: u32,
+    d4: u32,
+    d8: u32,
+    dc: u32,
+    e0: u32,
+    e4: u32,
+}
+
+priv service FreqInitMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+    fn set_e4(v: u32)
+}
+
+priv layer FreqInitMockMmio: soc.Mmio, FreqInitMock {
+    let state: std.sync.Shared<std.sync.Mutex<FreqInitMockState>> =
+        std.sync.Shared.new_mutex<FreqInitMockState>(FreqInitMockState { c0: 0u32, c4: 0u32, c8: 0u32, cc: 0u32, d0: 0u32, d4: 0u32, d8: 0u32, dc: 0u32, e0: 0u32, e4: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<FreqInitMockState, u32>(state, |mut s: FreqInitMockState| -> u32 {
+            if addr == C6_PHY_FREQ_C0_REG { return s.c0 }
+            if addr == C6_PHY_FREQ_C4_REG { return s.c4 }
+            if addr == C6_PHY_FREQ_C8_REG { return s.c8 }
+            if addr == C6_PHY_FREQ_CC_REG { return s.cc }
+            if addr == C6_PHY_FREQ_D0_REG { return s.d0 }
+            if addr == C6_PHY_FREQ_D4_REG { return s.d4 }
+            if addr == C6_PHY_FREQ_D8_REG { return s.d8 }
+            if addr == C6_PHY_FREQ_DC_REG { return s.dc }
+            if addr == C6_PHY_FREQ_E0_REG { return s.e0 }
+            if addr == C6_PHY_FREQ_E4_REG { return s.e4 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<FreqInitMockState, ()>(state, |mut s: FreqInitMockState| {
+            if addr == C6_PHY_FREQ_C0_REG { s.c0 = value }
+            if addr == C6_PHY_FREQ_C4_REG { s.c4 = value }
+            if addr == C6_PHY_FREQ_C8_REG { s.c8 = value }
+            if addr == C6_PHY_FREQ_CC_REG { s.cc = value }
+            if addr == C6_PHY_FREQ_D0_REG { s.d0 = value }
+            if addr == C6_PHY_FREQ_D4_REG { s.d4 = value }
+            if addr == C6_PHY_FREQ_D8_REG { s.d8 = value }
+            if addr == C6_PHY_FREQ_DC_REG { s.dc = value }
+            if addr == C6_PHY_FREQ_E0_REG { s.e0 = value }
+            if addr == C6_PHY_FREQ_E4_REG { s.e4 = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<FreqInitMockState, ()>(state, |mut s: FreqInitMockState| {
+            s.c0 = 0u32; s.c4 = 0u32; s.c8 = 0u32; s.cc = 0u32; s.d0 = 0u32; s.d4 = 0u32; s.d8 = 0u32; s.dc = 0u32; s.e0 = 0u32; s.e4 = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<FreqInitMockState, u32>(state, |mut s: FreqInitMockState| -> u32 {
+            if kind == 0u32 { return s.c0 }
+            if kind == 1u32 { return s.c4 }
+            if kind == 2u32 { return s.c8 }
+            if kind == 3u32 { return s.cc }
+            if kind == 4u32 { return s.d0 }
+            if kind == 6u32 { return s.d8 }
+            if kind == 7u32 { return s.dc }
+            if kind == 8u32 { return s.e0 }
+            s.d4
+        })
+    }
+    fn set_e4(v: u32) {
+        std.sync.Shared.with_mutex<FreqInitMockState, ()>(state, |mut s: FreqInitMockState| { s.e4 = v })
+    }
+}
+
+test "PHY frequency register init and mem write/read with fake Mmio" {
+    provide { FreqInitMockMmio } {
+        FreqInitMock.reset()
+        c6_phy_freq_reg_init(2u32, 4u32, 0u8)
+        assert FreqInitMock.get(0u32) == 0x0284_0000u32
+        assert FreqInitMock.get(2u32) == 0x1980_0249u32
+        assert FreqInitMock.get(3u32) == 0x2582_4E50u32
+        assert FreqInitMock.get(5u32) == 0x0000_0300u32
+        FreqInitMock.reset()
+        c6_phy_freq_reg_init(2u32, 4u32, 1u8)
+        assert FreqInitMock.get(0u32) == 0x0240_0000u32
+        assert FreqInitMock.get(5u32) == 0x0000_0300u32
+        FreqInitMock.reset()
+        c6_phy_freq_i2c_mem_write_new(0x12u32, 0x345u32, 0x6u32)
+        assert FreqInitMock.get(4u32) == 0x0600_0345u32
+        assert FreqInitMock.get(0u32) == 0x0000_0120u32
+        FreqInitMock.reset()
+        FreqInitMock.set_e4(0xABCD_1234u32)
+        assert c6_phy_read_rf_freq_mem_new(0x12u32, 0x2u32) == 0xABCD_1234u32
+        assert FreqInitMock.get(0u32) == 0x0000_0120u32
+        assert FreqInitMock.get(5u32) == 0x0000_0002u32
+        assert FreqInitMock.get(1u32) == 0u32
+        assert phy_get_freq_mem_param(0u32, 0xFFFF_FFFFu32, 0xFFFF_FFFFu32) == 0x700u32
+        assert phy_get_freq_mem_param(1u32, 0u32, 0xFFFF_FFFFu32) == 0x73Fu32
+        assert phy_get_freq_mem_param(2u32, 0u32, 0xFFFF_FFFFu32) == 0x1D0FFFu32
+        assert phy_get_freq_mem_addr(0x18u32, 3u32, 2u32, 3u32) == 0x21u32
+        assert phy_get_freq_mem_addr(0xFFFFu32, 1u32, 1u32, 1u32) == 1u32
+        FreqInitMock.reset()
+        c6_phy_wr_rf_freq_mem_new(2u32, 0x1111_1111u32, 0x2222_2222u32, 0u32, 0x0002_4600u32)
+        assert FreqInitMock.get(4u32) == 0x2722_2222u32
+        assert FreqInitMock.get(0u32) == 0x0000_0210u32
+        let data: [u8; 10] = [1u8, 2u8, 1u8, 2u8, 0u8, 0u8, 0u8, 0u8, 3u8, 0u8]
+        assert phy_freq_num_get_data(2u32, data, 10u32) == 0x41u32
+        assert phy_freq_num_get_data(8u32, data, 10u32) == 3u32
+        assert phy_freq_num_get_data(14u32, data, 10u32) == 0u32
+        FreqInitMock.reset()
+        c6_phy_freq_i2c_num_addr(data, 10u32)
+        assert FreqInitMock.get(5u32) == 0x0002_0800u32
+        assert FreqInitMock.get(6u32) == 0x41u32
+        assert FreqInitMock.get(7u32) == 3u32
+        assert FreqInitMock.get(8u32) == 0u32
+        assert phy_freq_num_get_data(2u32, data, 3u32) == 1u32
+        FreqInitMock.reset()
+        c6_phy_freq_i2c_num_addr(data, 1u32)
+        assert FreqInitMock.get(5u32) == 0x0002_0800u32
+        assert FreqInitMock.get(6u32) == 0u32
+        assert FreqInitMock.get(7u32) == 0u32
+        assert FreqInitMock.get(8u32) == 0u32
+    }
+}

@@ -1,0 +1,72 @@
+=== libphy get_iq_value ===
+
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_rx_cal.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.get_iq_value:
+
+00000000 <get_iq_value>:
+   0:	0075d793          	srli	a5,a1,0x7
+   4:	07e2                	slli	a5,a5,0x18
+   6:	87e1                	srai	a5,a5,0x18
+   8:	03f7f713          	andi	a4,a5,63
+   c:	0207f793          	andi	a5,a5,32
+  10:	ef89                	bnez	a5,2a <.L162>
+			10: R_RISCV_RVC_BRANCH	.L162
+
+00000012 <.L166>:
+  12:	05e2                	slli	a1,a1,0x18
+  14:	85e1                	srai	a1,a1,0x18
+  16:	07f5f793          	andi	a5,a1,127
+  1a:	00e50023          	sb	a4,0(a0)
+  1e:	0405f593          	andi	a1,a1,64
+  22:	e599                	bnez	a1,30 <.L164>
+			22: R_RISCV_RVC_BRANCH	.L164
+
+00000024 <.L167>:
+  24:	00f500a3          	sb	a5,1(a0)
+  28:	8082                	ret
+
+0000002a <.L162>:
+  2a:	fc070713          	addi	a4,a4,-64
+  2e:	b7d5                	j	12 <.L166>
+			2e: R_RISCV_RVC_JUMP	.L166
+
+00000030 <.L164>:
+  30:	f8078793          	addi	a5,a5,-128
+  34:	bfc5                	j	24 <.L167>
+			34: R_RISCV_RVC_JUMP	.L167
+=== libphy set_lb_txiq_new ===
+
+phy_rx_cal.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.set_lb_txiq_new:
+
+00000000 <set_lb_txiq_new>:
+   0:	1101                	addi	sp,sp,-32
+   2:	85aa                	mv	a1,a0
+   4:	0068                	addi	a0,sp,12
+   6:	ce06                	sw	ra,28(sp)
+   8:	00000097          	auipc	ra,0x0
+			8: R_RISCV_CALL	get_iq_value
+			8: R_RISCV_RELAX	*ABS*
+   c:	000080e7          	jalr	ra # 8 <set_lb_txiq_new+0x8>
+  10:	00c10503          	lb	a0,12(sp)
+  14:	4585                	li	a1,1
+  16:	00000097          	auipc	ra,0x0
+			16: R_RISCV_CALL	txiq_set_reg
+			16: R_RISCV_RELAX	*ABS*
+  1a:	000080e7          	jalr	ra # 16 <set_lb_txiq_new+0x16>
+  1e:	00d14503          	lbu	a0,13(sp)
+  22:	4581                	li	a1,0
+  24:	1571                	addi	a0,a0,-4
+  26:	0562                	slli	a0,a0,0x18
+  28:	8561                	srai	a0,a0,0x18
+  2a:	00000097          	auipc	ra,0x0
+			2a: R_RISCV_CALL	txiq_set_reg
+			2a: R_RISCV_RELAX	*ABS*
+  2e:	000080e7          	jalr	ra # 2a <set_lb_txiq_new+0x2a>
+  32:	40f2                	lw	ra,28(sp)
+  34:	6105                	addi	sp,sp,32
+  36:	8082                	ret

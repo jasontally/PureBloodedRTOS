@@ -1,0 +1,206 @@
+/// Pure-Blood ESP32-C6 `get_rfcal_rxiq_data_new` from libphy phy_rx_cal.o:
+/// averages up to four rfcal_rxiq_new samples, settling early when two
+/// consecutive samples differ by at most 1 in both I and Q.
+namespace esp32c6
+
+priv fn getrfcal_sign8(v: i32) -> i32 {
+    let b: i32 = v & 0xFFi32
+    if b >= 0x80i32 { b - 256i32 } else { b }
+}
+
+priv fn getrfcal_sign16(v: i32) -> i32 {
+    let b: i32 = v & 0xFFFFi32
+    if b >= 0x8000i32 { b - 65536i32 } else { b }
+}
+
+priv fn getrfcal_pack(i: i32, q: i32) -> u16 {
+    let ci: i32 = phy_get_data_sat(i, 31i32, -31i32)
+    let cq: i32 = phy_get_data_sat(q, 63i32, -63i32)
+    let hi: u32 = (ci.to_u32() & 0xFFu32) << 8u32
+    let lo: u32 = cq.to_u32() & 0xFFu32
+    ((hi | lo) & 0xFFFFu32).to_u16()
+}
+
+/// `get_rfcal_rxiq_data_new(a0, a1, a2=do_print)` from phy_rx_cal.o: loops
+/// up to 4 calls to `rfcal_rxiq_new(14, a0, a1, out, a2)` (so a0/a1 are the
+/// incoming tone arguments). First sample becomes the reference and is
+/// accumulated into sign16 sums `sum_i/sum_q`. Later samples: if both
+/// `abs_temp(ref - sample) <= 1`, settle with
+/// `sign8((sample+ref+1)>>1)` / `(sample+ref+1)>>1`; otherwise update ref,
+/// add to sums (sign16), and after the 4th sample use
+/// `sign8((sum+2)>>2)` / `(sum+2)>>2`. Clamps I to +/-31 and Q to +/-63 via
+/// get_data_sat and returns packed u16 `(I_byte<<8)|(Q_byte)` (vendor stores
+/// u16 through caller pointer a2 in its caller). Debug print (a2 != 0) is
+/// omitted: no phy_printf binding yet; upgrade path adds phy_printf to ROM
+/// helper owner. `max_polls` bounds each rfcal estimator enable; returns
+/// None on timeout (vendor waits unbounded).
+pub fn c6_phy_get_rfcal_rxiq_data_new(a0_tone: u32, a1_tone: u32, delay_us: fn(u32) -> (), max_polls: u64) -> Option<u16> needs { soc.Mmio } {
+    let sum_i: i32 = 0i32
+    let sum_q: i32 = 0i32
+    let ref_i: i32 = 0i32
+    let ref_q: i32 = 0i32
+    let count: u32 = 0u32
+    let idx: u32 = 0u32
+    while true {
+        let r = c6_phy_rfcal_rxiq_new(14u32, a0_tone, a1_tone, delay_us, max_polls)
+        let pair: [i8; 2] = match r {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        let ni: i32 = pair[0u64].to_i32()
+        let nq: i32 = pair[1u64].to_i32()
+        if idx > 0u32 {
+            if c6_rom_abs_temp(ref_i - ni) <= 1i32 && c6_rom_abs_temp(ref_q - nq) <= 1i32 {
+                let fi: i32 = getrfcal_sign8((ni + ref_i + 1i32) >> 1i32)
+                let fq: i32 = (nq + ref_q + 1i32) >> 1i32
+                return .Some(getrfcal_pack(fi, fq))
+            }
+        }
+        ref_i = ni
+        ref_q = nq
+        count += 1u32
+        sum_i = getrfcal_sign16(sum_i + ref_i)
+        sum_q = getrfcal_sign16(sum_q + ref_q)
+        if count == 4u32 {
+            let fi4: i32 = getrfcal_sign8((sum_i + 2i32) >> 2i32)
+            let fq4: i32 = (sum_q + 2i32) >> 2i32
+            return .Some(getrfcal_pack(fi4, fq4))
+        }
+        idx += 1u32
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct GetRfcalMockState {
+    swap: u32,
+    iq470: u32,
+    iq474: u32,
+    iq4a0: u32,
+    c414: u32,
+    idx: u32,
+    mode: u32,
+}
+
+priv service GetRfcalMock {
+    fn reset()
+    fn set_mode(m: u32)
+    fn set_status(v: u32)
+    fn get_idx() -> u32
+}
+
+priv fn getrfcal_seq_qr(idx: u32) -> u32 {
+    if idx == 1u32 { return 0x0000_7000u32 }
+    if idx == 2u32 { return 0x0000_3000u32 }
+    if idx == 3u32 { return 0x0000_7000u32 }
+    if idx == 4u32 { return 0x0000_4000u32 }
+    0u32
+}
+priv fn getrfcal_seq_qi(idx: u32) -> u32 {
+    if idx == 1u32 { return 0x0000_1000u32 }
+    if idx == 2u32 { return 0x0000_1000u32 }
+    if idx == 3u32 { return 0x0000_1000u32 }
+    if idx == 4u32 { return 0x0000_4000u32 }
+    0u32
+}
+priv fn getrfcal_seq_ii(idx: u32) -> u32 {
+    if idx == 1u32 { return 0x0000_2000u32 }
+    if idx == 2u32 { return 0u32 }
+    if idx == 3u32 { return 0x0000_2000u32 }
+    if idx == 4u32 { return 0x0000_1000u32 }
+    0u32
+}
+priv fn getrfcal_seq_ir(idx: u32) -> u32 {
+    if idx == 1u32 { return 0x0000_3000u32 }
+    if idx == 2u32 { return 0x0000_2000u32 }
+    if idx == 3u32 { return 0x0000_3000u32 }
+    if idx == 4u32 { return 0x0000_2000u32 }
+    0u32
+}
+
+priv layer GetRfcalMockMmio: soc.Mmio, GetRfcalMock {
+    let state: std.sync.Shared<std.sync.Mutex<GetRfcalMockState>> =
+        std.sync.Shared.new_mutex<GetRfcalMockState>(GetRfcalMockState {
+            swap: 0u32, iq470: 0u32, iq474: 0xFFFF_FFFFu32, iq4a0: 0x0001_0000u32,
+            c414: 0u32, idx: 0u32, mode: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<GetRfcalMockState, u32>(state, |mut s: GetRfcalMockState| -> u32 {
+            if addr == C6_PHY_IQ_SWAP_REG { return s.swap }
+            if addr == C6_PHY_IQ_EST_CFG0_REG { return s.iq470 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { return s.iq474 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG { return s.iq4a0 }
+            if addr == C6_PHY_TONE_CFG0_REG { return s.c414 }
+            if addr == C6_PHY_IQ_MISC_QR_REG {
+                if s.mode == 1u32 { return getrfcal_seq_qr(s.idx) }
+                return 0x0000_1000u32
+            }
+            if addr == C6_PHY_IQ_MISC_QI_REG {
+                if s.mode == 1u32 { return getrfcal_seq_qi(s.idx) }
+                return 0x0000_2000u32
+            }
+            if addr == C6_PHY_IQ_MISC_II_REG {
+                if s.mode == 1u32 { return getrfcal_seq_ii(s.idx) }
+                return 0x0000_3000u32
+            }
+            if addr == C6_PHY_IQ_MISC_IR_REG {
+                if s.mode == 1u32 { return getrfcal_seq_ir(s.idx) }
+                return 0x0000_4000u32
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<GetRfcalMockState, ()>(state, |mut s: GetRfcalMockState| {
+            if addr == C6_PHY_IQ_SWAP_REG { s.swap = value }
+            if addr == C6_PHY_IQ_EST_CFG0_REG { s.iq470 = value }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { s.iq474 = value }
+            if addr == C6_PHY_TONE_CFG0_REG {
+                s.c414 = value
+                if (value & 3u32) == 0u32 { s.idx += 1u32 }
+            }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<GetRfcalMockState, ()>(state, |mut s: GetRfcalMockState| {
+            s.swap = 0u32; s.iq470 = 0u32; s.iq474 = 0xFFFF_FFFFu32; s.iq4a0 = 0x0001_0000u32
+            s.c414 = 0u32; s.idx = 0u32; s.mode = 0u32
+        })
+    }
+    fn set_mode(m: u32) {
+        std.sync.Shared.with_mutex<GetRfcalMockState, ()>(state, |mut s: GetRfcalMockState| {
+            s.mode = m
+        })
+    }
+    fn set_status(v: u32) {
+        std.sync.Shared.with_mutex<GetRfcalMockState, ()>(state, |mut s: GetRfcalMockState| {
+            s.iq4a0 = v
+        })
+    }
+    fn get_idx() -> u32 {
+        std.sync.Shared.with_mutex<GetRfcalMockState, u32>(state, |mut s: GetRfcalMockState| -> u32 {
+            s.idx
+        })
+    }
+}
+
+priv fn getrfcal_no_delay(_us: u32) {}
+
+test "C6 get_rfcal_rxiq_data_new settles early, averages four, and bounds wait" {
+    provide { GetRfcalMockMmio } {
+        GetRfcalMock.reset()
+        let r1 = c6_phy_get_rfcal_rxiq_data_new(0u32, 0u32, getrfcal_no_delay, 4u64) ?? 0u16
+        assert r1 == 8129u16
+        assert GetRfcalMock.get_idx() == 2u32
+        GetRfcalMock.reset()
+        GetRfcalMock.set_mode(1u32)
+        let r2 = c6_phy_get_rfcal_rxiq_data_new(0u32, 0u32, getrfcal_no_delay, 4u64) ?? 0u16
+        assert r2 == 61940u16
+        assert GetRfcalMock.get_idx() == 4u32
+        GetRfcalMock.reset()
+        GetRfcalMock.set_status(0u32)
+        assert c6_phy_get_rfcal_rxiq_data_new(0u32, 0u32, getrfcal_no_delay, 2u64) is .None
+        assert GetRfcalMock.get_idx() == 1u32
+    }
+}

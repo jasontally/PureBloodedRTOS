@@ -1,0 +1,54 @@
+/// Boot-time clock, cache, and entry startup helpers.
+///
+/// Uses only `soc` raw register primitives. Board/PLL/XTAL bring-up and cache
+/// maintenance sequencing remain integrator-owned; these helpers set the cache
+/// configuration and CPU clock selection fields in a safe order.
+namespace boot
+
+/// Cache size and block configuration applied before enabling caches.
+@derive(Copy, Eq, Show)
+pub struct CacheConfig {
+    /// Data cache size mode: false = 32 KiB, true = 64 KiB.
+    pub data_large: bool
+    /// Instruction cache size mode: false = 16 KiB, true = 32 KiB.
+    pub instruction_large: bool
+    /// Data cache block mode: 0 = 16 B, 1 = 32 B, 2 = 64 B.
+    pub data_block_mode: u32
+    /// Instruction cache block mode: 0 = 16 B, 1 = 32 B.
+    pub instruction_block_mode: u32
+}
+
+/// Disables, configures, and enables data and instruction caches.
+pub fn configure_caches(cfg: CacheConfig) needs { soc.Mmio }
+    requires cfg.data_block_mode <= 2u32 && cfg.instruction_block_mode <= 1u32
+{
+    soc.cache_enable(.Data, false)
+    soc.cache_enable(.Instruction, false)
+    soc.cache_set_size_mode(.Data, cfg.data_large)
+    soc.cache_set_size_mode(.Instruction, cfg.instruction_large)
+    soc.cache_set_block_size_mode(.Data, cfg.data_block_mode)
+    soc.cache_set_block_size_mode(.Instruction, cfg.instruction_block_mode)
+    soc.cache_enable(.Data, true)
+    soc.cache_enable(.Instruction, true)
+}
+
+/// Enables both caches with the reset-default sizes and block modes (data
+/// 32 KiB/16 B, instruction 16 KiB/16 B).
+pub fn enable_default_caches() needs { soc.Mmio } {
+    configure_caches(CacheConfig {
+        data_large: false
+        instruction_large: false
+        data_block_mode: 0u32
+        instruction_block_mode: 0u32
+    })
+}
+
+/// Selects the CPU clock source, PLL frequency, and XTAL divider in sequence:
+/// program the divider and PLL selection, then switch the source mux.
+pub fn configure_cpu_clock(src: soc.CpuClkSrc, pll: soc.CpuPllFreq, divider: u32)
+    needs { soc.Mmio } requires divider >= 1u32 && divider <= 1024u32
+{
+    soc.set_cpu_pre_divider(divider)
+    soc.set_cpu_pll_freq(pll)
+    soc.set_cpu_clock_source(src)
+}

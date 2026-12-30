@@ -1,0 +1,76 @@
+/// ESP32-C6 monotonic time over SYSTIMER unit 0 (fixed 16 MHz tick).
+namespace esp32c6
+
+pub const C6_SYSTIMER_BASE: u64 = 0x6000_A000u64
+pub const C6_SYSTIMER_CONF_REG: u64 = C6_SYSTIMER_BASE + 0x0u64
+pub const C6_SYSTIMER_UNIT0_OP_REG: u64 = C6_SYSTIMER_BASE + 0x4u64
+pub const C6_SYSTIMER_UNIT0_VALUE_HI_REG: u64 = C6_SYSTIMER_BASE + 0x40u64
+pub const C6_SYSTIMER_UNIT0_VALUE_LO_REG: u64 = C6_SYSTIMER_BASE + 0x44u64
+pub const C6_SYSTIMER_TICKS_PER_US: u64 = 16u64
+pub const C6_SYSTIMER_VALUE_HI_MASK: u32 = 0x000F_FFFFu32
+
+pub fn c6_systimer_init() -> bool needs { soc.Mmio } {
+    // Unit0 work enable (bit 30) + clock enable (bit 31); SYSTIMER is already
+    // clocked from XTAL on C6 reset.
+    let bits: u32 = (1u32 << 30u32) | (1u32 << 31u32)
+    soc.reg_set_bits(C6_SYSTIMER_CONF_REG, bits)
+    true
+}
+
+pub fn c6_systimer_now_ticks() -> u64 needs { soc.Mmio } {
+    soc.reg_write32(C6_SYSTIMER_UNIT0_OP_REG, 1u32 << 30u32)
+    // If the snapshot-valid bit never sets, fall through and read the value
+    // registers directly (the stable-read loop below still checks consistency).
+    let _ = soc.reg_wait_mask(C6_SYSTIMER_UNIT0_OP_REG, 1u32 << 29u32, true, 100_000u64)
+    let value: u64 = 0u64
+    let settled: bool = false
+    let tries: u32 = 0u32
+    while !settled && tries < 8u32 {
+        let lo = soc.reg_read32(C6_SYSTIMER_UNIT0_VALUE_LO_REG)
+        let hi = soc.reg_read32(C6_SYSTIMER_UNIT0_VALUE_HI_REG) & C6_SYSTIMER_VALUE_HI_MASK
+        let lo2 = soc.reg_read32(C6_SYSTIMER_UNIT0_VALUE_LO_REG)
+        if lo == lo2 {
+            value = (hi.to_u64() << 32u64) | lo.to_u64()
+            settled = true
+        }
+        tries += 1u32
+    }
+    if !settled {
+        let lo = soc.reg_read32(C6_SYSTIMER_UNIT0_VALUE_LO_REG)
+        let hi = soc.reg_read32(C6_SYSTIMER_UNIT0_VALUE_HI_REG) & C6_SYSTIMER_VALUE_HI_MASK
+        value = (hi.to_u64() << 32u64) | lo.to_u64()
+    }
+    value
+}
+
+/// 16 MHz ticks are 62.5 ns each: avoid 64-bit division by using halves.
+pub fn c6_ticks_to_ns(ticks: u64) -> u64 {
+    (ticks >> 1u32).saturating_mul(125u64) + (if (ticks & 1u64) != 0u64 { 62u64 } else { 0u64 })
+}
+
+pub fn c6_sleep_us(us: u64) needs { soc.Mmio } {
+    if us == 0u64 { return }
+    let start = c6_systimer_now_ticks()
+    let target = start.saturating_add(us.saturating_mul(C6_SYSTIMER_TICKS_PER_US))
+    while c6_systimer_now_ticks() < target { }
+}
+
+/// Live monotonic time and busy-wait delay layer.
+pub layer Time.C6: runtime.Time needs { soc.Mmio } {
+    let ready: bool = c6_systimer_init()
+
+    fn now_ns() -> u64 {
+        c6_ticks_to_ns(c6_systimer_now_ticks())
+    }
+
+    fn sleep_us(us: u64) {
+        c6_sleep_us(us)
+    }
+}
+
+test "C6 systimer tick conversion is exact at 16 MHz" {
+    assert c6_ticks_to_ns(0u64) == 0u64
+    assert c6_ticks_to_ns(16u64) == 1000u64
+    assert c6_ticks_to_ns(1u64) == 62u64
+    assert c6_ticks_to_ns(3u64) == 187u64
+}

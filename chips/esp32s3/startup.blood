@@ -1,0 +1,161 @@
+/// Device bring-up and bootloader entry wiring for the ESP32-S3 live integration.
+namespace esp32s3
+
+/// Internal-DRAM 4 KiB heap window reserved by linker/app.ld for GDMA/I2S.
+pub const DMA_WINDOW_BASE: u64 = 0x3FCC_9000u64
+pub const DMA_WINDOW_BYTES: u64 = 0x1000u64
+
+/// Factory/board default flash size used by the reference boot entry (16 MiB).
+pub const FLASH_SIZE_16MB: u64 = 16_777_216u64
+
+/// Timer group MWDT registers used to stop ROM flash-boot watchdogs.
+pub const TIMG_WDTCONFIG0_OFFSET: u64 = 0x48u64
+pub const TIMG_WDTWPROTECT_OFFSET: u64 = 0x64u64
+pub const TIMG_WDT_WKEY_VALUE: u32 = 0x50D8_3AA1u32
+pub const TIMG_WDT_DISABLE_MASK: u32 = (1u32 << 31u32) | (1u32 << 14u32)
+    | (3u32 << 29u32) | (3u32 << 27u32) | (3u32 << 25u32) | (3u32 << 23u32)
+
+/// RTC watchdog registers used to stop the ROM-enabled flash-boot watchdog.
+/// A cold power-on boot leaves RTC_CNTL_WDT_FLASHBOOT_MOD_EN set, resetting
+/// the chip after a few seconds unless the app clears it (ESP-IDF does this
+/// in `bootloader_config_wdt`/`rtc_wdt_disable`). USB/esptool resets can
+/// leave it disabled, masking the bug until the next real power cycle.
+pub const RTC_CNTL_WDTCONFIG0_OFFSET: u64 = 0x98u64
+pub const RTC_CNTL_WDTFEED_OFFSET: u64 = 0xACu64
+pub const RTC_CNTL_WDTWPROTECT_OFFSET: u64 = 0xB0u64
+pub const RTC_CNTL_WDT_WKEY_VALUE: u32 = 0x50D8_3AA1u32
+pub const RTC_CNTL_WDT_FEED: u32 = 1u32 << 31u32
+pub const RTC_CNTL_WDT_DISABLE_MASK: u32 = (1u32 << 31u32) | (1u32 << 12u32)
+    | (7u32 << 28u32) | (7u32 << 25u32) | (7u32 << 22u32) | (7u32 << 19u32)
+
+/// Super-watchdog (SWD) registers. A physical/cold reset can leave the SWD
+/// running and reset the chip after a few seconds (SYS_SUPER_WDT) unless the
+/// app disables it; USB resets can leave it masked. WPROTECT must be unlocked
+/// with SWD_WKEY before writing SWD_CONF.
+pub const RTC_CNTL_SWD_CONF_OFFSET: u64 = 0xB4u64
+pub const RTC_CNTL_SWD_WPROTECT_OFFSET: u64 = 0xB8u64
+pub const RTC_CNTL_SWD_WKEY_VALUE: u32 = 0x8F1D_312Au32
+pub const RTC_CNTL_SWD_DISABLE: u32 = 1u32 << 30u32
+pub const RTC_CNTL_SWD_BYPASS_RST: u32 = 1u32 << 17u32
+
+/// Stops both timer-group MWDT watchdogs, the RTC watchdog (including ROM
+/// flash-boot modes), and the super watchdog (SWD).
+pub fn disable_watchdogs() needs { soc.Mmio } {
+    disable_mwdt(soc.TIMERG0_BASE)
+    disable_mwdt(soc.TIMERG1_BASE)
+    disable_rwdt()
+    disable_swd()
+}
+
+/// Service-free watchdog stop for the earliest boot entry before any layers exist.
+pub fn disable_watchdogs_direct() {
+    raw_disable_mwdt(soc.TIMERG0_BASE)
+    raw_disable_mwdt(soc.TIMERG1_BASE)
+    raw_disable_rwdt()
+    raw_disable_swd()
+}
+
+priv fn raw_disable_mwdt(base: u64) {
+    std.hw.mmio_write32(base + TIMG_WDTWPROTECT_OFFSET, TIMG_WDT_WKEY_VALUE)
+    let cfg: u32 = std.hw.mmio_read32(base + TIMG_WDTCONFIG0_OFFSET)
+    std.hw.mmio_write32(base + TIMG_WDTCONFIG0_OFFSET, cfg & ~TIMG_WDT_DISABLE_MASK)
+    std.hw.mmio_write32(base + TIMG_WDTWPROTECT_OFFSET, 0u32)
+}
+
+priv fn raw_disable_swd() {
+    let base = soc.RTC_CNTL_BASE
+    std.hw.mmio_write32(base + RTC_CNTL_SWD_WPROTECT_OFFSET, RTC_CNTL_SWD_WKEY_VALUE)
+    let cfg: u32 = std.hw.mmio_read32(base + RTC_CNTL_SWD_CONF_OFFSET)
+    std.hw.mmio_write32(base + RTC_CNTL_SWD_CONF_OFFSET, cfg | RTC_CNTL_SWD_DISABLE | RTC_CNTL_SWD_BYPASS_RST)
+    std.hw.mmio_write32(base + RTC_CNTL_SWD_WPROTECT_OFFSET, 0u32)
+}
+
+priv fn disable_swd() needs { soc.Mmio } {
+    let base = soc.RTC_CNTL_BASE
+    soc.reg_write32(base + RTC_CNTL_SWD_WPROTECT_OFFSET, RTC_CNTL_SWD_WKEY_VALUE)
+    let cfg: u32 = soc.reg_read32(base + RTC_CNTL_SWD_CONF_OFFSET)
+    soc.reg_write32(base + RTC_CNTL_SWD_CONF_OFFSET, cfg | RTC_CNTL_SWD_DISABLE | RTC_CNTL_SWD_BYPASS_RST)
+    soc.reg_write32(base + RTC_CNTL_SWD_WPROTECT_OFFSET, 0u32)
+}
+
+priv fn disable_mwdt(base: u64) needs { soc.Mmio } {
+    soc.reg_write32(base + TIMG_WDTWPROTECT_OFFSET, TIMG_WDT_WKEY_VALUE)
+    let cfg: u32 = soc.reg_read32(base + TIMG_WDTCONFIG0_OFFSET)
+    soc.reg_write32(base + TIMG_WDTCONFIG0_OFFSET, cfg & ~TIMG_WDT_DISABLE_MASK)
+    soc.reg_write32(base + TIMG_WDTWPROTECT_OFFSET, 0u32)
+}
+
+priv fn raw_disable_rwdt() {
+    let base = soc.RTC_CNTL_BASE
+    std.hw.mmio_write32(base + RTC_CNTL_WDTWPROTECT_OFFSET, RTC_CNTL_WDT_WKEY_VALUE)
+    std.hw.mmio_write32(base + RTC_CNTL_WDTFEED_OFFSET, RTC_CNTL_WDT_FEED)
+    let cfg: u32 = std.hw.mmio_read32(base + RTC_CNTL_WDTCONFIG0_OFFSET)
+    std.hw.mmio_write32(base + RTC_CNTL_WDTCONFIG0_OFFSET, cfg & ~RTC_CNTL_WDT_DISABLE_MASK)
+    std.hw.mmio_write32(base + RTC_CNTL_WDTWPROTECT_OFFSET, 0u32)
+}
+
+priv fn disable_rwdt() needs { soc.Mmio } {
+    let base = soc.RTC_CNTL_BASE
+    soc.reg_write32(base + RTC_CNTL_WDTWPROTECT_OFFSET, RTC_CNTL_WDT_WKEY_VALUE)
+    soc.reg_write32(base + RTC_CNTL_WDTFEED_OFFSET, RTC_CNTL_WDT_FEED)
+    let cfg: u32 = soc.reg_read32(base + RTC_CNTL_WDTCONFIG0_OFFSET)
+    soc.reg_write32(base + RTC_CNTL_WDTCONFIG0_OFFSET, cfg & ~RTC_CNTL_WDT_DISABLE_MASK)
+    soc.reg_write32(base + RTC_CNTL_WDTWPROTECT_OFFSET, 0u32)
+}
+
+/// Enables the peripheral clocks required by the live platform layers.
+///
+/// Covers SYSTIMER (time), USB-Serial-JTAG (default console), UART0 (optional console), and
+/// SPI0/1 (flash controller and cache). Cache configuration remains `boot.startup`'s job.
+pub fn bring_up_default_peripherals() -> u64 needs { soc.Mmio } {
+    runtime.enable_peripherals([.Systimer, .UsbDevice, .Uart, .Uart1, .Uart2, .Spi01, .Timerg, .Timerg1])
+}
+
+/// Maps a validated PSRAM region using the runtime startup helper; returns pages mapped (0 if invalid).
+pub fn map_psram_region(first_index: u64, pages: u64, phys_base: u64) -> u64 needs { soc.Mmio } {
+    if !runtime.psram_region_valid(first_index, pages, phys_base) { return 0u64 }
+    runtime.map_psram_region(first_index, pages, phys_base)
+}
+
+/// Probes reset cause, clocks, caches, and mapped PSRAM.
+pub fn probe_machine() -> runtime.MachineInfo needs { soc.Mmio } {
+    runtime.probe_machine()
+}
+
+/// Boots the best valid application image from the flash partition table.
+pub fn boot_from_flash(flash_size: u64) -> boot.BootOutcome
+    needs { boot.Flash, soc.Mmio, boot.BootTarget }
+{
+    boot.boot(boot.PARTITION_TABLE_OFFSET, flash_size)
+}
+
+/// Clears any stale ROM force-download-boot flag before a normal boot attempt.
+pub fn clear_recovery_flag() needs { soc.Mmio } {
+    soc.reg_clear_bits(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT)
+}
+
+/// Reference second-stage bootloader entry (usable as a Blood build entry).
+///
+/// Must be linked so its code/data/stack do not overlap the internal-RAM segment destinations
+/// of the app images it loads, and must run from internal RAM while `Flash.Live` drives SPI1
+/// (board-owned bootloader linker layout; `linker/internal_ram.ld` is for standalone probe
+/// images). Brings up default peripheral clocks, clears any stale recovery flag, and calls
+/// `boot.boot` (which invokes `BootTarget.enter` on a verified app or `BootTarget.recover` when
+/// none verifies). Returns 0/1 only if control returns on a non-device build.
+pub fn bootloader_main() -> u8 {
+    disable_watchdogs_direct()
+    bootloader_entry(FLASH_SIZE_16MB)
+}
+
+/// Second-stage bootloader entry with an explicit flash size in bytes.
+pub fn bootloader_entry(flash_size: u64) -> u8 {
+    provide { Mmio.Live, Flash.Live, BootTarget.Live } {
+        let _ = bring_up_default_peripherals()
+        disable_watchdogs()
+        clear_recovery_flag()
+        match boot_from_flash(flash_size) {
+            .Booted { .. } => 0u8,
+            .Recovery => 1u8,
+        }
+    }
+}

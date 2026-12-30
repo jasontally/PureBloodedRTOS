@@ -1,0 +1,296 @@
+/// ESP32-C6 I2C0 master implementation of the shared `drivers.I2c` service.
+namespace esp32c6
+
+pub const C6_I2C_BASE: u64 = 0x6000_4000u64
+pub const C6_PCR_BASE: u64 = 0x6009_6000u64
+pub const C6_PCR_I2C_CONF_REG: u64 = C6_PCR_BASE + 0x20u64
+pub const C6_PCR_I2C_SCLK_CONF_REG: u64 = C6_PCR_BASE + 0x24u64
+pub const C6_I2C_SOURCE_HZ: u32 = 40_000_000u32
+
+priv const REG_SCL_LOW: u64 = 0x00u64
+priv const REG_CTR: u64 = 0x04u64
+priv const REG_SR: u64 = 0x08u64
+priv const REG_TO: u64 = 0x0Cu64
+priv const REG_FIFO_CONF: u64 = 0x18u64
+priv const REG_DATA: u64 = 0x1Cu64
+priv const REG_INT_RAW: u64 = 0x20u64
+priv const REG_INT_CLR: u64 = 0x24u64
+priv const REG_INT_ENA: u64 = 0x28u64
+priv const REG_SDA_HOLD: u64 = 0x30u64
+priv const REG_SDA_SAMPLE: u64 = 0x34u64
+priv const REG_SCL_HIGH: u64 = 0x38u64
+priv const REG_SCL_START_HOLD: u64 = 0x40u64
+priv const REG_SCL_RSTART_SETUP: u64 = 0x44u64
+priv const REG_SCL_STOP_HOLD: u64 = 0x48u64
+priv const REG_SCL_STOP_SETUP: u64 = 0x4Cu64
+priv const REG_FILTER_CFG: u64 = 0x50u64
+priv const REG_CLK_CONF: u64 = 0x54u64
+priv const REG_COMD0: u64 = 0x58u64
+
+priv const CTR_SDA_FORCE_OUT: u32 = 1u32 << 0u32
+priv const CTR_SCL_FORCE_OUT: u32 = 1u32 << 1u32
+priv const CTR_MS_MODE: u32 = 1u32 << 4u32
+priv const CTR_CLK_EN: u32 = 1u32 << 8u32
+priv const CTR_TRANS_START: u32 = 1u32 << 5u32
+priv const CTR_FSM_RST: u32 = 1u32 << 10u32
+priv const CTR_CONF_UPGATE: u32 = 1u32 << 11u32
+
+priv const INT_NACK: u32 = 1u32 << 10u32
+priv const SR_ARB_LOST: u32 = 1u32 << 3u32
+priv const SR_BUS_BUSY: u32 = 1u32 << 4u32
+
+priv const FIFO_TX_RST: u32 = 1u32 << 13u32
+priv const FIFO_RX_RST: u32 = 1u32 << 12u32
+
+priv const CMD_RESTART: u32 = 6u32
+priv const CMD_WRITE: u32 = 1u32
+priv const CMD_READ: u32 = 3u32
+priv const CMD_STOP: u32 = 2u32
+priv const CMD_DONE_BIT: u32 = 1u32 << 31u32
+
+/// ESP32-C6 bus timing for the I2C controller (IDF `i2c_ll_master_cal_bus_clk`).
+pub fn c6_i2c_timing(source_hz: u32, freq_hz: u32) -> Option<drivers.I2cTiming> {
+    if freq_hz == 0u32 || source_hz == 0u32 { return .None }
+    let clkm_div: u64 = source_hz.to_u64() / (freq_hz.to_u64() * 1024u64) + 1u64
+    if clkm_div == 0u64 || clkm_div > 256u64 { return .None }
+    let sclk_freq: u64 = source_hz.to_u64() / clkm_div
+    let half_cycle: u64 = sclk_freq / freq_hz.to_u64() / 2u64
+    if half_cycle < 4u64 { return .None }
+    let scl_wait_high: u64 = if freq_hz >= 80_000u32 {
+        if half_cycle / 2u64 > 2u64 { half_cycle / 2u64 - 2u64 } else { 1u64 }
+    } else {
+        half_cycle / 4u64
+    }
+    let scl_high: u64 = half_cycle - scl_wait_high
+    let sda_hold: u64 = half_cycle / 4u64
+    let sda_sample: u64 = half_cycle / 2u64
+    if !(scl_wait_high < sda_sample && sda_sample < scl_high) { return .None }
+    let target: u64 = 5u64 * half_cycle
+    let tout: u32 = 2u32
+    let v: u64 = 1u64
+    while v <= target && tout < 30u32 { v *= 2u64; tout += 1u32 }
+    .Some(drivers.I2cTiming {
+        div_num: (clkm_div - 1u64).to_u32()
+        scl_low: (half_cycle - 1u64).to_u32()
+        scl_high: scl_high.to_u32()
+        scl_wait_high: scl_wait_high.to_u32()
+        sda_hold: (sda_hold - 1u64).to_u32()
+        sda_sample: (sda_sample - 1u64).to_u32()
+        setup: (half_cycle - 1u64).to_u32()
+        hold: (half_cycle - 1u64).to_u32()
+        tout: tout
+    })
+}
+
+priv fn i2c_reg(off: u64) -> u64 { C6_I2C_BASE + off }
+
+pub fn c6_i2c_cmd_word(byte_num: u8, ack_en: bool, ack_exp: u32, ack_val: u32, op_code: u32) -> u32 {
+    let ae: u32 = if ack_en { 1u32 } else { 0u32 }
+    byte_num.to_u32()
+        | (ae << 8u32)
+        | ((ack_exp & 1u32) << 9u32)
+        | ((ack_val & 1u32) << 10u32)
+        | ((op_code & 7u32) << 11u32)
+}
+
+priv fn c6_route_pin(pin: u8, sig: u8) needs { soc.Mmio } fails { drivers.I2cError } {
+    if !c6_gpio_pin_valid(pin) { fail .InvalidPin(pin) }
+    c6_gpio_pad_select_gpio(pin)
+    c6_gpio_set_input_enable(pin, true)
+    c6_gpio_set_open_drain(pin, true)
+    c6_gpio_set_pullup(pin, true)
+    c6_gpio_set_pulldown(pin, false)
+    c6_gpio_set_level(pin, true)
+    c6_gpio_set_output_enable(pin, true)
+    c6_gpio_matrix_out_select(pin, sig, true)
+    c6_gpio_matrix_in_connect(sig, pin, false)
+}
+
+priv fn c6_i2c_clear_intr() needs { soc.Mmio } {
+    soc.reg_write32(i2c_reg(REG_INT_CLR), 0xFFFF_FFFFu32)
+}
+
+priv fn c6_i2c_reset_fifos() needs { soc.Mmio } {
+    let reg = i2c_reg(REG_FIFO_CONF)
+    soc.reg_set_bits(reg, FIFO_TX_RST | FIFO_RX_RST)
+    soc.reg_clear_bits(reg, FIFO_TX_RST | FIFO_RX_RST)
+}
+
+priv fn c6_i2c_write_cmd(idx: u32, cmd: u32) needs { soc.Mmio } {
+    soc.reg_write32(i2c_reg(REG_COMD0 + idx.to_u64() * 4u64), cmd)
+}
+
+priv fn c6_i2c_wait_cmds(last_idx: u32) -> bool needs { soc.Mmio } {
+    let reg = i2c_reg(REG_COMD0 + last_idx.to_u64() * 4u64)
+    soc.reg_wait_mask(reg, CMD_DONE_BIT, true, 200_000u64)
+}
+
+priv fn c6_i2c_start() needs { soc.Mmio } {
+    soc.reg_set_bits(i2c_reg(REG_CTR), CTR_CONF_UPGATE)
+    soc.reg_set_bits(i2c_reg(REG_CTR), CTR_TRANS_START)
+}
+
+priv fn c6_i2c_prepare() needs { soc.Mmio } {
+    if (soc.reg_read32(i2c_reg(REG_SR)) & SR_BUS_BUSY) != 0u32 {
+        soc.reg_set_bits(i2c_reg(REG_CTR), CTR_FSM_RST)
+    }
+    c6_i2c_reset_fifos()
+    c6_i2c_clear_intr()
+}
+
+priv fn c6_i2c_fifo_write(data: [u8]) needs { soc.Mmio } {
+    for i in 0..data.len() {
+        soc.reg_write32(i2c_reg(REG_DATA), data[i].to_u32())
+    }
+}
+
+priv fn c6_i2c_fifo_read(mut out: [u8]) needs { soc.Mmio } {
+    for elem in mut out {
+        elem = soc.reg_read32(i2c_reg(REG_DATA)).to_u8()
+    }
+}
+
+priv fn c6_i2c_xfer_write(addr: u8, data: [u8]) -> Result<bool, drivers.I2cError> needs { soc.Mmio } {
+    c6_i2c_prepare()
+    c6_i2c_fifo_write([((addr & 0x7Fu8) << 1u8)])
+    c6_i2c_fifo_write(data)
+    let idx: u32 = 0u32
+    c6_i2c_write_cmd(idx, c6_i2c_cmd_word(0u8, false, 0u32, 0u32, CMD_RESTART)); idx += 1u32
+    c6_i2c_write_cmd(idx, c6_i2c_cmd_word(1u8, true, 0u32, 0u32, CMD_WRITE)); idx += 1u32
+    if data.len() > 0u64 {
+        c6_i2c_write_cmd(idx, c6_i2c_cmd_word(data.len().to_u8(), true, 0u32, 0u32, CMD_WRITE)); idx += 1u32
+    }
+    c6_i2c_write_cmd(idx, c6_i2c_cmd_word(0u8, false, 0u32, 0u32, CMD_STOP))
+    let last: u32 = idx
+    c6_i2c_start()
+    if !c6_i2c_wait_cmds(last) {
+        soc.reg_set_bits(i2c_reg(REG_CTR), CTR_FSM_RST)
+        return .Err(.Timeout)
+    }
+    let sr = soc.reg_read32(i2c_reg(REG_SR))
+    let raw = soc.reg_read32(i2c_reg(REG_INT_RAW))
+    let ok = (raw & INT_NACK) == 0u32 && (sr & SR_ARB_LOST) == 0u32
+    if !ok { soc.reg_set_bits(i2c_reg(REG_CTR), CTR_FSM_RST) }
+    .Ok(ok)
+}
+
+priv fn c6_i2c_xfer_read(addr: u8, write: [u8], mut out: [u8]) needs { soc.Mmio } fails { drivers.I2cError } {
+    c6_i2c_prepare()
+    c6_i2c_fifo_write([((addr & 0x7Fu8) << 1u8)])
+    c6_i2c_fifo_write(write)
+    let idx: u32 = 0u32
+    c6_i2c_write_cmd(idx, c6_i2c_cmd_word(0u8, false, 0u32, 0u32, CMD_RESTART)); idx += 1u32
+    c6_i2c_write_cmd(idx, c6_i2c_cmd_word(1u8, true, 0u32, 0u32, CMD_WRITE)); idx += 1u32
+    if write.len() > 0u64 {
+        c6_i2c_write_cmd(idx, c6_i2c_cmd_word(write.len().to_u8(), true, 0u32, 0u32, CMD_WRITE)); idx += 1u32
+    }
+    c6_i2c_write_cmd(idx, c6_i2c_cmd_word(0u8, false, 0u32, 0u32, CMD_RESTART)); idx += 1u32
+    c6_i2c_fifo_write([((addr & 0x7Fu8) << 1u8) | 1u8])
+    c6_i2c_write_cmd(idx, c6_i2c_cmd_word(1u8, true, 0u32, 0u32, CMD_WRITE)); idx += 1u32
+    let n = out.len()
+    if n == 0u64 {
+        c6_i2c_write_cmd(idx, c6_i2c_cmd_word(0u8, false, 0u32, 0u32, CMD_STOP))
+    } else if n == 1u64 {
+        c6_i2c_write_cmd(idx, c6_i2c_cmd_word(1u8, false, 0u32, 1u32, CMD_READ)); idx += 1u32
+        c6_i2c_write_cmd(idx, c6_i2c_cmd_word(0u8, false, 0u32, 0u32, CMD_STOP))
+    } else {
+        c6_i2c_write_cmd(idx, c6_i2c_cmd_word((n - 1u64).to_u8(), false, 0u32, 0u32, CMD_READ)); idx += 1u32
+        c6_i2c_write_cmd(idx, c6_i2c_cmd_word(1u8, false, 0u32, 1u32, CMD_READ)); idx += 1u32
+        c6_i2c_write_cmd(idx, c6_i2c_cmd_word(0u8, false, 0u32, 0u32, CMD_STOP))
+    }
+    let last: u32 = idx
+    c6_i2c_start()
+    if !c6_i2c_wait_cmds(last) {
+        soc.reg_set_bits(i2c_reg(REG_CTR), CTR_FSM_RST)
+        fail .Timeout
+    }
+    let sr = soc.reg_read32(i2c_reg(REG_SR))
+    let raw = soc.reg_read32(i2c_reg(REG_INT_RAW))
+    if (sr & SR_ARB_LOST) != 0u32 || (raw & INT_NACK) != 0u32 {
+        soc.reg_set_bits(i2c_reg(REG_CTR), CTR_FSM_RST)
+        fail .Nack(addr)
+    }
+    c6_i2c_fifo_read(mut out)
+}
+
+/// ESP32-C6 I2C0 master layer over `soc.Mmio` and `drivers.I2c`.
+pub layer I2c.C6: drivers.I2c needs { soc.Mmio } {
+    fn configure(port: u8, cfg: drivers.I2cConfig) fails { drivers.I2cError } {
+        if port != drivers.I2C_PORT_0 { fail .InvalidPort(port) }
+        let timing = c6_i2c_timing(cfg.source_hz, cfg.freq_hz) ?? fail .InvalidConfig
+        // PCR: enable bus clock, pulse active-high reset bit, then configure XTAL source divider.
+        soc.reg_set_bits(C6_PCR_I2C_CONF_REG, 1u32)
+        soc.reg_set_bits(C6_PCR_I2C_CONF_REG, 1u32 << 1u32)
+        soc.reg_clear_bits(C6_PCR_I2C_CONF_REG, 1u32 << 1u32)
+        let sclk: u32 = ((timing.div_num & 0xFFu32) << 12u32) | (1u32 << 22u32)
+        soc.reg_write32(C6_PCR_I2C_SCLK_CONF_REG, sclk)
+        if !c6_gpio_pin_valid(cfg.sda) { fail .InvalidPin(cfg.sda) }
+        if !c6_gpio_pin_valid(cfg.scl) { fail .InvalidPin(cfg.scl) }
+        if cfg.sda == cfg.scl { fail .InvalidConfig }
+        c6_route_pin(cfg.sda, C6_SIG_I2C_SDA)?
+        c6_route_pin(cfg.scl, C6_SIG_I2C_SCL)?
+        soc.reg_write32(i2c_reg(REG_CTR), CTR_SDA_FORCE_OUT | CTR_SCL_FORCE_OUT | CTR_MS_MODE | CTR_CLK_EN)
+        soc.reg_write32(i2c_reg(REG_FIFO_CONF), 1u32 << 14u32)
+        soc.reg_write32(i2c_reg(REG_INT_ENA), 0u32)
+        soc.reg_write32(i2c_reg(REG_FILTER_CFG), 0x377u32)
+        soc.reg_write32(i2c_reg(REG_CLK_CONF), 1u32 << 21u32)
+        soc.reg_write32(i2c_reg(REG_SCL_LOW), timing.scl_low & 0x1FFu32)
+        soc.reg_write32(i2c_reg(REG_SCL_HIGH), (timing.scl_high & 0x1FFu32) | ((timing.scl_wait_high & 0x1FFu32) << 9u32))
+        soc.reg_write32(i2c_reg(REG_SDA_HOLD), timing.sda_hold & 0x1FFu32)
+        soc.reg_write32(i2c_reg(REG_SDA_SAMPLE), timing.sda_sample & 0x1FFu32)
+        soc.reg_write32(i2c_reg(REG_SCL_START_HOLD), timing.hold & 0x1FFu32)
+        soc.reg_write32(i2c_reg(REG_SCL_RSTART_SETUP), timing.setup & 0x1FFu32)
+        soc.reg_write32(i2c_reg(REG_SCL_STOP_HOLD), timing.hold & 0x1FFu32)
+        soc.reg_write32(i2c_reg(REG_SCL_STOP_SETUP), timing.setup & 0x1FFu32)
+        soc.reg_write32(i2c_reg(REG_TO), (timing.tout & 0x1Fu32) | (1u32 << 5u32))
+        soc.reg_write32(i2c_reg(REG_CTR), CTR_SDA_FORCE_OUT | CTR_SCL_FORCE_OUT | CTR_MS_MODE | CTR_CLK_EN | CTR_CONF_UPGATE)
+    }
+
+    fn probe(port: u8, addr: u8) -> bool fails { drivers.I2cError } {
+        if port != drivers.I2C_PORT_0 { fail .InvalidPort(port) }
+        if addr > 0x7Fu8 { fail .InvalidAddress(addr) }
+        let empty: [u8; 0] = []
+        c6_i2c_xfer_write(addr, empty)?
+    }
+
+    fn write(port: u8, addr: u8, data: [u8]) fails { drivers.I2cError } {
+        if port != drivers.I2C_PORT_0 { fail .InvalidPort(port) }
+        if addr > 0x7Fu8 { fail .InvalidAddress(addr) }
+        if data.len() > drivers.I2C_MAX_WRITE { fail .TooLong { len: data.len(), max: drivers.I2C_MAX_WRITE } }
+        if !c6_i2c_xfer_write(addr, data)? { fail .Nack(addr) }
+    }
+
+    fn read(port: u8, addr: u8, mut out: [u8]) fails { drivers.I2cError } {
+        if port != drivers.I2C_PORT_0 { fail .InvalidPort(port) }
+        if addr > 0x7Fu8 { fail .InvalidAddress(addr) }
+        if out.len() > drivers.I2C_MAX_READ { fail .TooLong { len: out.len(), max: drivers.I2C_MAX_READ } }
+        let empty: [u8; 0] = []
+        c6_i2c_xfer_read(addr, empty, mut out)?
+    }
+
+    fn write_read(port: u8, addr: u8, write: [u8], mut out: [u8]) fails { drivers.I2cError } {
+        if port != drivers.I2C_PORT_0 { fail .InvalidPort(port) }
+        if addr > 0x7Fu8 { fail .InvalidAddress(addr) }
+        if write.len() > drivers.I2C_MAX_WRITE { fail .TooLong { len: write.len(), max: drivers.I2C_MAX_WRITE } }
+        if out.len() > drivers.I2C_MAX_READ { fail .TooLong { len: out.len(), max: drivers.I2C_MAX_READ } }
+        c6_i2c_xfer_read(addr, write, mut out)?
+    }
+}
+
+test "C6 I2C timing matches ESP-IDF formula and bus frequency" {
+    match c6_i2c_timing(C6_I2C_SOURCE_HZ, 100_000u32) {
+        Option.Some(t100) => {
+            assert t100.div_num == 0u32
+            assert t100.scl_low == 199u32 && t100.scl_high == 102u32 && t100.scl_wait_high == 98u32
+        }
+        Option.None => assert false
+    }
+    match c6_i2c_timing(C6_I2C_SOURCE_HZ, 400_000u32) {
+        Option.Some(t400) => {
+            assert t400.div_num == 0u32 && t400.scl_low == 49u32 && t400.scl_high == 27u32
+        }
+        Option.None => assert false
+    }
+    assert c6_i2c_timing(C6_I2C_SOURCE_HZ, 0u32) is Option.None
+    assert c6_i2c_cmd_word(1u8, true, 0u32, 0u32, CMD_WRITE) == (1u32 | (1u32 << 8u32) | (1u32 << 11u32))
+}

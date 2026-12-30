@@ -1,0 +1,119 @@
+/// Live boot.Flash layer over the ESP32-S3 SPI1 user flash controller (SPI_MEM).
+///
+/// Uses synchronous user reads (command 0x03, 24-bit address, 32-bit MISO) at <= 20 MHz,
+/// independent of the cache's flash read mode. The boot path must run from internal RAM (or
+/// suspend the flash cache) while reading flash, as with any ESP32-S3 second-stage bootloader.
+namespace esp32s3
+
+pub const SPI_FLASH_BASE: u64 = soc.SPI1_BASE
+pub const SPI_FLASH_SPI0_BASE: u64 = soc.SPI0_BASE
+
+pub const SPI_MEM_CMD_REG: u64 = SPI_FLASH_BASE + 0x0u64
+pub const SPI_MEM_ADDR_REG: u64 = SPI_FLASH_BASE + 0x4u64
+pub const SPI_MEM_CTRL_REG: u64 = SPI_FLASH_BASE + 0x8u64
+pub const SPI_MEM_CLOCK_REG: u64 = SPI_FLASH_BASE + 0x14u64
+pub const SPI_MEM_USER_REG: u64 = SPI_FLASH_BASE + 0x18u64
+pub const SPI_MEM_USER1_REG: u64 = SPI_FLASH_BASE + 0x1Cu64
+pub const SPI_MEM_USER2_REG: u64 = SPI_FLASH_BASE + 0x20u64
+pub const SPI_MEM_MOSI_DLEN_REG: u64 = SPI_FLASH_BASE + 0x24u64
+pub const SPI_MEM_MISO_DLEN_REG: u64 = SPI_FLASH_BASE + 0x28u64
+pub const SPI_MEM_MISC_REG: u64 = SPI_FLASH_BASE + 0x34u64
+pub const SPI_MEM_W0_REG: u64 = SPI_FLASH_BASE + 0x58u64
+pub const SPI_MEM_DDR_REG: u64 = SPI_FLASH_BASE + 0xE0u64
+
+pub const SPI_MEM_CORE_CLK_SEL_REG: u64 = SPI_FLASH_SPI0_BASE + 0xECu64
+pub const SPI_MEM_CORE_CLK_SEL_MASK: u32 = 0x3u32
+
+pub const SPI_MEM_USR: u32 = 1u32 << 18u32
+pub const SPI_MEM_USR_COMMAND: u32 = 1u32 << 31u32
+pub const SPI_MEM_USR_ADDR: u32 = 1u32 << 30u32
+pub const SPI_MEM_USR_MISO: u32 = 1u32 << 28u32
+pub const SPI_MEM_USR_MOSI: u32 = 1u32 << 27u32
+pub const SPI_MEM_CS1_DIS: u32 = 1u32 << 1u32
+
+pub const SPI_FLASH_CMD_READ: u32 = 0x03u32
+pub const SPI_FLASH_ADDR_BITS: u32 = 24u32
+pub const SPI_FLASH_READ_BITS: u32 = 32u32
+pub const SPI_FLASH_MAX_ADDR: u64 = 0x0100_0000u64
+pub const SPI_FLASH_TARGET_MHZ: u32 = 20u32
+pub const SPI_FLASH_CMD_SPIN: u64 = 100_000u64
+
+/// Maps the 2-bit MSPI core clock select field to its source frequency in MHz.
+pub fn spi_core_clk_mhz(raw: u32) -> u32 {
+    match raw & SPI_MEM_CORE_CLK_SEL_MASK {
+        0u32 => 80u32,
+        1u32 => 120u32,
+        2u32 => 160u32,
+        _ => 240u32,
+    }
+}
+
+/// Computes the SPI_MEM_CLOCK_REG value for a divider `clkdiv` (source / flash clock).
+pub fn spi_clock_reg(clkdiv: u32) -> u32 {
+    if clkdiv <= 1u32 { return 1u32 << 31u32 }
+    let n: u32 = clkdiv - 1u32
+    n | ((n / 2u32) << 8u32) | (n << 16u32)
+}
+
+/// Computes the clock register for a source frequency and target flash frequency (MHz).
+pub fn spi_flash_clock_reg(src_mhz: u32, target_mhz: u32) -> u32 {
+    if target_mhz == 0u32 { return spi_clock_reg(2u32) }
+    let div: u32 = (src_mhz + target_mhz - 1u32) / target_mhz
+    spi_clock_reg(div)
+}
+
+/// Polls until the SPI1 user controller is idle. Returns false on timeout.
+pub fn spi_flash_wait_idle() -> bool needs { soc.Mmio } {
+    soc.reg_wait_mask(SPI_MEM_CMD_REG, SPI_MEM_USR, false, SPI_FLASH_CMD_SPIN)
+}
+
+/// Configures SPI1 for slow 0x03 reads and selects flash CS0.
+pub fn spi_flash_init() -> bool needs { soc.Mmio } {
+    soc.periph_clk_enable(.Spi01)
+    soc.periph_reset_release(.Spi01)
+    if !spi_flash_wait_idle() { return false }
+    // Reset user transaction state; slow read has no fast/dual/quad mode bits.
+    soc.reg_write32(SPI_MEM_USER_REG, 0u32)
+    soc.reg_write32(SPI_MEM_CTRL_REG, 0u32)
+    // Clear SPI1 DDR/OPI state left by PSRAM programming.
+    soc.reg_write32(SPI_MEM_DDR_REG, 0u32)
+    // Clock: derive the MSPI core clock from the cache controller's selector.
+    let src_raw: u32 = soc.reg_read32(SPI_MEM_CORE_CLK_SEL_REG)
+    let src_mhz: u32 = spi_core_clk_mhz(src_raw)
+    soc.reg_write32(SPI_MEM_CLOCK_REG, spi_flash_clock_reg(src_mhz, SPI_FLASH_TARGET_MHZ))
+    // Select CS0 for flash and disable CS1.
+    soc.reg_write32(SPI_MEM_MISC_REG, SPI_MEM_CS1_DIS)
+    // Command: 8-bit 0x03; address: 24-bit; MISO: 32-bit; no MOSI/dummy.
+    soc.reg_write32(SPI_MEM_USER1_REG, (SPI_FLASH_ADDR_BITS - 1u32) << 26u32)
+    soc.reg_write32(SPI_MEM_USER2_REG, (7u32 << 28u32) | SPI_FLASH_CMD_READ)
+    soc.reg_write32(SPI_MEM_MOSI_DLEN_REG, 0u32)
+    soc.reg_write32(SPI_MEM_MISO_DLEN_REG, SPI_FLASH_READ_BITS - 1u32)
+    soc.reg_write32(
+        SPI_MEM_USER_REG,
+        SPI_MEM_USR_COMMAND | SPI_MEM_USR_ADDR | SPI_MEM_USR_MISO,
+    )
+    true
+}
+
+/// Reads one little-endian 32-bit flash word at byte offset `offset` below 16 MiB.
+pub fn spi_flash_read_word(offset: u64) -> u32 needs { soc.Mmio } {
+    if offset >= SPI_FLASH_MAX_ADDR { return 0xFFFF_FFFFu32 }
+    if !spi_flash_wait_idle() { return 0xFFFF_FFFFu32 }
+    soc.reg_write32(SPI_MEM_ADDR_REG, offset.to_u32())
+    soc.reg_write32(SPI_MEM_CMD_REG, SPI_MEM_USR)
+    if !spi_flash_wait_idle() { return 0xFFFF_FFFFu32 }
+    soc.reg_read32(SPI_MEM_W0_REG)
+}
+
+/// Live `boot.Flash` service over the SPI flash controller.
+///
+/// Word offsets are flash byte offsets (little-endian). Reads at or above 16 MiB or on controller
+/// timeout return `0xFFFF_FFFF`.
+pub layer Flash.Live: boot.Flash needs { soc.Mmio } {
+    let ready: bool = spi_flash_init()
+
+    fn read_u32(offset: u64) -> u32 {
+        if !ready { return 0xFFFF_FFFFu32 }
+        spi_flash_read_word(offset)
+    }
+}

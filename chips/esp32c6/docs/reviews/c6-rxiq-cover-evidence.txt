@@ -1,0 +1,169 @@
+=== libphy rxiq_cover_mg_mp_new ===
+
+phy_rx_cal.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.rxiq_cover_mg_mp_new:
+
+00000000 <rxiq_cover_mg_mp_new>:
+   0:	7179                	addi	sp,sp,-48
+   2:	d422                	sw	s0,40(sp)
+   4:	d04a                	sw	s2,32(sp)
+   6:	ce4e                	sw	s3,28(sp)
+   8:	cc52                	sw	s4,24(sp)
+   a:	ca56                	sw	s5,20(sp)
+   c:	c85a                	sw	s6,16(sp)
+   e:	8aaa                	mv	s5,a0
+  10:	d606                	sw	ra,44(sp)
+  12:	d226                	sw	s1,36(sp)
+  14:	8a2e                	mv	s4,a1
+  16:	89b2                	mv	s3,a2
+  18:	8b36                	mv	s6,a3
+  1a:	4909                	li	s2,2
+  1c:	4401                	li	s0,0
+  1e:	4501                	li	a0,0
+
+00000020 <.L41>:
+  20:	4585                	li	a1,1
+  22:	00000097          	auipc	ra,0x0
+			22: R_RISCV_CALL	rxiq_set_reg
+			22: R_RISCV_RELAX	*ABS*
+  26:	000080e7          	jalr	ra # 22 <.L41+0x2>
+  2a:	84aa                	mv	s1,a0
+  2c:	4581                	li	a1,0
+  2e:	8522                	mv	a0,s0
+  30:	00000097          	auipc	ra,0x0
+			30: R_RISCV_CALL	rxiq_set_reg
+			30: R_RISCV_RELAX	*ABS*
+  34:	000080e7          	jalr	ra # 30 <.L41+0x10>
+  38:	842a                	mv	s0,a0
+  3a:	865a                	mv	a2,s6
+  3c:	8556                	mv	a0,s5
+  3e:	006c                	addi	a1,sp,12
+  40:	00000097          	auipc	ra,0x0
+			40: R_RISCV_CALL	rxiq_get_mis_new
+			40: R_RISCV_RELAX	*ABS*
+  44:	000080e7          	jalr	ra # 40 <.L41+0x20>
+  48:	00d14783          	lbu	a5,13(sp)
+  4c:	00c14503          	lbu	a0,12(sp)
+  50:	8c1d                	sub	s0,s0,a5
+  52:	9526                	add	a0,a0,s1
+  54:	0562                	slli	a0,a0,0x18
+  56:	0462                	slli	s0,s0,0x18
+  58:	4785                	li	a5,1
+  5a:	8561                	srai	a0,a0,0x18
+  5c:	8461                	srai	s0,s0,0x18
+  5e:	06f91163          	bne	s2,a5,c0 <.L42>
+			5e: R_RISCV_BRANCH	.L42
+  62:	5605                	li	a2,-31
+  64:	45fd                	li	a1,31
+  66:	00000097          	auipc	ra,0x0
+			66: R_RISCV_CALL	get_data_sat
+			66: R_RISCV_RELAX	*ABS*
+  6a:	000080e7          	jalr	ra # 66 <.L41+0x46>
+  6e:	fc100613          	li	a2,-63
+  72:	01851493          	slli	s1,a0,0x18
+  76:	03f00593          	li	a1,63
+  7a:	8522                	mv	a0,s0
+  7c:	00000097          	auipc	ra,0x0
+			7c: R_RISCV_CALL	get_data_sat
+			7c: R_RISCV_RELAX	*ABS*
+  80:	000080e7          	jalr	ra # 7c <.L41+0x5c>
+  84:	84e1                	srai	s1,s1,0x18
+  86:	01851413          	slli	s0,a0,0x18
+  8a:	4585                	li	a1,1
+  8c:	8526                	mv	a0,s1
+  8e:	00000097          	auipc	ra,0x0
+			8e: R_RISCV_CALL	rxiq_set_reg
+			8e: R_RISCV_RELAX	*ABS*
+  92:	000080e7          	jalr	ra # 8e <.L41+0x6e>
+  96:	8461                	srai	s0,s0,0x18
+  98:	8522                	mv	a0,s0
+  9a:	4581                	li	a1,0
+  9c:	00000097          	auipc	ra,0x0
+			9c: R_RISCV_CALL	rxiq_set_reg
+			9c: R_RISCV_RELAX	*ABS*
+  a0:	000080e7          	jalr	ra # 9c <.L41+0x7c>
+  a4:	009a0023          	sb	s1,0(s4)
+  a8:	00898023          	sb	s0,0(s3)
+  ac:	50b2                	lw	ra,44(sp)
+  ae:	5422                	lw	s0,40(sp)
+  b0:	5492                	lw	s1,36(sp)
+  b2:	5902                	lw	s2,32(sp)
+  b4:	49f2                	lw	s3,28(sp)
+  b6:	4a62                	lw	s4,24(sp)
+  b8:	4ad2                	lw	s5,20(sp)
+  ba:	4b42                	lw	s6,16(sp)
+  bc:	6145                	addi	sp,sp,48
+  be:	8082                	ret
+
+000000c0 <.L42>:
+  c0:	4905                	li	s2,1
+  c2:	bfb9                	j	20 <.L41>
+			c2: R_RISCV_RVC_JUMP	.L41
+=== ROM rxiq_set_reg ===
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+40005214 <rxiq_set_reg>:
+40005214:	1141                	addi	sp,sp,-16
+40005216:	c422                	sw	s0,8(sp)
+40005218:	c606                	sw	ra,12(sp)
+4000521a:	842e                	mv	s0,a1
+4000521c:	03f00593          	li	a1,63
+40005220:	c011                	beqz	s0,40005224 <rxiq_set_reg+0x10>
+40005222:	45fd                	li	a1,31
+40005224:	40b00633          	neg	a2,a1
+40005228:	c83fd0ef          	jal	40002eaa <get_data_sat>
+4000522c:	600a0637          	lui	a2,0x600a0
+40005230:	45062703          	lw	a4,1104(a2) # 600a0450 <SYSTIMER+0x96450>
+40005234:	87aa                	mv	a5,a0
+40005236:	0562                	slli	a0,a0,0x18
+40005238:	8561                	srai	a0,a0,0x18
+4000523a:	c005                	beqz	s0,4000525a <rxiq_set_reg+0x46>
+4000523c:	003f06b7          	lui	a3,0x3f0
+40005240:	07c2                	slli	a5,a5,0x10
+40005242:	8ff5                	and	a5,a5,a3
+40005244:	ffc106b7          	lui	a3,0xffc10
+40005248:	16fd                	addi	a3,a3,-1 # ffc0ffff <LP_WDT+0x9fb5e3ff>
+4000524a:	40b2                	lw	ra,12(sp)
+4000524c:	4422                	lw	s0,8(sp)
+4000524e:	8f75                	and	a4,a4,a3
+40005250:	8fd9                	or	a5,a5,a4
+40005252:	44f62823          	sw	a5,1104(a2)
+40005256:	0141                	addi	sp,sp,16
+40005258:	8082                	ret
+4000525a:	1fc006b7          	lui	a3,0x1fc00
+4000525e:	07da                	slli	a5,a5,0x16
+40005260:	8ff5                	and	a5,a5,a3
+40005262:	e04006b7          	lui	a3,0xe0400
+40005266:	b7cd                	j	40005248 <rxiq_set_reg+0x34>
+
+Disassembly of section .iram1.4:
+=== existing c6_rom_rxiq_set_reg wrapper (phy_cal_leaves.blood) ===
+/// `rxiq_set_reg(a0, a1)` from ROM: clamp a0 to ±31 when a1 != 0 or ±63 when
+/// a1 == 0 via `get_data_sat`; write low 6 bits into 0x600A0450 bits 16..21
+/// for a1 != 0, or bits 22..28 for a1 == 0; return sign-extended low byte.
+pub fn c6_rom_rxiq_set_reg(v: i32, small_range: bool) -> i32 needs { soc.Mmio } {
+    let limit: i32 = if small_range { 31i32 } else { 63i32 }
+    let clamped: i32 = phy_get_data_sat(v, limit, 0i32 - limit)
+    let bytes: u32 = clamped.to_u32()
+    if small_range {
+        let old = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+        let field: u32 = (bytes << 16u32) & 0x003F_0000u32
+        soc.reg_write32(C6_PHY_IQ_SWAP_REG, (old & 0xFFC0_FFFFu32) | field)
+    } else {
+        let old = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+        let field: u32 = (bytes << 22u32) & 0x1FC0_0000u32
+        soc.reg_write32(C6_PHY_IQ_SWAP_REG, (old & 0xE03F_FFFFu32) | field)
+    }
+    let low: u32 = bytes & 0xFFu32
+    if low >= 0x80u32 { low.to_i32() - 256i32 } else { low.to_i32() }
+}

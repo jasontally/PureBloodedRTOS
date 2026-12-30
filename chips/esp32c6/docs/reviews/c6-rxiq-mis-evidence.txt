@@ -1,0 +1,233 @@
+=== libphy rxiq_get_mis_new ===
+
+phy_rx_cal.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.rxiq_get_mis_new:
+
+00000000 <rxiq_get_mis_new>:
+   0:	7179                	addi	sp,sp,-48
+   2:	c65e                	sw	s7,12(sp)
+   4:	00000bb7          	lui	s7,0x0
+			4: R_RISCV_HI20	g_phyFuns
+			4: R_RISCV_RELAX	*ABS*
+   8:	000ba783          	lw	a5,0(s7) # 0 <rxiq_get_mis_new>
+			8: R_RISCV_LO12_I	g_phyFuns
+			8: R_RISCV_RELAX	*ABS*
+   c:	d04a                	sw	s2,32(sp)
+   e:	892e                	mv	s2,a1
+  10:	4585                	li	a1,1
+  12:	00a595b3          	sll	a1,a1,a0
+  16:	0a07a783          	lw	a5,160(a5)
+  1a:	05c2                	slli	a1,a1,0x10
+  1c:	d422                	sw	s0,40(sp)
+  1e:	d226                	sw	s1,36(sp)
+  20:	ce4e                	sw	s3,28(sp)
+  22:	cc52                	sw	s4,24(sp)
+  24:	c85a                	sw	s6,16(sp)
+  26:	c462                	sw	s8,8(sp)
+  28:	8b2a                	mv	s6,a0
+  2a:	81c1                	srli	a1,a1,0x10
+  2c:	4505                	li	a0,1
+  2e:	d606                	sw	ra,44(sp)
+  30:	ca56                	sw	s5,20(sp)
+  32:	89b2                	mv	s3,a2
+  34:	9782                	jalr	a5
+  36:	600a07b7          	lui	a5,0x600a0
+  3a:	4787a703          	lw	a4,1144(a5) # 600a0478 <.L121+0x600a000a>
+  3e:	4847a603          	lw	a2,1156(a5)
+  42:	4807a683          	lw	a3,1152(a5)
+  46:	47c7a783          	lw	a5,1148(a5)
+  4a:	ffeb0593          	addi	a1,s6,-2
+  4e:	40b65633          	sra	a2,a2,a1
+  52:	40b75733          	sra	a4,a4,a1
+  56:	40b6d6b3          	sra	a3,a3,a1
+  5a:	40b7d7b3          	sra	a5,a5,a1
+  5e:	40c70833          	sub	a6,a4,a2
+  62:	00f685b3          	add	a1,a3,a5
+  66:	9732                	add	a4,a4,a2
+  68:	8f95                	sub	a5,a5,a3
+  6a:	02f784b3          	mul	s1,a5,a5
+  6e:	02e706b3          	mul	a3,a4,a4
+  72:	02f79633          	mulh	a2,a5,a5
+  76:	94b6                	add	s1,s1,a3
+  78:	00d4b6b3          	sltu	a3,s1,a3
+  7c:	02e71433          	mulh	s0,a4,a4
+  80:	9432                	add	s0,s0,a2
+  82:	9436                	add	s0,s0,a3
+  84:	02b78533          	mul	a0,a5,a1
+  88:	030706b3          	mul	a3,a4,a6
+  8c:	03071633          	mulh	a2,a4,a6
+  90:	40a68533          	sub	a0,a3,a0
+  94:	00a6b6b3          	sltu	a3,a3,a0
+  98:	02b798b3          	mulh	a7,a5,a1
+  9c:	41160633          	sub	a2,a2,a7
+  a0:	02b70c33          	mul	s8,a4,a1
+  a4:	8e15                	sub	a2,a2,a3
+  a6:	030786b3          	mul	a3,a5,a6
+  aa:	02b71733          	mulh	a4,a4,a1
+  ae:	9c36                	add	s8,s8,a3
+  b0:	00dc36b3          	sltu	a3,s8,a3
+  b4:	030797b3          	mulh	a5,a5,a6
+  b8:	97ba                	add	a5,a5,a4
+  ba:	00f68a33          	add	s4,a3,a5
+  be:	0084e7b3          	or	a5,s1,s0
+  c2:	e399                	bnez	a5,c8 <.L34>
+			c2: R_RISCV_RVC_BRANCH	.L34
+  c4:	4485                	li	s1,1
+  c6:	4401                	li	s0,0
+
+000000c8 <.L34>:
+  c8:	00961793          	slli	a5,a2,0x9
+  cc:	01755593          	srli	a1,a0,0x17
+  d0:	8626                	mv	a2,s1
+  d2:	86a2                	mv	a3,s0
+  d4:	8ddd                	or	a1,a1,a5
+  d6:	0526                	slli	a0,a0,0x9
+  d8:	00000097          	auipc	ra,0x0
+			d8: R_RISCV_CALL	__divdi3
+			d8: R_RISCV_RELAX	*ABS*
+  dc:	000080e7          	jalr	ra # d8 <.L34+0x10>
+  e0:	016c5593          	srli	a1,s8,0x16
+  e4:	0a2a                	slli	s4,s4,0xa
+  e6:	01851a93          	slli	s5,a0,0x18
+  ea:	86a2                	mv	a3,s0
+  ec:	8626                	mv	a2,s1
+  ee:	00ac1513          	slli	a0,s8,0xa
+  f2:	0145e5b3          	or	a1,a1,s4
+  f6:	00000097          	auipc	ra,0x0
+			f6: R_RISCV_CALL	__divdi3
+			f6: R_RISCV_RELAX	*ABS*
+  fa:	000080e7          	jalr	ra # f6 <.L34+0x2e>
+  fe:	01851693          	slli	a3,a0,0x18
+ 102:	418ada93          	srai	s5,s5,0x18
+ 106:	86e1                	srai	a3,a3,0x18
+ 108:	0a85                	addi	s5,s5,1
+ 10a:	0685                	addi	a3,a3,1
+ 10c:	401ada93          	srai	s5,s5,0x1
+ 110:	8685                	srai	a3,a3,0x1
+ 112:	01590023          	sb	s5,0(s2)
+ 116:	00d900a3          	sb	a3,1(s2)
+ 11a:	02098263          	beqz	s3,13e <.L35>
+			11a: R_RISCV_BRANCH	.L35
+ 11e:	600a07b7          	lui	a5,0x600a0
+ 122:	4907a583          	lw	a1,1168(a5) # 600a0490 <.L121+0x600a0022>
+ 126:	1b75                	addi	s6,s6,-3
+ 128:	00000537          	lui	a0,0x0
+			128: R_RISCV_HI20	.LC5
+			128: R_RISCV_RELAX	*ABS*
+ 12c:	8656                	mv	a2,s5
+ 12e:	4165d5b3          	sra	a1,a1,s6
+ 132:	00050513          	mv	a0,a0
+			132: R_RISCV_LO12_I	.LC5
+			132: R_RISCV_RELAX	*ABS*
+ 136:	00000097          	auipc	ra,0x0
+			136: R_RISCV_CALL	phy_printf
+			136: R_RISCV_RELAX	*ABS*
+ 13a:	000080e7          	jalr	ra # 136 <.L34+0x6e>
+
+0000013e <.L35>:
+ 13e:	000ba783          	lw	a5,0(s7)
+			13e: R_RISCV_LO12_I	g_phyFuns
+			13e: R_RISCV_RELAX	*ABS*
+ 142:	5422                	lw	s0,40(sp)
+ 144:	50b2                	lw	ra,44(sp)
+ 146:	5492                	lw	s1,36(sp)
+ 148:	5902                	lw	s2,32(sp)
+ 14a:	49f2                	lw	s3,28(sp)
+ 14c:	4a62                	lw	s4,24(sp)
+ 14e:	4ad2                	lw	s5,20(sp)
+ 150:	4b42                	lw	s6,16(sp)
+ 152:	4bb2                	lw	s7,12(sp)
+ 154:	4c22                	lw	s8,8(sp)
+ 156:	0a47a303          	lw	t1,164(a5)
+ 15a:	6145                	addi	sp,sp,48
+ 15c:	8302                	jr	t1
+=== ROM rom_iq_est_enable ===
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+40005d48 <rom_iq_est_enable>:
+40005d48:	1141                	addi	sp,sp,-16
+40005d4a:	c422                	sw	s0,8(sp)
+40005d4c:	600a0437          	lui	s0,0x600a0
+40005d50:	47042783          	lw	a5,1136(s0) # 600a0470 <SYSTIMER+0x96470>
+40005d54:	f4000737          	lui	a4,0xf4000
+40005d58:	177d                	addi	a4,a4,-1 # f3ffffff <LP_WDT+0x93f4e3ff>
+40005d5a:	8ff9                	and	a5,a5,a4
+40005d5c:	04000737          	lui	a4,0x4000
+40005d60:	c606                	sw	ra,12(sp)
+40005d62:	8fd9                	or	a5,a5,a4
+40005d64:	46f42823          	sw	a5,1136(s0)
+40005d68:	47442783          	lw	a5,1140(s0)
+40005d6c:	ffe80737          	lui	a4,0xffe80
+40005d70:	177d                	addi	a4,a4,-1 # ffe7ffff <LP_WDT+0x9fdce3ff>
+40005d72:	8ff9                	and	a5,a5,a4
+40005d74:	00100737          	lui	a4,0x100
+40005d78:	8fd9                	or	a5,a5,a4
+40005d7a:	46f42a23          	sw	a5,1140(s0)
+40005d7e:	00020737          	lui	a4,0x20
+40005d82:	47442783          	lw	a5,1140(s0)
+40005d86:	1771                	addi	a4,a4,-4 # 1fffc <RvExcFrameSize+0x1ff6c>
+40005d88:	058a                	slli	a1,a1,0x2
+40005d8a:	8df9                	and	a1,a1,a4
+40005d8c:	7701                	lui	a4,0xfffe0
+40005d8e:	070d                	addi	a4,a4,3 # fffe0003 <LP_WDT+0x9ff2e403>
+40005d90:	8ff9                	and	a5,a5,a4
+40005d92:	8ddd                	or	a1,a1,a5
+40005d94:	46b42a23          	sw	a1,1140(s0)
+40005d98:	47442783          	lw	a5,1140(s0)
+40005d9c:	4505                	li	a0,1
+40005d9e:	0017e793          	ori	a5,a5,1
+40005da2:	46f42a23          	sw	a5,1140(s0)
+40005da6:	04b110ef          	jal	400175f0 <ets_delay_us>
+40005daa:	47442783          	lw	a5,1140(s0)
+40005dae:	600a0737          	lui	a4,0x600a0
+40005db2:	0027e793          	ori	a5,a5,2
+40005db6:	46f42a23          	sw	a5,1140(s0)
+40005dba:	4a072783          	lw	a5,1184(a4) # 600a04a0 <SYSTIMER+0x964a0>
+40005dbe:	00f79693          	slli	a3,a5,0xf
+40005dc2:	fe06dce3          	bgez	a3,40005dba <rom_iq_est_enable+0x72>
+40005dc6:	40b2                	lw	ra,12(sp)
+40005dc8:	4422                	lw	s0,8(sp)
+40005dca:	0141                	addi	sp,sp,16
+40005dcc:	8082                	ret
+
+Disassembly of section .iram1.4:
+=== ROM rom_iq_est_disable ===
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+40005dce <rom_iq_est_disable>:
+40005dce:	1141                	addi	sp,sp,-16
+40005dd0:	c422                	sw	s0,8(sp)
+40005dd2:	600a0437          	lui	s0,0x600a0
+40005dd6:	47442783          	lw	a5,1140(s0) # 600a0474 <SYSTIMER+0x96474>
+40005dda:	c606                	sw	ra,12(sp)
+40005ddc:	4505                	li	a0,1
+40005dde:	9bf5                	andi	a5,a5,-3
+40005de0:	46f42a23          	sw	a5,1140(s0)
+40005de4:	00d110ef          	jal	400175f0 <ets_delay_us>
+40005de8:	47442783          	lw	a5,1140(s0)
+40005dec:	40b2                	lw	ra,12(sp)
+40005dee:	9bf9                	andi	a5,a5,-2
+40005df0:	46f42a23          	sw	a5,1140(s0)
+40005df4:	4422                	lw	s0,8(sp)
+40005df6:	0141                	addi	sp,sp,16
+40005df8:	8082                	ret
+
+Disassembly of section .iram1.4:

@@ -1,0 +1,75 @@
+=== ROM rom_pbus_xpd_rx_off (0x400044f6) ===
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+Disassembly of section .text:
+400044f6 <rom_pbus_xpd_rx_off>:
+400044f6:	1141                	addi	sp,sp,-16
+400044f8:	c422                	sw	s0,8(sp)
+400044fa:	40880437          	lui	s0,0x40880
+400044fe:	a0442783          	lw	a5,-1532(s0) # 4087fa04 <rom_phyFuns>
+40004502:	c606                	sw	ra,12(sp)
+40004504:	4601                	li	a2,0
+40004506:	5bfc                	lw	a5,116(a5)
+40004508:	4585                	li	a1,1
+4000450a:	4501                	li	a0,0
+4000450c:	9782                	jalr	a5
+4000450e:	a0442783          	lw	a5,-1532(s0)
+40004512:	4601                	li	a2,0
+40004514:	4585                	li	a1,1
+40004516:	5bfc                	lw	a5,116(a5)
+40004518:	4505                	li	a0,1
+4000451a:	9782                	jalr	a5
+4000451c:	a0442783          	lw	a5,-1532(s0)
+40004520:	4422                	lw	s0,8(sp)
+40004522:	40b2                	lw	ra,12(sp)
+40004524:	0747a303          	lw	t1,116(a5)
+40004528:	4601                	li	a2,0
+4000452a:	4589                	li	a1,2
+4000452c:	4505                	li	a0,1
+4000452e:	0141                	addi	sp,sp,16
+40004530:	8302                	jr	t1
+=== ROM rom_pbus_set_rxgain (0x40004484) ===
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+Disassembly of section .text:
+40004484 <rom_pbus_set_rxgain>:
+40004484:	1141                	addi	sp,sp,-16
+40004486:	c226                	sw	s1,4(sp)
+40004488:	408807b7          	lui	a5,0x40880
+4000448c:	408804b7          	lui	s1,0x40880
+40004490:	ce87a783          	lw	a5,-792(a5) # 4087fce8 <phy_param_rom>
+40004494:	a044a703          	lw	a4,-1532(s1) # 4087fa04 <rom_phyFuns>
+40004498:	c606                	sw	ra,12(sp)
+4000449a:	c422                	sw	s0,8(sp)
+4000449c:	c04a                	sw	s2,0(sp)
+4000449e:	0027c903          	lbu	s2,2(a5)
+400044a2:	00651613          	slli	a2,a0,0x6
+400044a6:	00455793          	srli	a5,a0,0x4
+400044aa:	5b78                	lw	a4,116(a4)
+400044ac:	03f7f793          	andi	a5,a5,63
+400044b0:	1c067613          	andi	a2,a2,448
+400044b4:	842a                	mv	s0,a0
+400044b6:	8e5d                	or	a2,a2,a5
+400044b8:	4589                	li	a1,2
+400044ba:	4505                	li	a0,1
+400044bc:	9702                	jalr	a4
+400044be:	a044a783          	lw	a5,-1532(s1)
+400044c2:	00c45613          	srli	a2,s0,0xc
+400044c6:	8031                	srli	s0,s0,0xc
+400044c8:	881d                	andi	s0,s0,7
+400044ca:	5bfc                	lw	a5,116(a5)
+400044cc:	03867613          	andi	a2,a2,56
+400044d0:	8e41                	or	a2,a2,s0
+400044d2:	04066613          	ori	a2,a2,64
+400044d6:	4585                	li	a1,1
+400044d8:	4501                	li	a0,0
+400044da:	9782                	jalr	a5
+400044dc:	a044a783          	lw	a5,-1532(s1)
+400044e0:	4422                	lw	s0,8(sp)
+400044e2:	40b2                	lw	ra,12(sp)
+400044e4:	4492                	lw	s1,4(sp)
+400044e6:	0747a303          	lw	t1,116(a5)
+400044ea:	864a                	mv	a2,s2
+400044ec:	4902                	lw	s2,0(sp)
+400044ee:	4589                	li	a1,2
+400044f0:	4501                	li	a0,0
+400044f2:	0141                	addi	sp,sp,16
+400044f4:	8302                	jr	t1

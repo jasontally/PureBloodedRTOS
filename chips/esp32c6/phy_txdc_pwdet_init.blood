@@ -1,0 +1,201 @@
+/// Pure-Blood ESP32-C6 `txdc_cal_pwdet_init` from libphy phy_tx_cal.o.
+/// Uses reviewed txdc_cal_pwdet, pbus, pwdet, tone and clock helpers.
+namespace esp32c6
+
+@derive(Copy, Eq, Show)
+pub struct TxdcPwdetInitResult {
+    pub f18e: u16,
+    pub f190: u16,
+    pub f192: u16,
+    pub f194: u16,
+}
+
+/// `txdc_cal_pwdet_init(a0 ignored, a1)` from phy_tx_cal.o. Vendor first
+/// copies phy_param+0xA8/+0xAA/+0xB0/+0xB2 halfwords to +0x18E/+0x190/+0x192/
+/// +0x194; Blood callers supply those four initial dest values explicitly as
+/// f18e_in..f194_in (no global phy_param memory). param_10 must be the
+/// phy_param+0x10 halfword (vendor reads bit4 internally for txdc_cal_pwdet
+/// debug). ROM pbus_debugmode/pbus_workmode load a0=1/0 internally before
+/// slot104, matching force_mode(true/false). Saves
+/// 0x600A081C/0x600A0810, RMW 0x81C low byte=0xF0, 0x810 = (old&0xFFFFF00F)|
+/// 0x780; set_txclk_en(true); rom_en_pwdet; pbus debug mode;
+/// pbus_xpd_tx_off; pbus_xpd_rx_off;
+/// start_tx_tone_step(1,512,120,0,0,0); delay1us; pbus_xpd_tx_on(63,0).
+/// Two passes s6=0/1 over dest pairs (+0x18E,+0x190) then (+0x192,+0x194):
+/// force_test(1,2,index_to_txbbgain(s6)); pass0 calls txdc_cal_pwdet 4 times
+/// with debug=param_10 bit4, accum counts each masked u16, stores
+/// ((sum+2)>>2) low16 for both halves; pass1 calls once and stores result.
+/// If a1==0 cleanup: pbus_set_dco([256;4]); pbus_xpd_tx_off;
+/// start_tx_tone_step(0,128,120,0,0,0); pbus work mode; set_txclk_en(false);
+/// restore 0x81C=(cur&0xFFFFFF00)|saved81C, 0x810=(saved810&0xFF0)|(cur&
+/// 0xFFFFF00F). Returns None if any bounded wait fails (ROM ignores);
+/// txdc_cal_pwdet debug prints omitted there.
+pub fn c6_rom_txdc_cal_pwdet_init(
+        f18e_in: u16,
+        f190_in: u16,
+        f192_in: u16,
+        f194_in: u16,
+        param_10: u16,
+        skip_cleanup: bool,
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<TxdcPwdetInitResult> needs { soc.Mmio } {
+    let ok: bool = true
+    let mut_pairs: [u16; 4] = [f18e_in, f190_in, f192_in, f194_in]
+    let debug: bool = ((param_10.to_u32() >> 4u32) & 1u32) != 0u32
+    let old81c = soc.reg_read32(0x600A_081Cu64)
+    let old810 = soc.reg_read32(0x600A_0810u64)
+    let c81c = soc.reg_read32(0x600A_081Cu64)
+    soc.reg_write32(0x600A_081Cu64, (c81c & 0xFFFF_FF00u32) | 0x0000_00F0u32)
+    let c810 = soc.reg_read32(0x600A_0810u64)
+    soc.reg_write32(0x600A_0810u64, (c810 & 0xFFFF_F00Fu32) | 0x0000_0780u32)
+    c6_phy_set_txclk_en(true)
+    c6_phy_rom_en_pwdet()
+    c6_phy_pbus_force_mode(true, delay_us)
+    if !c6_rom_pbus_xpd_tx_off(max_polls) { ok = false }
+    if !c6_rom_pbus_xpd_rx_off(max_polls) { ok = false }
+    c6_rom_ram_start_tx_tone_step(1u32, 512u32, 120u32, 0u32, 0u32, 0u32)
+    delay_us(1u32)
+    if !c6_rom_pbus_xpd_tx_on(63u32, 0u32, delay_us, max_polls) { ok = false }
+    let pass: u32 = 0u32
+    while pass < 2u32 {
+        let bb: u32 = c6_phy_index_to_txbbgain(pass)
+        if !c6_phy_pbus_force_test(1u32, 2u32, bb, max_polls) { ok = false }
+        let base_idx: u64 = pass.to_u64() * 2u64
+        let mut_pair: [u16; 2] = [mut_pairs[base_idx], mut_pairs[base_idx + 1u64]]
+        if pass == 0u32 {
+            let s3: u32 = 0u32
+            let s2: u32 = 0u32
+            let n: u32 = 0u32
+            while n < 4u32 {
+                let r = c6_rom_txdc_cal_pwdet(mut_pair, debug, delay_us, max_polls)
+                let pair: [u16; 2] = match r {
+                    .Some(v) => v,
+                    .None => { ok = false; mut_pair },
+                }
+                mut_pair = pair
+                s3 = (s3 + pair[0u64].to_u32()) & 0xFFFFu32
+                s2 = (s2 + pair[1u64].to_u32()) & 0xFFFFu32
+                n = n + 1u32
+            }
+            mut_pairs[base_idx] = ((s3 + 2u32) >> 2u32).to_u16()
+            mut_pairs[base_idx + 1u64] = ((s2 + 2u32) >> 2u32).to_u16()
+        } else {
+            let r = c6_rom_txdc_cal_pwdet(mut_pair, debug, delay_us, max_polls)
+            let pair: [u16; 2] = match r {
+                .Some(v) => v,
+                .None => { ok = false; mut_pair },
+            }
+            mut_pairs[base_idx] = pair[0u64]
+            mut_pairs[base_idx + 1u64] = pair[1u64]
+        }
+        pass = pass + 1u32
+    }
+    if !skip_cleanup {
+        if !c6_phy_pbus_set_dco([256u16, 256u16, 256u16, 256u16], max_polls) { ok = false }
+        if !c6_rom_pbus_xpd_tx_off(max_polls) { ok = false }
+        c6_rom_ram_start_tx_tone_step(0u32, 128u32, 120u32, 0u32, 0u32, 0u32)
+        c6_phy_pbus_force_mode(false, delay_us)
+        c6_phy_set_txclk_en(false)
+        let r81c = soc.reg_read32(0x600A_081Cu64)
+        soc.reg_write32(0x600A_081Cu64, (r81c & 0xFFFF_FF00u32) | (old81c & 0x0000_00FFu32))
+        let r810 = soc.reg_read32(0x600A_0810u64)
+        soc.reg_write32(0x600A_0810u64, (old810 & 0x0000_0FF0u32) | (r810 & 0xFFFF_F00Fu32))
+    }
+    if !ok { return .None }
+    .Some(TxdcPwdetInitResult { f18e: mut_pairs[0u64], f190: mut_pairs[1u64], f192: mut_pairs[2u64], f194: mut_pairs[3u64] })
+}
+
+@derive(Copy)
+priv struct TxdcPwdetInitMockState {
+    test_reg: u32,
+    r810: u32,
+    r814: u32,
+    r81c: u32,
+    r914: u32,
+    tone0: u32,
+    tone1: u32,
+    tone2: u32,
+    tone3: u32,
+}
+
+priv service TxdcPwdetInitMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer TxdcPwdetInitMockMmio: soc.Mmio, TxdcPwdetInitMock {
+    let state: std.sync.Shared<std.sync.Mutex<TxdcPwdetInitMockState>> =
+        std.sync.Shared.new_mutex<TxdcPwdetInitMockState>(TxdcPwdetInitMockState {
+            test_reg: 0u32, r810: 0u32, r814: 0x0700_0000u32, r81c: 0u32, r914: 0u32,
+            tone0: 0u32, tone1: 0u32, tone2: 0u32, tone3: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TxdcPwdetInitMockState, u32>(state, |mut s: TxdcPwdetInitMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.test_reg }
+            if addr == 0x600A_0810u64 { return s.r810 }
+            if addr == C6_PHY_PWDET_STATUS_REG { return s.r814 }
+            if addr == 0x600A_081Cu64 { return s.r81c }
+            if addr == C6_PHY_TONE_CFG0_REG { return s.tone0 }
+            if addr == C6_PHY_TONE_CFG1_REG { return s.tone1 }
+            if addr == C6_PHY_TONE_CFG2_REG { return s.tone2 }
+            if addr == C6_PHY_TONE_CFG3_REG { return s.tone3 }
+            if addr == 0x600A_0914u64 { return s.r914 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<TxdcPwdetInitMockState, ()>(state, |mut s: TxdcPwdetInitMockState| {
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.test_reg = value }
+            if addr == 0x600A_0810u64 { s.r810 = value }
+            if addr == C6_PHY_PWDET_STATUS_REG { s.r814 = value }
+            if addr == 0x600A_081Cu64 { s.r81c = value }
+            if addr == C6_PHY_TONE_CFG0_REG { s.tone0 = value }
+            if addr == C6_PHY_TONE_CFG1_REG { s.tone1 = value }
+            if addr == C6_PHY_TONE_CFG2_REG { s.tone2 = value }
+            if addr == C6_PHY_TONE_CFG3_REG { s.tone3 = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<TxdcPwdetInitMockState, ()>(state, |mut s: TxdcPwdetInitMockState| {
+            s.test_reg = 0u32; s.r810 = 0u32; s.r814 = 0x0700_0000u32; s.r81c = 0u32; s.r914 = 0u32
+            s.tone0 = 0u32; s.tone1 = 0u32; s.tone2 = 0u32; s.tone3 = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<TxdcPwdetInitMockState, ()>(state, |mut s: TxdcPwdetInitMockState| {
+            if kind == 0u32 { s.r810 = v }
+            if kind == 1u32 { s.r81c = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<TxdcPwdetInitMockState, u32>(state, |mut s: TxdcPwdetInitMockState| -> u32 {
+            if kind == 0u32 { return s.r810 }
+            if kind == 1u32 { return s.r81c }
+            if kind == 2u32 { return s.tone1 }
+            s.r814
+        })
+    }
+}
+
+priv fn txdcinit_no_delay(_us: u32) {}
+
+test "C6 ROM txdc_cal_pwdet_init zero-tone path" {
+    provide { TxdcPwdetInitMockMmio } {
+        TxdcPwdetInitMock.reset()
+        TxdcPwdetInitMock.set(0u32, 0u32)
+        TxdcPwdetInitMock.set(1u32, 0u32)
+        let r = c6_rom_txdc_cal_pwdet_init(0u16, 0u16, 0u16, 0u16, 0u16, false, txdcinit_no_delay, 4u64)
+        assert r == .Some(TxdcPwdetInitResult { f18e: 3u16, f190: 3u16, f192: 1u16, f194: 1u16 })
+        assert TxdcPwdetInitMock.get(0u32) == 1u32
+        assert TxdcPwdetInitMock.get(1u32) == 0u32
+        TxdcPwdetInitMock.reset()
+        TxdcPwdetInitMock.set(0u32, 0xFFFF_FFFFu32)
+        TxdcPwdetInitMock.set(1u32, 0x1234_5678u32)
+        let r2 = c6_rom_txdc_cal_pwdet_init(0u16, 0u16, 0u16, 0u16, 0u16, false, txdcinit_no_delay, 4u64)
+        assert r2 == .Some(TxdcPwdetInitResult { f18e: 3u16, f190: 3u16, f192: 1u16, f194: 1u16 })
+        assert TxdcPwdetInitMock.get(0u32) == 0xFFFF_FFF1u32
+        assert TxdcPwdetInitMock.get(1u32) == 0x1234_5678u32
+    }
+}

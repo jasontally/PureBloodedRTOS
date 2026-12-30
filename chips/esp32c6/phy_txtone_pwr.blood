@@ -1,0 +1,130 @@
+/// Pure-Blood ESP32-C6 TX tone linear power helpers from ROM:
+/// `txtone_linear_pwr` and `txiq_get_mis_pwr`.
+namespace esp32c6
+
+/// `txtone_linear_pwr` from C6 ROM: runs two measurements; each samples
+/// `get_tone_sar_dout(2)` and `rom_get_sar_sig_ref(tone, ref_a, ref_b)`,
+/// replaces zero second output with 1, computes signed `(out1*1024)/out2`,
+/// accumulates and truncates to signed 16-bit. Blood passes phy_param refs
+/// explicitly and returns None on a tone timeout (ROM ignores failures).
+pub fn c6_rom_txtone_linear_pwr(ref_a: u16, ref_b: u16, delay_us: fn(u32) -> (), max_polls: u64) -> Option<i32> needs { soc.Mmio } {
+    let sum: i32 = 0i32
+    let i: u32 = 0u32
+    while i < 2u32 {
+        let tone = match c6_rom_get_tone_sar_dout(2u32, delay_us, max_polls) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        let pair = c6_rom_get_sar_sig_ref(tone, ref_a, ref_b)
+        let num: i32 = pair[0u64].to_i32()
+        let den_raw: i32 = pair[1u64].to_i32()
+        let den: i32 = if den_raw == 0i32 { 1i32 } else { den_raw }
+        let term: i32 = (num << 10i32) / den
+        let next: i32 = sum.wrapping_add(term)
+        let low: u32 = next.to_u32() & 0xFFFFu32
+        sum = if low >= 0x8000u32 { low.to_i32() - 65536i32 } else { low.to_i32() }
+        i += 1u32
+    }
+    .Some(sum)
+}
+
+/// `txiq_get_mis_pwr(a0,a1,a2,out1,out2)` from ROM: program 0x600A0420 lower
+/// 28 bits from `((-a1)<<10 & 0x3FC00) | (a2>>2) | (a0<<26) | 0x2C0000`
+/// preserving old high nibble; set 0x600A042C low 2 bits to a2&3; delay 2us;
+/// measure `txtone_linear_pwr` into out1; update 0x600A0420 high nibble from
+/// `((~a0)&1) | (a0<<3)` shifted 24 masked 0xF0000000 while keeping
+/// 0xF0FFFFFF (`a0` is shifted in place after the first measurement); delay
+/// 2us; measure into out2. Returns Some([out1,out2]) u16
+/// or None on timeout (Blood addition).
+pub fn c6_rom_txiq_get_mis_pwr(a0: u32, a1: u32, a2: u32, ref_a: u16, ref_b: u16, delay_us: fn(u32) -> (), max_polls: u64) -> Option<[u16; 2]> needs { soc.Mmio } {
+    let neg_a1: u32 = 0u32.wrapping_sub(a1)
+    let cfg: u32 = ((neg_a1 << 10u32) & 0x0003_FC00u32)
+        | ((a2.to_i32() >> 2i32).to_u32())
+        | (a0 << 26u32)
+        | 0x002C_0000u32
+    let old0 = soc.reg_read32(C6_PHY_TONE_CFG1_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG1_REG, (old0 & 0xF000_0000u32) | (cfg & 0x0FFF_FFFFu32))
+    let old1 = soc.reg_read32(C6_PHY_TONE_CFG3_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG3_REG, (old1 & 0xFFFF_FFFCu32) | (a2 & 3u32))
+    delay_us(2u32)
+    let r1 = match c6_rom_txtone_linear_pwr(ref_a, ref_b, delay_us, max_polls) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let hi_bits: u32 = ((((a0 & 1u32) ^ 1u32) | (a0 << 3u32)) << 24u32) & 0xF000_0000u32
+    let old2 = soc.reg_read32(C6_PHY_TONE_CFG1_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG1_REG, (old2 & 0xF0FF_FFFFu32) | hi_bits)
+    delay_us(2u32)
+    let r2 = match c6_rom_txtone_linear_pwr(ref_a, ref_b, delay_us, max_polls) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    .Some([(r1 & 0xFFFFi32).to_u32().to_u16(), (r2 & 0xFFFFi32).to_u32().to_u16()])
+}
+
+@derive(Copy)
+priv struct TxtoneMockState {
+    r420: u32,
+    r42c: u32,
+    writes: u32,
+}
+
+priv service TxtoneMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer TxtoneMockMmio: soc.Mmio, TxtoneMock {
+    let state: std.sync.Shared<std.sync.Mutex<TxtoneMockState>> =
+        std.sync.Shared.new_mutex<TxtoneMockState>(TxtoneMockState { r420: 0u32, r42c: 0u32, writes: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TxtoneMockState, u32>(state, |mut s: TxtoneMockState| -> u32 {
+            if addr == C6_PHY_TONE_CFG1_REG { return s.r420 }
+            if addr == C6_PHY_TONE_CFG3_REG { return s.r42c }
+            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0700_0000u32 }
+            if addr == C6_PHY_SAR_DOUT_BASE_REG + 4u64 { return 100u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<TxtoneMockState, ()>(state, |mut s: TxtoneMockState| {
+            if addr == C6_PHY_TONE_CFG1_REG { s.r420 = value }
+            if addr == C6_PHY_TONE_CFG3_REG { s.r42c = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<TxtoneMockState, ()>(state, |mut s: TxtoneMockState| {
+            s.r420 = 0u32; s.r42c = 0u32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<TxtoneMockState, u32>(state, |mut s: TxtoneMockState| -> u32 {
+            if kind == 0u32 { return s.r420 }
+            if kind == 1u32 { return s.r42c }
+            s.writes
+        })
+    }
+}
+
+priv fn txtone_no_delay(_us: u32) {}
+
+test "C6 ROM txtone_linear_pwr and txiq_get_mis_pwr with fake Mmio" {
+    provide { TxtoneMockMmio } {
+        TxtoneMock.reset()
+        assert c6_rom_txtone_linear_pwr(50u16, 60u16, txtone_no_delay, 4u64) == .Some(18432i32)
+        TxtoneMock.reset()
+        assert c6_rom_txiq_get_mis_pwr(0u32, 0u32, 0u32, 50u16, 60u16, txtone_no_delay, 4u64) == .Some([18432u16, 18432u16])
+        // tone_start sets then clears bit18 of CFG1 (0x420), clearing the cfg bit18 -> 0x280000
+        assert (TxtoneMock.get(0u32) & 0x0FFF_FFFFu32) == 0x0028_0000u32
+        assert (TxtoneMock.get(1u32) & 3u32) == 0u32
+        assert TxtoneMock.get(2u32) > 0u32
+        // a0=0: hi nibble of 0x420 is unchanged (0); full final value.
+        assert TxtoneMock.get(0u32) == 0x0028_0000u32
+        TxtoneMock.reset()
+        assert c6_rom_txiq_get_mis_pwr(2u32, 0u32, 0u32, 50u16, 60u16, txtone_no_delay, 4u64) == .Some([18432u16, 18432u16])
+        // a0=2: ((~2)&1)|(2<<3)=0x11 -> <<24 & 0xF0000000 = 0x10000000
+        assert TxtoneMock.get(0u32) == 0x1028_0000u32
+    }
+}

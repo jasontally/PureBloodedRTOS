@@ -1,0 +1,94 @@
+/// OTA data partition select-entry format and active slot selection.
+///
+/// Each OTA data sector starts with `esp_ota_select_entry_t` (32 bytes):
+/// `ota_seq: u32`, `seq_label: [u8; 20]`, `ota_state: u32`, `crc: u32`, where
+/// `crc` is the CRC-32 (IEEE) of the four little-endian bytes of `ota_seq`.
+/// The two select entries live at offsets 0 and 0x1000 in the OTA data
+/// partition.
+namespace boot
+
+pub const OTA_SELECT_ENTRY_SIZE: u64 = 32
+pub const OTA_DATA_SECTOR_SIZE: u64 = 0x1000
+pub const OTA_SEQ_INVALID: u32 = 0xFFFF_FFFF
+
+pub const OTA_IMG_NEW: u32 = 0x0
+pub const OTA_IMG_PENDING_VERIFY: u32 = 0x1
+pub const OTA_IMG_VALID: u32 = 0x2
+pub const OTA_IMG_INVALID: u32 = 0x3
+pub const OTA_IMG_ABORTED: u32 = 0x4
+pub const OTA_IMG_UNDEFINED: u32 = 0xFFFF_FFFF
+
+/// One OTA select entry.
+@derive(Copy, Eq, Show)
+pub struct OtaSelectEntry {
+    pub ota_seq: u32
+    pub ota_state: u32
+    pub crc: u32
+}
+
+/// Whether `ota_state` makes this entry unselectable.
+pub fn ota_state_invalid(state: u32) -> bool {
+    state == OTA_IMG_INVALID || state == OTA_IMG_ABORTED
+}
+
+/// CRC-32 of the four little-endian bytes of `ota_seq`.
+pub fn ota_select_crc(ota_seq: u32) -> u32 {
+    let bytes: [u8; 4] = [
+        (ota_seq & 0xFFu32).to_u8(),
+        ((ota_seq >> 8u32) & 0xFFu32).to_u8(),
+        ((ota_seq >> 16u32) & 0xFFu32).to_u8(),
+        ((ota_seq >> 24u32) & 0xFFu32).to_u8(),
+    ]
+    std.hash.crc32(bytes)
+}
+
+/// Decodes an OTA select entry from 32 bytes.
+pub fn parse_ota_select_entry(raw: [u8]) -> OtaSelectEntry requires raw.len >= 32 {
+    OtaSelectEntry {
+        ota_seq: u32_at(raw, 0u64)
+        ota_state: u32_at(raw, 24u64)
+        crc: u32_at(raw, 28u64)
+    }
+}
+
+/// Reads one OTA select entry from flash at byte `offset`.
+pub fn read_ota_select_entry(offset: u64) -> OtaSelectEntry needs { Flash } {
+    let raw: [u8; 32] = [0u8; 32]
+    let w: u64 = 0u64
+    while w < 8u64 {
+        put_u32_at(mut raw, w * 4u64, Flash.read_u32(offset + w * 4u64))
+        w += 1u64
+    }
+    parse_ota_select_entry(raw)
+}
+
+/// Whether a select entry is valid: defined sequence, selectable state, and
+/// matching CRC.
+pub fn ota_select_valid(e: OtaSelectEntry) -> bool {
+    e.ota_seq != OTA_SEQ_INVALID
+        && !ota_state_invalid(e.ota_state)
+        && e.crc == ota_select_crc(e.ota_seq)
+}
+
+/// Reads the two OTA select entries at `ota_data_offset` and returns the
+/// active sequence number (higher valid sequence wins).
+pub fn active_ota_seq(ota_data_offset: u64) -> Option<u32> needs { Flash } {
+    let e0: OtaSelectEntry = read_ota_select_entry(ota_data_offset)
+    let e1: OtaSelectEntry =
+        read_ota_select_entry(ota_data_offset + OTA_DATA_SECTOR_SIZE)
+    let v0: bool = ota_select_valid(e0)
+    let v1: bool = ota_select_valid(e1)
+    if v0 && v1 {
+        if e0.ota_seq >= e1.ota_seq { return .Some(e0.ota_seq) } else { return .Some(e1.ota_seq) }
+    }
+    if v0 { return .Some(e0.ota_seq) }
+    if v1 { return .Some(e1.ota_seq) }
+    .None
+}
+
+/// Maps an active OTA sequence number to an app slot index (`(seq - 1) %
+/// app_count`).
+pub fn ota_seq_to_slot(seq: u32, app_count: u64) -> Option<u64> {
+    if seq == 0u32 || seq == OTA_SEQ_INVALID || app_count == 0u64 { return .None }
+    .Some(((seq - 1u32).to_u64()) % app_count)
+}

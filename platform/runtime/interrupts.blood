@@ -1,0 +1,102 @@
+/// Per-core CPU interrupt handler registration and dispatch.
+///
+/// Sources are Xtensa CPU interrupt numbers 0..31. Peripheral interrupt routing
+/// (mapping a peripheral source to a CPU interrupt) belongs to `soc.interrupt`;
+/// this module owns the handler table and enable mask. `InterruptTable` holds
+/// caller-owned state with no hardware side effects; a device layer must sync
+/// enable/disable/clear with the interrupt controller.
+namespace runtime
+
+/// Number of CPU interrupt inputs on each ESP32-S3 core.
+pub const CPU_IRQ_COUNT: u32 = 32u32
+
+/// CPU interrupt used for cross-core yield: `soc.INTR_SOURCE_FROM_CPU_0`/`_1`
+/// (sources 79/80) routed to CPU interrupt 0.
+pub const CROSSCORE_IRQ: u32 = 0u32
+
+/// CPU interrupt for the core 0 tick comparator (`std.port.tick_timer_start`,
+/// CCOMPARE0): Xtensa `XCHAL_TIMER0_INTERRUPT = 6` (level 1, User vector).
+pub const TICK_IRQ_CORE0: u32 = 6u32
+
+/// CPU interrupt for the core 1 tick comparator (`std.port.tick_timer_start`,
+/// CCOMPARE1): Xtensa `XCHAL_TIMER1_INTERRUPT = 15` (level 3, Level3 vector).
+pub const TICK_IRQ_CORE1: u32 = 15u32
+
+/// Whether `source` is a valid CPU interrupt number.
+pub fn irq_valid(source: u32) -> bool {
+    source < CPU_IRQ_COUNT
+}
+
+/// Handler table and enable mask for one core's CPU interrupts.
+pub struct InterruptTable {
+    priv handlers: [Option<fn(u32) -> ()>; 32]
+    priv enabled: u32
+}
+
+/// An empty handler table with every interrupt disabled.
+pub fn InterruptTable.new() -> InterruptTable {
+    InterruptTable { handlers: [.None; 32], enabled: 0u32 }
+}
+
+/// Registers `handler` for `source`. Returns false for an invalid source or
+/// when `source` already has a handler.
+pub fn InterruptTable.register(mut t: InterruptTable, source: u32, handler: fn(u32) -> ()) -> bool {
+    if !irq_valid(source) { return false }
+    let idx: u64 = source.to_u64()
+    if t.handlers[idx] is .Some(_) { return false }
+    t.handlers[idx] = .Some(handler)
+    true
+}
+
+/// Removes the handler for `source` and disables it. Returns true when a
+/// handler was present.
+pub fn InterruptTable.unregister(mut t: InterruptTable, source: u32) -> bool {
+    if !irq_valid(source) { return false }
+    let idx: u64 = source.to_u64()
+    if t.handlers[idx] is .None { return false }
+    t.handlers[idx] = .None
+    t.enabled = t.enabled & ~(1u32 << source)
+    true
+}
+
+/// Whether `source` has a registered handler.
+pub fn InterruptTable.is_registered(t: InterruptTable, source: u32) -> bool {
+    if !irq_valid(source) { return false }
+    t.handlers[source.to_u64()] is .Some(_)
+}
+
+/// Enables `source` in the mask. Returns false for an invalid source.
+pub fn InterruptTable.enable(mut t: InterruptTable, source: u32) -> bool {
+    if !irq_valid(source) { return false }
+    t.enabled = t.enabled | (1u32 << source)
+    true
+}
+
+/// Disables `source`. Returns false for an invalid source.
+pub fn InterruptTable.disable(mut t: InterruptTable, source: u32) -> bool {
+    if !irq_valid(source) { return false }
+    t.enabled = t.enabled & ~(1u32 << source)
+    true
+}
+
+/// Whether `source` is enabled.
+pub fn InterruptTable.is_enabled(t: InterruptTable, source: u32) -> bool {
+    if !irq_valid(source) { return false }
+    (t.enabled & (1u32 << source)) != 0u32
+}
+
+/// Current enable mask.
+pub fn InterruptTable.enabled_mask(t: InterruptTable) -> u32 {
+    t.enabled
+}
+
+/// Invokes the handler for `source` when enabled and registered. Returns true
+/// when a handler ran.
+pub fn InterruptTable.dispatch(t: InterruptTable, source: u32) -> bool {
+    if !irq_valid(source) { return false }
+    if !t.is_enabled(source) { return false }
+    match t.handlers[source.to_u64()] {
+        .Some(handler) => { handler(source); true },
+        .None => false,
+    }
+}

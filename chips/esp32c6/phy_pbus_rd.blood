@@ -1,0 +1,163 @@
+/// Pure-Blood ESP32-C6 pbus readback and loopback helpers from ROM/libphy:
+/// `ram_pbus_rd_addr`, `ram_pbus_rd_shift`, `rom_pbus_rd`, and
+/// `rom_loopback_mode_en`.
+namespace esp32c6
+
+/// `ram_pbus_rd_addr(selector, a1)` from phy_pbus.o: maps selector/a1 to the
+/// pbus register address in 0x600A0914..0x600A0924.
+pub fn c6_phy_pbus_rd_addr(selector: u32, a1: u32) -> u64 {
+    if selector == 0u32 { return 0x600A_0920u64 }
+    if selector == 1u32 { return 0x600A_0914u64 }
+    if selector == 2u32 {
+        if a1 == 1u32 { return 0x600A_0918u64 }
+        return 0x600A_091Cu64
+    }
+    if selector == 3u32 { return 0x600A_091Cu64 }
+    if selector == 4u32 {
+        if a1 == 1u32 { return 0x600A_0920u64 }
+        return 0x600A_0924u64
+    }
+    0x600A_0924u64
+}
+
+/// `ram_pbus_rd_shift(selector, a1)` from phy_pbus.o: maps selector/a1 to the
+/// 9-bit field shift.
+pub fn c6_phy_pbus_rd_shift(selector: u32, a1: u32) -> u32 {
+    if selector > 5u32 { return 0u32 }
+    match selector {
+        0u32 => if a1 == 1u32 { 18u32 } else { 9u32 },
+        1u32 => if a1 == 1u32 { 9u32 } else { 0u32 },
+        2u32 => if a1 == 1u32 { 0u32 } else { 18u32 },
+        3u32 => if a1 == 1u32 { 9u32 } else { 0u32 },
+        4u32 => if a1 == 1u32 { 0u32 } else { 18u32 },
+        _ => 9u32,
+    }
+}
+
+/// `rom_pbus_rd(selector, a1)` from ROM: reads the 32-bit register from
+/// `pbus_rd_addr`, extracts `(reg >> shift) & 0x1FF` using
+/// `pbus_rd_shift`, and returns it truncated to u16.
+pub fn c6_rom_pbus_rd(selector: u32, a1: u32) -> u16 needs { soc.Mmio } {
+    let addr: u64 = c6_phy_pbus_rd_addr(selector, a1)
+    let shift: u32 = c6_phy_pbus_rd_shift(selector, a1)
+    let v: u32 = soc.reg_read32(addr)
+    let mask: u32 = 0x1FFu32 << shift
+    ((v & mask) >> shift).to_u16()
+}
+
+/// `rom_loopback_mode_en(a0)` from ROM: writes block 0x67 reg 0 field bits6..6
+/// to a0 (0/1) via rom_i2c_writeReg_Mask, then calls set_txclk_en(a0) and
+/// set_rxclk_en(a0). Returns false if the I2C write fails (stricter; ROM
+/// ignores the write result).
+pub fn c6_rom_loopback_mode_en(on: bool, max_polls: u64) -> bool needs { soc.Mmio } {
+    let val: u32 = if on { 1u32 } else { 0u32 }
+    // Blood I2C helper convention puts the I2C block address in the host_id slot
+    // (matches existing 0x62/0x6b callers); ROM passes block 0x67 with extra a1=1.
+    let ok = c6_phy_i2c_write_reg_mask(0x67u32, 0u32, 6u32, 6u32, val, max_polls)
+    c6_phy_set_txclk_en(on)
+    c6_rom_set_rxclk_en(on)
+    ok
+}
+
+@derive(Copy)
+priv struct PbusRdMockState {
+    status: u32,
+    regs: [u32; 5],
+    last_cmd: u32,
+    old_byte: u32,
+}
+
+priv service PbusRdMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer PbusRdMockMmio: soc.Mmio, PbusRdMock {
+    let state: std.sync.Shared<std.sync.Mutex<PbusRdMockState>> =
+        std.sync.Shared.new_mutex<PbusRdMockState>(PbusRdMockState {
+            status: 0u32, regs: [0u32, 0u32, 0u32, 0u32, 0u32], last_cmd: 0u32, old_byte: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PbusRdMockState, u32>(state, |mut s: PbusRdMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.status }
+            if addr == 0x600A_0914u64 { return s.regs[0u64] }
+            if addr == 0x600A_0918u64 { return s.regs[1u64] }
+            if addr == 0x600A_091Cu64 { return s.regs[2u64] }
+            if addr == 0x600A_0920u64 { return s.regs[3u64] }
+            if addr == 0x600A_0924u64 { return s.regs[4u64] }
+            if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
+            if addr == C6_PHY_I2C_CTRL_REG { return 0u32 }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                return s.old_byte << 16u32
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PbusRdMockState, ()>(state, |mut s: PbusRdMockState| {
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.status = value }
+            if addr == 0x600A_0914u64 { s.regs[0u64] = value }
+            if addr == 0x600A_0918u64 { s.regs[1u64] = value }
+            if addr == 0x600A_091Cu64 { s.regs[2u64] = value }
+            if addr == 0x600A_0920u64 { s.regs[3u64] = value }
+            if addr == 0x600A_0924u64 { s.regs[4u64] = value }
+            if addr == C6_PHY_I2C_CTRL_REG { return }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                if (value & 0x0100_0000u32) != 0u32 { s.last_cmd = value }
+            }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PbusRdMockState, ()>(state, |mut s: PbusRdMockState| {
+            s.status = 0u32; s.regs = [0u32, 0u32, 0u32, 0u32, 0u32]; s.last_cmd = 0u32; s.old_byte = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<PbusRdMockState, ()>(state, |mut s: PbusRdMockState| {
+            if kind == 0u32 { s.status = v }
+            if kind >= 10u32 && kind < 15u32 { s.regs[(kind - 10u32).to_u64()] = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<PbusRdMockState, u32>(state, |mut s: PbusRdMockState| -> u32 {
+            if kind == 0u32 { return s.status }
+            s.last_cmd
+        })
+    }
+}
+
+test "C6 pbus read address/shift and register extraction" {
+    assert c6_phy_pbus_rd_addr(0u32, 0u32) == 0x600A_0920u64
+    assert c6_phy_pbus_rd_addr(1u32, 0u32) == 0x600A_0914u64
+    assert c6_phy_pbus_rd_addr(2u32, 1u32) == 0x600A_0918u64
+    assert c6_phy_pbus_rd_addr(2u32, 0u32) == 0x600A_091Cu64
+    assert c6_phy_pbus_rd_addr(3u32, 0u32) == 0x600A_091Cu64
+    assert c6_phy_pbus_rd_addr(4u32, 1u32) == 0x600A_0920u64
+    assert c6_phy_pbus_rd_addr(4u32, 0u32) == 0x600A_0924u64
+    assert c6_phy_pbus_rd_addr(9u32, 0u32) == 0x600A_0924u64
+    assert c6_phy_pbus_rd_shift(0u32, 1u32) == 18u32
+    assert c6_phy_pbus_rd_shift(0u32, 0u32) == 9u32
+    assert c6_phy_pbus_rd_shift(1u32, 1u32) == 9u32
+    assert c6_phy_pbus_rd_shift(2u32, 0u32) == 18u32
+    assert c6_phy_pbus_rd_shift(5u32, 0u32) == 9u32
+    assert c6_phy_pbus_rd_shift(6u32, 0u32) == 0u32
+    provide { PbusRdMockMmio } {
+        PbusRdMock.reset()
+        PbusRdMock.set(10u32, 0x0001_2340u32)
+        assert c6_rom_pbus_rd(1u32, 0u32) == 0x0140u16
+        PbusRdMock.set(13u32, (5u32 << 9u32) | 0x1FFu32)
+        assert c6_rom_pbus_rd(0u32, 0u32) == 5u16
+        PbusRdMock.set(11u32, 0x1ABu32)
+        assert c6_rom_pbus_rd(2u32, 1u32) == 0x1ABu16
+        PbusRdMock.set(0u32, 0u32)
+        assert c6_rom_loopback_mode_en(true, 4u64)
+        assert PbusRdMock.get(0u32) == 0x0003_C000u32
+        assert PbusRdMock.get(1u32) == 0x0540_0067u32
+        PbusRdMock.set(0u32, 0xFFFF_FFFFu32)
+        assert c6_rom_loopback_mode_en(false, 4u64)
+        assert PbusRdMock.get(0u32) == 0xFFFC_3FFFu32
+        assert PbusRdMock.get(1u32) == 0x0500_0067u32
+    }
+}

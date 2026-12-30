@@ -1,0 +1,88 @@
+/// Memory-mapped register access and bitfield helpers.
+///
+/// `Mmio` is the hardware access seam. Register helpers in this package only
+/// depend on `Mmio`, so host tests can provide an in-memory layer and the
+/// ESP32-S3 integration provides the live layer over volatile device accesses.
+namespace soc
+
+/// 32-bit memory-mapped register access. Shareable so runtime layers that
+/// need both a shareable service (for example Time/Console) and MMIO can hold
+/// it; callers order accesses with `fence` where needed.
+pub shareable service Mmio {
+    /// Reads the 32-bit register at `addr`.
+    fn read32(addr: u64) -> u32;
+    /// Writes `value` to the 32-bit register at `addr`.
+    fn write32(addr: u64, value: u32);
+    /// Orders device register accesses against each other.
+    fn fence();
+}
+
+/// Reads a 32-bit register.
+pub fn reg_read32(addr: u64) -> u32 needs { Mmio } { Mmio.read32(addr) }
+
+/// Writes a 32-bit register.
+pub fn reg_write32(addr: u64, value: u32) needs { Mmio } { Mmio.write32(addr, value) }
+
+/// Orders device register accesses against each other.
+pub fn reg_fence() needs { Mmio } { Mmio.fence() }
+
+/// Sets every bit in `mask` of the register at `addr`.
+pub fn reg_set_bits(addr: u64, mask: u32) needs { Mmio } {
+    reg_write32(addr, reg_read32(addr) | mask)
+}
+
+/// Clears every bit in `mask` of the register at `addr`.
+pub fn reg_clear_bits(addr: u64, mask: u32) needs { Mmio } {
+    reg_write32(addr, reg_read32(addr) & ~mask)
+}
+
+/// Replaces the bits in `mask` of the register at `addr` with `value & mask`.
+pub fn reg_update_bits(addr: u64, mask: u32, value: u32) needs { Mmio } {
+    reg_write32(addr, (reg_read32(addr) & ~mask) | (value & mask))
+}
+
+/// Polls `addr` up to `max_reads` times for `mask` to become set (or clear
+/// when `want_set` is false). Returns false on timeout.
+pub fn reg_wait_mask(addr: u64, mask: u32, want_set: bool, max_reads: u64) -> bool needs { Mmio } {
+    let i: u64 = 0u64
+    while i < max_reads {
+        let value: u32 = reg_read32(addr)
+        let ok = if want_set { (value & mask) == mask } else { (value & mask) == 0u32 }
+        if ok { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// A bitfield `width` bits wide starting at bit `shift` (LSB is bit 0).
+@derive(Copy, Eq, Show)
+pub struct Field {
+    pub shift: u32
+    pub width: u32
+}
+
+/// Field mask before shifting, with `width` in 1..=32 and `shift + width <= 32`.
+pub fn Field.mask(f: Field) -> u32 requires f.width >= 1 && f.width <= 32 && f.shift <= 32 - f.width {
+    if f.width == 32 { 0xFFFF_FFFFu32 } else { (1u32 << f.width) - 1u32 }
+}
+
+/// Extracts this field from an unshifted register value.
+pub fn Field.get(f: Field, value: u32) -> u32 {
+    (value >> f.shift) & f.mask()
+}
+
+/// Returns `value` with this field replaced by `field_value`.
+pub fn Field.put(f: Field, value: u32, field_value: u32) -> u32 {
+    let mask: u32 = f.mask() << f.shift
+    (value & ~mask) | ((field_value & f.mask()) << f.shift)
+}
+
+/// Reads the register at `addr` and extracts this field.
+pub fn Field.read(f: Field, addr: u64) -> u32 needs { Mmio } {
+    f.get(reg_read32(addr))
+}
+
+/// Replaces this field in the register at `addr`, preserving all other bits.
+pub fn Field.write(f: Field, addr: u64, field_value: u32) needs { Mmio } {
+    reg_write32(addr, f.put(reg_read32(addr), field_value))
+}

@@ -1,0 +1,50 @@
+/// Live boot.BootTarget layer: application control transfer and ROM download recovery.
+namespace esp32s3
+
+/// RTC_CNTL force-download-boot option bit (ESP32-S3 RTC_CNTL_OPTION1_REG bit 0).
+pub const RTC_CNTL_OPTION1_REG: u64 = soc.RTC_CNTL_BASE + 0x12Cu64
+pub const RTC_CNTL_FORCE_DOWNLOAD_BOOT: u32 = 1u32 << 0u32
+
+/// Default application entry stack top (data alias top of internal DRAM, matching
+/// `linker/internal_ram.ld`). Stacks must be data-addressable; 0x4037xxxx is the IRAM bus.
+pub const DEFAULT_APP_STACK_TOP: u32 = 0x3FCF_0000u32
+
+/// Transfers control to an application entry address with a start frame at `stack_top`.
+///
+/// Uses the target context start-frame primitive (`rfe`) so the application starts with interrupts
+/// enabled at level 0 and `a6 = 0`. Does not return on hardware; halts if it ever does.
+pub fn enter_application_with_stack(entry_addr: u32, stack_top: u32)
+    requires stack_top >= 0x3FC8_8000u32 && stack_top <= 0x3FD0_0000u32
+        && (stack_top & 15u32) == 0u32
+{
+    let sp: u32 = std.target.context_prepare(stack_top, entry_addr, 0u32, 0u32)
+    // The word below the start frame is unused scratch for the never-restored save slot.
+    let saved: u32 = std.port.interrupt_save()
+    std.target.context_switch(sp - 4u32, sp)
+    std.port.interrupt_restore(saved)
+    std.port.halt()
+}
+
+/// Transfers control to an application entry address using the default internal-SRAM stack top.
+pub fn enter_application(entry_addr: u32) {
+    enter_application_with_stack(entry_addr, DEFAULT_APP_STACK_TOP)
+}
+
+/// Arms the ROM USB/UART download recovery path and resets the chip.
+pub fn recover_to_rom() needs { soc.Mmio } {
+    soc.reg_set_bits(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT)
+    soc.reset_system()
+    // Software reset normally takes effect immediately; halt if it returns.
+    std.port.halt()
+}
+
+/// Live `boot.BootTarget` service.
+pub layer BootTarget.Live: boot.BootTarget needs { soc.Mmio } {
+    fn enter(entry_addr: u32) {
+        enter_application(entry_addr)
+    }
+
+    fn recover() {
+        recover_to_rom()
+    }
+}

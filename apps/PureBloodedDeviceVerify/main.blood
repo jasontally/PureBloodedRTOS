@@ -1,0 +1,706 @@
+namespace purebloodeddeviceverify
+
+// Display DMA window owner: esp32c6.C6_DISPLAY_DMA_BASE in gdma.blood (reserved
+// by PureBloodedESP32C6/linker/esp32c6.ld). Descriptor buffer first, then rows.
+priv const DISPLAY_DMA_DESC_ADDR: u64 = esp32c6.C6_DISPLAY_DMA_BASE
+priv const DISPLAY_DMA_ROW_ADDR: u64 = esp32c6.C6_DISPLAY_DMA_BASE + 0x100u64
+priv const DISPLAY_BATCH_ROWS: u32 = 16u32
+// Unused tail of the 16 KiB display DMA window (rows end by 0x3900 for the
+// largest supported 448-wide panel): BLE TX/RX PDU buffers.
+priv const BLE_TX_BUF_ADDR: u64 = esp32c6.C6_DISPLAY_DMA_BASE + 0x3900u64
+priv const BLE_RX_BUF_ADDR: u64 = esp32c6.C6_DISPLAY_DMA_BASE + 0x3A00u64
+
+priv fn put(s: str) needs { soc.Mmio } {
+    esp32c6.usb_serial_jtag_write_bytes(s)
+}
+
+priv fn put_u64(v: u64) needs { soc.Mmio } {
+    esp32c6.usb_serial_jtag_write_u64(v)
+}
+
+priv fn ble_delay_us(us: u32) {
+    let start: u32 = 0u32
+    let first: bool = true
+    let waited: bool = false
+    while !waited {
+        std.hw.mmio_write32(0x6000_A004u64, 1u32 << 30u32)
+        let i: u32 = 0u32
+        while i < 1000u32 {
+            if (std.hw.mmio_read32(0x6000_A004u64) & (1u32 << 29u32)) != 0u32 { break }
+            i += 1u32
+        }
+        let lo: u32 = std.hw.mmio_read32(0x6000_A044u64)
+        if first {
+            start = lo
+            first = false
+        } else if lo.wrapping_sub(start) >= us * 16u32 {
+            waited = true
+        }
+    }
+}
+
+priv fn ble_mac_tx_adv() -> bool needs { soc.Mmio } {
+    let pdu: [u8; 25] = [0u8; 25]
+    if !ble_adv_pdu(mut pdu[0..25u64]) { return false }
+    let _ = esp32c6.c6_systimer_init()
+    esp32c6.c6_modem_phy_enable()
+    esp32c6.c6_bt_modem_clock_enable()
+    esp32c6.c6_bt_reset_baseband()
+    esp32c6.c6_bt_reset_mac()
+    esp32c6.c6_btbb_enable_four_writes()
+    if !esp32c6.c6_rfpll_set_freq(0xF962u32, 1u32, 0i32, 1u32, ble_delay_us, 100u64) { return false }
+    if !esp32c6.c6_ble_radio_init(BLE_TX_BUF_ADDR, BLE_RX_BUF_ADDR, 0x0Du32) { return false }
+    if !esp32c6.c6_ble_write_buffer(BLE_TX_BUF_ADDR, pdu) { return false }
+    esp32c6.c6_ble_tx_one(37u32, 200_000u64)
+}
+
+priv fn copy_dma_rows(buf: [u8], bytes: u64) needs { soc.Mmio } {
+    let words: u64 = bytes / 4u64
+    for w in 0..words {
+        let o = w * 4u64
+        let word: u32 = buf[o].to_u32()
+            | (buf[o + 1u64].to_u32() << 8u32)
+            | (buf[o + 2u64].to_u32() << 16u32)
+            | (buf[o + 3u64].to_u32() << 24u32)
+        soc.reg_write32(DISPLAY_DMA_ROW_ADDR + w * 4u64, word)
+    }
+}
+
+priv fn draw_screen(l: VerifyLayout, s: State) needs { bsp.Display, soc.Mmio } fails { bsp.BoardError } {
+    // Stream rows in 16-row batches through the SPI2 GDMA display path; the
+    // continuous command+DMA transaction keeps hardware CS low for the panel.
+    let rb: u64 = l.width.to_u64() * 2u64
+    let buf = std.Vec.filled<u8>(rb * DISPLAY_BATCH_ROWS.to_u64(), 0u8)
+    let y: u32 = 0u32
+    while y + 1u32 < l.height {
+        let n: u32 = if y + DISPLAY_BATCH_ROWS <= l.height { DISPLAY_BATCH_ROWS } else { l.height - y }
+        let i: u32 = 0u32
+        while i < n {
+            let off: u64 = i.to_u64() * rb
+            render_row(l, s, y + i, mut buf[off..off + rb])
+            i += 1u32
+        }
+        let bytes: u64 = n.to_u64() * rb
+        copy_dma_rows(buf[0..bytes], bytes)
+        bsp.Display.draw_rows_dma(y, y + n, DISPLAY_DMA_ROW_ADDR, bytes, DISPLAY_DMA_DESC_ADDR)?
+        y += n
+    }
+    // Ceiling: CO5300 needs 2-row minimum windows; all supported panels have
+    // even heights (448, 360), so n is even and bytes is a multiple of 4.
+}
+
+priv fn safe_draw(l: VerifyLayout, s: State) -> bool needs { bsp.Display, soc.Mmio } {
+    try { draw_screen(l, s)?; true } catch {
+        bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+    }
+}
+
+priv fn amp(on: bool) -> bool needs { bsp.Audio } {
+    try { bsp.Audio.set_amplifier(on)?; true } catch {
+        bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+    }
+}
+
+priv fn set_volume(percent: u32) -> bool needs { drivers.I2c } {
+    try { waveshare_esp32c6_touch_amoled_1_8.audio_set_volume(percent)?; true } catch {
+        bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+    }
+}
+
+priv fn set_mute(mute: bool) -> bool needs { drivers.I2c } {
+    try { waveshare_esp32c6_touch_amoled_1_8.audio_set_mute(mute)?; true } catch {
+        bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+    }
+}
+
+priv fn play_chunk(samples: [i16]) -> bool needs { drivers.I2s } {
+    try { waveshare_esp32c6_touch_amoled_1_8.audio_play(samples)?; true } catch {
+        bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+    }
+}
+
+priv fn capture_and_measure(mut samples: [i16]) -> MicMetrics needs { drivers.I2s, soc.Mmio, runtime.Time } {
+    let captured = try { waveshare_esp32c6_touch_amoled_1_8.audio_capture(mut samples)?; true } catch {
+        bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+    }
+    if !captured {
+        MicMetrics { peak: 0u32, nonzero: 0u32, sumsq: 0u64, ok: false }
+    } else {
+        mic_metrics(samples)
+    }
+}
+
+/// Tone test: decodes the embedded 100 Hz..16 kHz 48 kHz FLAC sweep companion with
+/// the first-party pure-Blood `flac` package and plays the PCM at volume 50
+/// with the amplifier on. Waits for NS4150B startup before playback and always
+/// restores mute + volume 0 + amplifier off before returning.
+priv fn run_tone() -> (bool, bool) needs { bsp.Audio, drivers.I2c, drivers.I2s, runtime.Time } {
+    let samples: [i16; 1020] = [0i16; 1020]
+    let unmuted = set_mute(false)
+    let volume = set_volume(50u32)
+    let amp_ok = if unmuted && volume { amp(true) } else { false }
+    let ok: bool = amp_ok
+    if amp_ok {
+        let decoded = try { Option<flac.Audio>.Some(flac.decode(sweep_flac(), 150_000u64)?) } catch {
+            flac.Error.Truncated | flac.Error.Malformed | flac.Error.ChecksumMismatch | flac.Error.Unsupported | flac.Error.OutputTooLarge | flac.Error.InvalidInput => Option<flac.Audio>.None,
+        }
+        match decoded {
+            Option.Some(au) => {
+                runtime.delay_ms(150u64)
+                let total_frames = au.pcm_le.len() / 2u64
+                let pos: u64 = 0u64
+                while pos < total_frames && ok {
+                    let n = if total_frames - pos > 510u64 { 510u64 } else { total_frames - pos }
+                    let f: u64 = 0u64
+                    while f < n {
+                        let idx = (pos + f) * 2u64
+                        let lo = au.pcm_le[idx].to_i32()
+                        let hi = au.pcm_le[idx + 1u64].to_i32()
+                        let raw = (hi << 8i32) | lo
+                        let signed = if raw >= 32768i32 { raw - 65536i32 } else { raw }
+                        let v = signed.to_i16()
+                        samples[f * 2u64] = v
+                        samples[f * 2u64 + 1u64] = v
+                        f += 1u64
+                    }
+                    if !play_chunk(samples) { ok = false }
+                    pos += n
+                }
+            }
+            Option.None => { ok = false }
+        }
+    }
+    let amp_off = amp(false)
+    let volume_zero = set_volume(0u32)
+    let muted = set_mute(true)
+    (ok, amp_off && volume_zero && muted)
+}
+
+priv fn no_motion_sample() -> Option<bsp.MotionSample> { .None }
+
+priv fn update_motion(s: State) -> State needs { bsp.Motion, soc.Mmio } {
+    let out = s
+    let sample = try { Option<bsp.MotionSample>.Some(bsp.Motion.read()?) } catch {
+        bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => no_motion_sample()
+    }
+    out.motion_runs += 1u32
+    out.dirty = true
+    match sample {
+        Option.Some(m) => {
+            out.ax_mg = m.ax_mg
+            out.ay_mg = m.ay_mg
+            out.az_mg = m.az_mg
+            out.gx_dps = m.gx_dps
+            out.gy_dps = m.gy_dps
+            out.gz_dps = m.gz_dps
+            out.motion_error = false
+            out.motion_ok = motion_magnitude_ok(m.ax_mg, m.ay_mg, m.az_mg)
+            put("motion ax="); put_i32(m.ax_mg); put(" ay="); put_i32(m.ay_mg); put(" az="); put_i32(m.az_mg)
+            put(" gx="); put_i32(m.gx_dps); put(" gy="); put_i32(m.gy_dps); put(" gz="); put_i32(m.gz_dps)
+            put(" ok="); put(if out.motion_ok { "1" } else { "0" }); put("\r\n")
+        }
+        Option.None => {
+            if !out.motion_error { put("motion read failed\r\n") }
+            out.motion_error = true
+            out.motion_ok = false
+        }
+    }
+    out
+}
+
+priv fn put_i32(v: i32) needs { soc.Mmio } {
+    if v < 0i32 {
+        esp32c6.usb_serial_jtag_write_bytes("-")
+        esp32c6.usb_serial_jtag_write_u64((0i32 - v).to_u64())
+    } else {
+        esp32c6.usb_serial_jtag_write_u64(v.to_u64())
+    }
+}
+
+priv fn dispatch(s: State, l: VerifyLayout) -> State needs { bsp.Audio, bsp.Motion, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio } {
+    let action: Action = s.pending
+    let out: State = clear_action(s)
+    match action {
+        .None => ()
+        .Mic => {
+            let samples: [i16; 2046] = [0i16; 2046]
+            let m = capture_and_measure(mut samples)
+            out = apply_mic_result(out, m.ok, m.peak, m.nonzero, m.sumsq)
+            put("mic runs="); put_u64(out.mic_runs.to_u64())
+            put(" peak="); put_u64(out.mic_peak.to_u64())
+            put(" nonzero="); put_u64(out.mic_nonzero.to_u64())
+            put(" sumsq="); put_u64(out.mic_sumsq)
+            put(" ok="); put(if out.mic_ok { "1" } else { "0" })
+            put("\r\n")
+        }
+        .Tone => {
+            let (ok, restored) = run_tone()
+            out = apply_tone_done(out, ok)
+            put("tone runs="); put_u64(out.tone_runs.to_u64())
+            put(" ok="); put(if ok { "1" } else { "0" })
+            put(" silent_restored="); put(if restored { "1" } else { "0" })
+            put("\r\n")
+        }
+        .TouchSim => {
+            let hits = sim_touch_check(l)
+            out = apply_touch_sim(out, hits)
+            put("touch_sim runs="); put_u64(out.touch_sim_runs.to_u64())
+            put(" hits="); put_u64(hits.to_u64())
+            put(" ok="); put(if out.touch_sim_ok { "1" } else { "0" })
+            put("\r\n")
+        }
+        .RegisterStart => {
+            out = start_registration(out)
+            put("reg_start points="); put_u64(REG_POINTS.to_u64())
+            put(" tol="); put_u64(REG_TOL.to_u64())
+            put("\r\n")
+        }
+        .RegTap => {
+            let idx: u32 = out.reg_index
+            let x: i32 = out.last_x
+            let y: i32 = out.last_y
+            let t = reg_target(l, idx)
+            out = apply_reg_tap(out, l, x, y)
+            put("reg point="); put_u64((idx + 1u32).to_u64())
+            put(" target=("); put_u64(t.x.to_u64()); put(","); put_u64(t.y.to_u64())
+            put(") touch=("); put_u64(x.to_u64()); put(","); put_u64(y.to_u64())
+            put(") err="); put_u64(out.reg_last_err.to_u64())
+            put(" max="); put_u64(out.reg_max_err.to_u64())
+            put("\r\n")
+            if out.reg_index >= REG_POINTS {
+                put("reg_done taps="); put_u64(out.reg_taps.to_u64())
+                put(" max="); put_u64(out.reg_max_err.to_u64())
+                put(" ok="); put(if out.reg_ok { "1" } else { "0" })
+                put("\r\n")
+            }
+        }
+        .Back => {
+            out = back_to_menu(out)
+            put("back_to_menu\r\n")
+        }
+        .WifiOpen => {
+            out = open_wifi(out)
+            put("wifi_open ssid_len="); put_u64(out.wifi_ssid_len.to_u64())
+            put(" pass_len="); put_u64(out.wifi_pass_len.to_u64())
+            put("\r\n")
+        }
+        .BleOpen => {
+            out = open_ble(out)
+            put("ble_open pairs="); put_u64(out.ble_pairs.to_u64())
+            put("\r\n")
+        }
+        .WifiScan => {
+            out = apply_wifi_scan(out, false)
+            let pkt: [u8; 43] = [0u8; 43]
+            let crc = wifi_probe_request(6u32, mut pkt[0..43u64])
+            put("wifi scan pdu=1 len="); put_u64(WIFI_PROBE_PACKET_LEN)
+            put(" ch=6 crc="); put_u64(crc.to_u64())
+            put(" ok=0 backend=missing scans="); put_u64(out.wifi_scans.to_u64())
+            put("\r\n")
+        }
+        .WifiConnect => {
+            out = apply_wifi_connect(out, false)
+            put("wifi connect ok=0 backend=missing ssid_len="); put_u64(out.wifi_ssid_len.to_u64())
+            put(" pass_len="); put_u64(out.wifi_pass_len.to_u64())
+            put(" tries="); put_u64(out.wifi_attempts.to_u64())
+            put("\r\n")
+        }
+        .BleAdv => {
+            let mac_ok = ble_mac_tx_adv()
+            out = apply_ble_advertise(out, false)
+            put("ble adv pdu=1 len="); put_u64(BLE_ADV_PDU_LEN)
+            put(" mac="); put_u64(if mac_ok { 1u64 } else { 0u64 })
+            put(" ok=0 backend="); put(if mac_ok { "mac-event" } else { "missing" })
+            put("\r\n")
+        }
+        .BlePair => {
+            out = apply_ble_pair(out, false, 0u32)
+            put("ble pair ok=0 backend=missing pairs="); put_u64(out.ble_pairs.to_u64())
+            put("\r\n")
+        }
+        .MotionOpen => {
+            out = open_motion(out)
+            let init_ok = try { bsp.Motion.init()?; true } catch {
+                bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+            }
+            if init_ok {
+                out = update_motion(out)
+            } else {
+                out.motion_runs += 1u32
+                out.motion_ok = false
+                out.motion_error = true
+                out.dirty = true
+                put("motion init failed\r\n")
+            }
+        }
+    }
+    out
+}
+
+
+@derive(Copy, Eq, Show)
+pub struct UartCommand {
+    pub kind: u32
+    pub x: i32
+    pub y: i32
+    pub down: u32
+}
+
+priv fn uart_bad() -> UartCommand {
+    UartCommand { kind: 0u32, x: 0i32, y: 0i32, down: 0u32 }
+}
+
+priv fn uart_skip_spaces(line: [u8], len: u64, i0: u64) -> u64 {
+    let i: u64 = i0
+    while i < len && line[i] == ' ' { i += 1u64 }
+    i
+}
+
+priv fn uart_parse_num(line: [u8], len: u64, i0: u64) -> (u64, u64, bool) {
+    let v: u64 = 0u64
+    let i: u64 = i0
+    let start: u64 = i
+    let over: bool = false
+    while i < len {
+        let c: u8 = line[i]
+        if c < '0' || c > '9' { break }
+        if v > 65535u64 {
+            over = true
+        } else {
+            v = v * 10u64 + (c - '0').to_u64()
+            if v > 65535u64 { over = true }
+        }
+        i += 1u64
+    }
+    (v, i, i > start && !over)
+}
+
+priv fn uart_trailing_space(line: [u8], len: u64, i: u64) -> bool {
+    uart_skip_spaces(line, len, i) == len
+}
+
+/// Parses `T x y down`, `P x y`, `S`, or `H` from a UART command line.
+pub fn parse_uart_command(line: [u8], len: u64) -> UartCommand {
+    if len == 0u64 { return uart_bad() }
+    let op: u8 = line[0]
+    if op == 'L' {
+        if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
+        return UartCommand { kind: 5u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
+    if op == 'S' {
+        if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
+        return UartCommand { kind: 3u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
+    if op == 'H' {
+        if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
+        return UartCommand { kind: 4u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
+    if op != 'T' && op != 'P' { return uart_bad() }
+    let i0 = uart_skip_spaces(line, len, 1u64)
+    let (xv, i1, ok1) = uart_parse_num(line, len, i0)
+    let i2 = uart_skip_spaces(line, len, i1)
+    let (yv, i3, ok2) = uart_parse_num(line, len, i2)
+    if !ok1 || !ok2 { return uart_bad() }
+    if op == 'P' {
+        if !uart_trailing_space(line, len, i3) { return uart_bad() }
+        return UartCommand { kind: 2u32, x: xv.to_i32(), y: yv.to_i32(), down: 0u32 }
+    }
+    let i4 = uart_skip_spaces(line, len, i3)
+    let (dv, i5, ok3) = uart_parse_num(line, len, i4)
+    if !ok3 || !uart_trailing_space(line, len, i5) { return uart_bad() }
+    UartCommand { kind: 1u32, x: xv.to_i32(), y: yv.to_i32(), down: dv.to_u32() }
+}
+
+/// Loads the Blood LP-core self-test image on first use, starts the LP core
+/// through PMU, then proves liveness by observing its shared counter advance.
+priv fn lp_core_check() -> (bool, u32, u32) needs { soc.Mmio } {
+    let c1: u32 = 0u32
+    let c2: u32 = 0u32
+    let ok: bool = false
+    let attempt: u32 = 0u32
+    while attempt < 2u32 {
+        c1 = esp32c6.lp_core_counter()
+        c2 = c1
+        let polls: u64 = 0u64
+        while polls < 2_000_000u64 && c2 == c1 {
+            c2 = esp32c6.lp_core_counter()
+            polls += 1u64
+        }
+        ok = esp32c6.lp_core_marker() == esp32c6.C6_LP_MARKER_MAGIC && c2 != c1
+        if ok { break }
+        // Missing marker or a stalled counter: reload and retrigger once.
+        esp32c6.lp_core_load_words(LP_CORE_WORDS[0..LP_CORE_WORD_COUNT])
+        esp32c6.lp_core_start()
+        let _ = esp32c6.lp_core_wait_marker(5_000_000u64)
+        attempt += 1u32
+    }
+    (ok, c1, c2)
+}
+
+priv fn screen_code(s: Screen) -> u64 {
+    match s {
+        .Menu => 0u64,
+        .Registration => 1u64,
+        .Wifi => 2u64,
+        .Ble => 3u64,
+        .Motion => 4u64,
+    }
+}
+
+/// Applies one host UART command over the same touch shim/state machine as
+/// real touch, redraws if needed, and prints an ack with latency in microseconds
+/// from the first command byte to ack (`us`) and the display draw portion
+/// (`draw_us`).
+priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: VerifyLayout) -> State needs { bsp.Audio, bsp.Motion, bsp.Display, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio } {
+    let cmd = parse_uart_command(line, len)
+    let st: State = s
+    let t0: u64 = if rx_t0 == 0u64 { runtime.now_ns() } else { rx_t0 }
+    if cmd.kind == 0u32 {
+        put("err bad_cmd\r\n")
+        return st
+    }
+    if cmd.kind == 4u32 {
+        put("ack help cmd=touch|tap|status|lp|help\r\n")
+        return st
+    }
+    if cmd.kind == 5u32 {
+        let l0 = runtime.now_ns()
+        let (ok, _c1, c2) = lp_core_check()
+        let us: u64 = (runtime.now_ns() - l0) / 1000u64
+        put("ack lp ok="); put(if ok { "1" } else { "0" })
+        put(" counter="); put_u64(c2.to_u64())
+        put(" us="); put_u64(us); put("\r\n")
+        return st
+    }
+    if cmd.kind == 3u32 {
+        let us: u64 = (runtime.now_ns() - t0) / 1000u64
+        put("ack status screen="); put_u64(screen_code(st.screen))
+        put(" frame="); put_u64(st.frame.to_u64())
+        put(" us="); put_u64(us); put("\r\n")
+        return st
+    }
+    if cmd.x < 0i32 || cmd.y < 0i32 || cmd.x >= l.width.to_i32() || cmd.y >= l.height.to_i32() {
+        put("err bad_touch\r\n")
+        return st
+    }
+    if cmd.kind == 1u32 && cmd.down > 1u32 {
+        put("err bad_down\r\n")
+        return st
+    }
+    let out: State = st
+    if cmd.kind == 1u32 {
+        let input = if cmd.down == 1u32 {
+            InputEvent.Down { x: cmd.x, y: cmd.y }
+        } else {
+            InputEvent.Up { x: cmd.x, y: cmd.y }
+        }
+        out = step(out, input, l)
+        out = dispatch(out, l)
+    } else {
+        out = step(out, InputEvent.Down { x: cmd.x, y: cmd.y }, l)
+        out = dispatch(out, l)
+        out = step(out, InputEvent.Up { x: cmd.x, y: cmd.y }, l)
+        out = dispatch(out, l)
+    }
+    let draw_us: u64 = 0u64
+    if out.dirty {
+        let d0 = runtime.now_ns()
+        let _ = safe_draw(l, out)
+        let d1 = runtime.now_ns()
+        draw_us = (d1 - d0) / 1000u64
+        out = mark_clean(out)
+    }
+    let us: u64 = (runtime.now_ns() - t0) / 1000u64
+    if cmd.kind == 1u32 {
+        put("ack touch x="); put_u64(cmd.x.to_u64())
+        put(" y="); put_u64(cmd.y.to_u64())
+        put(" down="); put_u64(cmd.down.to_u64())
+    } else {
+        put("ack tap x="); put_u64(cmd.x.to_u64())
+        put(" y="); put_u64(cmd.y.to_u64())
+    }
+    put(" us="); put_u64(us)
+    put(" draw_us="); put_u64(draw_us)
+    put("\r\n")
+    out
+}
+
+pub fn main() -> u8 {
+    let cfg = purebloodedrtos.Config { number_of_cores: 1u32, enable_timers: false }
+    purebloodedrtos.init(cfg)
+    let verify = purebloodedrtos.spawn("verify", 4096u32, 2u32, 0u32, 0i32, verify_task)
+    if verify == 0u32 { return 1u8 }
+    purebloodedrtos.start(1000u32)
+    0u8
+}
+
+priv fn verify_task(_arg: u32) {
+    provide {
+        esp32c6.Mmio.Live, esp32c6.I2c.C6, esp32c6.Gpio.C6, esp32c6.Spi.C6,
+        drivers.LcdPanel.Esp32, esp32c6.Time.C6, esp32c6.Console.UsbSerialJtag,
+        esp32c6.I2s.C6,
+        waveshare_esp32c6_touch_amoled_1_8.Display,
+        waveshare_esp32c6_touch_amoled_1_8.Touch,
+        waveshare_esp32c6_touch_amoled_1_8.Audio,
+        waveshare_esp32c6_touch_amoled_1_8.Backlight,
+        waveshare_esp32c6_touch_amoled_1_8.Board,
+        waveshare_esp32c6_touch_amoled_1_8.Motion,
+    } {
+        put("\r\n=== DEVICE VERIFY ===\r\n")
+        let board_ok = try { bsp.Board.init()?; true } catch {
+            bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+        }
+        if !board_ok { put("board init failed\r\n"); return }
+        let w: u32 = bsp.Display.width()
+        let h: u32 = bsp.Display.height()
+        if w < 200u32 || h < 200u32 || w > 448u32 || (h % 2u32) != 0u32 {
+            put("panel unsupported: width 200..448 and even height >= 200\r\n")
+            return
+        }
+        put("screen="); put_u64(w.to_u64()); put("x"); put_u64(h.to_u64()); put("\r\n")
+        let l = layout_for(w, h)
+        let st = initial()
+        let drawn_boot = safe_draw(l, st)
+        if !drawn_boot { put("draw failed\r\n"); return }
+
+        // Silent boot self-test through the same touch shim + state machine:
+        // simulated taps on MIC and TOUCH only. Tone and registration wait for
+        // real user taps.
+        let mp = tile_center(l.mic)
+        let tp = tile_center(l.touch)
+        st = step(st, .Down { x: mp.x, y: mp.y }, l)
+        st = step(st, .Up { x: mp.x, y: mp.y }, l)
+        st = dispatch(st, l)
+        st = step(st, .Down { x: tp.x, y: tp.y }, l)
+        st = step(st, .Up { x: tp.x, y: tp.y }, l)
+        st = dispatch(st, l)
+        let _ = safe_draw(l, st)
+        put("sim_mic peak="); put_u64(st.mic_peak.to_u64())
+        put(" nonzero="); put_u64(st.mic_nonzero.to_u64())
+        put(" ok="); put(if st.mic_ok { "1" } else { "0" })
+        put("\r\n")
+        put("sim_touch hits="); put_u64(st.hits.to_u64())
+        put(" ok="); put(if st.touch_sim_ok { "1" } else { "0" })
+        put("\r\n")
+        put("silent=1\r\n")
+        let flac_ok: bool = try {
+            let au = flac.decode(sweep_flac(), 150_000u64)?
+            au.format.sample_rate == 48000u32 && au.format.channels == 1u8 && au.pcm_le.len() == 86_400u64
+        } catch {
+            flac.Error.Truncated | flac.Error.Malformed | flac.Error.ChecksumMismatch | flac.Error.Unsupported | flac.Error.OutputTooLarge | flac.Error.InvalidInput => false,
+        }
+        put("flac_sweep="); put(if flac_ok { "1" } else { "0" }); put("\r\n")
+        // Canonical owners: esp32c6.C6_PHY_BT_FILTER_REG (0x600A0900) and
+        // esp32c6.C6_PHY_RFRX_SAT_CTRL_REG (0x600A705C) in rf.blood.
+        let rf_bt = soc.reg_read32(0x600A_0900u64)
+        let rf_sat = soc.reg_read32(0x600A_705Cu64)
+        put("rf_bt="); put_u64(rf_bt.to_u64())
+        put(" rf_sat="); put_u64(rf_sat.to_u64()); put("\r\n")
+        let (lp_ok, _lp_c1, lp_c2) = lp_core_check()
+        put("lp_core="); put(if lp_ok { "1" } else { "0" })
+        put(" lp_counter="); put_u64(lp_c2.to_u64()); put("\r\n")
+        // Modem/PHY power+clock enable, then BT baseband v2 init; readbacks
+        // prove the PHY/BB writes are no longer masked.
+        esp32c6.c6_modem_phy_enable()
+        esp32c6.c6_bt_bb_v2_init()
+        let bb2008 = soc.reg_read32(0x600A_2008u64)
+        let bb2018 = soc.reg_read32(0x600A_2018u64)
+        put("bt_bb_init="); put(if bb2008 != 0u32 && bb2018 != 0u32 { "1" } else { "0" })
+        put(" bb2008="); put_u64(bb2008.to_u64())
+        put(" bb2018="); put_u64(bb2018.to_u64()); put("\r\n")
+        let ble_mac_ok = ble_mac_tx_adv()
+        put("ble_mac_tx="); put(if ble_mac_ok { "1" } else { "0" }); put("\r\n")
+
+        let tracker = bsp.TouchTracker.new(w.to_i32() - 1i32, h.to_i32() - 1i32)
+        let touch_err_logged = false
+        let line: [u8; 48] = [0u8; 48]
+        let line_len: u64 = 0u64
+        let rx_t0: u64 = 0u64
+        let discarding: bool = false
+        st = mark_clean(st)
+        while true {
+            st = step(st, .Tick, l)
+            if st.screen is .Motion && (st.frame % 20u32) == 0u32 {
+                st = update_motion(st)
+            }
+            let tev = try { bsp.Touch.poll(mut tracker)? } catch {
+                bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => {
+                    if !touch_err_logged { put("touch error\r\n"); touch_err_logged = true }
+                    Option<bsp.TouchEvent>.None
+                }
+            }
+            match tev {
+                Option.Some(ev) => {
+                    let input = match ev.phase {
+                        bsp.TouchPhase.Down => InputEvent.Down { x: ev.point.x, y: ev.point.y }
+                        bsp.TouchPhase.Move => InputEvent.Move { x: ev.point.x, y: ev.point.y }
+                        bsp.TouchPhase.Up => InputEvent.Up { x: ev.point.x, y: ev.point.y }
+                    }
+                    st = step(st, input, l)
+                    st = dispatch(st, l)
+                }
+                Option.None => ()
+            }
+            let reading: bool = true
+            while reading {
+                match esp32c6.usb_serial_jtag_try_read_byte() {
+                    Option.Some(b) => {
+                        if b == '\r' {
+                            ()
+                        } else if b == '\n' {
+                            if discarding {
+                                discarding = false
+                            } else if line_len > 0u64 {
+                                st = handle_uart_command(line[0..line_len], line_len, rx_t0, st, l)
+                            }
+                            line_len = 0u64
+                            rx_t0 = 0u64
+                        } else if discarding {
+                            ()
+                        } else if line_len < 48u64 {
+                            if line_len == 0u64 { rx_t0 = runtime.now_ns() }
+                            line[line_len] = b
+                            line_len += 1u64
+                        } else {
+                            line_len = 0u64
+                            rx_t0 = 0u64
+                            discarding = true
+                            put("err line_long\r\n")
+                        }
+                    }
+                    Option.None => { reading = false }
+                }
+            }
+            if st.dirty {
+                let _ = safe_draw(l, st)
+                st = mark_clean(st)
+            }
+            purebloodedrtos.delay(1u32)
+        }
+    }
+}
+
+test "uart command parser handles touch tap status and rejects bad lines" {
+    let t: [u8; 11] = ['T', ' ', '1', '2', '3', ' ', '4', '5', '6', ' ', '1']
+    let c = parse_uart_command(t[0..11u64], 11u64)
+    assert c.kind == 1u32 && c.x == 123i32 && c.y == 456i32 && c.down == 1u32
+    let p: [u8; 5] = ['P', ' ', '7', ' ', '9']
+    let c2 = parse_uart_command(p[0..5u64], 5u64)
+    assert c2.kind == 2u32 && c2.x == 7i32 && c2.y == 9i32
+    let st: [u8; 2] = ['S', ' ']
+    assert parse_uart_command(st[0..2u64], 2u64).kind == 3u32
+    let h: [u8; 2] = ['H', ' ']
+    assert parse_uart_command(h[0..2u64], 2u64).kind == 4u32
+    let lp: [u8; 2] = ['L', ' ']
+    assert parse_uart_command(lp[0..2u64], 2u64).kind == 5u32
+    let z: [u8; 2] = ['Z', ' ']
+    assert parse_uart_command(z[0..2u64], 2u64).kind == 0u32
+    let bad: [u8; 4] = ['T', ' ', '1', ' ']
+    assert parse_uart_command(bad[0..4u64], 4u64).kind == 0u32
+    let big: [u8; 26] = ['T', ' ', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', ' ', '1', ' ', '1']
+    assert parse_uart_command(big[0..26u64], 26u64).kind == 0u32
+    let wrapx: [u8; 14] = ['P', ' ', '4', '2', '9', '4', '9', '6', '7', '3', '0', '1', ' ', '5']
+    assert parse_uart_command(wrapx[0..14u64], 14u64).kind == 0u32
+    let wrapd: [u8; 16] = ['T', ' ', '1', ' ', '2', ' ', '4', '2', '9', '4', '9', '6', '7', '2', '9', '7']
+    assert parse_uart_command(wrapd[0..16u64], 16u64).kind == 0u32
+}

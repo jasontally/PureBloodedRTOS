@@ -1,0 +1,189 @@
+/// Pure-Blood ESP32-C6 TX DC calibration from libphy phy_tx_cal.o:
+/// `txdc_cal_new`.
+pub const C6_PHY_TXDC_CTRL_REG: u64 = 0x600A_0418u64
+
+namespace esp32c6
+
+/// `txdc_cal_new(out4)` from phy_tx_cal.o: 12-step binary/iterative TX DC
+/// search. Initializes out[2]=out[3]=0x100, calls force_test(2,2,0x100),
+/// (3,2,0x100), set_txclk_en(1), tone step (1,600,120,0,0,0); each of 12
+/// iterations writes DAC candidates via force_test, toggles control bits in
+/// 0x600A0418 and waits (bounded) for status bit22, updates two 16-bit
+/// candidates using control bits 29 and 28 with step size 124->63->32->17->
+/// 9->5->3->2->1, accumulates iterations 8..11, averages (acc+2)>>2, writes
+/// final DACs, clears bits0/1, and calls tone step (0,600,120,0,0,0).
+/// Returns [out0,out1,0x100,0x100] as u16 or None on bounded timeout
+/// (ROM waits unbounded; cleanup clears bits then returns None).
+pub fn c6_rom_txdc_cal_new(delay_us: fn(u32) -> (), max_polls: u64) -> Option<[u16; 4]> needs { soc.Mmio } {
+    let ok = true
+    if !c6_phy_pbus_force_test(2u32, 2u32, 0x100u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(3u32, 2u32, 0x100u32, max_polls) { ok = false }
+    if !ok {
+        let v0 = soc.reg_read32(C6_PHY_TXDC_CTRL_REG)
+        soc.reg_write32(C6_PHY_TXDC_CTRL_REG, v0 & 0xFFFF_FFFDu32)
+        let v0b = soc.reg_read32(C6_PHY_TXDC_CTRL_REG)
+        soc.reg_write32(C6_PHY_TXDC_CTRL_REG, v0b & 0xFFFF_FFFEu32)
+        return .None
+    }
+    c6_phy_set_txclk_en(true)
+    c6_rom_ram_start_tx_tone_step(1u32, 600u32, 120u32, 0u32, 0u32, 0u32)
+    let out2: u16 = 0x100u16
+    let out3: u16 = 0x100u16
+    let s2_acc: i32 = 0i32
+    let s0_acc: i32 = 0i32
+    let step: u32 = 124u32
+    let s1_cur: i32 = 256i32
+    let s8: i32 = 256i32
+    let idx: u32 = 0u32
+    while idx < 12u32 {
+        // force_test uses previous s8 (a2 tracked) and s1 values.
+        if !c6_phy_pbus_force_test(3u32, 1u32, (s8.to_u32() & 0xFFFFu32), max_polls) { ok = false }
+        if !c6_phy_pbus_force_test(2u32, 1u32, (s1_cur.to_u32() & 0xFFFFu32), max_polls) { ok = false }
+        delay_us(2u32)
+        let r0 = soc.reg_read32(C6_PHY_TXDC_CTRL_REG)
+        soc.reg_write32(C6_PHY_TXDC_CTRL_REG, r0 | 2u32)
+        let r1 = soc.reg_read32(C6_PHY_TXDC_CTRL_REG)
+        soc.reg_write32(C6_PHY_TXDC_CTRL_REG, r1 & 0xFFFF_FFFEu32)
+        let r2 = soc.reg_read32(C6_PHY_TXDC_CTRL_REG)
+        soc.reg_write32(C6_PHY_TXDC_CTRL_REG, r2 | 1u32)
+        let seen: bool = false
+        let polls: u64 = 0u64
+        while polls < max_polls {
+            let rp = soc.reg_read32(C6_PHY_TXDC_CTRL_REG)
+            if (rp & 0x0040_0000u32) != 0u32 { seen = true; break }
+            polls += 1u64
+        }
+        if !seen {
+            let v1 = soc.reg_read32(C6_PHY_TXDC_CTRL_REG)
+            soc.reg_write32(C6_PHY_TXDC_CTRL_REG, v1 & 0xFFFF_FFFDu32)
+            let v1b = soc.reg_read32(C6_PHY_TXDC_CTRL_REG)
+            soc.reg_write32(C6_PHY_TXDC_CTRL_REG, v1b & 0xFFFF_FFFEu32)
+            return .None
+        }
+        let r3 = soc.reg_read32(C6_PHY_TXDC_CTRL_REG)
+        let step16: u32 = (step & 0xFFFFu32)
+        let s1_cand: i32 = if ((r3 >> 29u32) & 1u32) != 0u32 {
+            let d = s1_cur - step16.to_i32()
+            let d16_u = d.to_u32() & 0xFFFFu32
+            let d16_s = if d16_u >= 0x8000u32 { d16_u.to_i32() - 65536i32 } else { d16_u.to_i32() }
+            if d16_s < 0i32 { 0i32 } else { d16_s }
+        } else {
+            let sum = s1_cur + step16.to_i32()
+            let sum_u = sum.to_u32() & 0xFFFFu32
+            let sum16 = if sum_u >= 0x8000u32 { sum_u.to_i32() - 65536i32 } else { sum_u.to_i32() }
+            if sum16 > 511i32 { 511i32 } else { sum16 }
+        }
+        let s1_next: i32 = {
+            let u = s1_cand.to_u32() & 0xFFFFu32;
+            if u >= 0x8000u32 { u.to_i32() - 65536i32 } else { u.to_i32() }
+        }
+        let a2_next_bit16: i32 = if (r3 & 0x1000_0000u32) != 0u32 {
+            let diff = s8 - step16.to_i32()
+            let d16 = diff.to_u32() & 0xFFFFu32
+            let d16s = if d16 >= 0x8000u32 { d16.to_i32() - 65536i32 } else { d16.to_i32() }
+            if d16s < 0i32 { 0i32 } else { d16s }
+        } else {
+            let sum = s8 + step16.to_i32()
+            let sum_u = sum.to_u32() & 0xFFFFu32
+            let sum16 = if sum_u >= 0x8000u32 { sum_u.to_i32() - 65536i32 } else { sum_u.to_i32() }
+            if sum16 > 511i32 { 511i32 } else { sum16 }
+        }
+        let a2_next: i32 = {
+            let u = a2_next_bit16.to_u32() & 0xFFFFu32;
+            if u >= 0x8000u32 { u.to_i32() - 65536i32 } else { u.to_i32() }
+        }
+        let step_next: u32 = if step == 2u32 { 1u32 } else { (step >> 1u32) + 1u32 }
+        if idx > 7u32 {
+            let u2 = (s2_acc + s1_next) & 0xFFFFi32
+            let n2 = if u2 >= 0x8000i32 { u2 - 65536i32 } else { u2 }
+            let u0 = (s0_acc + a2_next) & 0xFFFFi32
+            let n0 = if u0 >= 0x8000i32 { u0 - 65536i32 } else { u0 }
+            s2_acc = n2
+            s0_acc = n0
+        }
+        // advance state (s8 becomes zext16 of previous a2 for next iteration)
+        let prev_a2_u: u32 = a2_next.to_u32() & 0xFFFFu32
+        s8 = prev_a2_u.to_i32()
+        s1_cur = s1_next
+        step = step_next
+        idx += 1u32
+    }
+    let avg_s2_u: i32 = ((s2_acc + 2i32) >> 2i32) & 0xFFFFi32
+    let avg_s0_u: i32 = ((s0_acc + 2i32) >> 2i32) & 0xFFFFi32
+    let avg_s2: u16 = avg_s2_u.to_u32().to_u16()
+    let avg_s0: u16 = avg_s0_u.to_u32().to_u16()
+    if !c6_phy_pbus_force_test(3u32, 1u32, avg_s0.to_u32(), max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(2u32, 1u32, avg_s2.to_u32(), max_polls) { ok = false }
+    let c0 = soc.reg_read32(C6_PHY_TXDC_CTRL_REG)
+    soc.reg_write32(C6_PHY_TXDC_CTRL_REG, c0 & 0xFFFF_FFFDu32)
+    let c1 = soc.reg_read32(C6_PHY_TXDC_CTRL_REG)
+    soc.reg_write32(C6_PHY_TXDC_CTRL_REG, c1 & 0xFFFF_FFFEu32)
+    c6_rom_ram_start_tx_tone_step(0u32, 600u32, 120u32, 0u32, 0u32, 0u32)
+    if !ok { return .None }
+    .Some([avg_s2, avg_s0, out2, out3])
+}
+
+@derive(Copy)
+priv struct TxdcMockState {
+    r418: u32,
+    writes: u32,
+}
+
+priv service TxdcMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer TxdcMockMmio: soc.Mmio, TxdcMock {
+    let state: std.sync.Shared<std.sync.Mutex<TxdcMockState>> =
+        std.sync.Shared.new_mutex<TxdcMockState>(TxdcMockState { r418: 0x0040_0000u32, writes: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TxdcMockState, u32>(state, |mut s: TxdcMockState| -> u32 {
+            if addr == C6_PHY_TXDC_CTRL_REG { return s.r418 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<TxdcMockState, ()>(state, |mut s: TxdcMockState| {
+            if addr == C6_PHY_TXDC_CTRL_REG { s.r418 = value; s.writes += 1u32 }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<TxdcMockState, ()>(state, |mut s: TxdcMockState| {
+            s.r418 = 0x0040_0000u32; s.writes = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<TxdcMockState, ()>(state, |mut s: TxdcMockState| {
+            if kind == 0u32 { s.r418 = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<TxdcMockState, u32>(state, |mut s: TxdcMockState| -> u32 {
+            if kind == 0u32 { return s.r418 }
+            s.writes
+        })
+    }
+}
+
+priv fn txdc_no_delay(_us: u32) {}
+
+test "C6 ROM txdc_cal_new monotonic search path with fake Mmio" {
+    provide { TxdcMockMmio } {
+        TxdcMock.reset()
+        assert c6_rom_txdc_cal_new(txdc_no_delay, 4u64) == .Some([0x01FFu16, 0x01FFu16, 0x0100u16, 0x0100u16])
+        TxdcMock.reset()
+        TxdcMock.set(0u32, 0x0040_0000u32)
+        let r = c6_rom_txdc_cal_new(txdc_no_delay, 4u64)
+        assert r == .Some([0x01FFu16, 0x01FFu16, 0x0100u16, 0x0100u16])
+        assert TxdcMock.get(1u32) > 0u32
+        TxdcMock.reset()
+        TxdcMock.set(0u32, 0x2041_0000u32)
+        assert c6_rom_txdc_cal_new(txdc_no_delay, 4u64) == .Some([0u16, 0x01FFu16, 0x0100u16, 0x0100u16])
+        TxdcMock.reset()
+        TxdcMock.set(0u32, 0x1041_0000u32)
+        assert c6_rom_txdc_cal_new(txdc_no_delay, 4u64) == .Some([0x01FFu16, 0u16, 0x0100u16, 0x0100u16])
+    }
+}

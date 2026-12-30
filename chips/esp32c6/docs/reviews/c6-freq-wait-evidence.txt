@@ -1,0 +1,89 @@
+=== libphy phy_wait_freq_set_busy_new (.iram1) ===
+00000296 <phy_wait_freq_set_busy_new>:
+ 296:	600ad7b7          	lui	a5,0x600ad
+ 29a:	4394                	lw	a3,0(a5)
+ 29c:	1141                	addi	sp,sp,-16
+ 29e:	c422                	sw	s0,8(sp)
+ 2a0:	c606                	sw	ra,12(sp)
+ 2a2:	4401                	li	s0,0
+ 2a4:	600a0737          	lui	a4,0x600a0
+ 2a8:	600ad637          	lui	a2,0x600ad
+ 2ac:	3e800593          	li	a1,1000
+000002b0 <.L28>:
+ 2b0:	0cc72783          	lw	a5,204(a4) # 600a00cc <freq_i2c_data_write_new+0x6009fbe8>
+ 2b4:	1007f793          	andi	a5,a5,256
+ 2b8:	e395                	bnez	a5,2dc <.L29>
+			2b8: R_RISCV_RVC_BRANCH	.L29
+ 2ba:	421c                	lw	a5,0(a2)
+ 2bc:	4405                	li	s0,1
+ 2be:	8f95                	sub	a5,a5,a3
+ 2c0:	fef5f8e3          	bgeu	a1,a5,2b0 <.L28>
+			2c0: R_RISCV_BRANCH	.L28
+ 2c4:	00000097          	auipc	ra,0x0
+			2c4: R_RISCV_CALL	freq_module_resetn
+			2c4: R_RISCV_RELAX	*ABS*
+ 2c8:	000080e7          	jalr	ra # 2c4 <.L28+0x14>
+ 2cc:	00000537          	lui	a0,0x0
+			2cc: R_RISCV_HI20	.LC0
+			2cc: R_RISCV_RELAX	*ABS*
+ 2d0:	00050513          	mv	a0,a0
+			2d0: R_RISCV_LO12_I	.LC0
+			2d0: R_RISCV_RELAX	*ABS*
+ 2d4:	00000097          	auipc	ra,0x0
+			2d4: R_RISCV_CALL	phy_printf
+			2d4: R_RISCV_RELAX	*ABS*
+ 2d8:	000080e7          	jalr	ra # 2d4 <.L28+0x24>
+000002dc <.L29>:
+ 2dc:	8522                	mv	a0,s0
+ 2de:	40b2                	lw	ra,12(sp)
+ 2e0:	4422                	lw	s0,8(sp)
+ 2e2:	0141                	addi	sp,sp,16
+ 2e4:	8082                	ret
+=== libphy phy_dis_hw_set_freq_new (.iram1) ===
+000002e6 <phy_dis_hw_set_freq_new>:
+ 2e6:	600a06b7          	lui	a3,0x600a0
+ 2ea:	0c06a783          	lw	a5,192(a3) # 600a00c0 <freq_i2c_data_write_new+0x6009fbdc>
+ 2ee:	e8000737          	lui	a4,0xe8000
+ 2f2:	177d                	addi	a4,a4,-1 # e7ffffff <freq_i2c_data_write_new+0xe7fffb1b>
+ 2f4:	1141                	addi	sp,sp,-16
+ 2f6:	8ff9                	and	a5,a5,a4
+ 2f8:	10000737          	lui	a4,0x10000
+ 2fc:	c606                	sw	ra,12(sp)
+ 2fe:	8fd9                	or	a5,a5,a4
+ 300:	0cf6a023          	sw	a5,192(a3)
+ 304:	4509                	li	a0,2
+ 306:	00000097          	auipc	ra,0x0
+			306: R_RISCV_CALL	ets_delay_us
+			306: R_RISCV_RELAX	*ABS*
+ 30a:	000080e7          	jalr	ra # 306 <phy_dis_hw_set_freq_new+0x20>
+ 30e:	00000097          	auipc	ra,0x0
+			30e: R_RISCV_CALL	phy_wait_freq_set_busy_new
+			30e: R_RISCV_RELAX	*ABS*
+ 312:	000080e7          	jalr	ra # 30e <phy_dis_hw_set_freq_new+0x28>
+ 316:	c901                	beqz	a0,326 <.L33>
+			316: R_RISCV_RVC_BRANCH	.L33
+ 318:	40b2                	lw	ra,12(sp)
+ 31a:	4551                	li	a0,20
+ 31c:	0141                	addi	sp,sp,16
+ 31e:	00000317          	auipc	t1,0x0
+			31e: R_RISCV_CALL	ets_delay_us
+			31e: R_RISCV_RELAX	*ABS*
+ 322:	00030067          	jr	t1 # 31e <phy_dis_hw_set_freq_new+0x38>
+00000326 <.L33>:
+ 326:	40b2                	lw	ra,12(sp)
+ 328:	0141                	addi	sp,sp,16
+ 32a:	8082                	ret
+=== libphy phy_dis_hw_set_freq_1 (.iram1) ===
+0000037c <phy_dis_hw_set_freq_1>:
+ 37c:	1141                	addi	sp,sp,-16
+ 37e:	c606                	sw	ra,12(sp)
+ 380:	00000097          	auipc	ra,0x0
+			380: R_RISCV_CALL	phy_wait_freq_set_busy
+			380: R_RISCV_RELAX	*ABS*
+ 384:	000080e7          	jalr	ra # 380 <phy_dis_hw_set_freq_1+0x4>
+ 388:	40b2                	lw	ra,12(sp)
+ 38a:	0141                	addi	sp,sp,16
+ 38c:	00000317          	auipc	t1,0x0
+			38c: R_RISCV_CALL	phy_dis_hw_set_freq_reg
+			38c: R_RISCV_RELAX	*ABS*
+ 390:	00030067          	jr	t1 # 38c <phy_dis_hw_set_freq_1+0x10>

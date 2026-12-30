@@ -1,0 +1,83 @@
+/// QMI8658C 6-axis IMU on I2C0 (address 0x6B).
+namespace esp32c6
+
+pub const QMI8658_ADDR: u8 = 0x6Bu8
+pub const QMI8658_WHO_AM_I: u8 = 0x05u8
+
+pub const QMI8658_REG_WHO_AM_I: u8 = 0x00u8
+pub const QMI8658_REG_CTRL1: u8 = 0x02u8
+pub const QMI8658_REG_CTRL2: u8 = 0x03u8
+pub const QMI8658_REG_CTRL3: u8 = 0x04u8
+pub const QMI8658_REG_CTRL7: u8 = 0x08u8
+pub const QMI8658_REG_AX_L: u8 = 0x35u8
+
+// CTRL1: ADDR_AI=1 (auto-increment), BE=0 (little-endian).
+pub const QMI8658_CTRL1_VALUE: u8 = 0x40u8
+// CTRL2: accelerometer ±8 g, 896.8 Hz (6DOF ODR).
+pub const QMI8658_CTRL2_VALUE: u8 = 0x23u8
+// CTRL3: gyroscope ±512 dps, 896.8 Hz.
+pub const QMI8658_CTRL3_VALUE: u8 = 0x53u8
+// CTRL7: enable gyroscope (bit 1) and accelerometer (bit 0).
+pub const QMI8658_CTRL7_VALUE: u8 = 0x03u8
+
+@derive(Copy, Eq, Show)
+pub enum MotionError {
+    I2c
+    WrongChip
+}
+
+@derive(Copy, Eq, Show)
+pub struct MotionSample {
+    pub ax: i16
+    pub ay: i16
+    pub az: i16
+    pub gx: i16
+    pub gy: i16
+    pub gz: i16
+}
+
+pub fn qmi8658_who_am_i(port: u8) -> u8 needs { drivers.I2c } fails { MotionError } {
+    try { drivers.read_reg(port, QMI8658_ADDR, QMI8658_REG_WHO_AM_I)? } catch { _ => fail .I2c }
+}
+
+/// Verifies QMI8658 identity and enables accelerometer + gyroscope.
+pub fn qmi8658_init(port: u8) needs { drivers.I2c, runtime.Time } fails { MotionError } {
+    if qmi8658_who_am_i(port)? != QMI8658_WHO_AM_I { fail .WrongChip }
+    let _ = try { drivers.write_reg(port, QMI8658_ADDR, QMI8658_REG_CTRL1, QMI8658_CTRL1_VALUE)? } catch { _ => fail .I2c }
+    let _ = try { drivers.write_reg(port, QMI8658_ADDR, QMI8658_REG_CTRL2, QMI8658_CTRL2_VALUE)? } catch { _ => fail .I2c }
+    let _ = try { drivers.write_reg(port, QMI8658_ADDR, QMI8658_REG_CTRL3, QMI8658_CTRL3_VALUE)? } catch { _ => fail .I2c }
+    let _ = try { drivers.write_reg(port, QMI8658_ADDR, QMI8658_REG_CTRL7, QMI8658_CTRL7_VALUE)? } catch { _ => fail .I2c }
+    runtime.delay_ms(50u64)
+}
+
+priv fn qmi8658_le(lo: u8, hi: u8) -> i16 {
+    (((hi.to_u16() << 8u16) | lo.to_u16()).to_i32()).to_i16()
+}
+
+pub fn qmi8658_decode(buf: [u8; 12]) -> MotionSample {
+    MotionSample {
+        ax: qmi8658_le(buf[0], buf[1])
+        ay: qmi8658_le(buf[2], buf[3])
+        az: qmi8658_le(buf[4], buf[5])
+        gx: qmi8658_le(buf[6], buf[7])
+        gy: qmi8658_le(buf[8], buf[9])
+        gz: qmi8658_le(buf[10], buf[11])
+    }
+}
+
+/// Reads one consecutive 12-byte accelerometer + gyroscope sample.
+pub fn qmi8658_read(port: u8) -> MotionSample needs { drivers.I2c } fails { MotionError } {
+    let addr: [u8; 1] = [QMI8658_REG_AX_L]
+    let buf: [u8; 12] = [0u8; 12]
+    let _ = try { drivers.I2c.write_read(port, QMI8658_ADDR, addr, mut buf)? } catch { _ => fail .I2c }
+    qmi8658_decode(buf)
+}
+
+test "QMI8658 decodes little-endian 6-axis sample" {
+    let s = qmi8658_decode([
+        0x00u8, 0x04u8, 0x00u8, 0xFCu8, 0xFFu8, 0x0Fu8,
+        0x40u8, 0x00u8, 0xC0u8, 0xFFu8, 0x80u8, 0x01u8,
+    ])
+    assert s.ax == 1024i16 && s.ay == -1024i16 && s.az == 4095i16
+    assert s.gx == 64i16 && s.gy == -64i16 && s.gz == 384i16
+}

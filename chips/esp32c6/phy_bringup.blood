@@ -1,0 +1,299 @@
+/// Pure-Blood ESP32-C6 PHY bring-up helpers from `libphy.a` (phy_pbus.o,
+/// phy_rfpll.o) and ROM `rom.phy` used by `rf_init`: SAR2 init code, pbus
+/// debug/force-test register clearing, and RF PLL CHGP calibration.
+namespace esp32c6
+
+pub const C6_PHY_PBUS_FORCE_MODE_REG: u64 = 0x600A_090Cu64
+pub const C6_PHY_PBUS_FORCE_TEST_REG: u64 = 0x600A_0904u64
+pub const C6_PHY_PBUS_FORCE_STATUS_REG: u64 = 0x600A_0910u64
+pub const C6_PHY_MODEM_SYSCON_CLK_CONF1_REG: u64 = 0x600A_981Cu64
+pub const C6_PHY_TOP_REG_2C: u64 = 0x600A_702Cu64
+
+/// `i2c_sar2_init_code(code)` from ROM: block 0x69 reg 4 low nibble gets
+/// `(code >> 8)`, then block 0x69 reg 3 gets `code` low byte. The ROM ignores
+/// I2C write results; this returns false early on a failed write (documented
+/// stricter behavior).
+pub fn c6_phy_i2c_sar2_init_code(code: u32, max_polls: u64) -> bool needs { soc.Mmio } {
+    if !c6_phy_i2c_write_reg_mask(0x69u32, 4u32, 3u32, 0u32, (code >> 8u32) & 0xFFu32, max_polls) { return false }
+    c6_phy_i2c_write_reg(0x69u32, 3u32, code & 0xFFu32, max_polls)
+}
+
+/// `ram_pbus_force_mode(debug)` from phy_pbus.o, also reached via the ROM
+/// `pbus_debugmode` (debug=true) and `pbus_workmode` (debug=false) wrappers.
+pub fn c6_phy_pbus_force_mode(debug: bool, delay_us: fn(u32) -> ()) needs { soc.Mmio } {
+    if debug {
+        let a = soc.reg_read32(C6_PHY_PBUS_FORCE_MODE_REG)
+        soc.reg_write32(C6_PHY_PBUS_FORCE_MODE_REG, a & 0xF7FF_FFFFu32)
+        let b = soc.reg_read32(C6_PHY_PBUS_FORCE_TEST_REG)
+        soc.reg_write32(C6_PHY_PBUS_FORCE_TEST_REG, b | 1u32)
+        return
+    }
+    let c = soc.reg_read32(C6_PHY_PBUS_FORCE_TEST_REG)
+    soc.reg_write32(C6_PHY_PBUS_FORCE_TEST_REG, c & 0xFFFF_FFFEu32)
+    let d = soc.reg_read32(C6_PHY_PBUS_FORCE_MODE_REG)
+    soc.reg_write32(C6_PHY_PBUS_FORCE_MODE_REG, d | 0x0800_0000u32)
+    if (soc.reg_read32(C6_PHY_MODEM_SYSCON_CLK_CONF1_REG) & 2u32) != 0u32 {
+        delay_us(1u32)
+        let e = soc.reg_read32(C6_PHY_TOP_REG_2C)
+        soc.reg_write32(C6_PHY_TOP_REG_2C, (e & 0x00FF_FFFFu32) | 0x3200_0000u32)
+        let f = soc.reg_read32(C6_PHY_TOP_REG_2C)
+        soc.reg_write32(C6_PHY_TOP_REG_2C, f | 0x0080_0000u32)
+        delay_us(2u32)
+        let g = soc.reg_read32(C6_PHY_TOP_REG_2C)
+        soc.reg_write32(C6_PHY_TOP_REG_2C, g & 0xFF7F_FFFFu32)
+    }
+}
+
+/// `rom_pbus_force_test(a0, a1, a2)` from ROM: writes the test field in
+/// PHY_PBUS_FORCE_TEST and pulses bit 1, waiting for bit 31 of
+/// PHY_PBUS_FORCE_STATUS to clear. The ROM wait is unbounded; this checks the
+/// status at least once, bounds further polls by `max_polls`, and still
+/// clears bit 1 before returning. Returns false if the bounded wait timed
+/// out. The ROM has no timeout log here; none is emitted.
+pub fn c6_phy_pbus_force_test(a0: u32, a1: u32, a2: u32, max_polls: u64) -> bool needs { soc.Mmio } {
+    let old = soc.reg_read32(C6_PHY_PBUS_FORCE_TEST_REG) & 0xFFFE_0001u32
+    let bits = ((a2 << 6u32) | (a0 << 2u32) | (a1 << 15u32)) & 0x001F_FFFCu32
+    soc.reg_write32(C6_PHY_PBUS_FORCE_TEST_REG, old | bits | 2u32)
+    let polls: u64 = 0u64
+    let clear: bool = false
+    while true {
+        if (soc.reg_read32(C6_PHY_PBUS_FORCE_STATUS_REG) & 0x8000_0000u32) == 0u32 {
+            clear = true
+            break
+        }
+        polls += 1u64
+        if polls >= max_polls { break }
+    }
+    let r = soc.reg_read32(C6_PHY_PBUS_FORCE_TEST_REG)
+    soc.reg_write32(C6_PHY_PBUS_FORCE_TEST_REG, r & 0xFFFF_FFFDu32)
+    clear
+}
+
+/// `pbus_clear_reg` from phy_pbus.o: enter debug mode, clear the twelve pbus
+/// force-test fields in order, then return to work mode. All twelve calls run
+/// even if one wait times out; returns false if any bounded wait timed out.
+pub fn c6_phy_pbus_clear_reg(delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    c6_phy_pbus_force_mode(true, delay_us)
+    let ok: bool = true
+    if !c6_phy_pbus_force_test(4u32, 1u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(4u32, 2u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(5u32, 1u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(5u32, 2u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(0u32, 1u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(0u32, 2u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 1u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 2u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(2u32, 1u32, 0x100u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(3u32, 1u32, 0x100u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(2u32, 2u32, 0x100u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(3u32, 2u32, 0x100u32, max_polls) { ok = false }
+    c6_phy_pbus_force_mode(false, delay_us)
+    ok
+}
+
+/// `rfpll_chgp_cal` from phy_rfpll.o: clears PLL reg 0x0F bits 6/5, pulses
+/// bit 5, polls reg 0x0E bit 7 up to 100 times (20 us apart), scales the
+/// reg 0x0E[4:0] field as `(v*7)/6 + 9` capped at 31, writes it back to
+/// reg 0x0F[4:0], sets reg 0x0F bit 6, and returns reg 0x0F as the new
+/// `p_196` byte. The ROM logs a timeout with phy_printf but continues; this
+/// omits the log and returns .None on any failed I2C access (stricter).
+pub fn c6_phy_rfpll_chgp_cal(delay_us: fn(u32) -> (), max_polls: u64) -> Option<u8> needs { soc.Mmio } {
+    if !c6_phy_i2c_write_reg_mask(0x62u32, 0xFu32, 6u32, 6u32, 0u32, max_polls) { return .None }
+    if !c6_phy_i2c_write_reg_mask(0x62u32, 0xFu32, 5u32, 5u32, 0u32, max_polls) { return .None }
+    if !c6_phy_i2c_write_reg_mask(0x62u32, 0xFu32, 5u32, 5u32, 1u32, max_polls) { return .None }
+    let i: u32 = 0u32
+    while i < 100u32 {
+        delay_us(20u32)
+        if c6_phy_i2c_read_reg_mask(0x62u32, 0xEu32, 7u32, 7u32, max_polls) is .Some(v) {
+            if v != 0u32 { break }
+        }
+        i += 1u32
+    }
+    let v = match c6_phy_i2c_read_reg_mask(0x62u32, 0xEu32, 4u32, 0u32, max_polls) {
+        .Some(x) => x,
+        .None => return .None,
+    }
+    if !c6_phy_i2c_write_reg_mask(0x62u32, 0xFu32, 6u32, 6u32, 1u32, max_polls) { return .None }
+    let raw: u32 = (((v * 7u32) / 6u32) + 9u32) & 0xFFu32
+    let val: u32 = if raw > 31u32 { 31u32 } else { raw }
+    if !c6_phy_i2c_write_reg_mask(0x62u32, 0xFu32, 4u32, 0u32, val, max_polls) { return .None }
+    match c6_phy_i2c_read_reg(0x62u32, 0xFu32, max_polls) {
+        .Some(byte) => .Some((byte & 0xFFu32).to_u8()),
+        .None => .None,
+    }
+}
+
+priv fn bring_no_delay(_us: u32) {}
+
+@derive(Copy)
+priv struct PbusMockState {
+    r0904: u32,
+    r090c: u32,
+    r0910: u32,
+    r981c: u32,
+    r702c: u32,
+}
+
+priv service PbusMock {
+    fn reset()
+    fn set_status_busy(b: bool)
+    fn set_clk_conf1(v: u32)
+    fn reg(addr: u64) -> u32
+}
+
+priv layer PbusMockMmio: soc.Mmio, PbusMock {
+    let state: std.sync.Shared<std.sync.Mutex<PbusMockState>> =
+        std.sync.Shared.new_mutex<PbusMockState>(PbusMockState { r0904: 0u32, r090c: 0u32, r0910: 0u32, r981c: 0u32, r702c: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PbusMockState, u32>(state, |mut s: PbusMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.r0904 }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.r090c }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.r0910 }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { return s.r981c }
+            if addr == C6_PHY_TOP_REG_2C { return s.r702c }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PbusMockState, ()>(state, |mut s: PbusMockState| {
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.r0904 = value }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { s.r090c = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.r0910 = value }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { s.r981c = value }
+            if addr == C6_PHY_TOP_REG_2C { s.r702c = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PbusMockState, ()>(state, |mut s: PbusMockState| {
+            s.r0904 = 0u32; s.r090c = 0u32; s.r0910 = 0u32; s.r981c = 0u32; s.r702c = 0u32
+        })
+    }
+    fn set_status_busy(b: bool) {
+        std.sync.Shared.with_mutex<PbusMockState, ()>(state, |mut s: PbusMockState| { s.r0910 = if b { 0x8000_0000u32 } else { 0u32 } })
+    }
+    fn set_clk_conf1(v: u32) {
+        std.sync.Shared.with_mutex<PbusMockState, ()>(state, |mut s: PbusMockState| { s.r981c = v })
+    }
+    fn reg(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PbusMockState, u32>(state, |mut s: PbusMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.r0904 }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.r090c }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.r0910 }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { return s.r981c }
+            s.r702c
+        })
+    }
+}
+
+priv struct BringI2cState {
+    regs: [u32; 64],
+    last_cmd: u32,
+    busy_left: u64,
+}
+
+priv service BringI2cMock {
+    fn reset()
+    fn reg(block: u32, index: u32) -> u32
+    fn set_busy(n: u64)
+}
+
+priv layer BringI2cMmio: soc.Mmio, BringI2cMock {
+    let state: std.sync.Shared<std.sync.Mutex<BringI2cState>> =
+        std.sync.Shared.new_mutex<BringI2cState>(BringI2cState { regs: [0u32; 64], last_cmd: 0u32, busy_left: 0u64 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<BringI2cState, u32>(state, |mut s: BringI2cState| -> u32 {
+            if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
+            if addr == C6_PHY_I2C_CTRL_REG { return 0u32 }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                if s.busy_left > 0u64 { s.busy_left -= 1u64; return C6_PHY_I2C_BUSY_BIT }
+                let cmd = s.last_cmd
+                if (cmd & 0x0100_0000u32) == 0u32 {
+                    let block = cmd & 0xFFu32
+                    let reg = (cmd >> 8u32) & 0xFFu32
+                    let slot = bring_slot(block, reg)
+                    if reg < 32u32 && slot < 64u64 { return s.regs[slot] << 16u32 }
+                }
+                return 0u32
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<BringI2cState, ()>(state, |mut s: BringI2cState| {
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                s.last_cmd = value
+                if (value & 0x0100_0000u32) != 0u32 {
+                    let block = value & 0xFFu32
+                    let reg = (value >> 8u32) & 0xFFu32
+                    let data = (value >> 16u32) & 0xFFu32
+                    let slot = bring_slot(block, reg)
+                    if reg < 32u32 && slot < 64u64 { s.regs[slot] = data }
+                }
+            }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<BringI2cState, ()>(state, |mut s: BringI2cState| {
+            s.regs = [0u32; 64]; s.last_cmd = 0u32; s.busy_left = 0u64
+        })
+    }
+    fn reg(block: u32, index: u32) -> u32 {
+        std.sync.Shared.with_mutex<BringI2cState, u32>(state, |mut s: BringI2cState| -> u32 {
+            let slot = bring_slot(block, index)
+            if index >= 32u32 || slot >= 64u64 { return 0u32 }
+            s.regs[slot]
+        })
+    }
+    fn set_busy(n: u64) {
+        std.sync.Shared.with_mutex<BringI2cState, ()>(state, |mut s: BringI2cState| { s.busy_left = n })
+    }
+}
+
+// Unknown blocks return 64 (outside the 64-word array) and are dropped.
+priv fn bring_slot(block: u32, index: u32) -> u64 {
+    let bank: u64 = if block == 0x62u32 { 0u64 } else if block == 0x69u32 { 32u64 } else { 64u64 }
+    bank + index.to_u64()
+}
+
+test "PHY pbus clear sequence and bounded force-test wait" {
+    provide { PbusMockMmio } {
+        PbusMock.reset()
+        PbusMock.set_clk_conf1(2u32)
+        assert c6_phy_pbus_clear_reg(bring_no_delay, 10u64)
+        assert PbusMock.reg(C6_PHY_PBUS_FORCE_TEST_REG) == 0x0001_400Cu32
+        assert PbusMock.reg(C6_PHY_PBUS_FORCE_MODE_REG) == 0x0800_0000u32
+        assert PbusMock.reg(C6_PHY_TOP_REG_2C) == 0x3200_0000u32
+        PbusMock.reset()
+        PbusMock.set_clk_conf1(0u32)
+        assert c6_phy_pbus_clear_reg(bring_no_delay, 10u64)
+        assert PbusMock.reg(C6_PHY_TOP_REG_2C) == 0u32
+        PbusMock.set_status_busy(true)
+        assert PbusMock.reg(C6_PHY_PBUS_FORCE_STATUS_REG) == 0x8000_0000u32
+        assert !c6_phy_pbus_force_test(0u32, 1u32, 0u32, 3u64)
+        assert PbusMock.reg(C6_PHY_PBUS_FORCE_STATUS_REG) == 0x8000_0000u32
+        assert (PbusMock.reg(C6_PHY_PBUS_FORCE_TEST_REG) & 2u32) == 0u32
+        PbusMock.set_status_busy(false)
+        assert c6_phy_pbus_force_test(0u32, 1u32, 0u32, 0u64)
+        assert c6_phy_pbus_force_test(0u32, 1u32, 0u32, 3u64)
+        assert PbusMock.reg(C6_PHY_PBUS_FORCE_TEST_REG) == 0x0000_8000u32
+    }
+}
+
+test "PHY sar2 init and rfpll chgp calibration with fake I2C" {
+    provide { BringI2cMmio } {
+        BringI2cMock.reset()
+        assert c6_phy_i2c_sar2_init_code(0x0578u32, 10u64)
+        assert BringI2cMock.reg(0x69u32, 4u32) == 5u32
+        assert BringI2cMock.reg(0x69u32, 3u32) == 0x78u32
+        assert c6_phy_i2c_write_reg(0x62u32, 0xEu32, 0x80u32, 10u64)
+        assert c6_phy_rfpll_chgp_cal(bring_no_delay, 10u64) == .Some(0x69u8)
+        assert BringI2cMock.reg(0x62u32, 0xFu32) == 0x69u32
+        assert c6_phy_i2c_write_reg(0x62u32, 0xEu32, 0x9Fu32, 10u64)
+        assert c6_phy_rfpll_chgp_cal(bring_no_delay, 10u64) == .Some(0x7Fu8)
+        assert BringI2cMock.reg(0x62u32, 0xFu32) == 0x7Fu32
+        BringI2cMock.set_busy(1000u64)
+        assert c6_phy_rfpll_chgp_cal(bring_no_delay, 3u64) == .None
+    }
+}

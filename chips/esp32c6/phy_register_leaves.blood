@@ -1,0 +1,92 @@
+/// Pure-Blood ESP32-C6 register_chipv7_phy helper leaves:
+/// `phy_set_23dbm` (phy_api.o) and `register_chipv7_phy_init_param`
+/// (phy_init.o).
+namespace esp32c6
+
+@derive(Copy, Eq, Show)
+pub struct Set23dbmResult {
+    pub ran: bool,
+    pub buf2: u8,
+    pub buf3: u8,
+    pub param_6: u8,
+}
+
+/// `phy_set_23dbm(a0=buffer)` from phy_api.o: reads phy_param+0x4E byte
+/// (explicit param_4e); if nonzero writes 92 to buffer bytes 2 and 3 and to
+/// phy_param+6 (returned as buf2/buf3/param_6; ran=false leaves caller values
+/// unchanged in vendor). No other writes.
+pub fn c6_phy_set_23dbm(param_4e: u8) -> Set23dbmResult {
+    if param_4e == 0u8 {
+        return Set23dbmResult { ran: false, buf2: 0u8, buf3: 0u8, param_6: 0u8 }
+    }
+    Set23dbmResult { ran: true, buf2: 92u8, buf3: 92u8, param_6: 92u8 }
+}
+
+/// Result copies produced by `register_chipv7_phy_init_param(a0=buf)` from
+/// phy_init.o: source bytes map to phy_param offsets:
+/// buf[0]->+0x50; buf[2..19]->+0x52..+0x63; buf[24]->+0x66;
+/// buf[25..38]->+0x70..+0x7D; buf[39..52]->+0x7E..+0x8B;
+/// buf[53..66]->+0x8C..+0x99; buf[67..75]->+0x67..+0x6F.
+/// Source bytes 1, 20..23, 76+ are not copied.
+@derive(Eq, Show)
+pub struct PhyInitParamCopies {
+    pub p50: u8,
+    pub p52_63: [u8; 18],
+    pub p66: u8,
+    pub p67_6f: [u8; 9],
+    pub p70_7d: [u8; 14],
+    pub p7e_8b: [u8; 14],
+    pub p8c_99: [u8; 14],
+}
+
+pub fn c6_rom_register_chipv7_phy_init_param(src: [u8; 76]) -> PhyInitParamCopies {
+    let p52_63: [u8; 18] = [0u8; 18]
+    let p67_6f: [u8; 9] = [0u8; 9]
+    let p70_7d: [u8; 14] = [0u8; 14]
+    let p7e_8b: [u8; 14] = [0u8; 14]
+    let p8c_99: [u8; 14] = [0u8; 14]
+    for i in 0..18u64 { p52_63[i] = src[2u64 + i] }
+    for i in 0..14u64 {
+        p70_7d[i] = src[25u64 + i]
+        p7e_8b[i] = src[39u64 + i]
+        p8c_99[i] = src[53u64 + i]
+    }
+    for i in 0..9u64 { p67_6f[i] = src[67u64 + i] }
+    PhyInitParamCopies {
+        p50: src[0u64],
+        p52_63: p52_63,
+        p66: src[24u64],
+        p67_6f: p67_6f,
+        p70_7d: p70_7d,
+        p7e_8b: p7e_8b,
+        p8c_99: p8c_99,
+    }
+}
+
+test "C6 phy_set_23dbm and register_chipv7_phy_init_param copies" {
+    assert c6_phy_set_23dbm(0u8) == Set23dbmResult { ran: false, buf2: 0u8, buf3: 0u8, param_6: 0u8 }
+    assert c6_phy_set_23dbm(1u8) == Set23dbmResult { ran: true, buf2: 92u8, buf3: 92u8, param_6: 92u8 }
+    let src: [u8; 76] = [
+        0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8,
+        10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8, 17u8, 18u8, 19u8,
+        20u8, 21u8, 22u8, 23u8, 24u8, 25u8, 26u8, 27u8, 28u8, 29u8,
+        30u8, 31u8, 32u8, 33u8, 34u8, 35u8, 36u8, 37u8, 38u8, 39u8,
+        40u8, 41u8, 42u8, 43u8, 44u8, 45u8, 46u8, 47u8, 48u8, 49u8,
+        50u8, 51u8, 52u8, 53u8, 54u8, 55u8, 56u8, 57u8, 58u8, 59u8,
+        60u8, 61u8, 62u8, 63u8, 64u8, 65u8, 66u8, 67u8, 68u8, 69u8,
+        70u8, 71u8, 72u8, 73u8, 74u8, 75u8,
+    ]
+    let c = c6_rom_register_chipv7_phy_init_param(src)
+    assert c.p50 == 0u8
+    assert c.p52_63[0u64] == 2u8
+    assert c.p52_63[17u64] == 19u8
+    assert c.p66 == 24u8
+    assert c.p67_6f[0u64] == 67u8
+    assert c.p67_6f[8u64] == 75u8
+    assert c.p70_7d[0u64] == 25u8
+    assert c.p70_7d[13u64] == 38u8
+    assert c.p7e_8b[0u64] == 39u8
+    assert c.p7e_8b[13u64] == 52u8
+    assert c.p8c_99[0u64] == 53u8
+    assert c.p8c_99[13u64] == 66u8
+}

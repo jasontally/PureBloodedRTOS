@@ -1,0 +1,104 @@
+/// Monotonic time, delays, tick arithmetic, and the `std.sys.Clock` adapter.
+namespace runtime
+
+pub const NS_PER_US: u64 = 1000u64
+pub const NS_PER_MS: u64 = 1_000_000u64
+pub const NS_PER_S: u64 = 1_000_000_000u64
+pub const US_PER_MS: u64 = 1000u64
+pub const US_PER_S: u64 = 1_000_000u64
+
+/// Monotonic time and blocking delay provided by the platform layer.
+///
+/// A device layer derives `now_ns` from the tick or cycle source and implements
+/// `sleep_us` with a busy wait or timer wait. Tests use a deterministic mock.
+pub shareable service Time {
+    /// Monotonic nanoseconds since an arbitrary fixed origin.
+    fn now_ns() -> u64;
+    /// Blocks for at least `us` microseconds (a no-op for `0`).
+    fn sleep_us(us: u64);
+}
+
+/// Converts `ticks` at `hz` to nanoseconds, saturating on overflow.
+pub fn ticks_to_ns(ticks: u64, hz: u32) -> u64 requires hz > 0u32 {
+    let h: u64 = hz.to_u64()
+    let whole: u64 = ticks / h
+    let rem: u64 = ticks % h
+    let base: u64 = whole.saturating_mul(NS_PER_S)
+    let frac: u64 = (rem * NS_PER_S) / h
+    base.saturating_add(frac)
+}
+
+/// Converts nanoseconds to whole ticks at `hz`, saturating on overflow.
+pub fn ns_to_ticks(ns: u64, hz: u32) -> u64 requires hz > 0u32 {
+    let h: u64 = hz.to_u64()
+    let whole: u64 = ns / NS_PER_S
+    let rem: u64 = ns % NS_PER_S
+    let base: u64 = whole.saturating_mul(h)
+    let frac: u64 = (rem * h) / NS_PER_S
+    base.saturating_add(frac)
+}
+
+/// Nanoseconds for a count of microseconds, saturating on overflow.
+pub fn us_to_ns(us: u64) -> u64 {
+    us.saturating_mul(NS_PER_US)
+}
+
+/// Whole ticks per second for a CPU frequency in MHz.
+pub fn mhz_to_hz(mhz: u32) -> u32 {
+    mhz.saturating_mul(1_000_000u32)
+}
+
+/// Cycles elapsed from `old` to `new` on a wrapping 32-bit counter.
+pub fn cycle_delta(old: u32, new: u32) -> u32 {
+    new.wrapping_sub(old)
+}
+
+/// Nanoseconds for a wrapping 32-bit cycle delta at `cpu_mhz` MHz.
+pub fn cycles_to_ns(delta: u32, cpu_mhz: u32) -> u64 {
+    if cpu_mhz == 0u32 { return 0u64 }
+    let hz: u32 = mhz_to_hz(cpu_mhz)
+    ticks_to_ns(delta.to_u64(), hz)
+}
+
+/// Blocks for at least `us` microseconds.
+pub fn delay_us(us: u64) needs { Time } {
+    Time.sleep_us(us)
+}
+
+/// Blocks for at least `ms` milliseconds.
+pub fn delay_ms(ms: u64) needs { Time } {
+    Time.sleep_us(ms.saturating_mul(US_PER_MS))
+}
+
+/// Monotonic nanoseconds now.
+pub fn now_ns() -> u64 needs { Time } {
+    Time.now_ns()
+}
+
+/// `std.sys.Clock` over the runtime `Time` service.
+///
+/// `wall` maps monotonic time onto the UTC timestamp axis (no RTC epoch is
+/// available through this seam); `zone_offset` fails with `IoError` because a
+/// bare-metal image has no local time-zone database.
+pub layer Clock.Runtime: std.sys.Clock needs { Time } {
+    fn now() -> u64 {
+        Time.now_ns()
+    }
+
+    fn wall() -> std.time.Timestamp {
+        // Monotonic since boot, not UTC: the Time seam has no RTC epoch.
+        let ns: u64 = Time.now_ns()
+        let clamped: i64 = if ns > std.i64.MAX.to_u64() { std.i64.MAX } else { ns.to_i64() }
+        std.time.Timestamp { ns: clamped }
+    }
+
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.Invalid, "")
+    }
+
+    fn sleep(d: std.time.Duration) {
+        if d.ns <= 0i64 { return }
+        let us: u64 = (d.ns.to_u64().saturating_add(NS_PER_US - 1u64)) / NS_PER_US
+        Time.sleep_us(us)
+    }
+}

@@ -1,0 +1,563 @@
+namespace esp32s3
+
+/// One recorded register word for the host MMIO mock.
+@derive(Copy, Eq, Show)
+priv struct MockReg {
+    addr: u64
+    value: u32
+}
+
+priv struct MockState {
+    regs: Vec<MockReg>
+    flash: Vec<u8>
+    output: Vec<u8>
+    flushes: u32
+    ticks: u64
+    tick_step: u64
+    snapshot: u64
+    valid: bool
+    i2c_writes: Vec<u32>
+    i2c_cal_done: bool
+    usb_tx_free: bool
+}
+
+priv fn mock_empty() -> MockState {
+    MockState {
+        regs: Vec.new<MockReg>()
+        flash: Vec.new<u8>()
+        output: Vec.new<u8>()
+        flushes: 0u32
+        ticks: 0u64
+        tick_step: 0u64
+        snapshot: 0u64
+        valid: false
+        i2c_writes: Vec.new<u32>()
+        i2c_cal_done: true
+        usb_tx_free: true
+    }
+}
+
+priv fn mock_reg_get(regs: [MockReg], addr: u64) -> u32 {
+    let value: u32 = 0u32
+    for r in regs {
+        if r.addr == addr { value = r.value }
+    }
+    value
+}
+
+priv fn mock_reg_set(mut regs: Vec<MockReg>, addr: u64, value: u32) {
+    let found: bool = false
+    for r in mut regs {
+        if r.addr == addr {
+            r.value = value
+            found = true
+        }
+    }
+    if !found { regs.push(MockReg { addr: addr, value: value }) }
+}
+
+priv fn mock_word_at(flash: [u8], offset: u64) -> u32 {
+    if offset + 4u64 > flash.len() { return 0xFFFF_FFFFu32 }
+    flash[offset].to_u32()
+        | (flash[offset + 1u64].to_u32() << 8u32)
+        | (flash[offset + 2u64].to_u32() << 16u32)
+        | (flash[offset + 3u64].to_u32() << 24u32)
+}
+
+/// In-memory register/RAM, SPI flash, SYSTIMER, UART/USB output mock.
+priv service MockControl {
+    fn set_ticks(ticks: u64)
+    fn set_tick_step(step: u64)
+    fn add_ticks(delta: u64)
+    fn load_flash(offset: u64, bytes: [u8])
+    fn peek(addr: u64) -> u32
+    fn poke(addr: u64, value: u32)
+    fn output_len() -> u64
+    fn output_at(i: u64) -> u8
+    fn output_bytes() -> Vec<u8>
+    fn flushes() -> u32
+    fn clear_output()
+    fn i2c_write_count() -> u64
+    fn i2c_write_at(i: u64) -> u32
+    fn clear_i2c_writes()
+    fn set_i2c_cal_done(enabled: bool)
+    fn set_usb_tx_free(free: bool)
+}
+
+priv layer Mock: soc.Mmio, MockControl {
+    let state: std.sync.Shared<std.sync.Mutex<MockState>> =
+        std.sync.Shared.new_mutex<MockState>(mock_empty())
+
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<MockState, u32>(state, |mut st: MockState| -> u32 {
+            if addr == USB_SERIAL_JTAG_EP1_CONF_REG {
+                if st.usb_tx_free { return USB_SERIAL_JTAG_TXFIFO_FREE }
+                return 0u32
+            }
+            if addr == SYSTIMER_UNIT0_OP_REG {
+                if st.valid { return SYSTIMER_UNIT0_VALUE_VALID }
+                return 0u32
+            }
+            if addr == SYSTIMER_UNIT0_VALUE_LO_REG {
+                return (st.snapshot & 0xFFFF_FFFFu64).to_u32()
+            }
+            if addr == SYSTIMER_UNIT0_VALUE_HI_REG {
+                return ((st.snapshot >> 32u64) & SYSTIMER_VALUE_HI_MASK.to_u64()).to_u32()
+            }
+            if addr == UART0_STATUS_REG { return 0u32 }
+            mock_reg_get(st.regs.view_of(), addr)
+        })
+    }
+
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<MockState, ()>(state, |mut st: MockState| {
+            if addr == USB_SERIAL_JTAG_EP1_REG {
+                st.output.push((value & 0xFFu32).to_u8())
+                return
+            }
+            if addr == USB_SERIAL_JTAG_EP1_CONF_REG {
+                if (value & USB_SERIAL_JTAG_WR_DONE) != 0u32 { st.flushes += 1u32 }
+                return
+            }
+            if addr == SYSTIMER_UNIT0_OP_REG {
+                if (value & SYSTIMER_UNIT0_UPDATE) != 0u32 {
+                    st.snapshot = st.ticks
+                    st.valid = true
+                    st.ticks = st.ticks.saturating_add(st.tick_step)
+                }
+                return
+            }
+            if addr == SPI_MEM_CMD_REG && (value & SPI_MEM_USR) != 0u32 {
+                let offset: u64 = mock_reg_get(st.regs.view_of(), SPI_MEM_ADDR_REG).to_u64()
+                let word: u32 = mock_word_at(st.flash.view_of(), offset)
+                mock_reg_set(mut st.regs, SPI_MEM_W0_REG, word)
+                mock_reg_set(mut st.regs, SPI_MEM_CMD_REG, 0u32)
+                return
+            }
+            if addr == UART0_FIFO_REG {
+                st.output.push((value & 0xFFu32).to_u8())
+                return
+            }
+            if addr == 0x6000_E040u64 && (value & (1u32 << 3u32)) != 0u32 && st.i2c_cal_done {
+                mock_reg_set(mut st.regs, addr, value | (1u32 << 24u32))
+                return
+            }
+            if addr == 0x6000_E000u64 && (value & (1u32 << 24u32)) != 0u32 {
+                st.i2c_writes.push(value)
+            }
+            mock_reg_set(mut st.regs, addr, value)
+        })
+    }
+
+    fn fence() {}
+
+    fn set_ticks(ticks: u64) {
+        std.sync.Shared.with_mutex<MockState, ()>(state, |mut st: MockState| { st.ticks = ticks })
+    }
+
+    fn set_tick_step(step: u64) {
+        std.sync.Shared.with_mutex<MockState, ()>(state, |mut st: MockState| { st.tick_step = step })
+    }
+
+    fn add_ticks(delta: u64) {
+        std.sync.Shared.with_mutex<MockState, ()>(state, |mut st: MockState| {
+            st.ticks = st.ticks.saturating_add(delta)
+        })
+    }
+
+    fn load_flash(offset: u64, bytes: [u8]) {
+        std.sync.Shared.with_mutex<MockState, ()>(state, |mut st: MockState| {
+            let end: u64 = offset + bytes.len()
+            while st.flash.len() < end { st.flash.push(0xFFu8) }
+            let i: u64 = 0u64
+            while i < bytes.len() {
+                st.flash[offset + i] = bytes[i]
+                i += 1u64
+            }
+        })
+    }
+
+    fn peek(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<MockState, u32>(state, |mut st: MockState| -> u32 {
+            mock_reg_get(st.regs.view_of(), addr)
+        })
+    }
+
+    fn poke(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<MockState, ()>(state, |mut st: MockState| {
+            mock_reg_set(mut st.regs, addr, value)
+        })
+    }
+
+    fn output_len() -> u64 {
+        std.sync.Shared.with_mutex<MockState, u64>(state, |mut st: MockState| -> u64 {
+            st.output.len()
+        })
+    }
+
+    fn output_at(i: u64) -> u8 {
+        std.sync.Shared.with_mutex<MockState, u8>(state, |mut st: MockState| -> u8 {
+            st.output[i]
+        })
+    }
+
+    fn output_bytes() -> Vec<u8> {
+        std.sync.Shared.with_mutex<MockState, Vec<u8>>(state, |mut st: MockState| -> Vec<u8> {
+            st.output.clone()
+        })
+    }
+
+    fn flushes() -> u32 {
+        std.sync.Shared.with_mutex<MockState, u32>(state, |mut st: MockState| -> u32 {
+            st.flushes
+        })
+    }
+
+    fn clear_output() {
+        std.sync.Shared.with_mutex<MockState, ()>(state, |mut st: MockState| { st.output.clear() })
+    }
+
+    fn i2c_write_count() -> u64 {
+        std.sync.Shared.with_mutex<MockState, u64>(state, |mut st: MockState| -> u64 {
+            st.i2c_writes.len()
+        })
+    }
+
+    fn i2c_write_at(i: u64) -> u32 {
+        std.sync.Shared.with_mutex<MockState, u32>(state, |mut st: MockState| -> u32 {
+            st.i2c_writes[i]
+        })
+    }
+
+    fn clear_i2c_writes() {
+        std.sync.Shared.with_mutex<MockState, ()>(state, |mut st: MockState| { st.i2c_writes.clear() })
+    }
+
+    fn set_i2c_cal_done(enabled: bool) {
+        std.sync.Shared.with_mutex<MockState, ()>(state, |mut st: MockState| {
+            st.i2c_cal_done = enabled
+        })
+    }
+
+    fn set_usb_tx_free(free: bool) {
+        std.sync.Shared.with_mutex<MockState, ()>(state, |mut st: MockState| {
+            st.usb_tx_free = free
+        })
+    }
+}
+
+priv fn mock_output_str() -> str needs { MockControl } fails { std.Malformed } {
+    let bytes: Vec<u8> = MockControl.output_bytes()
+    std.bytes.to_str(bytes)?
+}
+
+test "decimal_digits formats zero and u64 boundaries" {
+    let (z, zn) = runtime.decimal_digits(0u64)
+    assert zn == 1u64 && z[0u64] == 48u8
+    let (v, vn) = runtime.decimal_digits(12345u64)
+    assert vn == 5u64
+    assert v[0u64] == 49u8 && v[1u64] == 50u8 && v[2u64] == 51u8 && v[3u64] == 52u8 && v[4u64] == 53u8
+    let (m, mn) = runtime.decimal_digits(18446744073709551615u64)
+    assert mn == 20u64
+    assert m[0u64] == 49u8 && m[19u64] == 53u8
+}
+
+test "uart_clock_params computes divider and rejects impossible baud" {
+    let .Some((div, frag, num)) = uart_clock_params(115200u32, 40_000_000u32) else { assert false }
+    assert div == 347u32 && frag == 3u32 && num == 0u32
+    let .Some((d2, f2, n2)) = uart_clock_params(9600u32, 40_000_000u32) else { assert false }
+    assert d2 == 2083u32 && f2 == 5u32 && n2 == 1u32
+    assert uart_clock_params(0u32, 40_000_000u32) is .None
+    assert uart_clock_params(115200u32, 0u32) is .None
+}
+
+test "spi flash clock divider encodes slow read divisor" {
+    assert spi_core_clk_mhz(0u32) == 80u32
+    assert spi_core_clk_mhz(1u32) == 120u32
+    assert spi_core_clk_mhz(2u32) == 160u32
+    assert spi_core_clk_mhz(3u32) == 240u32
+    assert spi_flash_clock_reg(80u32, 20u32) == spi_clock_reg(4u32)
+    assert spi_flash_clock_reg(80u32, 20u32) == 0x0003_0103u32
+    assert spi_flash_clock_reg(240u32, 20u32) == 0x000B_050Bu32
+}
+
+test "systimer tick conversions" {
+    assert SYSTIMER_HZ == 16_000_000u32
+    assert systimer_ticks_to_ns(16_000_000u64) == 1_000_000_000u64
+    assert systimer_ticks_to_ns(16u64) == 1000u64
+    assert systimer_us_to_ticks(5u64) == 80u64
+}
+
+test "live time layer initializes systimer and reports monotonic ns" {
+    provide { Mock, Time.Live } {
+        assert (MockControl.peek(soc.SYSTEM_PERIP_CLK_EN0_REG) & (1u32 << 29u32)) != 0u32
+        assert MockControl.peek(SYSTIMER_CONF_REG) == (SYSTIMER_CLK_EN | SYSTIMER_UNIT0_WORK_EN)
+        MockControl.set_ticks(16_000_000u64)
+        assert runtime.now_ns() == 1_000_000_000u64
+        MockControl.set_ticks(16_000_016u64)
+        assert runtime.now_ns() == 1_000_000_000u64 + 1000u64
+        let before: u64 = runtime.now_ns()
+        MockControl.set_tick_step(160u64)
+        runtime.delay_us(100u64)
+        let after: u64 = runtime.now_ns()
+        assert after >= before + 100_000u64
+        runtime.delay_us(0u64)
+    }
+}
+
+test "live console usb serial jtag writes bytes lines numbers and flushes" {
+    provide { Mock, Console.UsbSerialJtag } {
+        assert (MockControl.peek(USB_SERIAL_JTAG_CONF0_REG) & USB_SERIAL_JTAG_CONF0_USB_PAD_ENABLE) != 0u32
+        assert (MockControl.peek(RTC_CNTL_USB_CONF_REG) & RTC_CNTL_SW_HW_USB_PHY_SEL) != 0u32
+        assert (MockControl.peek(RTC_CNTL_USB_CONF_REG) & RTC_CNTL_SW_USB_PHY_SEL) == 0u32
+        runtime.Console.write("hi")
+        runtime.Console.write_line("!")
+        runtime.Console.write_u64(0u64)
+        runtime.Console.write_u64(12345u64)
+        assert mock_output_str()? == "hi!\n012345"
+        assert MockControl.flushes() == 5u32
+        // A slow host exposes the nonblocking single-byte helper used by
+        // task-aware console adapters: full FIFO rejects without output.
+        MockControl.clear_output()
+        MockControl.set_usb_tx_free(false)
+        assert !usb_serial_jtag_try_write_byte(65u8)
+        assert MockControl.output_len() == 0u64
+        MockControl.set_usb_tx_free(true)
+        assert usb_serial_jtag_try_write_byte(66u8)
+        assert MockControl.output_len() == 1u64
+        assert MockControl.output_at(0u64) == 66u8
+    }
+}
+
+test "live console uart0 writes through fifo and configures divider" {
+    provide { Mock, Console.Uart0 } {
+        assert MockControl.peek(UART0_CLKDIV_REG) == (347u32 | (3u32 << 20u32))
+        assert (MockControl.peek(UART0_CLK_CONF_REG) & (UART_CLK_CONF_SCLK_EN | UART_CLK_CONF_TX_SCLK_EN)) != 0u32
+        runtime.Console.write("ab")
+        runtime.Console.write_line("c")
+        runtime.Console.write_u64(42u64)
+        assert mock_output_str()? == "abc\n42"
+    }
+}
+
+test "live console uart0 custom baud layer" {
+    provide { Mock, Console.Uart0Baud(9600u32) } {
+        assert MockControl.peek(UART0_CLKDIV_REG) == (2083u32 | (5u32 << 20u32))
+        runtime.Console.write_line("x")
+        assert mock_output_str()? == "x\n"
+    }
+}
+
+test "live flash layer configures spi1 and reads little-endian words" {
+    provide { Mock, Flash.Live } {
+        let clock_reg: u32 = spi_flash_clock_reg(spi_core_clk_mhz(0u32), SPI_FLASH_TARGET_MHZ)
+        assert MockControl.peek(SPI_MEM_CLOCK_REG) == clock_reg
+        assert MockControl.peek(SPI_MEM_MISC_REG) == SPI_MEM_CS1_DIS
+        assert MockControl.peek(SPI_MEM_USER_REG) == (SPI_MEM_USR_COMMAND | SPI_MEM_USR_ADDR | SPI_MEM_USR_MISO)
+        assert MockControl.peek(SPI_MEM_USER1_REG) == ((SPI_FLASH_ADDR_BITS - 1u32) << 26u32)
+        assert MockControl.peek(SPI_MEM_USER2_REG) == ((7u32 << 28u32) | SPI_FLASH_CMD_READ)
+        assert MockControl.peek(SPI_MEM_MISO_DLEN_REG) == 31u32
+        MockControl.load_flash(0x8000u64, [0xAAu8, 0x50u8, 0x34u8, 0x12u8, 0x78u8, 0x56u8, 0x34u8, 0x12u8])
+        assert boot.Flash.read_u32(0x8000u64) == 0x1234_50AAu32
+        assert boot.Flash.read_u32(0x8004u64) == 0x1234_5678u32
+        assert boot.Flash.read_u32(0x0100_0000u64) == 0xFFFF_FFFFu32
+    }
+}
+
+test "startup helpers enable default peripherals and map psram" {
+    provide { Mock } {
+        assert bring_up_default_peripherals() == 8u64
+        assert (MockControl.peek(soc.SYSTEM_PERIP_CLK_EN0_REG) & (1u32 << 29u32)) != 0u32
+        assert (MockControl.peek(soc.SYSTEM_PERIP_CLK_EN1_REG) & (1u32 << 10u32)) != 0u32
+        assert map_psram_region(10u64, 2u64, 0x3C00_0000u64) == 2u64
+        let raw: u32 = MockControl.peek(soc.MMU_TABLE_BASE + 10u64 * 4u64)
+        assert soc.mmu_entry_valid(raw) && soc.mmu_entry_target(raw) is .Psram
+        assert map_psram_region(0u64, 0u64, 0x3C00_0000u64) == 0u64
+        assert map_psram_region(512u64, 1u64, 0x3C00_0000u64) == 0u64
+    }
+}
+
+test "disable_watchdogs clears MWDT and RTC watchdog flashboot modes" {
+    provide { Mock } {
+        MockControl.poke(soc.TIMERG0_BASE + TIMG_WDTCONFIG0_OFFSET, 0xFFFF_FFFFu32)
+        MockControl.poke(soc.TIMERG1_BASE + TIMG_WDTCONFIG0_OFFSET, 0xFFFF_FFFFu32)
+        MockControl.poke(soc.RTC_CNTL_BASE + RTC_CNTL_WDTCONFIG0_OFFSET, 0xFFFF_FFFFu32)
+        MockControl.poke(soc.RTC_CNTL_BASE + RTC_CNTL_SWD_CONF_OFFSET, 0x0000_0400u32)
+        disable_watchdogs()
+        assert MockControl.peek(soc.TIMERG0_BASE + TIMG_WDTWPROTECT_OFFSET) == 0u32
+        assert MockControl.peek(soc.TIMERG1_BASE + TIMG_WDTWPROTECT_OFFSET) == 0u32
+        assert MockControl.peek(soc.RTC_CNTL_BASE + RTC_CNTL_WDTWPROTECT_OFFSET) == 0u32
+        let cfg0: u32 = MockControl.peek(soc.TIMERG0_BASE + TIMG_WDTCONFIG0_OFFSET)
+        let cfg1: u32 = MockControl.peek(soc.TIMERG1_BASE + TIMG_WDTCONFIG0_OFFSET)
+        assert (cfg0 & TIMG_WDT_DISABLE_MASK) == 0u32
+        assert (cfg1 & TIMG_WDT_DISABLE_MASK) == 0u32
+        let rcfg: u32 = MockControl.peek(soc.RTC_CNTL_BASE + RTC_CNTL_WDTCONFIG0_OFFSET)
+        assert (rcfg & RTC_CNTL_WDT_DISABLE_MASK) == 0u32
+        assert (rcfg & 0x7E001u32) == 0x7E001u32
+        assert MockControl.peek(soc.RTC_CNTL_BASE + RTC_CNTL_SWD_WPROTECT_OFFSET) == 0u32
+        let swd: u32 = MockControl.peek(soc.RTC_CNTL_BASE + RTC_CNTL_SWD_CONF_OFFSET)
+        assert (swd & (RTC_CNTL_SWD_DISABLE | RTC_CNTL_SWD_BYPASS_RST)) == (RTC_CNTL_SWD_DISABLE | RTC_CNTL_SWD_BYPASS_RST)
+        assert (swd & 0x0000_0400u32) == 0x0000_0400u32
+    }
+}
+
+test "interrupt constants match target port contract" {
+    assert runtime.TICK_IRQ_CORE0 == 6u32
+    assert runtime.TICK_IRQ_CORE1 == 15u32
+    assert runtime.CROSSCORE_IRQ == 0u32
+    assert soc.CPU_INTR_INVALID == 6u32
+    assert soc.INTR_SOURCE_COUNT == 99u64
+}
+
+priv fn level_noop(_source: u32) {}
+
+test "generic level irq routing selects cores and rejects invalid" {
+    provide { Mock } {
+        let map0: u64 = irq_map_addr(0u32, soc.INTR_SOURCE_GPIO) ?? 0u64
+        assert map0 == soc.INTERRUPT_BASE + soc.INTR_SOURCE_GPIO * 4u64
+        let map1: u64 = irq_map_addr(1u32, soc.INTR_SOURCE_DMA_OUT_CH1) ?? 0u64
+        assert map1 == soc.INTERRUPT_BASE + 0x800u64 + soc.INTR_SOURCE_DMA_OUT_CH1 * 4u64
+        assert irq_map_addr(2u32, soc.INTR_SOURCE_GPIO) is .None
+        assert irq_route_core(0u32, soc.INTR_SOURCE_GPIO, 19u32)
+        assert MockControl.peek(map0) == 19u32
+        assert irq_route_core(1u32, soc.INTR_SOURCE_DMA_OUT_CH1, 20u32)
+        assert MockControl.peek(map1) == 20u32
+        assert !irq_route_core(0u32, soc.INTR_SOURCE_GPIO, runtime.CROSSCORE_IRQ)
+        assert !irq_route_core(0u32, soc.INTR_SOURCE_GPIO, runtime.TICK_IRQ_CORE0)
+        assert !irq_route_core(2u32, soc.INTR_SOURCE_GPIO, 19u32)
+        assert irq_unroute_core(1u32, soc.INTR_SOURCE_DMA_OUT_CH1)
+        assert MockControl.peek(map1) == soc.CPU_INTR_INVALID
+        assert !irq_unroute_core(2u32, soc.INTR_SOURCE_GPIO)
+        assert level_irq_group_new(0u32, 19u32) is .Some(_)
+        assert level_irq_group_new(1u32, 20u32) is .Some(_)
+        assert level_irq_group_new(2u32, 19u32) is .None
+        assert level_irq_group_new(0u32, runtime.CROSSCORE_IRQ) is .None
+        assert level_irq_group_new(0u32, runtime.TICK_IRQ_CORE1) is .None
+        let Some(g) = level_irq_group_new(0u32, 19u32) else { assert false }
+        assert g.service() == 0u32
+        assert g.add_source(soc.INTR_SOURCE_GPIO, level_noop)
+        assert MockControl.peek(map0) == 19u32
+        assert !g.add_source(soc.INTR_SOURCE_GPIO, level_noop)
+        assert g.disable_source(soc.INTR_SOURCE_GPIO)
+        assert g.enable_source(soc.INTR_SOURCE_GPIO)
+        assert g.remove_source(soc.INTR_SOURCE_GPIO)
+        assert MockControl.peek(map0) == soc.CPU_INTR_INVALID
+        assert !g.remove_source(soc.INTR_SOURCE_GPIO)
+    }
+}
+
+test "divmod10 matches division and remainder" {
+    let (q0, r0) = runtime.divmod10(0u64)
+    assert q0 == 0u64 && r0 == 0u32
+    let (q1, r1) = runtime.divmod10(12345u64)
+    assert q1 == 1234u64 && r1 == 5u32
+    let (q2, r2) = runtime.divmod10(18446744073709551615u64)
+    assert q2 == 1844674407370955161u64 && r2 == 5u32
+}
+
+test "psram map validates base and maps pages at documented window" {
+    provide { Mock } {
+        assert PSRAM_VADDR_BASE == 0x3D00_0000u64
+        assert psram_vaddr_index(0x3D00_0000u64) is .Some(256u64)
+        assert psram_vaddr_index(0x3C00_0000u64) is .Some(0u64)
+        assert psram_vaddr_index(0x3D00_0001u64) is .None
+        assert psram_vaddr_index(0x2000_0000u64) is .None
+        assert psram_map_at(0x3D00_0000u64, 4u64) == 4u64
+        let raw: u32 = MockControl.peek(soc.MMU_TABLE_BASE + 256u64 * 4u64)
+        assert soc.mmu_entry_valid(raw) && soc.mmu_entry_target(raw) is .Psram
+        assert soc.mmu_decode_page_addr(raw) == 0u64
+        assert psram_map_at(0x3D00_0000u64, 0u64) == 0u64
+        assert psram_map_at(0x3D00_0001u64, 1u64) == 0u64
+        assert psram_map_at(0x3D00_0000u64, 257u64) == 0u64
+        assert psram_map_physical(0x3D40_0000u64, 0x0001_0000u64, 2u64) == 2u64
+        let p1: u32 = MockControl.peek(soc.MMU_TABLE_BASE + (256u64 + 64u64) * 4u64)
+        assert soc.mmu_decode_page_addr(p1) == 0x0001_0000u64
+        assert psram_has_mapping()
+    }
+}
+
+test "psram cold init fails closed when no PSRAM device responds" {
+    provide { Mock } {
+        assert !psram_octal_init()
+        assert !psram_init_and_map(0x3D00_0000u64, 4u64)
+        // Pad and timing setup ran before the presence check.
+        assert (MockControl.peek(soc.IO_MUX_BASE + 0x6Cu64) & (0x7u32 << 12u32)) == 0u32
+    }
+}
+
+test "dcache 64 KiB register encoding matches ROM cache mode helpers" {
+    assert dcache_ctrl_64k(0u32) == 0x14u32
+    assert dcache_ctrl_64k(0x3u32) == 0x17u32
+    assert dcache_ctrl_64k(0x18u32) == 0x14u32
+    assert dcache_dataarray_64k(0x20u32) == 0x90u32
+    assert dcache_dataarray_64k(0x00u32) == 0x90u32
+    assert dcache_usage_64k(0x04u32) == 0u32
+    assert dcache_usage_64k(0x07u32) == 0x03u32
+}
+
+test "cpu clock 240 bring-up configures BBPLL and switches source" {
+    provide { Mock } {
+        assert configure_cpu_clock_240()
+        assert soc.cpu_clock_source() == .Some(.Pll)
+        assert soc.cpu_pll_freq() == .Some(.Mhz240)
+        assert soc.cpu_pre_divider() == 1u32
+        assert soc.FIELD_PLL_FREQ_SEL.read(soc.SYSTEM_CPU_PER_CONF_REG) == 1u32
+        assert (MockControl.peek(RTC_CNTL_OPTIONS0_REG) & RTC_CNTL_BBPLL_FORCE_PD_BITS) == 0u32
+        assert (MockControl.peek(ANA_CONFIG_REG) & I2C_BBPLL_MASK) == 0u32
+        assert (MockControl.peek(ANA_CONFIG_REG) & I2C_DIG_REG_MASK) == 0u32
+        assert (MockControl.peek(RTC_CNTL_DATE_REG) & RTC_CNTL_SLAVE_PD_MASK) == 0u32
+        // Verify every analog-I2C write word emitted for the 40 MHz -> 480 MHz
+        // BBPLL table and DBias 28 DIG_REG writes.
+        assert MockControl.i2c_write_count() == 9u64
+        assert MockControl.i2c_write_at(0u64) == 0x056B_0466u32
+        assert MockControl.i2c_write_at(1u64) == 0x0550_0266u32
+        assert MockControl.i2c_write_at(2u64) == 0x0508_0366u32
+        assert MockControl.i2c_write_at(3u64) == 0x0500_0566u32
+        assert MockControl.i2c_write_at(4u64) == 0x0500_0566u32
+        assert MockControl.i2c_write_at(5u64) == 0x0573_0666u32
+        assert MockControl.i2c_write_at(6u64) == 0x0503_0966u32
+        assert MockControl.i2c_write_at(7u64) == 0x051C_046Du32
+        assert MockControl.i2c_write_at(8u64) == 0x051C_066Du32
+        // A second call on PLL keeps the same clock without re-running calibration.
+        assert configure_cpu_clock_240()
+        assert soc.cpu_clock_source() == .Some(.Pll)
+        assert MockControl.i2c_write_count() == 9u64
+    }
+}
+
+test "cpu clock 240 bring-up fails closed when BBPLL calibration times out" {
+    provide { Mock } {
+        MockControl.set_i2c_cal_done(false)
+        assert !configure_cpu_clock_240()
+        assert soc.cpu_clock_source() == .Some(.Xtal)
+    }
+}
+
+test "copy and fill helpers use aligned 32-bit words and byte tails" {
+    provide { Mock } {
+        MockControl.poke(0x1000u64, 0x1122_3344u32)
+        MockControl.poke(0x1004u64, 0x5566_7788u32)
+        MockControl.poke(0x1008u64, 0x99AA_BBCCu32)
+        copy_words(0x2000u64, 0x1000u64, 3u64)
+        assert MockControl.peek(0x2000u64) == 0x1122_3344u32
+        assert MockControl.peek(0x2004u64) == 0x5566_7788u32
+        assert MockControl.peek(0x2008u64) == 0x99AA_BBCCu32
+        fill_words(0x3000u64, 2u64, 0xDEAD_BEEFu32)
+        assert MockControl.peek(0x3000u64) == 0xDEAD_BEEFu32
+        assert MockControl.peek(0x3004u64) == 0xDEAD_BEEFu32
+        MockControl.poke(0x4000u64, 0x4433_2211u32)
+        MockControl.poke(0x4004u64, 0x8877_6655u32)
+        copy_bytes(0x4101u64, 0x4001u64, 6u64)
+        assert MockControl.peek(0x4100u64) == 0x4433_2200u32
+        assert MockControl.peek(0x4104u64) == 0x0077_6655u32
+        copy_bytes(0x4200u64, 0x4000u64, 6u64)
+        assert MockControl.peek(0x4200u64) == 0x4433_2211u32
+        assert MockControl.peek(0x4204u64) == 0x0000_6655u32
+        copy_bytes(0x4300u64, 0x4001u64, 6u64)
+        assert MockControl.peek(0x4300u64) == 0x5544_3322u32
+        assert MockControl.peek(0x4304u64) == 0x0000_7766u32
+        fill_bytes(0x4401u64, 6u64, 0xABu8)
+        assert MockControl.peek(0x4400u64) == 0xABAB_AB00u32
+        assert MockControl.peek(0x4404u64) == 0x00AB_ABABu32
+    }
+}

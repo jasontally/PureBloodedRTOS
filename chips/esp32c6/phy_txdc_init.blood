@@ -1,0 +1,147 @@
+/// Pure-Blood ESP32-C6 TX DC calibration init from libphy phy_tx_cal.o:
+/// `txdc_cal_init_new`.
+namespace esp32c6
+
+/// `txdc_cal_init_new(out5, xpd_a0, xpd_a1, arg3)` from phy_tx_cal.o: reads
+/// debug flag from phy_param+0x10 bit4 (unused `_param_10`; debug prints are
+/// omitted); enters pbus
+/// debug mode; calls pbus_xpd_tx_on(xpd_a0, xpd_a1); if `arg3` is nonzero
+/// runs pbus_rd(1,1) and force_test(1,1,(rd|2)&0xFFFF). Repeats five times:
+/// force_test(1,2,index_to_txbbgain(i)) then txdc_cal_new() stored at out[i].
+/// Leaves via xpd_rx_on(a0=0, phy_param+2=`param_2`) and pbus work mode.
+/// Debug prints omitted. ROM ignores failures (unbounded waits); Blood bounded
+/// failures return None, skip only the remaining measurement steps once `ok`
+/// is false (cleanup always runs), and treat any failed force-test as a
+/// failure. `c6_rom_pbus_xpd_rx_on(0, param_2)` supplies the phy_param+2 byte
+/// read inside slot132 callee
+/// `ram_pbus_xpd_rx_on` (see docs/reviews/c6-rfcal-callee-evidence.txt).
+pub fn c6_rom_txdc_cal_init_new(
+        _param_10: u16,
+        param_2: u8,
+        out5: [[u16; 4]; 5],
+        xpd_a0: u32,
+        xpd_a1: u32,
+        arg3: u32,
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<[[u16; 4]; 5]> needs { soc.Mmio } {
+    c6_phy_pbus_force_mode(true, delay_us)
+    let ok: bool = true
+    if !c6_rom_pbus_xpd_tx_on(xpd_a0, xpd_a1, delay_us, max_polls) { ok = false }
+    if arg3 != 0u32 {
+        if ok {
+            let rd: u16 = c6_rom_pbus_rd(1u32, 1u32)
+            let v: u32 = (rd.to_u32() | 2u32) & 0xFFFFu32
+            if !c6_phy_pbus_force_test(1u32, 1u32, v, max_polls) { ok = false }
+        }
+    }
+    let result: [[u16; 4]; 5] = out5
+    let i: u32 = 0u32
+    while i < 5u32 {
+        let gain: u32 = c6_phy_index_to_txbbgain(i)
+        if ok {
+            if !c6_phy_pbus_force_test(1u32, 2u32, gain, max_polls) { ok = false }
+        }
+        if ok {
+            let cal = match c6_rom_txdc_cal_new(delay_us, max_polls) {
+                .Some(v) => v,
+                .None => { ok = false; [0u16, 0u16, 0u16, 0u16] },
+            }
+            result[i.to_u64()] = cal
+        }
+        i += 1u32
+    }
+    if !c6_rom_pbus_xpd_rx_on(0u32, param_2, max_polls) { ok = false }
+    c6_phy_pbus_force_mode(false, delay_us)
+    if !ok { return .None }
+    .Some(result)
+}
+
+@derive(Copy)
+priv struct TxdcInitMockState {
+    r418: u32,
+    pbus_mode: u32,
+    pbus_test: u32,
+    pbus_status: u32,
+    r914: u32,
+    r910: u32,
+    tone0: u32,
+    tone1: u32,
+    tone2: u32,
+    tone3: u32,
+    writes: u32,
+}
+
+priv service TxdcInitMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer TxdcInitMockMmio: soc.Mmio, TxdcInitMock {
+    let state: std.sync.Shared<std.sync.Mutex<TxdcInitMockState>> =
+        std.sync.Shared.new_mutex<TxdcInitMockState>(TxdcInitMockState {
+            r418: 0x0040_0000u32, pbus_mode: 0u32, pbus_test: 0u32, pbus_status: 0u32,
+            r914: 0u32, r910: 0u32, tone0: 0u32, tone1: 0u32, tone2: 0u32, tone3: 0u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TxdcInitMockState, u32>(state, |mut s: TxdcInitMockState| -> u32 {
+            if addr == C6_PHY_TXDC_CTRL_REG { return s.r418 }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.pbus_mode }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.pbus_test }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.pbus_status }
+            if addr == 0x600A_0914u64 { return s.r914 }
+            if addr == 0x600A_0910u64 { return s.r910 }
+            if addr == 0x600A_0700u64 { return s.tone0 }
+            if addr == 0x600A_0704u64 { return s.tone1 }
+            if addr == 0x600A_0708u64 { return s.tone2 }
+            if addr == 0x600A_070Cu64 { return s.tone3 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<TxdcInitMockState, ()>(state, |mut s: TxdcInitMockState| {
+            if addr == C6_PHY_TXDC_CTRL_REG { s.r418 = value }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { s.pbus_mode = value }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.pbus_test = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.pbus_status = value }
+            if addr == 0x600A_0914u64 { s.r914 = value }
+            if addr == 0x600A_0910u64 { s.r910 = value }
+            if addr == 0x600A_0700u64 { s.tone0 = value }
+            if addr == 0x600A_0704u64 { s.tone1 = value }
+            if addr == 0x600A_0708u64 { s.tone2 = value }
+            if addr == 0x600A_070Cu64 { s.tone3 = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<TxdcInitMockState, ()>(state, |mut s: TxdcInitMockState| {
+            s.r418 = 0x0040_0000u32; s.pbus_mode = 0u32; s.pbus_test = 0u32; s.pbus_status = 0u32
+            s.r914 = 0u32; s.r910 = 0u32; s.tone0 = 0u32; s.tone1 = 0u32; s.tone2 = 0u32; s.tone3 = 0u32
+            s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<TxdcInitMockState, u32>(state, |mut s: TxdcInitMockState| -> u32 {
+            if kind == 0u32 { return s.pbus_mode }
+            if kind == 1u32 { return s.pbus_test }
+            s.writes
+        })
+    }
+}
+
+priv fn txdc_init_no_delay(_us: u32) {}
+
+test "C6 ROM txdc_cal_init_new fills five TXDC results" {
+    provide { TxdcInitMockMmio } {
+        TxdcInitMock.reset()
+        let zeros: [[u16; 4]; 5] = [[0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16]]
+        let r = c6_rom_txdc_cal_init_new(0u16, 0u8, zeros, 0u32, 0u32, 0u32, txdc_init_no_delay, 4u64)
+        assert r == .Some([[0x01FFu16, 0x01FFu16, 0x0100u16, 0x0100u16], [0x01FFu16, 0x01FFu16, 0x0100u16, 0x0100u16], [0x01FFu16, 0x01FFu16, 0x0100u16, 0x0100u16], [0x01FFu16, 0x01FFu16, 0x0100u16, 0x0100u16], [0x01FFu16, 0x01FFu16, 0x0100u16, 0x0100u16]])
+        // work mode sets bit27 in force mode
+        assert (TxdcInitMock.get(0u32) & 0x0800_0000u32) == 0x0800_0000u32
+        assert TxdcInitMock.get(2u32) > 0u32
+        TxdcInitMock.reset()
+        let r2 = c6_rom_txdc_cal_init_new(0x0010u16, 0u8, zeros, 0u32, 0u32, 1u32, txdc_init_no_delay, 4u64)
+        assert r2 == .Some([[0x01FFu16, 0x01FFu16, 0x0100u16, 0x0100u16], [0x01FFu16, 0x01FFu16, 0x0100u16, 0x0100u16], [0x01FFu16, 0x01FFu16, 0x0100u16, 0x0100u16], [0x01FFu16, 0x01FFu16, 0x0100u16, 0x0100u16], [0x01FFu16, 0x01FFu16, 0x0100u16, 0x0100u16]])
+    }
+}

@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="PureBloodedDeviceVerify logo: a red drop pass seal inside a six-segment proof ring, four segments verified red and two radio segments marked with cream X">
+  <title>PureBloodedDeviceVerify — Proof Ring</title>
+  <desc>Six thick ring segments surround a red drop pass seal. Four working segments draw red one by one as the checks verify; the two right-hand radio segments stay dim cream with cream X marks, the honest no-radio state. Once the four real checks pass, the drop gains a cream check mark.</desc>
+
+  <!-- shared platform furniture -->
+  <rect x="0" y="0" width="256" height="256" rx="36" fill="#0b0a0a"/>
+  <rect x="14" y="14" width="228" height="228" rx="22" fill="none" stroke="#f2ebde" stroke-width="4" opacity="0.78"/>
+  <rect x="180" y="216" width="34" height="8" rx="4" fill="#dc1f3a"/>
+
+  <!-- top working segment: dim cream base plus a red overlay that draws over it -->
+  <g transform="translate(128,108)"><g>
+    <animateTransform attributeName="transform" type="scale" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="1;1;1.04;1;1" keyTimes="0;0.13542;0.15625;0.1875;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    <g transform="translate(-128,-108)">
+      <path d="M102.8 51.3 A62 62 0 0 1 153.2 51.3" fill="none" stroke="#f2ebde" stroke-width="12" stroke-opacity="0.48">
+        <animate attributeName="stroke-opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="0.48;0.6;0.48;0.48" keyTimes="0;0.0625;0.125;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+      </path>
+      <path d="M102.8 51.3 A62 62 0 0 1 153.2 51.3" fill="none" stroke="#dc1f3a" stroke-width="12"
+        pathLength="100" stroke-dasharray="100" stroke-dashoffset="100" opacity="0">
+        <animate attributeName="opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="0;0;1;1;0.55;1;1;0;0"
+          keyTimes="0;0.13542;0.14583;0.5625;0.58333;0.60417;0.86458;0.89583;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+        <animate attributeName="stroke-dashoffset" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="100;100;0;0;100;100" keyTimes="0;0.13542;0.1875;0.90625;0.94792;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+      </path>
+    </g>
+  </g></g>
+
+  <!-- upper-left working segment (210 degrees) -->
+  <g transform="translate(128,108)"><g>
+    <animateTransform attributeName="transform" type="scale" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="1;1;1.04;1;1" keyTimes="0;0.1875;0.20833;0.23958;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    <g transform="translate(-128,-108)">
+      <path d="M102.8 51.3 A62 62 0 0 1 153.2 51.3" transform="rotate(300 128 108)" fill="none" stroke="#f2ebde" stroke-width="12" stroke-opacity="0.48">
+        <animate attributeName="stroke-opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="0.48;0.6;0.48;0.48" keyTimes="0;0.0625;0.125;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+      </path>
+      <path d="M102.8 51.3 A62 62 0 0 1 153.2 51.3" transform="rotate(300 128 108)" fill="none" stroke="#dc1f3a" stroke-width="12"
+        pathLength="100" stroke-dasharray="100" stroke-dashoffset="100" opacity="0">
+        <animate attributeName="opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="0;0;1;1;0.55;1;1;0;0"
+          keyTimes="0;0.1875;0.19792;0.60417;0.625;0.64583;0.83333;0.86458;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+        <animate attributeName="stroke-dashoffset" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="100;100;0;0;100;100" keyTimes="0;0.1875;0.23958;0.90625;0.94792;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+      </path>
+    </g>
+  </g></g>
+
+  <!-- lower-left working segment (150 degrees) -->
+  <g transform="translate(128,108)"><g>
+    <animateTransform attributeName="transform" type="scale" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="1;1;1.04;1;1" keyTimes="0;0.23958;0.26042;0.29167;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    <g transform="translate(-128,-108)">
+      <path d="M102.8 51.3 A62 62 0 0 1 153.2 51.3" transform="rotate(240 128 108)" fill="none" stroke="#f2ebde" stroke-width="12" stroke-opacity="0.48">
+        <animate attributeName="stroke-opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="0.48;0.6;0.48;0.48" keyTimes="0;0.0625;0.125;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+      </path>
+      <path d="M102.8 51.3 A62 62 0 0 1 153.2 51.3" transform="rotate(240 128 108)" fill="none" stroke="#dc1f3a" stroke-width="12"
+        pathLength="100" stroke-dasharray="100" stroke-dashoffset="100" opacity="0">
+        <animate attributeName="opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="0;0;1;1;0.55;1;1;0;0"
+          keyTimes="0;0.23958;0.25;0.64583;0.66667;0.6875;0.80208;0.83333;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+        <animate attributeName="stroke-dashoffset" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="100;100;0;0;100;100" keyTimes="0;0.23958;0.29167;0.90625;0.94792;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+      </path>
+    </g>
+  </g></g>
+
+  <!-- bottom working segment (90 degrees) -->
+  <g transform="translate(128,108)"><g>
+    <animateTransform attributeName="transform" type="scale" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="1;1;1.04;1;1" keyTimes="0;0.29167;0.3125;0.34375;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    <g transform="translate(-128,-108)">
+      <path d="M102.8 51.3 A62 62 0 0 1 153.2 51.3" transform="rotate(180 128 108)" fill="none" stroke="#f2ebde" stroke-width="12" stroke-opacity="0.48">
+        <animate attributeName="stroke-opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="0.48;0.6;0.48;0.48" keyTimes="0;0.0625;0.125;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+      </path>
+      <path d="M102.8 51.3 A62 62 0 0 1 153.2 51.3" transform="rotate(180 128 108)" fill="none" stroke="#dc1f3a" stroke-width="12"
+        pathLength="100" stroke-dasharray="100" stroke-dashoffset="100" opacity="0">
+        <animate attributeName="opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="0;0;1;1;0.55;1;1;0;0"
+          keyTimes="0;0.29167;0.30208;0.6875;0.70833;0.72917;0.77083;0.80208;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+        <animate attributeName="stroke-dashoffset" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="100;100;0;0;100;100" keyTimes="0;0.29167;0.34375;0.90625;0.94792;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+      </path>
+    </g>
+  </g></g>
+
+  <!-- radio segments (-30 and +30 degrees): dim cream, never red -->
+  <path d="M102.8 51.3 A62 62 0 0 1 153.2 51.3" transform="rotate(60 128 108)" fill="none" stroke="#f2ebde" stroke-width="12" stroke-opacity="0.48">
+    <animate attributeName="stroke-opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="0.48;0.6;0.48;0.48" keyTimes="0;0.0625;0.125;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+  </path>
+  <path d="M102.8 51.3 A62 62 0 0 1 153.2 51.3" transform="rotate(120 128 108)" fill="none" stroke="#f2ebde" stroke-width="12" stroke-opacity="0.48">
+    <animate attributeName="stroke-opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="0.48;0.6;0.48;0.48" keyTimes="0;0.0625;0.125;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+  </path>
+
+  <!-- refined cream X marks on the radio segments: round-capped strokes, clean center -->
+  <g transform="translate(181.7,77)"><g>
+    <animateTransform attributeName="transform" type="scale" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="1;1;1.15;1;1" keyTimes="0;0.33333;0.35417;0.375;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    <g transform="translate(-181.7,-77)">
+      <g opacity="1">
+        <animate attributeName="opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="1;1;0.6;1;1;0.45;1;1"
+          keyTimes="0;0.33333;0.35417;0.375;0.625;0.67708;0.72917;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+        <path d="M173.92 69.22 L189.48 84.78 M189.48 69.22 L173.92 84.78" fill="none" stroke="#f2ebde" stroke-width="8" stroke-linecap="round"/>
+      </g>
+    </g>
+  </g></g>
+  <g transform="translate(181.7,139)"><g>
+    <animateTransform attributeName="transform" type="scale" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="1;1;1.15;1;1" keyTimes="0;0.33333;0.35417;0.375;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    <g transform="translate(-181.7,-139)">
+      <g opacity="1">
+        <animate attributeName="opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="1;1;0.6;1;1;0.45;1;1"
+          keyTimes="0;0.33333;0.35417;0.375;0.625;0.67708;0.72917;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+        <path d="M173.92 131.22 L189.48 146.78 M189.48 131.22 L173.92 146.78" fill="none" stroke="#f2ebde" stroke-width="8" stroke-linecap="round"/>
+      </g>
+    </g>
+  </g></g>
+
+  <!-- red drop pass seal with its cream check, grouped so pulses stay inside -->
+  <g transform="translate(128,108)"><g>
+    <animateTransform attributeName="transform" type="scale" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+      values="1;1;1.04;1;1;1.04;1;1;1.04;1;1"
+      keyTimes="0;0.03125;0.0625;0.08333;0.41667;0.43229;0.44792;0.85417;0.875;0.89583;1"
+      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+    <g transform="translate(-128,-108)">
+      <path transform="translate(106,79.4) scale(0.44)"
+        d="M50 0 C76 32 100 60 100 86 C100 112 78 130 50 130 C22 130 0 112 0 86 C0 60 24 32 50 0 Z" fill="#dc1f3a"/>
+      <path d="M117 111 L126 119 L137 101" fill="none" stroke="#f2ebde" stroke-width="10"
+        stroke-linecap="round" stroke-linejoin="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100" opacity="0">
+        <animate attributeName="opacity" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="0;0;1;1;0;0" keyTimes="0;0.375;0.38542;0.76042;0.8125;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+        <animate attributeName="stroke-dashoffset" calcMode="spline" dur="4.8s" begin="0s" repeatCount="indefinite"
+          values="100;100;0;0;100;100" keyTimes="0;0.375;0.42708;0.83333;0.875;1"
+          keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+      </path>
+    </g>
+  </g></g>
+</svg>

@@ -1,0 +1,446 @@
+--- callee ram_pbus_xpd_tx_on evidence that callee uses global phy_param, not a1 pointer? ---
+(no, show ram_txcal_debuge_mode disasm showing lbu a0,18(s0) phy_param+0x12 and pbus_set_dco pointer phy_param+0xA8)
+
+phy_pbus.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.ram_txcal_debuge_mode:
+
+00000000 <ram_txcal_debuge_mode>:
+   0:	1101                	addi	sp,sp,-32
+   2:	cc22                	sw	s0,24(sp)
+   4:	00000437          	lui	s0,0x0
+			4: R_RISCV_HI20	phy_param
+			4: R_RISCV_RELAX	*ABS*
+   8:	00040413          	mv	s0,s0
+			8: R_RISCV_LO12_I	phy_param
+			8: R_RISCV_RELAX	*ABS*
+   c:	01244503          	lbu	a0,18(s0) # 12 <ram_txcal_debuge_mode+0x12>
+  10:	ce06                	sw	ra,28(sp)
+  12:	ca26                	sw	s1,20(sp)
+  14:	c62a                	sw	a0,12(sp)
+  16:	000004b7          	lui	s1,0x0
+			16: R_RISCV_HI20	g_phyFuns
+			16: R_RISCV_RELAX	*ABS*
+  1a:	00000097          	auipc	ra,0x0
+			1a: R_RISCV_CALL	pbus_debugmode
+			1a: R_RISCV_RELAX	*ABS*
+  1e:	000080e7          	jalr	ra # 1a <ram_txcal_debuge_mode+0x1a>
+  22:	0004a783          	lw	a5,0(s1) # 0 <ram_txcal_debuge_mode>
+			22: R_RISCV_LO12_I	g_phyFuns
+			22: R_RISCV_RELAX	*ABS*
+  26:	4532                	lw	a0,12(sp)
+  28:	4581                	li	a1,0
+  2a:	08c7a783          	lw	a5,140(a5)
+  2e:	9782                	jalr	a5
+  30:	4501                	li	a0,0
+  32:	00000097          	auipc	ra,0x0
+			32: R_RISCV_CALL	txbbgain_to_index
+			32: R_RISCV_RELAX	*ABS*
+  36:	000080e7          	jalr	ra # 32 <ram_txcal_debuge_mode+0x32>
+  3a:	050e                	slli	a0,a0,0x3
+  3c:	0a850513          	addi	a0,a0,168
+  40:	9522                	add	a0,a0,s0
+  42:	00000097          	auipc	ra,0x0
+			42: R_RISCV_CALL	pbus_set_dco
+			42: R_RISCV_RELAX	*ABS*
+  46:	000080e7          	jalr	ra # 42 <ram_txcal_debuge_mode+0x42>
+  4a:	4505                	li	a0,1
+  4c:	00000097          	auipc	ra,0x0
+			4c: R_RISCV_CALL	set_txclk_en
+			4c: R_RISCV_RELAX	*ABS*
+  50:	000080e7          	jalr	ra # 4c <ram_txcal_debuge_mode+0x4c>
+  54:	0004a783          	lw	a5,0(s1)
+			54: R_RISCV_LO12_I	g_phyFuns
+			54: R_RISCV_RELAX	*ABS*
+  58:	4462                	lw	s0,24(sp)
+  5a:	40f2                	lw	ra,28(sp)
+  5c:	44d2                	lw	s1,20(sp)
+  5e:	01c7a303          	lw	t1,28(a5)
+  62:	6105                	addi	sp,sp,32
+  64:	8302                	jr	t1
+--- ROM txcal_work_mode ---
+400047d6 <txcal_work_mode>:
+400047d6:	1141                	addi	sp,sp,-16
+400047d8:	c422                	sw	s0,8(sp)
+400047da:	40880437          	lui	s0,0x40880
+400047de:	a0442783          	lw	a5,-1532(s0) # 4087fa04 <rom_phyFuns>
+400047e2:	c606                	sw	ra,12(sp)
+400047e4:	4505                	li	a0,1
+400047e6:	09c7a783          	lw	a5,156(a5)
+400047ea:	9782                	jalr	a5
+400047ec:	4501                	li	a0,0
+400047ee:	27b000ef          	jal	40005268 <set_txclk_en>
+400047f2:	a0442783          	lw	a5,-1532(s0)
+400047f6:	4501                	li	a0,0
+400047f8:	0847a783          	lw	a5,132(a5)
+400047fc:	9782                	jalr	a5
+400047fe:	4422                	lw	s0,8(sp)
+40004800:	40b2                	lw	ra,12(sp)
+40004802:	0141                	addi	sp,sp,16
+40004804:	b985                	j	40004474 <pbus_workmode>
+
+--- Blood wrappers ---
+/Users/jtally/blood/PureBloodedESP32C6/phy_pbus_init.blood:69:pub fn c6_rom_txcal_work_mode(param_2: u8, delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+/Users/jtally/blood/PureBloodedESP32C6/phy_txcal_mode.blood:12:pub fn c6_rom_ram_txcal_debuge_mode(param_12: u8, dco_entry0: [u16; 4], delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+/// Pure-Blood ESP32-C6 `ram_txcal_debuge_mode` from phy_pbus.o: pbus debug
+/// mode, TX XPD with phy_param+0x12, DCO entry 0 (phy_param+0xA8), tx clock
+/// enable, and ROM power-detect enable.
+namespace esp32c6
+
+/// `ram_txcal_debuge_mode` from phy_pbus.o: reads phy_param+0x12 (passed as
+/// `param_12`) and enters pbus debug mode; calls `ram_pbus_xpd_tx_on(a0=
+/// param_12, a1=0)`; converts gain 0 with `txbbgain_to_index` (always index
+/// 0) and runs `pbus_set_dco` on the four u16 at phy_param+0xA8 (passed as
+/// `dco_entry0`); sets `set_txclk_en(true)`; then tail-calls ROM
+/// `en_pwdet`. Returns true only if all bounded force-test waits succeed.
+pub fn c6_rom_ram_txcal_debuge_mode(param_12: u8, dco_entry0: [u16; 4], delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    c6_phy_pbus_force_mode(true, delay_us)
+    let ok: bool = true
+    if !c6_rom_pbus_xpd_tx_on(param_12.to_u32(), 0u32, delay_us, max_polls) { ok = false }
+    if !c6_phy_pbus_set_dco(dco_entry0, max_polls) { ok = false }
+    c6_phy_set_txclk_en(true)
+    c6_phy_rom_en_pwdet()
+    ok
+}
+
+@derive(Copy)
+priv struct TxcalModeMockState {
+    force_mode: u32,
+    force_test: u32,
+/// Returns true only if all bounded waits succeed.
+pub fn c6_rom_pbus_xpd_tx_on(a0: u32, a1: u32, delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let ok: bool = true
+    if !c6_phy_pbus_force_test(0u32, 1u32, 128u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(0u32, 2u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(4u32, 2u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_set_dco([256u16, 256u16, 256u16, 256u16], max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 1u32, 124u32, max_polls) { ok = false }
+    if !c6_phy_pbus_set_dco([256u16, 256u16, 256u16, 256u16], max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 2u32, a1, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(4u32, 1u32, 11u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(5u32, 1u32, 448u32, max_polls) { ok = false }
+    delay_us(20u32)
+    let a2: u32 = a0.wrapping_add(448u32) & 0xFFFFu32
+    if !c6_phy_pbus_force_test(5u32, 1u32, a2, max_polls) { ok = false }
+    delay_us(20u32)
+    ok
+}
+
+/// `txcal_work_mode` from the C6 ROM: `rom_stop_tx_tone` (libphy
+/// `ram_stop_tx_tone` ignores its argument), `set_txclk_en(false)`, an
+/// indirect call through rom_phyFuns offset 132 with a0=0 (the table slot is
+/// `ram_pbus_xpd_rx_on` after phy_get_romfunc_addr overrides it during PHY
+/// init; base ROM slot is rom_pbus_xpd_rx_on), then `pbus_workmode` (pbus
+--- ROM pbus_debugmode ignores its caller a0 and sets a0=1 itself ---
+40004464 <pbus_debugmode>:
+40004464:	408807b7          	lui	a5,0x40880
+40004468:	a047a783          	lw	a5,-1532(a5) # 4087fa04 <rom_phyFuns>
+4000446c:	4505                	li	a0,1
+4000446e:	0687a303          	lw	t1,104(a5)
+40004472:	8302                	jr	t1
+
+--- LIB ram_pbus_xpd_rx_on reads phy_param+2 ---
+  30:	4585                	li	a1,1
+  32:	5bfc                	lw	a5,116(a5)
+  34:	4515                	li	a0,5
+  36:	9782                	jalr	a5
+  38:	00042783          	lw	a5,0(s0)
+			38: R_RISCV_LO12_I	g_phyFuns
+			38: R_RISCV_RELAX	*ABS*
+  3c:	04000613          	li	a2,64
+  40:	4585                	li	a1,1
+  42:	5bfc                	lw	a5,116(a5)
+  44:	4501                	li	a0,0
+  46:	9782                	jalr	a5
+  48:	00042783          	lw	a5,0(s0)
+			48: R_RISCV_LO12_I	g_phyFuns
+			48: R_RISCV_RELAX	*ABS*
+  4c:	00000737          	lui	a4,0x0
+			4c: R_RISCV_HI20	phy_param+0x2
+			4c: R_RISCV_RELAX	*ABS*+0x2
+  50:	00274603          	lbu	a2,2(a4) # 2 <ram_pbus_xpd_rx_on+0x2>
+			50: R_RISCV_LO12_I	phy_param+0x2
+			50: R_RISCV_RELAX	*ABS*+0x2
+  54:	5bfc                	lw	a5,116(a5)
+  56:	4589                	li	a1,2
+  58:	4501                	li	a0,0
+  5a:	9782                	jalr	a5
+  5c:	00042783          	lw	a5,0(s0)
+			5c: R_RISCV_LO12_I	g_phyFuns
+			5c: R_RISCV_RELAX	*ABS*
+  60:	18900613          	li	a2,393
+  64:	4585                	li	a1,1
+--- Blood c6_rom_txcal_work_mode body ---
+/// indirect call through rom_phyFuns offset 132 with a0=0 (the table slot is
+/// `ram_pbus_xpd_rx_on` after phy_get_romfunc_addr overrides it during PHY
+/// init; base ROM slot is rom_pbus_xpd_rx_on), then `pbus_workmode` (pbus
+/// force mode false with explicit delay callback). Blood calls
+/// `c6_rom_pbus_xpd_rx_on(0, param_2)` directly with the phy_param+2 byte
+/// passed explicitly instead of reading global storage.
+pub fn c6_rom_txcal_work_mode(param_2: u8, delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    c6_phy_ram_stop_tx_tone()
+    c6_phy_set_txclk_en(false)
+    let ok = c6_rom_pbus_xpd_rx_on(0u32, param_2, max_polls)
+    c6_phy_pbus_force_mode(false, delay_us)
+    ok
+}
+
+--- ROM pbus_workmode sets a0=0 -> slot104 ---
+40004474 <pbus_workmode>:
+40004474:	408807b7          	lui	a5,0x40880
+40004478:	a047a783          	lw	a5,-1532(a5) # 4087fa04 <rom_phyFuns>
+4000447c:	4501                	li	a0,0
+4000447e:	0687a303          	lw	t1,104(a5)
+40004482:	8302                	jr	t1
+
+--- Blood c6_phy_pbus_force_mode body (phy_bringup.blood lines 21-45) ---
+/// `ram_pbus_force_mode(debug)` from phy_pbus.o, also reached via the ROM
+/// `pbus_debugmode` (debug=true) and `pbus_workmode` (debug=false) wrappers.
+pub fn c6_phy_pbus_force_mode(debug: bool, delay_us: fn(u32) -> ()) needs { soc.Mmio } {
+    if debug {
+        let a = soc.reg_read32(C6_PHY_PBUS_FORCE_MODE_REG)
+        soc.reg_write32(C6_PHY_PBUS_FORCE_MODE_REG, a & 0xF7FF_FFFFu32)
+        let b = soc.reg_read32(C6_PHY_PBUS_FORCE_TEST_REG)
+        soc.reg_write32(C6_PHY_PBUS_FORCE_TEST_REG, b | 1u32)
+        return
+    }
+    let c = soc.reg_read32(C6_PHY_PBUS_FORCE_TEST_REG)
+    soc.reg_write32(C6_PHY_PBUS_FORCE_TEST_REG, c & 0xFFFF_FFFEu32)
+    let d = soc.reg_read32(C6_PHY_PBUS_FORCE_MODE_REG)
+    soc.reg_write32(C6_PHY_PBUS_FORCE_MODE_REG, d | 0x0800_0000u32)
+    if (soc.reg_read32(C6_PHY_MODEM_SYSCON_CLK_CONF1_REG) & 2u32) != 0u32 {
+        delay_us(1u32)
+        let e = soc.reg_read32(C6_PHY_TOP_REG_2C)
+        soc.reg_write32(C6_PHY_TOP_REG_2C, (e & 0x00FF_FFFFu32) | 0x3200_0000u32)
+        let f = soc.reg_read32(C6_PHY_TOP_REG_2C)
+        soc.reg_write32(C6_PHY_TOP_REG_2C, f | 0x0080_0000u32)
+        delay_us(2u32)
+        let g = soc.reg_read32(C6_PHY_TOP_REG_2C)
+        soc.reg_write32(C6_PHY_TOP_REG_2C, g & 0xFF7F_FFFFu32)
+    }
+}
+--- Blood c6_rom_pbus_xpd_rx_on signature/body (phy_pbus_init.blood lines 18-40) ---
+    ok
+}
+
+/// `ram_pbus_xpd_rx_on(a0)` from phy_pbus.o: seven
+/// `rom_pbus_force_test` writes: (4,1,0), (4,2,1), (5,1,0), (0,1,64),
+/// (0,2,phy_param+2), (1,1,393), (1,2,a0). `param_2` is the phy_param+0x02
+/// byte. Returns true only if all bounded waits succeed.
+pub fn c6_rom_pbus_xpd_rx_on(a0: u32, param_2: u8, max_polls: u64) -> bool needs { soc.Mmio } {
+    let ok: bool = true
+    if !c6_phy_pbus_force_test(4u32, 1u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(4u32, 2u32, 1u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(5u32, 1u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(0u32, 1u32, 64u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(0u32, 2u32, param_2.to_u32(), max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 1u32, 393u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 2u32, a0, max_polls) { ok = false }
+    ok
+}
+
+/// `ram_pbus_xpd_tx_on(a0, a1)` from phy_pbus.o: force-test (0,1,128),
+/// (0,2,0), (4,2,0); `pbus_set_dco` with the vendor .rodata four little-endian
+/// halfwords `[0x0100,0x0100,0x0100,0x0100]` (bytes 00 01 repeated); (1,1,124);
+/// `pbus_set_dco([0x0100;4])`; (1,2,a1);
+--- ROM pbus_debugmode/workmode full ---
+40004464 <pbus_debugmode>:
+40004464:	408807b7          	lui	a5,0x40880
+40004468:	a047a783          	lw	a5,-1532(a5) # 4087fa04 <rom_phyFuns>
+4000446c:	4505                	li	a0,1
+4000446e:	0687a303          	lw	t1,104(a5)
+40004472:	8302                	jr	t1
+
+--- full ram_pbus_xpd_rx_on ---
+
+phy_pbus.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.ram_pbus_xpd_rx_on:
+
+00000000 <ram_pbus_xpd_rx_on>:
+   0:	1141                	addi	sp,sp,-16
+   2:	c422                	sw	s0,8(sp)
+   4:	00000437          	lui	s0,0x0
+			4: R_RISCV_HI20	g_phyFuns
+			4: R_RISCV_RELAX	*ABS*
+   8:	00042783          	lw	a5,0(s0) # 0 <ram_pbus_xpd_rx_on>
+			8: R_RISCV_LO12_I	g_phyFuns
+			8: R_RISCV_RELAX	*ABS*
+   c:	c606                	sw	ra,12(sp)
+   e:	c226                	sw	s1,4(sp)
+  10:	5bfc                	lw	a5,116(a5)
+  12:	84aa                	mv	s1,a0
+  14:	4601                	li	a2,0
+  16:	4585                	li	a1,1
+  18:	4511                	li	a0,4
+  1a:	9782                	jalr	a5
+  1c:	00042783          	lw	a5,0(s0)
+			1c: R_RISCV_LO12_I	g_phyFuns
+			1c: R_RISCV_RELAX	*ABS*
+  20:	4605                	li	a2,1
+  22:	4589                	li	a1,2
+  24:	5bfc                	lw	a5,116(a5)
+  26:	4511                	li	a0,4
+  28:	9782                	jalr	a5
+  2a:	00042783          	lw	a5,0(s0)
+			2a: R_RISCV_LO12_I	g_phyFuns
+			2a: R_RISCV_RELAX	*ABS*
+  2e:	4601                	li	a2,0
+  30:	4585                	li	a1,1
+  32:	5bfc                	lw	a5,116(a5)
+  34:	4515                	li	a0,5
+  36:	9782                	jalr	a5
+  38:	00042783          	lw	a5,0(s0)
+			38: R_RISCV_LO12_I	g_phyFuns
+			38: R_RISCV_RELAX	*ABS*
+  3c:	04000613          	li	a2,64
+  40:	4585                	li	a1,1
+  42:	5bfc                	lw	a5,116(a5)
+  44:	4501                	li	a0,0
+  46:	9782                	jalr	a5
+  48:	00042783          	lw	a5,0(s0)
+			48: R_RISCV_LO12_I	g_phyFuns
+			48: R_RISCV_RELAX	*ABS*
+  4c:	00000737          	lui	a4,0x0
+			4c: R_RISCV_HI20	phy_param+0x2
+			4c: R_RISCV_RELAX	*ABS*+0x2
+  50:	00274603          	lbu	a2,2(a4) # 2 <ram_pbus_xpd_rx_on+0x2>
+			50: R_RISCV_LO12_I	phy_param+0x2
+			50: R_RISCV_RELAX	*ABS*+0x2
+  54:	5bfc                	lw	a5,116(a5)
+  56:	4589                	li	a1,2
+  58:	4501                	li	a0,0
+  5a:	9782                	jalr	a5
+  5c:	00042783          	lw	a5,0(s0)
+			5c: R_RISCV_LO12_I	g_phyFuns
+			5c: R_RISCV_RELAX	*ABS*
+  60:	18900613          	li	a2,393
+  64:	4585                	li	a1,1
+  66:	5bfc                	lw	a5,116(a5)
+  68:	4505                	li	a0,1
+  6a:	9782                	jalr	a5
+  6c:	00042783          	lw	a5,0(s0)
+			6c: R_RISCV_LO12_I	g_phyFuns
+			6c: R_RISCV_RELAX	*ABS*
+  70:	4422                	lw	s0,8(sp)
+  72:	40b2                	lw	ra,12(sp)
+  74:	0747a303          	lw	t1,116(a5)
+  78:	8626                	mv	a2,s1
+  7a:	4492                	lw	s1,4(sp)
+  7c:	4589                	li	a1,2
+  7e:	4505                	li	a0,1
+  80:	0141                	addi	sp,sp,16
+  82:	8302                	jr	t1
+--- full ram_pbus_force_mode (slot104 target) ---
+
+phy_pbus.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.ram_pbus_force_mode:
+
+00000000 <ram_pbus_force_mode>:
+   0:	600a17b7          	lui	a5,0x600a1
+   4:	c105                	beqz	a0,24 <.L4>
+			4: R_RISCV_RVC_BRANCH	.L4
+   6:	90c7a703          	lw	a4,-1780(a5) # 600a090c <.L63+0x600a07aa>
+   a:	f80006b7          	lui	a3,0xf8000
+   e:	16fd                	addi	a3,a3,-1 # f7ffffff <.L63+0xf7fffe9d>
+  10:	8f75                	and	a4,a4,a3
+  12:	90e7a623          	sw	a4,-1780(a5)
+  16:	9047a703          	lw	a4,-1788(a5)
+  1a:	00176713          	ori	a4,a4,1
+  1e:	90e7a223          	sw	a4,-1788(a5)
+  22:	8082                	ret
+
+00000024 <.L4>:
+  24:	9047a703          	lw	a4,-1788(a5)
+  28:	080006b7          	lui	a3,0x8000
+  2c:	9b79                	andi	a4,a4,-2
+  2e:	90e7a223          	sw	a4,-1788(a5)
+  32:	90c7a703          	lw	a4,-1780(a5)
+  36:	8f55                	or	a4,a4,a3
+  38:	90e7a623          	sw	a4,-1780(a5)
+  3c:	600aa7b7          	lui	a5,0x600aa
+  40:	81c7a783          	lw	a5,-2020(a5) # 600a981c <.L63+0x600a96ba>
+  44:	8b89                	andi	a5,a5,2
+  46:	cba1                	beqz	a5,96 <.L10>
+			46: R_RISCV_RVC_BRANCH	.L10
+  48:	1141                	addi	sp,sp,-16
+  4a:	4505                	li	a0,1
+  4c:	c606                	sw	ra,12(sp)
+  4e:	c422                	sw	s0,8(sp)
+  50:	00000097          	auipc	ra,0x0
+			50: R_RISCV_CALL	ets_delay_us
+			50: R_RISCV_RELAX	*ABS*
+  54:	000080e7          	jalr	ra # 50 <.L4+0x2c>
+  58:	600a7437          	lui	s0,0x600a7
+  5c:	545c                	lw	a5,44(s0)
+  5e:	01000737          	lui	a4,0x1000
+  62:	177d                	addi	a4,a4,-1 # ffffff <.L63+0xfffe9d>
+  64:	8ff9                	and	a5,a5,a4
+  66:	32000737          	lui	a4,0x32000
+  6a:	8fd9                	or	a5,a5,a4
+  6c:	d45c                	sw	a5,44(s0)
+  6e:	545c                	lw	a5,44(s0)
+  70:	00800737          	lui	a4,0x800
+  74:	4509                	li	a0,2
+  76:	8fd9                	or	a5,a5,a4
+  78:	d45c                	sw	a5,44(s0)
+  7a:	00000097          	auipc	ra,0x0
+			7a: R_RISCV_CALL	ets_delay_us
+			7a: R_RISCV_RELAX	*ABS*
+  7e:	000080e7          	jalr	ra # 7a <.L4+0x56>
+  82:	545c                	lw	a5,44(s0)
+  84:	ff800737          	lui	a4,0xff800
+  88:	177d                	addi	a4,a4,-1 # ff7fffff <.L63+0xff7ffe9d>
+  8a:	8ff9                	and	a5,a5,a4
+  8c:	d45c                	sw	a5,44(s0)
+  8e:	40b2                	lw	ra,12(sp)
+  90:	4422                	lw	s0,8(sp)
+  92:	0141                	addi	sp,sp,16
+  94:	8082                	ret
+
+00000096 <.L10>:
+  96:	8082                	ret
+--- arch-review-50 excerpt confirming pbus_force_mode equivalence ---
+# Architecture review 50: C6 PHY bring-up batch 3 (pbus, SAR2, RF PLL CHGP)
+
+Fresh Haiku 5.5 reviews (`opencode-go/claude-haiku-5-5/low`) of
+`phy_bringup.blood` in two chunks against verbatim libphy/ROM disassembly and
+the ROM rom.phy function table (0x4087f954), plus reviewed `phy_i2c.blood`
+host/master selection excerpt:
+
+- Chunk A (`phy_bringup.blood` 1-125, constants,
+  `c6_phy_i2c_sar2_init_code`, `c6_phy_pbus_force_mode`,
+  `c6_phy_pbus_force_test`, `c6_phy_pbus_clear_reg`,
+  `c6_phy_rfpll_chgp_cal`): APPROVE WITH NOTES after follow-up. Verified:
+  g_phyFuns+0x74 = rom_pbus_force_test, +0x68 = rom_pbus_force_mode;
+  pbus_debugmode/workmode wrappers call +0x68 with a0=1/0; +0x50/+0x58/+0x5c/
+  +0x60 map to readReg/writeReg/readMask/writeMask matching phy_i2c.blood's
+  two-argument helper API. Low notes fixed: max_polls=0 still checks status
+  once; timeout log omission and stricter I2C failure returns documented.
+- Chunk B (`phy_bringup.blood` 110-296, mocks/tests): first pass CHANGES
+  REQUESTED with one HIGH (RFPLL expected values) and medium/low mock notes.
+  HIGH refuted after reading function bodies: reg 0x0E field [4:0] (0 and 31)
+  is used, not the whole byte; (0*7)/6+9 = 9 plus bits 5/6 = 0x69, and
+  (31*7)/6+9 = 45 clamped to 31 = 0x1F plus bits 5/6 = 0x7F. Medium fixed:
+  mock `reg()` returns force-status register; low fixed: unused delay
+--- register constant definitions from repo sources ---
+phy_bringup.blood:6:pub const C6_PHY_PBUS_FORCE_MODE_REG: u64 = 0x600A_090Cu64
+phy_bringup.blood:7:pub const C6_PHY_PBUS_FORCE_TEST_REG: u64 = 0x600A_0904u64
+phy_bringup.blood:8:pub const C6_PHY_PBUS_FORCE_STATUS_REG: u64 = 0x600A_0910u64
+phy_bringup.blood:9:pub const C6_PHY_MODEM_SYSCON_CLK_CONF1_REG: u64 = 0x600A_981Cu64
+phy_bringup.blood:10:pub const C6_PHY_TOP_REG_2C: u64 = 0x600A_702Cu64
+--- c6_phy_pbus_force_mode historical origin ---
+df002cc phy: add C6 pbus, SAR2, and RF PLL CHGP bring-up
+--- delay convention: delay_us parameter means microseconds in wrapper bodies (ets_delay_us equivalent), documented in phy_bringup/phy_pbus_init doc comments ---
+23:pub fn c6_phy_pbus_force_mode(debug: bool, delay_us: fn(u32) -> ()) needs { soc.Mmio } {
+36:        delay_us(1u32)
+41:        delay_us(2u32)
+75:pub fn c6_phy_pbus_clear_reg(delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+76:    c6_phy_pbus_force_mode(true, delay_us)
+90:    c6_phy_pbus_force_mode(false, delay_us)
+100:pub fn c6_phy_rfpll_chgp_cal(delay_us: fn(u32) -> (), max_polls: u64) -> Option<u8> needs { soc.Mmio } {
+106:        delay_us(20u32)

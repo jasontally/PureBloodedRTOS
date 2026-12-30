@@ -1,0 +1,884 @@
+namespace drivers
+
+@derive(Copy, Eq, Show)
+priv struct RegWord {
+    addr: u64
+    value: u32
+}
+
+priv service MmioControl {
+    fn reset();
+    fn poke(addr: u64, value: u32);
+    fn peek(addr: u64) -> u32;
+}
+
+priv layer TestMmio: soc.Mmio, MmioControl {
+    let state: std.sync.Shared<std.sync.Mutex<Vec<RegWord>>> =
+        std.sync.Shared.new_mutex<Vec<RegWord>>(Vec.new<RegWord>())
+
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<Vec<RegWord>, u32>(state, |mut st: Vec<RegWord>| -> u32 {
+            let out: u32 = 0u32
+            for w in st {
+                if w.addr == addr { out = w.value }
+            }
+            out
+        })
+    }
+
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<Vec<RegWord>, ()>(state, |mut st: Vec<RegWord>| {
+            // A poked sentinel register lets tests force I2C bus stalls.
+            let stalled = false
+            for w in st {
+                if w.addr == 0xFFFF_FFFF_FFFF_FFF1u64 && w.value == 1u32 { stalled = true }
+            }
+            let (is_i2c_cmd, i2c_v) = is_i2c_cmd_write(addr, value)
+            let spi_stalled = false
+            for w in st {
+                if w.addr == 0xFFFF_FFFF_FFFF_FFF2u64 && w.value == 1u32 { spi_stalled = true }
+            }
+            let v: u32 = if stalled && is_i2c_cmd {
+                i2c_v
+            } else if spi_stalled && is_spi_cmd_write(addr, value) {
+                value
+            } else {
+                simulate_write(addr, value)
+            }
+            let found = false
+            for w in mut st {
+                if w.addr == addr {
+                    w.value = v
+                    found = true
+                }
+            }
+            if !found { st.push(RegWord { addr: addr, value: v }) }
+        })
+    }
+
+    fn fence() {}
+
+    fn reset() {
+        std.sync.Shared.with_mutex<Vec<RegWord>, ()>(state, |mut st: Vec<RegWord>| {
+            st.clear()
+        })
+    }
+
+    fn poke(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<Vec<RegWord>, ()>(state, |mut st: Vec<RegWord>| {
+            let found = false
+            for w in mut st {
+                if w.addr == addr {
+                    w.value = value
+                    found = true
+                }
+            }
+            if !found { st.push(RegWord { addr: addr, value: value }) }
+        })
+    }
+
+    fn peek(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<Vec<RegWord>, u32>(state, |mut st: Vec<RegWord>| -> u32 {
+            let out: u32 = 0u32
+            for w in st {
+                if w.addr == addr { out = w.value }
+            }
+            out
+        })
+    }
+}
+
+priv fn is_spi_cmd_write(addr: u64, value: u32) -> bool {
+    if (addr == soc.SPI2_BASE || addr == soc.SPI3_BASE) && (value & (1u32 << 23u32)) != 0u32 {
+        true
+    } else {
+        false
+    }
+}
+
+priv fn is_i2c_cmd_write(addr: u64, value: u32) -> (bool, u32) {
+    if (addr >= soc.I2C0_BASE + 0x58u64 && addr < soc.I2C0_BASE + 0x78u64)
+        || (addr >= soc.I2C1_BASE + 0x58u64 && addr < soc.I2C1_BASE + 0x78u64) {
+        (true, value)
+    } else {
+        (false, value)
+    }
+}
+
+test "spi async dma advances chunks on completion" {
+    provide { TestMmio, Spi.Esp32 } {
+        MmioControl.reset()
+        let cfg = SpiConfig {
+            sclk: 12u8, mosi: 11u8, miso: .Some(13u8),
+            data2: .Some(14u8), data3: .Some(9u8), cs: .Some(10u8),
+            freq_hz: 80_000_000u32, source_hz: 80_000_000u32,
+        }
+        Spi.configure(SPI2_HOST, cfg)?
+        let desc = 0x3FCC_9100u64
+        let data = 0x3D00_0000u64
+        let raw_reg: u64 = soc.SPI2_BASE + 0x3Cu64
+        let ena_reg: u64 = soc.SPI2_BASE + 0x34u64
+        MmioControl.poke(raw_reg, 0u32)
+        let t0 = Spi.write_dma_begin(SPI2_HOST, .Some(10u8), data, 40000u64, desc, true)?
+        assert t0.active && !t0.failed
+        assert t0.offset == 0u64 && t0.chunk_bytes == SPI_DMA_CHUNK_BYTES
+        // Begin enabled TRANS_DONE interrupt, left CS low, and started chunk 0.
+        assert (MmioControl.peek(ena_reg) & (1u32 << 12u32)) != 0u32
+        assert (MmioControl.peek(soc.GPIO_OUT_W1TC_REG) & (1u32 << 10u32)) != 0u32
+        assert (MmioControl.peek(desc) & 0xFFFu32) == 4092u32
+        // A spurious step without TRANS_DONE leaves the state untouched.
+        let same = spi_dma_irq_step(mut t0)
+        assert same.active && same.offset == 0u64
+        // First completion starts the 7264-byte tail chunk.
+        MmioControl.poke(raw_reg, 1u32 << 12u32)
+        let t1 = spi_dma_irq_step(mut t0)
+        assert t1.active && !t1.failed
+        assert t1.offset == SPI_DMA_CHUNK_BYTES && t1.chunk_bytes == 7264u64
+        assert ((MmioControl.peek(soc.SPI2_BASE + 0x1Cu64) & 0x3_FFFFu32) + 1u32) == 7264u32 * 8u32
+        assert (MmioControl.peek(desc) & 0xFFFu32) == 4092u32
+        assert MmioControl.peek(desc + 16u64) == (data + SPI_DMA_CHUNK_BYTES + 4092u64).to_u32()
+        // Final completion disables interrupt/DMA and raises CS.
+        let t2 = spi_dma_irq_step(mut t1)
+        assert !t2.active && !t2.failed
+        assert t2.offset == 40000u64
+        assert (MmioControl.peek(ena_reg) & (1u32 << 12u32)) == 0u32
+        assert MmioControl.peek(soc.SPI2_BASE + 0x30u64) == 0u32
+        assert (MmioControl.peek(soc.GPIO_OUT_W1TS_REG) & (1u32 << 10u32)) != 0u32
+        // Bad args fail before touching the bus.
+        let bad = try { Spi.write_dma_begin(7u8, .None, data, 16u64, desc, false)?; 0u32 } catch {
+            SpiError.InvalidHost { .. } => 1u32
+            SpiError.InvalidPin { .. } | SpiError.InvalidConfig | SpiError.Timeout => 2u32
+        }
+        assert bad == 1u32
+        let bad2 = try { Spi.write_dma_begin(SPI2_HOST, .None, data, 0u64, desc, false)?; 0u32 } catch {
+            SpiError.InvalidConfig => 1u32
+            SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.Timeout => 2u32
+        }
+        assert bad2 == 1u32
+        // A later chunk that cannot update aborts, clears interrupt/DMA, raises
+        // CS, and reports failed instead of staying active.
+        MmioControl.poke(raw_reg, 0u32)
+        let fail_xfer = Spi.write_dma_begin(SPI2_HOST, .Some(10u8), data, 40000u64, desc, true)?
+        MmioControl.poke(raw_reg, 1u32 << 12u32)
+        MmioControl.poke(0xFFFF_FFFF_FFFF_FFF2u64, 1u32)
+        let failed_xfer = spi_dma_irq_step(mut fail_xfer)
+        MmioControl.poke(0xFFFF_FFFF_FFFF_FFF2u64, 0u32)
+        assert !failed_xfer.active && failed_xfer.failed
+        assert (MmioControl.peek(ena_reg) & (1u32 << 12u32)) == 0u32
+        assert MmioControl.peek(soc.SPI2_BASE + 0x30u64) == 0u32
+        assert (MmioControl.peek(soc.GPIO_OUT_W1TS_REG) & (1u32 << 10u32)) != 0u32
+        // Explicit timeout abort stops an active transfer and cleans bus/CS.
+        MmioControl.poke(raw_reg, 0u32)
+        let abort_xfer = Spi.write_dma_begin(SPI2_HOST, .Some(10u8), data, 40000u64, desc, true)?
+        assert abort_xfer.active
+        let aborted = spi_dma_abort_transfer(mut abort_xfer)
+        assert !aborted.active && aborted.failed
+        assert aborted.offset == 0u64 && aborted.chunk_bytes == 0u64
+        assert (MmioControl.peek(ena_reg) & (1u32 << 12u32)) == 0u32
+        assert MmioControl.peek(soc.SPI2_BASE + 0x30u64) == 0u32
+        let ch0: u64 = soc.GDMA_BASE + 2u64 * 0xC0u64 + 0x60u64
+        assert (MmioControl.peek(ch0 + 0x20u64) & (1u32 << 20u32)) != 0u32
+        assert (MmioControl.peek(soc.GPIO_OUT_W1TS_REG) & (1u32 << 10u32)) != 0u32
+        // Inactive-ISR guard clears stale raw/enable bits.
+        MmioControl.poke(ena_reg, 1u32 << 12u32)
+        spi_dma_clear_status(SPI2_HOST)
+        assert (MmioControl.peek(ena_reg) & (1u32 << 12u32)) == 0u32
+        let idle = spi_dma_idle()
+        assert !idle.active && !idle.failed
+    }
+}
+
+// The fake completion bits below encode the drivers' polled protocol
+// assumptions (I2C COMD_DONE, SPI CMD_UPDATE/USR self-clear, ADC DONE_SAR).
+// Each bit was checked against the ESP-IDF ESP32-S3 register headers.
+priv fn simulate_write(addr: u64, value: u32) -> u32 {
+    // I2S TX/RX update bit clears immediately.
+    if addr == soc.I2S0_BASE + 0x24u64 || addr == soc.I2S1_BASE + 0x24u64
+        || addr == soc.I2S0_BASE + 0x20u64 || addr == soc.I2S1_BASE + 0x20u64 {
+        return value & (0xFFFF_FFFFu32 ^ (1u32 << 8u32))
+    }
+    // SPI update bit clears immediately.
+    if addr == soc.SPI2_BASE || addr == soc.SPI3_BASE {
+        if (value & (1u32 << 23u32)) != 0u32 {
+            return value & (0xFFFF_FFFFu32 ^ (1u32 << 23u32))
+        }
+        return value & (0xFFFF_FFFFu32 ^ (1u32 << 24u32))
+    }
+    // DCache sync operations complete immediately in the register model.
+    if addr == soc.EXTMEM_DCACHE_SYNC_CTRL_REG {
+        if (value & 0x7u32) != 0u32 {
+            return value | soc.DCACHE_SYNC_DONE
+        }
+    }
+    // ADC conversion completes with a fixed sample when START_SAR is set.
+    if addr == soc.SENS_BASE + 0x0Cu64 || addr == soc.SENS_BASE + 0x30u64 {
+        if (value & (1u32 << 17u32)) != 0u32 {
+            return value | (1u32 << 16u32) | 0xABCu32
+        }
+        return value & (0xFFFF_FFFFu32 ^ (1u32 << 16u32))
+    }
+    // I2C command registers mark DONE when written.
+    if addr >= soc.I2C0_BASE + 0x58u64 && addr < soc.I2C0_BASE + 0x78u64 {
+        return value | (1u32 << 31u32)
+    }
+    if addr >= soc.I2C1_BASE + 0x58u64 && addr < soc.I2C1_BASE + 0x78u64 {
+        return value | (1u32 << 31u32)
+    }
+    value
+}
+
+test "i2c layer propagates timeout on stalled bus" {
+    provide { TestMmio, I2c.Esp32 } {
+        MmioControl.reset()
+        let cfg = I2cConfig { sda: 11u8, scl: 10u8, freq_hz: 400_000u32 }
+        I2c.configure(I2C_PORT_0, cfg)?
+        MmioControl.poke(0xFFFF_FFFF_FFFF_FFF1u64, 1u32)
+        let w: [u8; 1] = [0x01u8]
+        let r = try { I2c.write(I2C_PORT_0, 0x20u8, w)?; 0u32 } catch {
+            I2cError.Timeout => 1u32
+            I2cError.InvalidPort { .. } | I2cError.InvalidPin { .. } | I2cError.InvalidAddress { .. } | I2cError.InvalidConfig | I2cError.Nack { .. } | I2cError.TooLong { .. } => 2u32
+        }
+        assert r == 1u32
+        let rp = try { I2c.probe(I2C_PORT_0, 0x20u8)?; 0u32 } catch {
+            I2cError.Timeout => 1u32
+            I2cError.InvalidPort { .. } | I2cError.InvalidPin { .. } | I2cError.InvalidAddress { .. } | I2cError.InvalidConfig | I2cError.Nack { .. } | I2cError.TooLong { .. } => 2u32
+        }
+        assert rp == 1u32
+        MmioControl.poke(0xFFFF_FFFF_FFFF_FFF1u64, 0u32)
+    }
+}
+
+test "pure driver encoders" {
+    assert (ledc_divisor(80_000_000u32, 5_000u32, 13u8) ?? 0u32) == 500u32
+    assert ledc_divisor(80_000_000u32, 0u32, 13u8).is_none()
+    assert ledc_divisor(80_000_000u32, 5_000u32, 15u8).is_none()
+    assert ledc_duty_max(13u8) == 8191u32
+    assert ledc_timer_conf(13u8, 500u32) == (500u32 << 4u32) | 13u32
+    assert ledc_channel_conf0(2u8, true) == 2u32 | 4u32 | 8u32
+
+    let t = i2c_timing(40_000_000u32, 100_000u32) ?? I2cTiming {
+        div_num: 0u32, scl_low: 0u32, scl_high: 0u32, scl_wait_high: 0u32,
+        sda_hold: 0u32, sda_sample: 0u32, setup: 0u32, hold: 0u32, tout: 0u32,
+    }
+    assert t.div_num == 0u32
+    assert t.scl_low > 0u32
+    assert i2c_timing(40_000_000u32, 0u32).is_none()
+    let c = i2c_cmd_word(2u8, true, 0u32, 0u32, 1u32)
+    assert (c & 0xFFu32) == 2u32
+    assert ((c >> 8u32) & 1u32) == 1u32
+    assert ((c >> 11u32) & 7u32) == 1u32
+
+    assert spi_clock_reg(80_000_000u32, 1_000_000u32) is .Some(v) && v != 0u32
+    assert spi_clock_reg(0u32, 1_000u32).is_none()
+
+    let lcd = lcd_cmd_bytes(0x2C000000u32, 4u8)
+    assert lcd[0] == 0x2Cu8
+    assert lcd[3] == 0x00u8
+    let lcd1 = lcd_cmd_bytes(0x2Cu32, 1u8)
+    assert lcd1[0] == 0x2Cu8
+
+    assert adc_atten_value(0u32, 3u8, AdcAtten.Db12) == (3u32 << 6u32)
+    let ctl = adc_meas_ctrl(1u32 << 4u32, true, true)
+    assert (ctl & (1u32 << 31u32)) != 0u32
+    assert ((ctl >> 19u32) & 0xFFFu32) == (1u32 << 4u32)
+    assert (ctl & (1u32 << 18u32)) != 0u32
+    assert (ctl & (1u32 << 17u32)) != 0u32
+
+    assert hw_timer_config_word(65536u32, false, false) & (0xFFFFu32 << 13u32) == 0u32
+    assert !hw_timer_valid(HwTimerId { group: 2u8, timer: 0u8 })
+
+    let d = i2s_clk_div(32_000u32, 256u32) ?? I2sClkDiv {
+        div_num: 0u32, x: 0u32, y: 0u32, z: 0u32, yn1: false,
+    }
+    // 40 MHz XTAL / (32 kHz * 256): div_num=4, x=7, y=32, z=60, yn1=1.
+    assert d.div_num == 4u32
+    assert d.x == 7u32
+    assert d.y == 32u32
+    assert d.z == 60u32
+    assert d.yn1
+    assert i2s_clk_div_word(d) == 0x081C_403Cu32
+    assert i2s_clk_div(0u32, 256u32).is_none()
+    let cfg = I2sConfig {
+        port: I2S_PORT_1, sample_rate_hz: 32_000u32, data_bits: 16u8, slot_bits: 32u8,
+        mclk_multiple: 256u32, ws_width: 16u8,
+    }
+    assert (i2s_bclk_div(cfg) ?? 0u32) == 4u32
+    let c1 = i2s_slot_conf1(cfg, 4u32)
+    assert (c1 & 0x7Fu32) == 15u32
+    assert ((c1 >> 7u32) & 0x3Fu32) == 3u32
+    assert ((c1 >> 13u32) & 0x1Fu32) == 15u32
+    assert ((c1 >> 18u32) & 0x3Fu32) == 31u32
+    let c0 = i2s_slot_conf0(cfg)
+    assert (c0 & (1u32 << 19u32)) != 0u32
+    assert (c0 & (1u32 << 12u32)) != 0u32
+}
+
+test "i2c layer configure, probe, write and limits" {
+    provide { TestMmio, I2c.Esp32 } {
+        MmioControl.reset()
+        let cfg = I2cConfig { sda: 11u8, scl: 10u8, freq_hz: 400_000u32 }
+        I2c.configure(I2C_PORT_0, cfg)?
+        let clk = MmioControl.peek(soc.I2C0_BASE + 0x54u64)
+        assert (clk & (1u32 << 21u32)) != 0u32
+        let ctr = MmioControl.peek(soc.I2C0_BASE + 0x4u64)
+        assert (ctr & (1u32 << 4u32)) != 0u32
+        // Hardware-verified master init bits: CTR clk_en bit8, and matrix
+        // output routes for SCL pin10=89 / SDA pin11=90 with OEN_SEL=1.
+        assert (ctr & (1u32 << 8u32)) != 0u32
+        let mout10 = MmioControl.peek(soc.GPIO_BASE + 0x554u64 + 40u64)
+        let mout11 = MmioControl.peek(soc.GPIO_BASE + 0x554u64 + 44u64)
+        assert mout10 == (89u32 | (1u32 << 10u32))
+        assert mout11 == (90u32 | (1u32 << 10u32))
+        let en = MmioControl.peek(soc.GPIO_ENABLE_W1TS_REG)
+        assert (en & (1u32 << 10u32)) != 0u32
+        let big: [u8; 31] = [0u8; 31]
+        let r = try { I2c.write(I2C_PORT_0, 0x20u8, big)?; 0u32 } catch {
+            I2cError.TooLong { .. } => 1u32
+            I2cError.InvalidPort { .. } | I2cError.InvalidPin { .. } | I2cError.InvalidAddress { .. } | I2cError.InvalidConfig | I2cError.Nack { .. } | I2cError.Timeout => 2u32
+        }
+        assert r == 1u32
+        let w: [u8; 2] = [0x01u8, 0x02u8]
+        I2c.write(I2C_PORT_0, 0x20u8, w)?
+        assert I2c.probe(I2C_PORT_0, 0x15u8)?
+        // NACK is reported by INT_RAW bit10, not SR.RESP_REC.
+        MmioControl.poke(soc.I2C0_BASE + 0x20u64, 1u32 << 10u32)
+        assert !I2c.probe(I2C_PORT_0, 0x15u8)?
+        MmioControl.poke(soc.I2C0_BASE + 0x20u64, 0u32)
+        let r2 = try { I2c.configure(9u8, cfg)?; 0u32 } catch {
+            I2cError.InvalidPort { .. } => 1u32
+            I2cError.InvalidPin { .. } | I2cError.InvalidAddress { .. } | I2cError.InvalidConfig | I2cError.Nack { .. } | I2cError.Timeout | I2cError.TooLong { .. } => 2u32
+        }
+        assert r2 == 1u32
+    }
+}
+
+test "gpio layer configure, read, write and interrupt status" {
+    provide { TestMmio, Gpio.Esp32 } {
+        MmioControl.reset()
+        let cfg = GpioConfig { mode: .Output, pull: .Up, drive: .Strong, filter: true, initial_high: true }
+        Gpio.configure(5u8, cfg)?
+        let en = MmioControl.peek(soc.GPIO_ENABLE_W1TS_REG)
+        assert (en & (1u32 << 5u32)) != 0u32
+        let out = MmioControl.peek(soc.GPIO_OUT_W1TS_REG)
+        assert (out & (1u32 << 5u32)) != 0u32
+        Gpio.write(5u8, false)?
+        let out_c = MmioControl.peek(soc.GPIO_OUT_W1TC_REG)
+        assert (out_c & (1u32 << 5u32)) != 0u32
+        MmioControl.poke(soc.GPIO_IN_REG, 1u32 << 5u32)
+        assert Gpio.read(5u8)?
+        Gpio.set_interrupt(5u8, soc.GpioIntr.PosEdge)?
+        Gpio.enable_interrupt(5u8, true)?
+        MmioControl.poke(soc.GPIO_PCPU_INT_REG, 1u32 << 5u32)
+        assert Gpio.interrupt_pending(5u8)?
+        Gpio.clear_interrupt(5u8)?
+        let bad = try { Gpio.write(22u8, true)?; 0u32 } catch {
+            GpioError.InvalidPin { .. } => 1u32
+        }
+        assert bad == 1u32
+    }
+}
+
+test "ledc layer programs timer, channel and duty" {
+    provide { TestMmio, Ledc.Esp32 } {
+        MmioControl.reset()
+        Ledc.configure_timer(LedcTimerConfig { timer: 0u8, duty_bits: 13u8, freq_hz: 5_000u32 })?
+        let conf = MmioControl.peek(soc.LEDC_BASE + 0xA0u64)
+        assert (conf & 0xFu32) == 13u32
+        assert ((conf >> 4u32) & 0x3_FFFFu32) == 500u32
+        Ledc.configure_channel(LedcChannelConfig { channel: 0u8, timer: 0u8, pin: 5u8 })?
+        let ch0 = MmioControl.peek(soc.LEDC_BASE)
+        assert (ch0 & 3u32) == 0u32
+        assert (ch0 & (1u32 << 2u32)) != 0u32
+        Ledc.set_duty(0u8, 4096u32)?
+        let duty = MmioControl.peek(soc.LEDC_BASE + 8u64)
+        assert duty == (4096u32 << 4u32)
+    }
+}
+
+test "timer layer configures, loads and alarms" {
+    provide { TestMmio, HwTimer.Esp32 } {
+        MmioControl.reset()
+        let id = HwTimerId { group: 0u8, timer: 0u8 }
+        HwTimer.configure(id, HwTimerConfig { divider: 80u32, auto_reload: true })?
+        let cfg = MmioControl.peek(soc.TIMERG0_BASE)
+        assert (cfg & (1u32 << 31u32)) == 0u32
+        assert ((cfg >> 13u32) & 0xFFFFu32) == 80u32
+        assert (cfg & (1u32 << 29u32)) != 0u32
+        HwTimer.start(id, 0x0000_0001_0000_0002u64)?
+        assert MmioControl.peek(soc.TIMERG0_BASE + 0x18u64) == 2u32
+        assert MmioControl.peek(soc.TIMERG0_BASE + 0x1Cu64) == 1u32
+        assert (MmioControl.peek(soc.TIMERG0_BASE) & (1u32 << 31u32)) != 0u32
+        HwTimer.set_alarm(id, 1000u64)?
+        assert MmioControl.peek(soc.TIMERG0_BASE + 0x10u64) == 1000u32
+        assert (MmioControl.peek(soc.TIMERG0_BASE) & (1u32 << 10u32)) != 0u32
+        HwTimer.stop(id)?
+        assert (MmioControl.peek(soc.TIMERG0_BASE) & (1u32 << 31u32)) == 0u32
+    }
+}
+
+test "usb serial layer reads, writes and checks fifo status" {
+    provide { TestMmio, UsbSerial.Esp32 } {
+        MmioControl.reset()
+        MmioControl.poke(USB_SERIAL_EP1_CONF_REG, USB_SERIAL_SERIAL_IN_DATA_FREE)
+        assert UsbSerial.tx_ready()
+        assert !UsbSerial.rx_ready()
+        let data: [u8; 2] = [0x41u8, 0x42u8]
+        let n = UsbSerial.write(data)
+        assert n == 2u64
+        let conf = MmioControl.peek(USB_SERIAL_EP1_CONF_REG)
+        assert (conf & USB_SERIAL_WR_DONE) != 0u32
+        MmioControl.poke(USB_SERIAL_EP1_CONF_REG, USB_SERIAL_SERIAL_OUT_DATA_AVAIL)
+        MmioControl.poke(USB_SERIAL_EP1_REG, 0x5Au32)
+        let out: [u8; 1] = [0u8]
+        let r = UsbSerial.read(mut out)
+        assert r == 1u64
+        assert out[0] == 0x5Au8
+        UsbSerial.flush()
+    }
+}
+
+test "spi layer configures clock and routes pins, write completes" {
+    provide { TestMmio, Spi.Esp32 } {
+        MmioControl.reset()
+        let cfg = SpiConfig {
+            sclk: 12u8, mosi: 11u8, miso: .Some(13u8),
+            data2: .Some(14u8), data3: .Some(9u8), cs: .Some(10u8),
+            freq_hz: 1_000_000u32,
+        }
+        Spi.configure(SPI2_HOST, cfg)?
+        let gate = MmioControl.peek(soc.SPI2_BASE + 0xE8u64)
+        assert (gate & 0x7u32) == 0x7u32
+        let clock = MmioControl.peek(soc.SPI2_BASE + 0x0Cu64)
+        assert clock != 0u32
+        // SCLK stops while CS is inactive (SPI_SLAVE_REG CLK_MODE=0); mode 3
+        // leaves the ST77916 QSPI panel unusable.
+        assert (MmioControl.peek(soc.SPI2_BASE + 0xE0u64) & 0x3u32) == 0u32
+        let out = MmioControl.peek(soc.GPIO_OUT_W1TS_REG)
+        assert (out & (1u32 << 10u32)) != 0u32
+        // Quad IO1 (MISO pin 13) is routable as FSPIQ output as well as input.
+        let io1 = MmioControl.peek(soc.GPIO_BASE + 0x554u64 + 13u64 * 4u64)
+        assert (io1 & 0x1FFu32) == 102u32
+        // Clock mode encoding matches spi_ll_master_set_mode:
+        // Mode0: idle 0/out 0, Mode1: idle 0/out 1, Mode2: idle 1/out 1, Mode3: idle 1/out 0.
+        let c0 = SpiConfig { mode: .Mode0, ..cfg }
+        Spi.configure(SPI2_HOST, c0)?
+        assert (MmioControl.peek(soc.SPI2_BASE + 0x10u64) & (1u32 << 9u32)) == 0u32
+        assert (MmioControl.peek(soc.SPI2_BASE + 0x20u64) & (1u32 << 29u32)) == 0u32
+        let c1 = SpiConfig { mode: .Mode1, ..cfg }
+        Spi.configure(SPI2_HOST, c1)?
+        assert (MmioControl.peek(soc.SPI2_BASE + 0x10u64) & (1u32 << 9u32)) != 0u32
+        assert (MmioControl.peek(soc.SPI2_BASE + 0x20u64) & (1u32 << 29u32)) == 0u32
+        let c2 = SpiConfig { mode: .Mode2, ..cfg }
+        Spi.configure(SPI2_HOST, c2)?
+        assert (MmioControl.peek(soc.SPI2_BASE + 0x10u64) & (1u32 << 9u32)) != 0u32
+        assert (MmioControl.peek(soc.SPI2_BASE + 0x20u64) & (1u32 << 29u32)) != 0u32
+        let c3 = SpiConfig { mode: .Mode3, ..cfg }
+        Spi.configure(SPI2_HOST, c3)?
+        assert (MmioControl.peek(soc.SPI2_BASE + 0x10u64) & (1u32 << 9u32)) == 0u32
+        assert (MmioControl.peek(soc.SPI2_BASE + 0x20u64) & (1u32 << 29u32)) != 0u32
+        // Restore Mode0 for the transfer below.
+        Spi.configure(SPI2_HOST, cfg)?
+        let data: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+        Spi.write(SPI2_HOST, .Some(10u8), data, false)?
+        let w0 = MmioControl.peek(soc.SPI2_BASE + 0x98u64)
+        assert w0 == 0x0403_0201u32
+        let csh = MmioControl.peek(soc.GPIO_OUT_W1TS_REG)
+        assert (csh & (1u32 << 10u32)) != 0u32
+        let r = try { Spi.configure(7u8, cfg)?; 0u32 } catch {
+            SpiError.InvalidHost { .. } => 1u32
+            SpiError.InvalidPin { .. } | SpiError.InvalidConfig | SpiError.Timeout => 2u32
+        }
+        assert r == 1u32
+        let rw = try { Spi.write(7u8, .None, data, false)?; 0u32 } catch {
+            SpiError.InvalidHost { .. } => 1u32
+            SpiError.InvalidPin { .. } | SpiError.InvalidConfig | SpiError.Timeout => 2u32
+        }
+        assert rw == 1u32
+        let rr = try { Spi.read(7u8, .None, mut data, 0u8, false)?; 0u32 } catch {
+            SpiError.InvalidHost { .. } => 1u32
+            SpiError.InvalidPin { .. } | SpiError.InvalidConfig | SpiError.Timeout => 2u32
+        }
+        assert rr == 1u32
+    }
+}
+
+test "spi dma write builds descriptor chain, configures gdma and syncs psram" {
+    provide { TestMmio, Spi.Esp32 } {
+        MmioControl.reset()
+        let cfg = SpiConfig {
+            sclk: 12u8, mosi: 11u8, miso: .Some(13u8),
+            data2: .Some(14u8), data3: .Some(9u8), cs: .Some(10u8),
+            freq_hz: 80_000_000u32, source_hz: 80_000_000u32,
+        }
+        Spi.configure(SPI2_HOST, cfg)?
+        assert soc.periph_clk_enabled(.Spi2Dma)
+        let desc = 0x3FCC_9100u64
+        let data = 0x3D00_0000u64
+        // Completion is signaled by SPI_TRANS_DONE_INT_RAW bit 12.
+        MmioControl.poke(soc.SPI2_BASE + 0x3Cu64, 1u32 << 12u32)
+        // 40000 bytes spans two SPI DMA user phases (32736 + 7264).
+        Spi.write_dma(SPI2_HOST, .Some(10u8), data, 40000u64, desc, true)?
+        // PSRAM writeback covers the whole 16-byte-aligned range.
+        assert MmioControl.peek(soc.EXTMEM_DCACHE_SYNC_ADDR_REG) == 0x3D00_0000u32
+        assert MmioControl.peek(soc.EXTMEM_DCACHE_SYNC_SIZE_REG) == 2500u32
+        assert (MmioControl.peek(soc.EXTMEM_DCACHE_SYNC_CTRL_REG) & soc.DCACHE_SYNC_WRITEBACK) != 0u32
+        // Last phase descriptors: 4092 + 3172 bytes, chained by 12-byte
+        // descriptors, DMA-owned with EOF on the last item.
+        let w0 = MmioControl.peek(desc)
+        assert (w0 & 0xFFFu32) == 4092u32
+        assert ((w0 >> 12u32) & 0xFFFu32) == 4092u32
+        assert (w0 & (1u32 << 31u32)) != 0u32
+        assert (w0 & (1u32 << 30u32)) == 0u32
+        assert MmioControl.peek(desc + 8u64) == (desc + 12u64).to_u32()
+        let w0b = MmioControl.peek(desc + 12u64)
+        assert (w0b & 0xFFFu32) == 3172u32
+        assert (w0b & (1u32 << 30u32)) != 0u32
+        assert MmioControl.peek(desc + 16u64) == (data + SPI_DMA_CHUNK_BYTES + 4092u64).to_u32()
+        assert MmioControl.peek(desc + 20u64) == 0u32
+        // SPI: quad write, no CPU DMA left enabled after return.
+        let user = MmioControl.peek(soc.SPI2_BASE + 0x10u64)
+        assert (user & (1u32 << 27u32)) != 0u32
+        assert (user & (1u32 << 13u32)) != 0u32
+        assert (user & (1u32 << 28u32)) == 0u32
+        assert ((MmioControl.peek(soc.SPI2_BASE + 0x1Cu64) & 0x3_FFFFu32) + 1u32) == 7264u32 * 8u32
+        assert MmioControl.peek(soc.SPI2_BASE + 0x30u64) == 0u32
+        // GDMA channel 2: configured for SPI2, started, bursts on.
+        let ch0 = soc.GDMA_BASE + 2u64 * 0xC0u64 + 0x60u64
+        let conf0 = MmioControl.peek(ch0)
+        assert (conf0 & ((1u32 << 3u32) | (1u32 << 4u32) | (1u32 << 5u32))) == ((1u32 << 3u32) | (1u32 << 4u32) | (1u32 << 5u32))
+        assert MmioControl.peek(ch0 + 0x48u64) == 0u32
+        assert (MmioControl.peek(ch0 + 0x20u64) & (1u32 << 21u32)) != 0u32
+        assert (MmioControl.peek(soc.GPIO_OUT_W1TS_REG) & (1u32 << 10u32)) != 0u32
+        // Misaligned PSRAM address and descriptor address fail InvalidConfig.
+        let bad = try { Spi.write_dma(SPI2_HOST, .None, data + 8u64, 16u64, desc, false)?; 0u32 } catch {
+            SpiError.InvalidConfig => 1u32
+            SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.Timeout => 2u32
+        }
+        assert bad == 1u32
+        let bad2 = try { Spi.write_dma(SPI2_HOST, .None, 0x3FCC_9200u64, 16u64, desc + 2u64, false)?; 0u32 } catch {
+            SpiError.InvalidConfig => 1u32
+            SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.Timeout => 2u32
+        }
+        assert bad2 == 1u32
+        // Zero bytes, out-of-range descriptors, and PSRAM-internal mismatch fail.
+        let zero = try { Spi.write_dma(SPI2_HOST, .None, 0x3FCC_9200u64, 0u64, desc, false)?; 0u32 } catch {
+            SpiError.InvalidConfig => 1u32
+            SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.Timeout => 2u32
+        }
+        assert zero == 1u32
+        let bad3 = try { Spi.write_dma(SPI2_HOST, .None, 0x3FCC_9200u64, 16u64, 0x3C00_0000u64, false)?; 0u32 } catch {
+            SpiError.InvalidConfig => 1u32
+            SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.Timeout => 2u32
+        }
+        assert bad3 == 1u32
+        let bad4 = try { Spi.write_dma(SPI2_HOST, .None, 0x3FC8_7FF0u64, 32u64, desc, false)?; 0u32 } catch {
+            SpiError.InvalidConfig => 1u32
+            SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.Timeout => 2u32
+        }
+        assert bad4 == 1u32
+        // Cache writeback follows the configured DCache block size (32 B mode).
+        MmioControl.poke(soc.EXTMEM_DCACHE_CTRL_REG, 1u32 << 3u32)
+        Spi.write_dma(SPI2_HOST, .None, data, 40000u64, desc, true)?
+        assert MmioControl.peek(soc.EXTMEM_DCACHE_SYNC_SIZE_REG) == 1250u32
+        MmioControl.poke(soc.EXTMEM_DCACHE_CTRL_REG, 0u32)
+        // Timeout stops the GDMA link and disables SPI DMA mode.
+        MmioControl.poke(soc.SPI2_BASE + 0x3Cu64, 0u32)
+        let timed = try { Spi.write_dma(SPI2_HOST, .None, 0x3FCC_9200u64, 16u64, desc, false)?; 0u32 } catch {
+            SpiError.Timeout => 1u32
+            SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.InvalidConfig => 2u32
+        }
+        assert timed == 1u32
+        assert (MmioControl.peek(ch0 + 0x20u64) & (1u32 << 20u32)) != 0u32
+        assert (MmioControl.peek(ch0) & 1u32) == 0u32
+        assert MmioControl.peek(soc.SPI2_BASE + 0x30u64) == 0u32
+        // CMD_UPDATE timeout also aborts and disables SPI DMA mode.
+        MmioControl.poke(soc.SPI2_BASE + 0x3Cu64, 1u32 << 12u32)
+        MmioControl.poke(0xFFFF_FFFF_FFFF_FFF2u64, 1u32)
+        let timed2 = try { Spi.write_dma(SPI2_HOST, .None, 0x3FCC_9200u64, 16u64, desc, false)?; 0u32 } catch {
+            SpiError.Timeout => 1u32
+            SpiError.InvalidHost { .. } | SpiError.InvalidPin { .. } | SpiError.InvalidConfig => 2u32
+        }
+        assert timed2 == 1u32
+        assert MmioControl.peek(soc.SPI2_BASE + 0x30u64) == 0u32
+        MmioControl.poke(0xFFFF_FFFF_FFFF_FFF2u64, 0u32)
+    }
+}
+
+test "lcd layer tx param and config validation" {
+    provide { TestMmio, Gpio.Esp32, Spi.Esp32, LcdPanel.Esp32 } {
+        MmioControl.reset()
+        let spi_cfg = SpiConfig { sclk: 40u8, mosi: 46u8, miso: .Some(45u8),
+            data2: .Some(42u8), data3: .Some(41u8), freq_hz: 3_000_000u32 }
+        Spi.configure(SPI2_HOST, spi_cfg)?
+        let pcfg = LcdPanelConfig {
+            host: SPI2_HOST, cs: .Some(21u8), dc: .Some(15u8),
+            cmd_bytes: 4u8, quad_color: true,
+        }
+        let params: [u8; 2] = [0x00u8, 0x55u8]
+        LcdPanel.tx_param(pcfg, 0x02000036u32, params)?
+        assert LcdPanel.wait_idle(pcfg)
+        // Without a D/C pin, the panel sends command and parameters through one
+        // Spi.write_command transaction (CS held across both phases).
+        let pcfg_nodc = LcdPanelConfig {
+            host: SPI2_HOST, cs: .Some(21u8), dc: .None,
+            cmd_bytes: 4u8, quad_color: true,
+        }
+        LcdPanel.tx_param(pcfg_nodc, 0x02000036u32, params)?
+        assert MmioControl.peek(soc.SPI2_BASE + 0x98u64) == 0x0000_5500u32
+        // DMA color phase: command on one line, pixels through Spi.write_dma.
+        MmioControl.poke(soc.SPI2_BASE + 0x3Cu64, 1u32 << 12u32)
+        let desc = 0x3FCC_9100u64
+        let data_addr = 0x3FCC_9200u64
+        LcdPanel.tx_color_dma(pcfg, 0x322C0000u32, data_addr, 128u64, desc)?
+        assert MmioControl.peek(soc.SPI2_BASE + 0x98u64) == 0x0000_2C32u32
+        assert MmioControl.peek(desc) == ((128u32) | (128u32 << 12u32) | (1u32 << 30u32) | (1u32 << 31u32))
+        assert MmioControl.peek(desc + 4u64) == data_addr.to_u32()
+        // Without D/C, DMA color uses write_command_dma so hardware CS stays
+        // low across the command word and the pixel stream.
+        MmioControl.poke(soc.SPI2_BASE + 0x3Cu64, 1u32 << 12u32)
+        LcdPanel.tx_color_dma(pcfg_nodc, 0x322C0000u32, data_addr, 128u64, desc)?
+        assert MmioControl.peek(soc.SPI2_BASE + 0x98u64) == 0x0000_2C32u32
+        assert MmioControl.peek(desc) == ((128u32) | (128u32 << 12u32) | (1u32 << 30u32) | (1u32 << 31u32))
+        // Async color start sends the command and returns an active DMA state.
+        MmioControl.poke(soc.SPI2_BASE + 0x3Cu64, 0u32)
+        let xfer = LcdPanel.tx_color_dma_start(pcfg, 0x322C0000u32, data_addr, 128u64, desc)?
+        assert xfer.active && !xfer.failed
+        assert xfer.bytes == 128u64 && xfer.chunk_bytes == 128u64
+        assert (MmioControl.peek(soc.SPI2_BASE + 0x34u64) & (1u32 << 12u32)) != 0u32
+        MmioControl.poke(soc.SPI2_BASE + 0x3Cu64, 1u32 << 12u32)
+        let done_xfer = spi_dma_irq_step(mut xfer)
+        assert !done_xfer.active && !done_xfer.failed
+        let zero = try { LcdPanel.tx_color_dma(pcfg, 0x322C0000u32, data_addr, 0u64, desc)?; 0u32 } catch {
+            LcdError.InvalidConfig => 1u32
+            LcdError.Spi(_) | LcdError.Gpio(_) => 2u32
+        }
+        assert zero == 1u32
+        let zero_start = try { let _ = LcdPanel.tx_color_dma_start(pcfg, 0x322C0000u32, data_addr, 0u64, desc)?; 0u32 } catch {
+            LcdError.InvalidConfig => 1u32
+            LcdError.Spi(_) | LcdError.Gpio(_) => 2u32
+        }
+        assert zero_start == 1u32
+        let bad = try { LcdPanel.tx_param(LcdPanelConfig { cmd_bytes: 0u8 }, 1u32, params)?; 0u32 } catch {
+            LcdError.InvalidConfig => 1u32
+            LcdError.Spi(_) | LcdError.Gpio(_) => 2u32
+        }
+        assert bad == 1u32
+    }
+}
+
+test "adc layer raw conversion and channel validation" {
+    provide { TestMmio, Adc.Esp32 } {
+        MmioControl.reset()
+        let ch = AdcChannel { unit: .Adc1, channel: 4u8, atten: .Db12 }
+        Adc.configure(ch)?
+        let sample = Adc.read_raw(ch)?
+        assert sample == 0xABCu32
+        let bad = try { Adc.read_raw(AdcChannel { unit: .Adc1, channel: 12u8 })?; 0u32 } catch {
+            AdcError.InvalidChannel { .. } => 1u32
+            AdcError.InvalidConfig | AdcError.Timeout => 2u32
+        }
+        assert bad == 1u32
+    }
+}
+
+test "i2s layer configures tx and starts dma transfer" {
+    provide { TestMmio, I2s.Esp32 } {
+        MmioControl.reset()
+        let cfg = I2sConfig {
+            port: I2S_PORT_1, sample_rate_hz: 32_000u32, data_bits: 16u8, slot_bits: 32u8,
+            mclk_multiple: 256u32, ws_width: 16u8,
+            mclk: .Some(2u8), bclk: .Some(48u8), ws: .Some(38u8), dout: .Some(47u8), din: .Some(39u8),
+        }
+        I2s.configure_tx(cfg)?
+        let conf = MmioControl.peek(soc.I2S1_BASE + 0x24u64)
+        assert (conf & (1u32 << 19u32)) != 0u32
+        assert (conf & (1u32 << 2u32)) != 0u32
+        let clkm = MmioControl.peek(soc.I2S1_BASE + 0x34u64)
+        assert (clkm & (1u32 << 29u32)) != 0u32
+        assert (clkm & (1u32 << 26u32)) != 0u32
+        assert ((clkm >> 27u32) & 3u32) == 0u32
+        assert (clkm & 0xFFu32) == 4u32
+        let buf = I2sDmaBuffer { desc_addr: 0x3FC9_0000u64, data_addr: 0x3FC9_0100u64, bytes: 240u64 }
+        // Enabling the shared GDMA clock must release the module reset and preserve
+        // unrelated MISC_CONF bits (the reset bit defaults asserted on ESP32-S3).
+        MmioControl.poke(soc.SYSTEM_PERIP_RST_EN1_REG, 0x41u32)
+        MmioControl.poke(soc.GDMA_BASE + 0x3C8u64, 0x20u32)
+        I2s.start_tx(I2S_PORT_1, buf)?
+        assert (MmioControl.peek(soc.SYSTEM_PERIP_RST_EN1_REG) & 0x41u32) == 0x01u32
+        assert (MmioControl.peek(soc.GDMA_BASE + 0x3C8u64) & 0x30u32) == 0x30u32
+        let w0 = MmioControl.peek(0x3FC9_0000u64)
+        assert (w0 & 0xFFFu32) == 240u32
+        assert ((w0 >> 12u32) & 0xFFFu32) == 240u32
+        assert (w0 & (1u32 << 31u32)) != 0u32
+        assert (w0 & (1u32 << 30u32)) != 0u32
+        assert MmioControl.peek(0x3FC9_0004u64) == 0x3FC9_0100u32
+        let link = MmioControl.peek(soc.GDMA_BASE + 0xC0u64 + 0x60u64 + 0x20u64)
+        assert (link & (1u32 << 21u32)) != 0u32
+        let peri = MmioControl.peek(soc.GDMA_BASE + 0xC0u64 + 0x60u64 + 0x48u64)
+        assert peri == 4u32
+        let bad = try { I2s.start_tx(I2S_PORT_0, I2sDmaBuffer { desc_addr: 0u64, data_addr: 0u64, bytes: 0u64 })?; 0u32 } catch {
+            I2sError.InvalidBuffer => 1u32
+            I2sError.InvalidPort { .. } | I2sError.InvalidPin { .. } | I2sError.InvalidConfig | I2sError.Timeout => 2u32
+        }
+        assert bad == 1u32
+        let _ = I2s.tx_done(I2S_PORT_1)
+        // Blocking write_tx copies interleaved i16 samples and polls completion.
+        let int_raw: u64 = soc.GDMA_BASE + 0xC0u64 + 0x60u64 + 0x08u64
+        MmioControl.poke(int_raw, 1u32)
+        let samples: [i16; 2] = [0x1122i16, 0x3344i16]
+        I2s.write_tx(I2S_PORT_1, samples, buf)?
+        assert MmioControl.peek(0x3FC9_0100u64) == 0x3344_1122u32
+        assert I2s.wait_tx(I2S_PORT_1, 10u64)
+        assert !I2s.wait_tx(I2S_PORT_1, 0u64)
+        // Rejections: empty, odd count, oversized samples, misaligned data, bad port.
+        let empty: [i16; 0] = []
+        let odd: [i16; 1] = [0x1122i16]
+        let quatre: [i16; 4] = [1i16, 2i16, 3i16, 4i16]
+        let small = I2sDmaBuffer { desc_addr: 0x3FC9_0000u64, data_addr: 0x3FC9_0100u64, bytes: 4u64 }
+        let bad = try { I2s.write_tx(I2S_PORT_1, empty, buf)?; 0u32 } catch {
+            I2sError.InvalidBuffer => 1u32
+            I2sError.InvalidPort { .. } | I2sError.InvalidPin { .. } | I2sError.InvalidConfig | I2sError.Timeout => 2u32
+        }
+        assert bad == 1u32
+        let bad2 = try { I2s.write_tx(I2S_PORT_1, odd, buf)?; 0u32 } catch {
+            I2sError.InvalidBuffer => 1u32
+            I2sError.InvalidPort { .. } | I2sError.InvalidPin { .. } | I2sError.InvalidConfig | I2sError.Timeout => 2u32
+        }
+        assert bad2 == 1u32
+        let bad3 = try { I2s.write_tx(I2S_PORT_1, quatre, small)?; 0u32 } catch {
+            I2sError.InvalidBuffer => 1u32
+            I2sError.InvalidPort { .. } | I2sError.InvalidPin { .. } | I2sError.InvalidConfig | I2sError.Timeout => 2u32
+        }
+        assert bad3 == 1u32
+        let mis = I2sDmaBuffer { desc_addr: 0x3FC9_0000u64, data_addr: 0x3FC9_0102u64, bytes: 240u64 }
+        let bad4 = try { I2s.write_tx(I2S_PORT_1, samples, mis)?; 0u32 } catch {
+            I2sError.InvalidBuffer => 1u32
+            I2sError.InvalidPort { .. } | I2sError.InvalidPin { .. } | I2sError.InvalidConfig | I2sError.Timeout => 2u32
+        }
+        assert bad4 == 1u32
+        let bad5 = try { I2s.write_tx(7u8, samples, buf)?; 0u32 } catch {
+            I2sError.InvalidPort { .. } => 1u32
+            I2sError.InvalidPin { .. } | I2sError.InvalidConfig | I2sError.InvalidBuffer | I2sError.Timeout => 2u32
+        }
+        assert bad5 == 1u32
+        I2s.stop_tx(I2S_PORT_1)?
+        assert (MmioControl.peek(soc.I2S1_BASE + 0x24u64) & (1u32 << 2u32)) == 0u32
+        // A later start must restart the I2S transmitter after stop cleared START.
+        I2s.start_tx(I2S_PORT_1, buf)?
+        assert (MmioControl.peek(soc.I2S1_BASE + 0x24u64) & (1u32 << 2u32)) != 0u32
+        I2s.stop_tx(I2S_PORT_1)?
+        // Timeout path stops the channel and returns Timeout.
+        MmioControl.poke(int_raw, 0u32)
+        let timed = try { I2s.write_tx(I2S_PORT_1, samples, buf)?; 0u32 } catch {
+            I2sError.Timeout => 1u32
+            I2sError.InvalidPort { .. } | I2sError.InvalidPin { .. } | I2sError.InvalidConfig | I2sError.InvalidBuffer => 2u32
+        }
+        assert timed == 1u32
+        // Timeout stop must clear TX START and set GDMA out-link STOP.
+        assert (MmioControl.peek(soc.I2S1_BASE + 0x24u64) & (1u32 << 2u32)) == 0u32
+        assert (MmioControl.peek(soc.GDMA_BASE + 0xC0u64 + 0x60u64 + 0x20u64) & (1u32 << 20u32)) != 0u32
+    }
+}
+
+test "i2s dma region helper" {
+    let r = i2s_dma_buffer(0x3FC9_0000u64, 4108u64)
+    match r {
+        .Some(v) => {
+            assert v.desc_addr == 0x3FC9_0000u64
+            assert v.data_addr == 0x3FC9_0010u64
+            assert v.bytes == 4092u64
+        },
+        .None => assert false,
+    }
+    assert i2s_dma_buffer(0x3FC9_0001u64, 100u64).is_none()
+    assert i2s_dma_buffer(0x3FC9_0000u64, 19u64).is_none()
+    match i2s_dma_buffer(0x3FC9_0000u64, 20u64) {
+        .Some(v) => assert v.bytes == 4u64,
+        .None => assert false,
+    }
+}
+
+test "i2s tx ring streams circular descriptors" {
+    provide { TestMmio, I2s.Esp32 } {
+        MmioControl.reset()
+        let ring = match i2s_tx_ring(0x3FC9_0000u64, 0x3D00_0000u64, 6u8, 1024u32) {
+            .Some(r) => r,
+            .None => { assert false; I2sTxRing { desc_addr: 0u64, data_addr: 0u64, desc_count: 0u8, buf_bytes: 0u32 } },
+        }
+        assert i2s_tx_ring(0x3FC9_0001u64, 0x3D00_0000u64, 6u8, 1024u32).is_none()
+        assert i2s_tx_ring(0x3FC9_0000u64, 0x3D00_0002u64, 6u8, 1024u32).is_none()
+        assert i2s_tx_ring(0x3FC9_0000u64, 0x3D00_0000u64, 0u8, 1024u32).is_none()
+        assert i2s_tx_ring(0x3FC9_0000u64, 0x3D00_0000u64, 9u8, 1024u32).is_none()
+        assert i2s_tx_ring(0x3FC9_0000u64, 0x3D00_0000u64, 6u8, 0u32).is_none()
+        assert i2s_tx_ring(0x3FC9_0000u64, 0x3D00_0000u64, 6u8, 4096u32).is_none()
+        assert i2s_tx_ring(0x3FC9_0000u64, 0x3D00_0000u64, 6u8, 1022u32).is_none()
+        assert i2s_tx_ring(0x3D00_0000u64, 0x3D01_0000u64, 6u8, 1024u32).is_none()
+        assert i2s_tx_ring(0x4037_0000u64, 0x3D01_0000u64, 6u8, 1024u32).is_none()
+        assert i2s_tx_ring(0x3FC9_0000u64, 0x3D01_0002u64, 6u8, 1024u32).is_none()
+        assert i2s_tx_ring(0x3FC9_0000u64, 0x3D01_0000u64, 6u8, 1028u32).is_none()
+        assert i2s_tx_ring(0x3FC9_0000u64, 0x3FC9_0104u64, 2u8, 4u32).is_some()
+        assert i2s_tx_ring(0x3FCF_FFF0u64, 0x3D01_0000u64, 6u8, 1024u32).is_none()
+        I2s.start_ring_tx(I2S_PORT_1, ring)?
+        let i: u64 = 0u64
+        while i < 6u64 {
+            let desc: u64 = ring.desc_addr + i * 12u64
+            let w0 = MmioControl.peek(desc)
+            assert (w0 & 0xFFFu32) == 1024u32
+            assert ((w0 >> 12u32) & 0xFFFu32) == 1024u32
+            assert (w0 & (1u32 << 30u32)) != 0u32
+            assert (w0 & (1u32 << 31u32)) != 0u32
+            assert MmioControl.peek(desc + 4u64) == (0x3D00_0000u32 + (i * 1024u64).to_u32())
+            let next: u64 = if i == 5u64 { ring.desc_addr } else { desc + 12u64 }
+            assert MmioControl.peek(desc + 8u64) == next.to_u32()
+            i += 1u64
+        }
+        let link: u64 = soc.GDMA_BASE + 0xC0u64 + 0x60u64 + 0x20u64
+        assert (MmioControl.peek(link) & (1u32 << 21u32)) != 0u32
+        assert (MmioControl.peek(soc.GDMA_BASE + 0xC0u64 + 0x60u64 + 0x48u64)) == 4u32
+        let eof_reg: u64 = soc.GDMA_BASE + 0xC0u64 + 0x60u64 + 0x28u64
+        MmioControl.poke(eof_reg, (ring.desc_addr + 24u64).to_u32())
+        match I2s.tx_ring_eof_slot(I2S_PORT_1, ring) {
+            .Some(slot) => assert slot == 2u32,
+            .None => assert false,
+        }
+        MmioControl.poke(eof_reg, (ring.desc_addr - 12u64).to_u32())
+        assert I2s.tx_ring_eof_slot(I2S_PORT_1, ring).is_none()
+        MmioControl.poke(eof_reg, (ring.desc_addr + 6u64).to_u32())
+        assert I2s.tx_ring_eof_slot(I2S_PORT_1, ring).is_none()
+        MmioControl.poke(eof_reg, (ring.desc_addr + 72u64).to_u32())
+        assert I2s.tx_ring_eof_slot(I2S_PORT_1, ring).is_none()
+        assert I2s.tx_ring_eof_slot(7u8, ring).is_none()
+        // EOF interrupt enable/ack/disable touch GDMA OUT ch1 INT_ENA/CLR.
+        let bad_ring2 = I2sTxRing { desc_addr: 1u64, data_addr: 0u64, desc_count: 1u8, buf_bytes: 4u32 }
+        let int_ena: u64 = soc.GDMA_BASE + 0xC0u64 + 0x60u64 + 0x10u64
+        let int_raw: u64 = soc.GDMA_BASE + 0xC0u64 + 0x60u64 + 0x08u64
+        let int_clr: u64 = soc.GDMA_BASE + 0xC0u64 + 0x60u64 + 0x14u64
+        MmioControl.poke(int_raw, 0u32)
+        assert I2s.enable_ring_tx_eof_irq(I2S_PORT_1, ring)
+        assert (MmioControl.peek(int_ena) & 2u32) != 0u32
+        assert (MmioControl.peek(int_clr) & 2u32) != 0u32
+        assert !I2s.ack_ring_tx_eof_irq(I2S_PORT_1)
+        MmioControl.poke(int_raw, 2u32)
+        assert I2s.ack_ring_tx_eof_irq(I2S_PORT_1)
+        assert (MmioControl.peek(int_clr) & 2u32) != 0u32
+        assert !I2s.enable_ring_tx_eof_irq(9u8, ring)
+        assert !I2s.enable_ring_tx_eof_irq(I2S_PORT_1, bad_ring2)
+        I2s.disable_ring_tx_eof_irq(I2S_PORT_1)
+        assert (MmioControl.peek(int_ena) & 2u32) == 0u32
+        assert !I2s.ack_ring_tx_eof_irq(9u8)
+        let bad_ring = I2sTxRing { desc_addr: 1u64, data_addr: 0u64, desc_count: 1u8, buf_bytes: 4u32 }
+        let bad = try { I2s.start_ring_tx(I2S_PORT_1, bad_ring)?; 0u32 } catch {
+            I2sError.InvalidBuffer => 1u32
+            I2sError.InvalidPort { .. } | I2sError.InvalidPin { .. } | I2sError.InvalidConfig | I2sError.Timeout => 2u32
+        }
+        assert bad == 1u32
+        let badp = try { I2s.start_ring_tx(9u8, ring)?; 0u32 } catch {
+            I2sError.InvalidPort { .. } => 1u32
+            I2sError.InvalidPin { .. } | I2sError.InvalidConfig | I2sError.InvalidBuffer | I2sError.Timeout => 2u32
+        }
+        assert badp == 1u32
+        I2s.stop_tx(I2S_PORT_1)?
+        assert (MmioControl.peek(soc.I2S1_BASE + 0x24u64) & (1u32 << 2u32)) == 0u32
+        assert (MmioControl.peek(link) & (1u32 << 20u32)) != 0u32
+    }
+}

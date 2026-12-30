@@ -1,0 +1,158 @@
+/// Pure-Blood ESP32-C6 power/DC-IQ pure math helpers from ROM/libphy:
+/// `linear_to_db`, `get_fm_sar_dout`, `get_power_db`, and `get_dco_comp`.
+namespace esp32c6
+
+/// `linear_to_db(v, shift)` ROM lookup table (16 tenths-dB fraction entries).
+pub const C6_PHY_LINEAR_TO_DB_TABLE: [u8; 16] = [
+    0u8, 4u8, 8u8, 12u8, 16u8, 19u8, 22u8, 25u8,
+    28u8, 31u8, 34u8, 36u8, 39u8, 41u8, 44u8, 46u8,
+]
+
+priv fn math_clz32(v: u32) -> u32 {
+    if v == 0u32 { return 32u32 }
+    let n: u32 = 0u32
+    let mask: u32 = 0x8000_0000u32
+    while (v & mask) == 0u32 {
+        n += 1u32
+        mask = mask >> 1u32
+    }
+    n
+}
+
+/// `linear_to_db(v, shift)` from C6 ROM: adjust by shift (3-shift left for
+/// shift<=2, signed right shift by shift-3 otherwise), find bit length with
+/// clz, take a 4-bit fraction, and return `mag*48 + table[fraction]` as a
+/// sign-extended 16-bit integer (the magnitude is sign-extended from its low
+/// byte, not clamped).
+pub fn c6_rom_linear_to_db(v: i32, shift: i32) -> i32 {
+    let s: i32 = if shift <= 2i32 {
+        v << (3i32 - shift)
+    } else {
+        v >> (shift - 3i32)
+    }
+    let u: u32 = s.to_u32()
+    let bits: i32 = 28i32 - math_clz32(u).to_i32()
+    let bits_low: i32 = bits & 0xFFi32
+    let mag: i32 = if bits_low >= 128i32 { bits_low - 256i32 } else { bits_low }
+    let idx: u32 = if mag > 0i32 {
+        ((u >> (mag - 1i32).to_u32()) & 15u32)
+    } else {
+        u & 15u32
+    }
+    let base: i32 = if mag > 0i32 { mag } else { 0i32 }
+    let result: i32 = base * 48i32 + C6_PHY_LINEAR_TO_DB_TABLE[idx.to_u64()].to_i32()
+    let low: u32 = result.to_u32() & 0xFFFFu32
+    if low >= 0x8000u32 { low.to_i32() - 65536i32 } else { low.to_i32() }
+}
+
+/// `get_fm_sar_dout` from ROM: takes two output pointers (a0, a1), calls
+/// `get_tone_sar_dout(2)`, then `rom_get_sar_sig_ref(tone, a1, a2)` which
+/// reads the phy_param+0x1A/0x1C refs and writes the two halfword outputs;
+/// ROM returns 0. Blood has no pointer outputs/global phy_param: it takes
+/// `ref_a`/`ref_b` explicitly, returns `Some([out_a,out_b])`, and returns
+/// None on tone timeout (Blood addition).
+pub fn c6_rom_get_fm_sar_dout(ref_a: u16, ref_b: u16, delay_us: fn(u32) -> (), max_polls: u64) -> Option<[i16; 2]> needs { soc.Mmio } {
+    let tone = match c6_rom_get_tone_sar_dout(2u32, delay_us, max_polls) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    .Some(c6_rom_get_sar_sig_ref(tone, ref_a, ref_b))
+}
+
+/// `get_power_db(offset)` from ROM: takes `offset` and two stack output
+/// slots passed to `get_fm_sar_dout` (2 samples), reads the two signed
+/// halfwords back, converts each with `linear_to_db(v,3)`, and returns
+/// `sign16(offset + db1 - db2)`. Blood passes the phy_param refs explicitly
+/// and returns None on tone timeout (Blood additions).
+pub fn c6_rom_get_power_db(offset: i32, ref_a: u16, ref_b: u16, delay_us: fn(u32) -> (), max_polls: u64) -> Option<i32> needs { soc.Mmio } {
+    let pair = match c6_rom_get_fm_sar_dout(ref_a, ref_b, delay_us, max_polls) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let d1: i32 = c6_rom_linear_to_db(pair[0u64].to_i32(), 3i32)
+    let d2: i32 = c6_rom_linear_to_db(pair[1u64].to_i32(), 3i32)
+    let raw: i32 = offset + d1 - d2
+    let low: u32 = raw.to_u32() & 0xFFFFu32
+    if low >= 0x8000u32 { .Some(low.to_i32() - 65536i32) } else { .Some(low.to_i32()) }
+}
+
+/// `get_dco_comp(a0,a1,a2,a3,a4,a5)` from ROM: signed DC offset compensation
+/// step. a5>=4 shifts a2 right by 1 first; a0!=0 applies a gain-dependent
+/// right shift (a4 + (a1!=0?3:0)) after adding the a5 flag; compares
+/// |a2-a3| with |3*a2/2| and halves the result when smaller; zero result
+/// becomes +1 for a2>0 else -1.
+pub fn c6_rom_get_dco_comp(a0: u32, a1: u32, a2: i32, a3: i32, a4: u32, a5: u32) -> i32 {
+    let flag: u32 = if a5 < 4u32 { 0u32 } else { 1u32 }
+    let s0_start: i32 = a2 >> flag.to_i32()
+    let s0: i32 = if a0 != 0u32 {
+        let sh0: u32 = (flag.wrapping_add(a4)) & 0xFFu32
+        let extra: u32 = if a1 != 0u32 { 3u32 } else { 0u32 }
+        let sh: u32 = (sh0 + extra) & 0xFFu32
+        a2 >> ((sh & 31u32).to_i32())
+    } else {
+        s0_start
+    }
+    let da: i32 = c6_rom_abs_temp(a2.wrapping_sub(a3))
+    let q: i32 = (a2.wrapping_mul(3i32)) / 2i32
+    let db: i32 = c6_rom_abs_temp(q)
+    let s1: i32 = if db < da { s0 >> 1i32 } else { s0 }
+    if s1 == 0i32 {
+        if a2 > 0i32 { 1i32 } else { -1i32 }
+    } else {
+        s1
+    }
+}
+
+@derive(Copy)
+priv struct MathMockState {
+    writes: u32,
+}
+
+priv service MathMock {
+    fn writes() -> u32
+    fn reset()
+}
+
+priv layer MathMockMmio: soc.Mmio, MathMock {
+    let state: std.sync.Shared<std.sync.Mutex<MathMockState>> =
+        std.sync.Shared.new_mutex<MathMockState>(MathMockState { writes: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        if addr == C6_PHY_PWDET_STATUS_REG { return 0x0700_0000u32 }
+        if addr == C6_PHY_SAR_DOUT_BASE_REG + 4u64 { return 100u32 }
+        0u32
+    }
+    fn write32(_addr: u64, _value: u32) {
+        std.sync.Shared.with_mutex<MathMockState, ()>(state, |mut s: MathMockState| { s.writes += 1u32 })
+    }
+    fn fence() {}
+    fn writes() -> u32 {
+        std.sync.Shared.with_mutex<MathMockState, u32>(state, |mut s: MathMockState| -> u32 { s.writes })
+    }
+    fn reset() {
+        std.sync.Shared.with_mutex<MathMockState, ()>(state, |mut s: MathMockState| { s.writes = 0u32 })
+    }
+}
+
+priv fn math_no_delay(_us: u32) {}
+
+test "C6 ROM linear_to_db and get_dco_comp math" {
+    assert c6_rom_linear_to_db(0i32, 3i32) == 0i32
+    assert c6_rom_linear_to_db(1i32, 3i32) == 4i32
+    assert c6_rom_linear_to_db(16i32, 3i32) == 48i32
+    assert c6_rom_linear_to_db(100i32, 3i32) == 175i32
+    assert c6_rom_linear_to_db(1i32, 0i32) == 28i32
+    assert c6_rom_get_dco_comp(0u32, 0u32, 100i32, 100i32, 0u32, 0u32) == 100i32
+    assert c6_rom_get_dco_comp(0u32, 0u32, 0i32, 0i32, 0u32, 0u32) == -1i32
+    assert c6_rom_get_dco_comp(0u32, 0u32, 100i32, 1000i32, 0u32, 0u32) == 50i32
+    assert c6_rom_get_dco_comp(1u32, 0u32, 100i32, 0i32, 1u32, 0u32) == 50i32
+    assert c6_rom_get_dco_comp(1u32, 1u32, 100i32, 1000i32, 0u32, 0u32) == 6i32
+}
+
+test "C6 ROM get_fm_sar_dout and get_power_db with fake Mmio" {
+    provide { MathMockMmio } {
+        MathMock.reset()
+        assert c6_rom_get_fm_sar_dout(50u16, 60u16, math_no_delay, 4u64) == .Some([90i16, 10i16])
+        assert c6_rom_get_power_db(0i32, 50u16, 60u16, math_no_delay, 4u64) == .Some(132i32)
+        assert MathMock.writes() > 0u32
+    }
+}

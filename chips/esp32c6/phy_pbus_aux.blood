@@ -1,0 +1,81 @@
+/// Pure-Blood ESP32-C6 ROM pbus helpers `rom_pbus_xpd_rx_off` and
+/// `rom_pbus_set_rxgain` from the ROM PHY function table.
+namespace esp32c6
+
+/// `rom_pbus_xpd_rx_off()` ROM (0x400044f6): three force_test calls
+/// (0,1,0), (1,1,0), (1,2,0); returns true only if all waits succeed (ROM
+/// returns the last force_test result; Blood tracks all, stricter).
+pub fn c6_rom_pbus_xpd_rx_off(max_polls: u64) -> bool needs { soc.Mmio } {
+    let ok: bool = true
+    if !c6_phy_pbus_force_test(0u32, 1u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 1u32, 0u32, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(1u32, 2u32, 0u32, max_polls) { ok = false }
+    ok
+}
+
+/// `rom_pbus_set_rxgain(a0)` ROM (0x40004484): reads phy_param+2 byte
+/// (explicit `param_2`); force_test(1,2, ((a0<<6)&0x1C0)|((a0>>4)&0x3F)),
+/// force_test(0,1, ((a0>>12)&0x38)|((a0>>12)&7)|0x40),
+/// force_test(0,2, param_2). Returns true only if all waits succeed.
+pub fn c6_rom_pbus_set_rxgain(a0: u32, param_2: u8, max_polls: u64) -> bool needs { soc.Mmio } {
+    let ok: bool = true
+    let v1: u32 = ((a0 << 6u32) & 448u32) | ((a0 >> 4u32) & 63u32)
+    if !c6_phy_pbus_force_test(1u32, 2u32, v1, max_polls) { ok = false }
+    let v2: u32 = ((a0 >> 12u32) & 56u32) | ((a0 >> 12u32) & 7u32) | 64u32
+    if !c6_phy_pbus_force_test(0u32, 1u32, v2, max_polls) { ok = false }
+    if !c6_phy_pbus_force_test(0u32, 2u32, param_2.to_u32(), max_polls) { ok = false }
+    ok
+}
+
+@derive(Copy)
+priv struct PbusAuxMockState {
+    test_reg: u32,
+    writes: u32,
+}
+
+priv service PbusAuxMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer PbusAuxMockMmio: soc.Mmio, PbusAuxMock {
+    let state: std.sync.Shared<std.sync.Mutex<PbusAuxMockState>> =
+        std.sync.Shared.new_mutex<PbusAuxMockState>(PbusAuxMockState { test_reg: 0u32, writes: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PbusAuxMockState, u32>(state, |mut s: PbusAuxMockState| -> u32 {
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.test_reg }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PbusAuxMockState, ()>(state, |mut s: PbusAuxMockState| {
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.test_reg = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PbusAuxMockState, ()>(state, |mut s: PbusAuxMockState| {
+            s.test_reg = 0u32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<PbusAuxMockState, u32>(state, |mut s: PbusAuxMockState| -> u32 {
+            if kind == 0u32 { return s.writes }
+            s.test_reg
+        })
+    }
+}
+
+test "C6 ROM pbus aux rx_off and set_rxgain force_test sequences" {
+    provide { PbusAuxMockMmio } {
+        PbusAuxMock.reset()
+        assert c6_rom_pbus_xpd_rx_off(4u64)
+        assert PbusAuxMock.get(0u32) == 6u32
+        assert PbusAuxMock.get(1u32) == 0x0001_0004u32
+        PbusAuxMock.reset()
+        assert c6_rom_pbus_set_rxgain(0x43000u32, 0u8, 4u64)
+        assert PbusAuxMock.get(0u32) == 6u32
+        assert PbusAuxMock.get(1u32) == 0x0001_0000u32
+    }
+}

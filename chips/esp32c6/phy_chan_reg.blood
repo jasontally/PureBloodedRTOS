@@ -1,0 +1,214 @@
+/// Pure-Blood ESP32-C6 channel-register helpers from ROM and libphy:
+/// `mac_tx_chan_offset`, `bb_bss_cbw40_dig`, `wifi_fbw_sel`, `cbw2040_cfg`,
+/// `rom_bb_bss_cbw40`, `set_rx_comp`, and `set_chan_reg`.
+namespace esp32c6
+
+pub const C6_PHY_MAC_CHAN_OFFSET_REG: u64 = 0x600A_4400u64
+pub const C6_PHY_FBW_SEL_REG: u64 = 0x600A_0900u64
+pub const C6_PHY_CBW2040_REG: u64 = 0x600A_7C00u64
+pub const C6_PHY_FBW_CFG_REG: u64 = 0x600A_780Cu64
+pub const C6_PHY_RX_COMP_0_REG: u64 = 0x600A_702Cu64
+pub const C6_PHY_RX_COMP_1_REG: u64 = 0x600A_70A0u64
+
+/// `mac_tx_chan_offset(a0)` ROM: RMW 0x600A4400 low2 bits: a0==2 -> 3;
+/// a0==3 -> 1; else 0.
+pub fn c6_rom_mac_tx_chan_offset(a0: u32) needs { soc.Mmio } {
+    let old = soc.reg_read32(C6_PHY_MAC_CHAN_OFFSET_REG)
+    let low: u32 = if a0 == 2u32 { 3u32 } else if a0 == 3u32 { 1u32 } else { 0u32 }
+    soc.reg_write32(C6_PHY_MAC_CHAN_OFFSET_REG, (old & 0xFFFF_FFFCu32) | low)
+}
+
+/// `bb_bss_cbw40_dig(a0)` ROM: RMW 0x600A981C clear bits2..3 and OR
+/// `(a0<<2)&4`.
+pub fn c6_rom_bb_bss_cbw40_dig(a0: u32) needs { soc.Mmio } {
+    let old = soc.reg_read32(C6_PHY_11P_CLK_CONF1_REG)
+    let bit: u32 = (a0 << 2u32) & 4u32
+    soc.reg_write32(C6_PHY_11P_CLK_CONF1_REG, (old & 0xFFFF_FFF3u32) | bit)
+}
+
+/// `wifi_fbw_sel(a0)` ROM: RMW 0x600A0900: clear mask 0xFFF6FFFF, then
+/// 0xFFF9FFFF; if a0!=0 OR 0x00020000 store, reload, clear 0xFFCFFFFF and
+/// OR 0x00100000; else store cleared value, reload, clear 0xFFCFFFFF.
+pub fn c6_rom_wifi_fbw_sel(a0: u32) needs { soc.Mmio } {
+    let r0 = soc.reg_read32(C6_PHY_FBW_SEL_REG)
+    soc.reg_write32(C6_PHY_FBW_SEL_REG, r0 & 0xFFF6_FFFFu32)
+    let r1 = soc.reg_read32(C6_PHY_FBW_SEL_REG)
+    let v: u32 = r1 & 0xFFF9_FFFFu32
+    if a0 != 0u32 {
+        soc.reg_write32(C6_PHY_FBW_SEL_REG, v | 0x0002_0000u32)
+        let r2 = soc.reg_read32(C6_PHY_FBW_SEL_REG)
+        soc.reg_write32(C6_PHY_FBW_SEL_REG, (r2 & 0xFFCF_FFFFu32) | 0x0010_0000u32)
+    } else {
+        soc.reg_write32(C6_PHY_FBW_SEL_REG, v)
+        let r2 = soc.reg_read32(C6_PHY_FBW_SEL_REG)
+        soc.reg_write32(C6_PHY_FBW_SEL_REG, r2 & 0xFFCF_FFFFu32)
+    }
+}
+
+/// `cbw2040_cfg(a0)` ROM: 0x600A7C00 bit6 set if a0!=0 else clear.
+pub fn c6_rom_cbw2040_cfg(a0: u32) needs { soc.Mmio } {
+    let old = soc.reg_read32(C6_PHY_CBW2040_REG)
+    if a0 != 0u32 {
+        soc.reg_write32(C6_PHY_CBW2040_REG, old | 0x40u32)
+    } else {
+        soc.reg_write32(C6_PHY_CBW2040_REG, old & 0xFFFF_FFBFu32)
+    }
+}
+
+/// `set_rx_comp()` ROM: 0x600A702C low8 = 0xE0 (preserve high bits);
+/// 0x600A70A0 = (old & 0x00FFFFFF) | 0xDA000000.
+pub fn c6_rom_set_rx_comp() needs { soc.Mmio } {
+    let r0 = soc.reg_read32(C6_PHY_RX_COMP_0_REG)
+    soc.reg_write32(C6_PHY_RX_COMP_0_REG, (r0 & 0xFFFF_FF00u32) | 0x0000_00E0u32)
+    let r1 = soc.reg_read32(C6_PHY_RX_COMP_1_REG)
+    soc.reg_write32(C6_PHY_RX_COMP_1_REG, (r1 & 0x00FF_FFFFu32) | 0xDA00_0000u32)
+}
+
+/// `rom_bb_bss_cbw40(a0)` ROM: calls mac_tx_chan_offset(zext8(a0)).
+/// a0==0: bb_bss_cbw40_dig(0); wifi_fbw_sel(0).
+/// a0==1: bb_bss_cbw40_dig(1); cbw2040_cfg(1); wifi_fbw_sel(0); clear
+/// 0x600A780C bit0.
+/// other: bb_bss_cbw40_dig(1); cbw2040_cfg(0); wifi_fbw_sel(1); if a0==3 set
+/// 0x600A780C bit0 else clear bit0.
+pub fn c6_rom_bb_bss_cbw40(a0: u32) needs { soc.Mmio } {
+    let s0: u32 = a0 & 0xFFu32
+    c6_rom_mac_tx_chan_offset(s0)
+    if s0 == 0u32 {
+        c6_rom_bb_bss_cbw40_dig(0u32)
+        c6_rom_wifi_fbw_sel(0u32)
+        return
+    }
+    c6_rom_bb_bss_cbw40_dig(1u32)
+    if s0 == 1u32 {
+        c6_rom_cbw2040_cfg(1u32)
+        c6_rom_wifi_fbw_sel(0u32)
+        let r = soc.reg_read32(C6_PHY_FBW_CFG_REG)
+        soc.reg_write32(C6_PHY_FBW_CFG_REG, r & 0xFFFF_FFFEu32)
+        return
+    }
+    c6_rom_cbw2040_cfg(0u32)
+    c6_rom_wifi_fbw_sel(1u32)
+    let r = soc.reg_read32(C6_PHY_FBW_CFG_REG)
+    if s0 == 3u32 {
+        soc.reg_write32(C6_PHY_FBW_CFG_REG, r | 1u32)
+    } else {
+        soc.reg_write32(C6_PHY_FBW_CFG_REG, r & 0xFFFF_FFFEu32)
+    }
+}
+
+/// `set_chan_reg(flag)` ROM (0x40002f4a): call rom_bb_bss_cbw40 with signed
+/// byte param_11f (low byte); set_rx_comp(); if flag!=0 set_txcap_reg(txcap6,
+/// selector=param_11c); final nrx_freq_set(chan_to_freq(param_11c)). Returns
+/// false if the bounded txcap I2C write fails (ROM ignores).
+pub fn c6_rom_set_chan_reg(
+        flag: bool,
+        param_11f: i8,
+        param_11c: u16,
+        txcap6: [u8; 6],
+        max_polls: u64) -> bool needs { soc.Mmio } {
+    let byte: u32 = (param_11f.to_i32() & 0xFFi32).to_u32()
+    c6_rom_bb_bss_cbw40(byte)
+    c6_rom_set_rx_comp()
+    let ok: bool = true
+    if flag {
+        if !c6_rom_set_txcap_reg(txcap6, param_11c.to_u32(), max_polls) { ok = false }
+    }
+    let freq: u32 = phy_chan_to_freq(param_11c.to_u32())
+    c6_phy_nrx_freq_set(freq)
+    ok
+}
+
+@derive(Copy)
+priv struct ChanRegMockState {
+    r4400: u32,
+    r0900: u32,
+    r7c00: u32,
+    r780c: u32,
+    r981c: u32,
+    r702c: u32,
+    r70a0: u32,
+    i2c_cmd: u32,
+    writes: u32,
+}
+
+priv service ChanRegMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer ChanRegMockMmio: soc.Mmio, ChanRegMock {
+    let state: std.sync.Shared<std.sync.Mutex<ChanRegMockState>> =
+        std.sync.Shared.new_mutex<ChanRegMockState>(ChanRegMockState {
+            r4400: 0u32, r0900: 0u32, r7c00: 0u32, r780c: 0u32, r981c: 0u32,
+            r702c: 0u32, r70a0: 0u32, i2c_cmd: 0u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<ChanRegMockState, u32>(state, |mut s: ChanRegMockState| -> u32 {
+            if addr == C6_PHY_MAC_CHAN_OFFSET_REG { return s.r4400 }
+            if addr == C6_PHY_FBW_SEL_REG { return s.r0900 }
+            if addr == C6_PHY_CBW2040_REG { return s.r7c00 }
+            if addr == C6_PHY_FBW_CFG_REG { return s.r780c }
+            if addr == C6_PHY_11P_CLK_CONF1_REG { return s.r981c }
+            if addr == C6_PHY_RX_COMP_0_REG { return s.r702c }
+            if addr == C6_PHY_RX_COMP_1_REG { return s.r70a0 }
+            if addr == C6_PHY_FREQ_BUSY_REG { return 0x100u32 }
+            if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
+            if addr == C6_PHY_I2C_CTRL_REG { return 0u32 }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 { return 0u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<ChanRegMockState, ()>(state, |mut s: ChanRegMockState| {
+            if addr == C6_PHY_MAC_CHAN_OFFSET_REG { s.r4400 = value }
+            if addr == C6_PHY_FBW_SEL_REG { s.r0900 = value }
+            if addr == C6_PHY_CBW2040_REG { s.r7c00 = value }
+            if addr == C6_PHY_FBW_CFG_REG { s.r780c = value }
+            if addr == C6_PHY_11P_CLK_CONF1_REG { s.r981c = value }
+            if addr == C6_PHY_RX_COMP_0_REG { s.r702c = value }
+            if addr == C6_PHY_RX_COMP_1_REG { s.r70a0 = value }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                if (value & 0x0100_0000u32) != 0u32 { s.i2c_cmd = value }
+            }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<ChanRegMockState, ()>(state, |mut s: ChanRegMockState| {
+            s.r4400 = 0u32; s.r0900 = 0u32; s.r7c00 = 0u32; s.r780c = 0u32; s.r981c = 0u32
+            s.r702c = 0u32; s.r70a0 = 0u32; s.i2c_cmd = 0u32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<ChanRegMockState, u32>(state, |mut s: ChanRegMockState| -> u32 {
+            if kind == 0u32 { return s.r4400 }
+            if kind == 1u32 { return s.r0900 }
+            if kind == 2u32 { return s.r7c00 }
+            if kind == 3u32 { return s.r780c }
+            if kind == 4u32 { return s.r981c }
+            if kind == 5u32 { return s.r702c }
+            if kind == 6u32 { return s.r70a0 }
+            if kind == 7u32 { return s.i2c_cmd }
+            s.writes
+        })
+    }
+}
+
+test "C6 ROM set_chan_reg runs channel switch helper chain" {
+    provide { ChanRegMockMmio } {
+        ChanRegMock.reset()
+        let txcap: [u8; 6] = [0x11u8, 0x22u8, 0u8, 0u8, 0u8, 0u8]
+        assert c6_rom_set_chan_reg(true, 2i8, 1u16, txcap, 4u64)
+        // a0=2 path: mac offset low2=3; clk bit2=4; fbw_sel bits17+20=0x120000
+        assert ChanRegMock.get(0u32) == 3u32
+        assert ChanRegMock.get(1u32) == 0x0012_0000u32
+        assert ChanRegMock.get(2u32) == 0u32
+        assert ChanRegMock.get(3u32) == 0u32
+        assert ChanRegMock.get(4u32) == 4u32
+        assert ChanRegMock.get(5u32) == 0xE0u32
+        assert ChanRegMock.get(6u32) == 0xDA00_0000u32
+        // selector channel 1 <=3 picks bytes0/1 -> merged 0x31, block 0x6B reg2
+        assert ChanRegMock.get(7u32) == 0x0531_026Bu32
+    }
+}

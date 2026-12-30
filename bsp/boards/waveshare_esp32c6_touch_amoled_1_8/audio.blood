@@ -1,0 +1,88 @@
+/// Board audio layer: NS4150B amplifier on TCA9554 EXIO7, ES8311 codec on I2C0,
+/// and ESP32-C6 I2S0 full-duplex standard TX/RX.
+///
+/// Silent by default: init sets DAC volume to zero and keeps the amplifier off.
+/// Tests explicitly raise volume and enable the amplifier before playback.
+namespace waveshare_esp32c6_touch_amoled_1_8
+
+pub layer Audio: bsp.Audio needs { drivers.I2c, drivers.I2s, runtime.Time } {
+    fn init() fails { bsp.BoardError } {
+        init_bus()?
+        let tca = tca9554.Config { port: I2C_PORT, addr: ADDR_TCA9554 }
+        tca_make_output(tca, TCA_PA_CTRL_PIN)?
+        let _ = try { tca9554.set_output(tca, TCA_PA_CTRL_PIN, false)? } catch { _ => fail .I2c }
+
+        let codec = es8311.Config { port: I2C_PORT, addr: ADDR_ES8311 }
+        let _ = try { es8311.init(codec)? } catch { _ => fail .I2c }
+        let (id1, id2) = try { es8311.read_id(codec)? } catch { _ => fail .I2c }
+        if id1 != 0x83u8 || id2 != 0x11u8 { fail .Device }
+        let _ = try { es8311.enable_microphone(codec, false)? } catch { _ => fail .I2c }
+        let _ = try { es8311.set_microphone_gain(codec, 3u8)? } catch { _ => fail .I2c }
+        let _ = try { es8311.set_volume(codec, 0u32)? } catch { _ => fail .I2c }
+
+        let _ = try { drivers.I2s.configure_tx(audio_i2s_config())? } catch { _ => fail .I2s }
+        let _ = try { drivers.I2s.configure_rx(audio_i2s_config())? } catch { _ => fail .I2s }
+    }
+
+    fn set_amplifier(on: bool) fails { bsp.BoardError } {
+        let tca = tca9554.Config { port: I2C_PORT, addr: ADDR_TCA9554 }
+        let _ = try { tca9554.set_output(tca, TCA_PA_CTRL_PIN, on)? } catch { _ => fail .I2c }
+    }
+}
+
+/// Plays interleaved stereo 16-bit samples through I2S0 TX (up to 2046
+/// samples = 1023 stereo frames per call). Does not change volume or amplifier
+/// state; callers enable those only around a sound test.
+pub fn audio_play(samples: [i16]) needs { drivers.I2s } fails { bsp.BoardError } {
+    let buf = drivers.i2s_dma_buffer(esp32c6.C6_AUDIO_TX_BASE, esp32c6.C6_AUDIO_DMA_BYTES / 2u64) ?? fail .InvalidConfig
+    let _ = try { drivers.I2s.write_tx(AUDIO_PORT, samples, buf)? } catch {
+        drivers.I2sError.InvalidPort { .. } | drivers.I2sError.InvalidPin { .. } | drivers.I2sError.InvalidConfig | drivers.I2sError.InvalidBuffer => fail .InvalidConfig,
+        drivers.I2sError.Timeout => fail .Timeout,
+    }
+}
+
+/// Captures interleaved stereo 16-bit samples through I2S0 RX. `samples.len()`
+/// must be even and at most 2046 samples; waits up to 100 ms for completion.
+pub fn audio_capture(mut samples: [i16]) needs { drivers.I2s, soc.Mmio, runtime.Time } fails { bsp.BoardError } {
+    let n: u64 = samples.len()
+    if n == 0u64 || (n % 2u64) != 0u64 { fail .InvalidConfig }
+    let nbytes: u64 = n * 2u64
+    if nbytes > drivers.I2S_MAX_DMA_BYTES { fail .InvalidConfig }
+    let base = drivers.i2s_dma_buffer(esp32c6.C6_AUDIO_RX_BASE, esp32c6.C6_AUDIO_DMA_BYTES / 2u64) ?? fail .InvalidConfig
+    if nbytes > base.bytes { fail .InvalidConfig }
+    let buf = drivers.I2sDmaBuffer { desc_addr: base.desc_addr, data_addr: base.data_addr, bytes: nbytes }
+    let started = try { drivers.I2s.start_rx(AUDIO_PORT, buf)?; true } catch {
+        drivers.I2sError.InvalidPort { .. } | drivers.I2sError.InvalidPin { .. } | drivers.I2sError.InvalidConfig | drivers.I2sError.InvalidBuffer | drivers.I2sError.Timeout => false,
+    }
+    if !started {
+        let _ = try { drivers.I2s.stop_rx(AUDIO_PORT)?; true } catch {
+            drivers.I2sError.InvalidPort { .. } | drivers.I2sError.InvalidPin { .. } | drivers.I2sError.InvalidConfig | drivers.I2sError.InvalidBuffer | drivers.I2sError.Timeout => true,
+        }
+        fail .I2s
+    }
+    let done = for _ in 0..100u64 {
+        if drivers.I2s.rx_done(AUDIO_PORT) { break true }
+        runtime.delay_us(1000u64)
+    } else { false }
+    let _ = try { drivers.I2s.stop_rx(AUDIO_PORT)? } catch { _ => fail .I2s }
+    if !done { fail .Timeout }
+    for i in 0..n { samples[i] = esp32c6.c6_i2s_read_i16(buf.data_addr, i) }
+}
+
+/// Sets the ES8311 DAC volume percentage (0..=100). Volume 0 is digital silence.
+pub fn audio_set_volume(percent: u32) needs { drivers.I2c } fails { bsp.BoardError } {
+    let codec = es8311.Config { port: I2C_PORT, addr: ADDR_ES8311 }
+    let _ = try { es8311.set_volume(codec, percent)? } catch { _ => fail .I2c }
+}
+
+/// Mutes or unmutes the ES8311 DAC output.
+pub fn audio_set_mute(mute: bool) needs { drivers.I2c } fails { bsp.BoardError } {
+    let codec = es8311.Config { port: I2C_PORT, addr: ADDR_ES8311 }
+    let _ = try { es8311.set_mute(codec, mute)? } catch { _ => fail .I2c }
+}
+
+/// Sets the ES8311 microphone PGA gain step (0..=7).
+pub fn audio_set_microphone_gain(gain: u8) needs { drivers.I2c } fails { bsp.BoardError } {
+    let codec = es8311.Config { port: I2C_PORT, addr: ADDR_ES8311 }
+    let _ = try { es8311.set_microphone_gain(codec, gain)? } catch { _ => fail .I2c }
+}

@@ -1,0 +1,28 @@
+/// Thread identity and TLS pointer helpers over the target CPU seam.
+///
+/// Atomic operations and emulated TLS storage are provided by `std.sync` and the
+/// compiler runtime; the runtime exposes the target's THREADPTR and core id for
+/// layers that key per-thread/per-core state.
+namespace runtime
+
+/// Snapshot of the current execution thread's target identity.
+@derive(Copy, Eq, Show)
+pub struct ThreadId {
+    pub core: u32
+    pub thread_ptr: u32
+}
+
+/// Reads the current core id and thread pointer.
+pub fn current_thread() -> ThreadId needs { Cpu } {
+    ThreadId { core: Cpu.core_id(), thread_ptr: Cpu.thread_ptr() }
+}
+
+/// Installs the target thread pointer for a new thread context.
+pub fn install_thread_pointer(value: u32) needs { Cpu } {
+    Cpu.set_thread_ptr(value)
+}
+
+/// Whether the current context runs on the given core.
+pub fn on_core(core: u32) -> bool needs { Cpu } {
+    Cpu.core_id() == core
+}

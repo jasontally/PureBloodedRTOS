@@ -1,0 +1,805 @@
+namespace rtosprobe
+
+// Hardware serial helpers using direct MMIO so tasks need no service layers.
+priv fn usb_tx_byte(b: u8) {
+    let polls: u32 = 0u32
+    while polls < 200_000u32 {
+        if (std.hw.mmio_read32(0x6000_F004u64) & 2u32) != 0u32 {
+            std.hw.mmio_write32(0x6000_F000u64, b.to_u32())
+            return
+        }
+        polls += 1u32
+    }
+}
+
+priv fn flush_tx() {
+    std.hw.mmio_write32(0x6000_F004u64, 1u32)
+}
+
+priv fn put(s: str) {
+    let i: u64 = 0u64
+    while i < s.len() {
+        usb_tx_byte(s.byte(i))
+        i += 1u64
+    }
+    flush_tx()
+}
+
+priv fn put_u32(v: u32) {
+    let (digits, len) = esp32c6.decimal_digits(v.to_u64())
+    let i: u64 = 0u64
+    while i < len {
+        usb_tx_byte(digits[i])
+        i += 1u64
+    }
+    flush_tx()
+}
+
+priv fn put_i32(v: i32) {
+    if v < 0i32 {
+        put("-")
+        put_u32((0i32 - v).to_u32())
+    } else {
+        put_u32(v.to_u32())
+    }
+}
+
+priv struct ProbeState {
+    q_main: purebloodedrtos.Queue<u32>,
+    q_xfer: purebloodedrtos.Queue<u32>,
+    q_nb: purebloodedrtos.Queue<u32>,
+    q_smoke_ping: purebloodedrtos.Queue<u32>,
+    q_smoke_pong: purebloodedrtos.Queue<u32>,
+    q_timer_cb: purebloodedrtos.Queue<u32>,
+    event: purebloodedrtos.EventGroup,
+    sb: purebloodedrtos.StreamBuffer,
+    sb_timeout: purebloodedrtos.StreamBuffer,
+    mb: purebloodedrtos.StreamBuffer,
+    passed: u32,
+    failed: u32,
+    flags: u32,
+    flag2: u32,
+    count_a: u32,
+    count_b: u32,
+    count_c: u32,
+    high_ran: u32,
+    high_wake_tick: u32,
+    stop_spin: u32,
+    q_result1: u32,
+    q_result2: u32,
+    q_send_status: i32,
+    q_none: u32,
+    elapsed_q: u32,
+    elapsed_n: u32,
+    notify_notified: u32,
+    notify_value: u32,
+    elapsed_ev: u32,
+    event_result: u32,
+    stream_len: u32,
+    stream_first: u8,
+    stream_last: u8,
+    elapsed_stream: u32,
+    mb_len: u32,
+    mb_first: u8,
+    timer_notify_id: u32,
+    timer_oneshot_id: u32,
+    timer_periodic_id: u32,
+    timer_reset_id: u32,
+    timer_blocking_id: u32,
+    timer_cb_count: u32,
+    timer_periodic_count: u32,
+    timer_reset_count: u32,
+    timer_notify_count: u32,
+    timer_block_count: u32,
+    timer_last_period: u32,
+    t_notify: u32,
+    t_notify_timeout: u32,
+    t_event: u32,
+    t_event_timeout: u32,
+    t_stream: u32,
+    t_stream_timeout: u32,
+    t_message: u32,
+    t_qrecv: u32,
+    t_qrecv2: u32,
+    t_qtimeout: u32,
+    stop_smoke: u32,
+    smoke_a_count: u32,
+    smoke_b_count: u32,
+    smoke_c_count: u32,
+}
+
+priv fn probe_id() -> std.port.RootId {
+    match std.port.find_root<ProbeState>() {
+        .Some(id) => id,
+        .None => { assert false }
+    }
+}
+
+priv fn with_probe<R: ?Discard>(f: |mut ProbeState| -> R from {}) -> R {
+    std.port.with_root<ProbeState, R>(probe_id(), f)
+}
+
+priv fn tick_now() -> u32 {
+    purebloodedrtos.with_rtos_setup(|mut st| -> u32 { st.kernel.tick_count() })
+}
+
+priv fn check(name: str, ok: bool) {
+    if ok {
+        with_probe(|mut s| { s.passed += 1u32 })
+        put("PASS ")
+        put(name)
+        put("\r\n")
+    } else {
+        with_probe(|mut s| { s.failed += 1u32 })
+        put("FAIL ")
+        put(name)
+        put("\r\n")
+    }
+}
+
+priv fn flag_set(bit: u32) {
+    with_probe(|mut s| { s.flags |= bit })
+}
+
+priv fn flag_clear(bit: u32) {
+    with_probe(|mut s| { s.flags &= ~bit })
+}
+
+priv fn has_flag(bit: u32) -> bool {
+    with_probe(|mut s| -> bool { (s.flags & bit) != 0u32 })
+}
+
+// ---------------------------------------------------------------------------
+// Tasks
+// ---------------------------------------------------------------------------
+
+priv fn s1_a(_arg: u32) {
+    flag_set(1u32)
+    purebloodedrtos.yield_now()
+    flag_set(2u32)
+}
+
+priv fn s1_b(_arg: u32) {
+    flag_set(4u32)
+}
+
+priv fn spin_a(_arg: u32) {
+    let n: u32 = 0u32
+    while !with_probe(|mut s| -> bool { s.stop_spin != 0u32 }) {
+        n = n.wrapping_add(1u32)
+        with_probe(|mut s| { s.count_a = n })
+    }
+    with_probe(|mut s| { s.count_a = n })
+}
+
+priv fn spin_b(_arg: u32) {
+    let n: u32 = 0u32
+    while !with_probe(|mut s| -> bool { s.stop_spin != 0u32 }) {
+        n = n.wrapping_add(1u32)
+        with_probe(|mut s| { s.count_b = n })
+    }
+    with_probe(|mut s| { s.count_b = n })
+}
+
+priv fn high_task(_arg: u32) {
+    purebloodedrtos.delay(80u32)
+    let t = tick_now()
+    with_probe(|mut s| {
+        s.high_wake_tick = t
+        s.high_ran = 1u32
+    })
+}
+
+priv fn qrecv1(_arg: u32) {
+    with_probe(|mut s| {
+        match purebloodedrtos.queue_receive(mut s.q_main, 500u32) {
+            .Some(v) => s.q_result1 = v,
+            .None => s.q_result1 = 0xFFFF_FFFFu32,
+        }
+        s.flags |= 0x10u32
+    })
+}
+
+priv fn qrecv2(_arg: u32) {
+    with_probe(|mut s| {
+        match purebloodedrtos.queue_receive(mut s.q_xfer, 500u32) {
+            .Some(v) => s.q_result2 = v,
+            .None => s.q_result2 = 0xFFFF_FFFFu32,
+        }
+        s.flags |= 0x20u32
+    })
+}
+
+priv fn qsender(_arg: u32) {
+    purebloodedrtos.delay(40u32)
+    with_probe(|mut s| {
+        s.q_send_status = purebloodedrtos.queue_send(mut s.q_xfer, 0x5678u32, .Back, 0u32)
+        s.flags |= 0x40u32
+    })
+}
+
+priv fn qtimeout_task(_arg: u32) {
+    let t0 = tick_now()
+    let none = with_probe(|mut s| -> bool {
+        let r = purebloodedrtos.queue_receive(mut s.q_xfer, 50u32)
+        match r {
+            .None => true,
+            .Some(_) => false,
+        }
+    })
+    let t1 = tick_now()
+    with_probe(|mut s| {
+        s.q_none = if none { 1u32 } else { 0u32 }
+        s.elapsed_q = t1 - t0
+        s.flags |= 0x80u32
+    })
+}
+
+priv fn nrecv_task(_arg: u32) {
+    with_probe(|mut s| {
+        let (notified, value) = purebloodedrtos.notify_wait(0u32, 0u32, 0xFFFF_FFFFu32, 500u32)
+        s.notify_notified = if notified { 1u32 } else { 0u32 }
+        s.notify_value = value
+        s.flags |= 0x1000u32
+    })
+}
+
+priv fn ntimeout_task(_arg: u32) {
+    let t0 = tick_now()
+    let (notified, value) = with_probe(|mut s| -> (bool, u32) {
+        purebloodedrtos.notify_wait(0u32, 0u32, 0u32, 50u32)
+    })
+    let t1 = tick_now()
+    with_probe(|mut s| {
+        s.notify_notified = if notified { 1u32 } else { 0u32 }
+        s.notify_value = value
+        s.elapsed_n = t1.wrapping_sub(t0)
+        s.flags |= 0x2000u32
+    })
+}
+
+priv fn ntimer_wait_task(_arg: u32) {
+    with_probe(|mut s| {
+        let (notified, value) = purebloodedrtos.notify_wait(0u32, 0u32, 0xFFFF_FFFFu32, 500u32)
+        s.notify_notified = if notified { 1u32 } else { 0u32 }
+        s.notify_value = value
+        s.flags |= 0x4000u32
+    })
+}
+
+priv fn ewait_task(_arg: u32) {
+    with_probe(|mut s| {
+        let r = purebloodedrtos.event_wait_bits(mut s.event, 0x5u32, false, true, 500u32)
+        s.event_result = r
+        s.flags |= 0x100u32
+    })
+}
+
+priv fn etimeout_task(_arg: u32) {
+    let t0 = tick_now()
+    let r = with_probe(|mut s| -> u32 {
+        purebloodedrtos.event_wait_bits(mut s.event, 0x8u32, false, false, 50u32)
+    })
+    let t1 = tick_now()
+    with_probe(|mut s| {
+        s.event_result = r
+        s.elapsed_ev = t1.wrapping_sub(t0)
+        s.flags |= 0x200u32
+    })
+}
+
+priv fn stream_task(_arg: u32) {
+    with_probe(|mut s| {
+        let data = purebloodedrtos.stream_receive(mut s.sb, 10u32, 500u32)
+        let n = data.len().to_u32()
+        let first: u8 = if n > 0u32 { data[0u64] } else { 0u8 }
+        let last: u8 = if n > 0u32 { data[(n - 1u32).to_u64()] } else { 0u8 }
+        s.stream_len = n
+        s.stream_first = first
+        s.stream_last = last
+        s.flags |= 0x1000u32
+    })
+}
+
+priv fn stream_timeout_task(_arg: u32) {
+    let t0 = tick_now()
+    let n = with_probe(|mut s| -> u32 {
+        let data = purebloodedrtos.stream_receive(mut s.sb_timeout, 10u32, 50u32)
+        data.len().to_u32()
+    })
+    let t1 = tick_now()
+    with_probe(|mut s| {
+        s.stream_len = n
+        s.elapsed_stream = t1.wrapping_sub(t0)
+        s.flags |= 0x2000u32
+    })
+}
+
+priv fn message_task(_arg: u32) {
+    with_probe(|mut s| {
+        let data = purebloodedrtos.stream_receive(mut s.mb, 20u32, 500u32)
+        let n = data.len().to_u32()
+        let first: u8 = if n > 0u32 { data[0u64] } else { 0u8 }
+        s.mb_len = n
+        s.mb_first = first
+        s.flags |= 0x4000u32
+    })
+}
+
+priv fn timer_oneshot_cb(_timer: u32) {
+    with_probe(|mut s| {
+        s.timer_cb_count += 1u32
+        let _ = purebloodedrtos.queue_send(mut s.q_timer_cb, 0xAAu32, .Back, 0u32)
+    })
+}
+
+priv fn timer_periodic_cb(timer: u32) {
+    let period = purebloodedrtos.timer_get_period(timer)
+    with_probe(|mut s| {
+        s.timer_periodic_count += 1u32
+        s.timer_last_period = period
+    })
+}
+
+priv fn timer_reset_cb(_timer: u32) {
+    with_probe(|mut s| { s.timer_reset_count += 1u32 })
+}
+
+priv fn timer_notify_cb(_timer: u32) {
+    let target = with_probe(|mut s| -> u32 {
+        s.timer_notify_count += 1u32
+        s.t_notify
+    })
+    if target != 0u32 {
+        let _ = purebloodedrtos.notify_task(target, 0u32, 0x99u32, .SetValueWithOverwrite)
+    }
+}
+
+priv fn timer_blocking_cb(_timer: u32) {
+    with_probe(|mut s| { s.timer_block_count += 1u32 })
+}
+
+priv fn smoke_a(_arg: u32) {
+    let n: u32 = 0u32
+    while true {
+        let done = with_probe(|mut s| -> bool {
+            if s.stop_smoke != 0u32 { return true }
+            let _ = purebloodedrtos.queue_send(mut s.q_smoke_ping, n, .Back, 100u32)
+            let _ = purebloodedrtos.queue_receive(mut s.q_smoke_pong, 100u32)
+            false
+        })
+        if done { break }
+        purebloodedrtos.delay(2u32)
+        n += 1u32
+        with_probe(|mut s| { s.smoke_a_count = n })
+    }
+}
+
+priv fn smoke_b(_arg: u32) {
+    let n: u32 = 0u32
+    while true {
+        let done = with_probe(|mut s| -> bool {
+            if s.stop_smoke != 0u32 { return true }
+            let v = purebloodedrtos.queue_receive(mut s.q_smoke_ping, 100u32)
+            let item: u32 = match v {
+                .Some(x) => x,
+                .None => 0u32,
+            }
+            let _ = purebloodedrtos.queue_send(mut s.q_smoke_pong, item, .Back, 100u32)
+            false
+        })
+        if done { break }
+        purebloodedrtos.delay(2u32)
+        n += 1u32
+        with_probe(|mut s| { s.smoke_b_count = n })
+    }
+}
+
+priv fn smoke_c(_arg: u32) {
+    let n: u32 = 0u32
+    while !with_probe(|mut s| -> bool { s.stop_smoke != 0u32 }) {
+        purebloodedrtos.delay(1000u32)
+        n += 1u32
+        with_probe(|mut s| { s.smoke_c_count = n })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Controller
+// ---------------------------------------------------------------------------
+
+priv fn controller(_arg: u32) {
+    put("RTOS_C6_PROBE_START tick=")
+    put_u32(purebloodedrtos.tick_hz())
+    put(" cores=")
+    put_u32(purebloodedrtos.with_rtos_setup(|mut st| -> u32 { st.kernel.config.number_of_cores }))
+    put(" timers=")
+    put_u32(purebloodedrtos.with_rtos_setup(|mut st| -> u32 {
+        if st.kernel.config.enable_timers { 1u32 } else { 0u32 }
+    }))
+    put("\r\n")
+
+    // 1. Startup/yield/context switch.
+    let a1 = purebloodedrtos.spawn("s1a", 384u32, 8u32, 0u32, 0i32, s1_a)
+    let b1 = purebloodedrtos.spawn("s1b", 384u32, 8u32, 0u32, 0i32, s1_b)
+    purebloodedrtos.delay(30u32)
+    check("startup/yield/context-switch", a1 != 0u32 && b1 != 0u32 && with_probe(|mut s| -> bool { s.flags == 7u32 }))
+    with_probe(|mut s| { s.flags = 0u32 })
+    purebloodedrtos.delay(10u32)
+
+    // 2. Preemptive tick, time slicing, delayed higher-priority wake.
+    with_probe(|mut s| {
+        s.count_a = 0u32
+        s.count_b = 0u32
+        s.high_ran = 0u32
+        s.stop_spin = 0u32
+    })
+    let t_start = tick_now()
+    let sa = purebloodedrtos.spawn("spina", 256u32, 6u32, 0u32, 0i32, spin_a)
+    let sb = purebloodedrtos.spawn("spinb", 256u32, 6u32, 0u32, 0i32, spin_b)
+    let hi = purebloodedrtos.spawn("high", 384u32, 14u32, 0u32, 0i32, high_task)
+    purebloodedrtos.delay(150u32)
+    let t_after = tick_now()
+    let high_ok = with_probe(|mut s| -> bool {
+        s.high_ran == 1u32 && s.high_wake_tick >= t_start + 70u32 && s.high_wake_tick <= t_start + 110u32
+    })
+    let both_spun = with_probe(|mut s| -> bool { s.count_a > 0u32 && s.count_b > 0u32 })
+    with_probe(|mut s| { s.stop_spin = 1u32 })
+    purebloodedrtos.delay(30u32)
+    let ca = with_probe(|mut s| -> u32 { s.count_a })
+    let cb = with_probe(|mut s| -> u32 { s.count_b })
+    put("INFO spin_a=")
+    put_u32(ca)
+    put(" spin_b=")
+    put_u32(cb)
+    put(" tick_delta=")
+    put_u32(t_after.wrapping_sub(t_start))
+    put("\r\n")
+    check("preemptive tick/time-slice/delayed-wake", sa != 0u32 && sb != 0u32 && hi != 0u32 && both_spun && high_ok && t_after.wrapping_sub(t_start) >= 140u32)
+
+    // 3. Queues.
+    with_probe(|mut s| { s.flags = 0u32; s.q_result1 = 0u32 })
+    let qr1 = purebloodedrtos.spawn("qrecv", 384u32, 8u32, 0u32, 0i32, qrecv1)
+    purebloodedrtos.delay(20u32)
+    let sstatus = with_probe(|mut s| -> i32 { purebloodedrtos.queue_send(mut s.q_main, 0x1234u32, .Back, 0u32) })
+    purebloodedrtos.delay(20u32)
+    check("queue foreground blocking receive", qr1 != 0u32 && sstatus == purebloodedrtos.PD_PASS && has_flag(0x10u32) && with_probe(|mut s| -> bool { s.q_result1 == 0x1234u32 }))
+    with_probe(|mut s| { s.flags = 0u32; s.q_result2 = 0u32; s.q_send_status = purebloodedrtos.PD_FAIL })
+    let qr2 = purebloodedrtos.spawn("qrecv2", 384u32, 8u32, 0u32, 0i32, qrecv2)
+    let qs = purebloodedrtos.spawn("qsend", 384u32, 9u32, 0u32, 0i32, qsender)
+    purebloodedrtos.delay(120u32)
+    check("queue cross-task blocking receive", qr2 != 0u32 && qs != 0u32 && has_flag(0x60u32) && with_probe(|mut s| -> bool { s.q_result2 == 0x5678u32 && s.q_send_status == purebloodedrtos.PD_PASS }))
+    with_probe(|mut s| { s.flags = 0u32; s.q_none = 0u32; s.elapsed_q = 0u32 })
+    let qt = purebloodedrtos.spawn("qtimeout", 384u32, 8u32, 0u32, 0i32, qtimeout_task)
+    purebloodedrtos.delay(120u32)
+    check("queue tick timeout", qt != 0u32 && has_flag(0x80u32) && with_probe(|mut s| -> bool { s.q_none == 1u32 && s.elapsed_q >= 40u32 && s.elapsed_q <= 200u32 }))
+    let (e0, ss1, ss2, full, sf, r1ok, r2ok, r3none, empty) = with_probe(|mut s| -> (bool, i32, i32, bool, i32, bool, bool, bool, bool) {
+        let e0 = purebloodedrtos.queue_receive(mut s.q_nb, 0u32) is .None
+        let ss1 = purebloodedrtos.queue_send(mut s.q_nb, 11u32, .Back, 0u32)
+        let ss2 = purebloodedrtos.queue_send(mut s.q_nb, 22u32, .Back, 0u32)
+        let full = s.q_nb.is_full()
+        let sf = purebloodedrtos.queue_send(mut s.q_nb, 33u32, .Back, 0u32)
+        let r1 = purebloodedrtos.queue_receive(mut s.q_nb, 0u32)
+        let r2 = purebloodedrtos.queue_receive(mut s.q_nb, 0u32)
+        let r3 = purebloodedrtos.queue_receive(mut s.q_nb, 0u32)
+        let empty = s.q_nb.is_empty()
+        let r1ok = match r1 {
+            .Some(v) => v == 11u32,
+            .None => false,
+        }
+        let r2ok = match r2 {
+            .Some(v) => v == 22u32,
+            .None => false,
+        }
+        let r3none = match r3 {
+            .None => true,
+            .Some(_) => false,
+        }
+        (e0, ss1, ss2, full, sf, r1ok, r2ok, r3none, empty)
+    })
+    check("queue nonblocking full/empty", e0 && ss1 == purebloodedrtos.PD_PASS && ss2 == purebloodedrtos.PD_PASS && full && sf == purebloodedrtos.PD_FAIL && r1ok && r2ok && r3none && empty)
+
+    // 4. Notifications.
+    with_probe(|mut s| { s.flags = 0u32; s.notify_notified = 0u32; s.notify_value = 0u32 })
+    let nt = purebloodedrtos.spawn("nrecv", 384u32, 8u32, 0u32, 0i32, nrecv_task)
+    with_probe(|mut s| { s.t_notify = nt })
+    purebloodedrtos.delay(20u32)
+    let _ = purebloodedrtos.notify_task(nt, 0u32, 0x77u32, .SetValueWithOverwrite)
+    purebloodedrtos.delay(20u32)
+    check("notify task wake from task", nt != 0u32 && has_flag(0x1000u32) && with_probe(|mut s| -> bool { s.notify_notified == 1u32 && s.notify_value == 0x77u32 }))
+    with_probe(|mut s| { s.flags = 0u32; s.notify_notified = 0u32; s.notify_value = 0u32; s.elapsed_n = 0u32 })
+    let ntt = purebloodedrtos.spawn("nto", 384u32, 8u32, 0u32, 0i32, ntimeout_task)
+    purebloodedrtos.delay(120u32)
+    check("notify tick timeout", ntt != 0u32 && has_flag(0x2000u32) && with_probe(|mut s| -> bool { s.notify_notified == 0u32 && s.elapsed_n >= 40u32 && s.elapsed_n <= 200u32 }))
+    with_probe(|mut s| { s.flags = 0u32; s.notify_notified = 0u32; s.notify_value = 0u32 })
+    let ntw = purebloodedrtos.spawn("ntw", 384u32, 8u32, 0u32, 0i32, ntimer_wait_task)
+    with_probe(|mut s| { s.t_notify = ntw })
+    purebloodedrtos.delay(20u32)
+    let tnotify = with_probe(|mut s| -> u32 { s.timer_notify_id })
+    let _ = purebloodedrtos.timer_start(tnotify, 0u32)
+    purebloodedrtos.delay(100u32)
+    check("notify wake from timer callback", ntw != 0u32 && has_flag(0x4000u32) && with_probe(|mut s| -> bool { s.notify_notified == 1u32 && s.notify_value == 0x99u32 && s.timer_notify_count >= 1u32 }))
+
+    // 5. Event groups.
+    with_probe(|mut s| { s.flags = 0u32; s.event_result = 0u32 })
+    let ev = purebloodedrtos.spawn("ewait", 384u32, 8u32, 0u32, 0i32, ewait_task)
+    purebloodedrtos.delay(20u32)
+    let _ = with_probe(|mut s| -> u32 { purebloodedrtos.event_set_bits(mut s.event, 0x1u32) })
+    purebloodedrtos.delay(15u32)
+    let partial = !has_flag(0x100u32)
+    let _ = with_probe(|mut s| -> u32 { purebloodedrtos.event_set_bits(mut s.event, 0x4u32) })
+    purebloodedrtos.delay(20u32)
+    check("event wait-bits mask wake", ev != 0u32 && partial && has_flag(0x100u32) && with_probe(|mut s| -> bool { (s.event_result & 5u32) == 5u32 }))
+    with_probe(|mut s| { s.flags = 0u32; s.elapsed_ev = 0u32; s.event_result = 0u32 })
+    let eto = purebloodedrtos.spawn("eto", 384u32, 8u32, 0u32, 0i32, etimeout_task)
+    purebloodedrtos.delay(120u32)
+    check("event wait-bits timeout", eto != 0u32 && has_flag(0x200u32) && with_probe(|mut s| -> bool { s.elapsed_ev >= 40u32 && s.elapsed_ev <= 200u32 }))
+
+    // 6. Stream/message buffers.
+    with_probe(|mut s| { s.flags = 0u32; s.stream_len = 0u32; s.stream_first = 0u8; s.stream_last = 0u8 })
+    let st = purebloodedrtos.spawn("stream", 384u32, 8u32, 0u32, 0i32, stream_task)
+    purebloodedrtos.delay(20u32)
+    let n1 = with_probe(|mut s| -> u32 { purebloodedrtos.stream_send(mut s.sb, "ab", 0u32) })
+    purebloodedrtos.delay(15u32)
+    let still_blocked = !has_flag(0x1000u32)
+    let n2 = with_probe(|mut s| -> u32 { purebloodedrtos.stream_send(mut s.sb, "cd", 0u32) })
+    purebloodedrtos.delay(20u32)
+    check("stream trigger-level blocking receive", st != 0u32 && n1 == 2u32 && still_blocked && n2 == 2u32 && has_flag(0x1000u32) && with_probe(|mut s| -> bool { s.stream_len == 4u32 && s.stream_first == 'a' && s.stream_last == 'd' }))
+    with_probe(|mut s| { s.flags = 0u32; s.stream_len = 99u32; s.elapsed_stream = 0u32 })
+    let sto = purebloodedrtos.spawn("stout", 384u32, 8u32, 0u32, 0i32, stream_timeout_task)
+    purebloodedrtos.delay(120u32)
+    check("stream receive timeout", sto != 0u32 && !has_flag(0x1000u32) && has_flag(0x2000u32) && with_probe(|mut s| -> bool { s.stream_len == 0u32 && s.elapsed_stream >= 40u32 && s.elapsed_stream <= 200u32 }))
+    with_probe(|mut s| { s.flags = 0u32; s.mb_len = 0u32; s.mb_first = 0u8 })
+    let mt = purebloodedrtos.spawn("message", 384u32, 8u32, 0u32, 0i32, message_task)
+    purebloodedrtos.delay(20u32)
+    let mn = with_probe(|mut s| -> u32 { purebloodedrtos.stream_send(mut s.mb, "hello", 0u32) })
+    purebloodedrtos.delay(30u32)
+    check("message buffer blocking receive", mt != 0u32 && mn == 5u32 && has_flag(0x4000u32) && with_probe(|mut s| -> bool { s.mb_len == 5u32 && s.mb_first == 'h' }))
+
+    // 7. Software timers.
+    let tone = with_probe(|mut s| -> u32 { s.timer_oneshot_id })
+    let tper = with_probe(|mut s| -> u32 { s.timer_periodic_id })
+    let tres = with_probe(|mut s| -> u32 { s.timer_reset_id })
+    let tblock = with_probe(|mut s| -> u32 { s.timer_blocking_id })
+    let st_on = purebloodedrtos.timer_start(tone, 0u32)
+    purebloodedrtos.delay(80u32)
+    let cbval_ok = with_probe(|mut s| -> bool {
+        let cbval = purebloodedrtos.queue_receive(mut s.q_timer_cb, 0u32)
+        match cbval {
+            .Some(v) => v == 0xAAu32,
+            .None => false,
+        }
+    })
+    check("timer one-shot callback outside lock", st_on == purebloodedrtos.PD_PASS && cbval_ok && with_probe(|mut s| -> bool { s.timer_cb_count == 1u32 && purebloodedrtos.timer_is_active(s.timer_oneshot_id) == purebloodedrtos.PD_FALSE }))
+    let st_per = purebloodedrtos.timer_start(tper, 0u32)
+    purebloodedrtos.delay(120u32)
+    let pc1 = with_probe(|mut s| -> u32 { s.timer_periodic_count })
+    let per_ok = st_per == purebloodedrtos.PD_PASS && pc1 >= 3u32 && with_probe(|mut s| -> bool { s.timer_last_period == 20u32 && purebloodedrtos.timer_is_active(s.timer_periodic_id) == purebloodedrtos.PD_TRUE })
+    let st_stop = purebloodedrtos.timer_stop(tper, 0u32)
+    purebloodedrtos.delay(40u32)
+    let pc2 = with_probe(|mut s| -> u32 { s.timer_periodic_count })
+    purebloodedrtos.delay(80u32)
+    let pc3 = with_probe(|mut s| -> u32 { s.timer_periodic_count })
+    check("timer periodic/stop", per_ok && st_stop == purebloodedrtos.PD_PASS && pc3 == pc2 && purebloodedrtos.timer_is_active(tper) == purebloodedrtos.PD_FALSE)
+    let _ = purebloodedrtos.timer_start(tres, 0u32)
+    purebloodedrtos.delay(20u32)
+    let rr = purebloodedrtos.timer_reset(tres, 0u32)
+    purebloodedrtos.delay(35u32)
+    let rc_before = with_probe(|mut s| -> u32 { s.timer_reset_count })
+    purebloodedrtos.delay(40u32)
+    let rc_after = with_probe(|mut s| -> u32 { s.timer_reset_count })
+    check("timer reset/command queue", rr == purebloodedrtos.PD_PASS && rc_before == 0u32 && rc_after >= 1u32)
+    let st_blk = purebloodedrtos.timer_start(tblock, 50u32)
+    purebloodedrtos.delay(60u32)
+    check("timer blocking command queue", st_blk == purebloodedrtos.PD_PASS && with_probe(|mut s| -> bool { s.timer_block_count == 1u32 }))
+
+    // 8. Tick/critical-section coexistence and metrics.
+    let t0 = tick_now()
+    let irq = std.port.interrupt_save()
+    let spins: u32 = 0u32
+    while spins < 300_000u32 { spins += 1u32 }
+    std.port.interrupt_restore(irq)
+    purebloodedrtos.delay(25u32)
+    let t2 = tick_now()
+    let pm = purebloodedrtos.perf_metrics()
+    put("INFO critical_spins=")
+    put_u32(spins)
+    put(" tick_after_critical=")
+    put_u32(t2.wrapping_sub(t0))
+    put(" tick_cycles_max=")
+    put_u32(pm.tick_lock_cycles_max)
+    put(" lock_contentions=")
+    put_u32(pm.lock_contentions)
+    put("\r\n")
+    check("tick under critical section/busy loop", t2.wrapping_sub(t0) >= 15u32 && pm.tick_lock_cycles_max > 0u32)
+
+    // 9. Smoke run: 1000 Hz tick, several priorities, ping-pong queues/delays.
+    put("SMOKE_START smoke_ticks=180000\r\n")
+    with_probe(|mut s| {
+        s.stop_smoke = 0u32
+        s.smoke_a_count = 0u32
+        s.smoke_b_count = 0u32
+        s.smoke_c_count = 0u32
+    })
+    let sma = purebloodedrtos.spawn("smokea", 384u32, 8u32, 0u32, 0i32, smoke_a)
+    let smb = purebloodedrtos.spawn("smokeb", 384u32, 8u32, 0u32, 0i32, smoke_b)
+    let smc = purebloodedrtos.spawn("smokec", 384u32, 12u32, 0u32, 0i32, smoke_c)
+    let k: u32 = 0u32
+    while k < 60u32 {
+        purebloodedrtos.delay(3000u32)
+        k += 1u32
+        if (k % 10u32) == 0u32 {
+            put("SMOKE_HEARTBEAT k=")
+            put_u32(k)
+            put(" tick=")
+            put_u32(tick_now())
+            put(" sma=")
+            put_u32(with_probe(|mut s| -> u32 { s.smoke_a_count }))
+            put(" smb=")
+            put_u32(with_probe(|mut s| -> u32 { s.smoke_b_count }))
+            put(" smc=")
+            put_u32(with_probe(|mut s| -> u32 { s.smoke_c_count }))
+            put("\r\n")
+        }
+    }
+    purebloodedrtos.refresh_stack_high_water()
+    let h_sma_pre = purebloodedrtos.stack_high_water_words("smokea")
+    let h_smb_pre = purebloodedrtos.stack_high_water_words("smokeb")
+    let h_smc_pre = purebloodedrtos.stack_high_water_words("smokec")
+    with_probe(|mut s| { s.stop_smoke = 1u32 })
+    purebloodedrtos.delay(300u32)
+    let sa_n = with_probe(|mut s| -> u32 { s.smoke_a_count })
+    let sb_n = with_probe(|mut s| -> u32 { s.smoke_b_count })
+    let sc_n = with_probe(|mut s| -> u32 { s.smoke_c_count })
+    put("INFO smoke_a=")
+    put_u32(sa_n)
+    put(" smoke_b=")
+    put_u32(sb_n)
+    put(" smoke_c=")
+    put_u32(sc_n)
+    put(" tick=")
+    put_u32(tick_now())
+    put("\r\n")
+    check("smoke ping-pong/delay 180s", sma != 0u32 && smb != 0u32 && smc != 0u32 && sa_n > 0u32 && sb_n > 0u32 && sc_n > 0u32)
+
+    purebloodedrtos.refresh_stack_high_water()
+    let h_ctl = purebloodedrtos.stack_high_water_words("ctl")
+    let pm2 = purebloodedrtos.perf_metrics()
+    put("HEALTH ctl=")
+    put_u32(h_ctl)
+    put(" smokea=")
+    put_u32(h_sma_pre)
+    put(" smokeb=")
+    put_u32(h_smb_pre)
+    put(" smokec=")
+    put_u32(h_smc_pre)
+    put(" tick_cycles_max=")
+    put_u32(pm2.tick_lock_cycles_max)
+    put(" contentions=")
+    put_u32(pm2.lock_contentions)
+    put("\r\n")
+    let fp = with_probe(|mut s| -> u32 { s.passed })
+    let ff = with_probe(|mut s| -> u32 { s.failed })
+    put("RTOS_C6_SUMMARY PASS=")
+    put_u32(fp)
+    put(" FAIL=")
+    put_u32(ff)
+    put(" TICK_HZ=")
+    put_u32(purebloodedrtos.tick_hz())
+    put(" HIGH_WATER_CTL=")
+    put_u32(h_ctl)
+    put("\r\n")
+    while true {
+        purebloodedrtos.delay(1000u32)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { esp32c6.Mmio.Live } {
+        esp32c6.c6_disable_rwdt()
+    }
+    let cfg = purebloodedrtos.Config {
+        number_of_cores: 1u32
+        enable_timers: true
+        tick_rate_hz: 1000u32
+        max_timers: 8u32
+        timer_queue_length: 8u32
+        timer_task_stack_depth: 768u32
+        min_stack_size: 256u32
+    }
+    purebloodedrtos.init(cfg)
+    let q_main = purebloodedrtos.with_rtos_setup(|mut st| -> purebloodedrtos.Queue<u32> {
+        purebloodedrtos.Queue.new<u32>(mut st.kernel, 4u32)
+    })
+    let q_xfer = purebloodedrtos.with_rtos_setup(|mut st| -> purebloodedrtos.Queue<u32> {
+        purebloodedrtos.Queue.new<u32>(mut st.kernel, 4u32)
+    })
+    let q_nb = purebloodedrtos.with_rtos_setup(|mut st| -> purebloodedrtos.Queue<u32> {
+        purebloodedrtos.Queue.new<u32>(mut st.kernel, 2u32)
+    })
+    let q_ping = purebloodedrtos.with_rtos_setup(|mut st| -> purebloodedrtos.Queue<u32> {
+        purebloodedrtos.Queue.new<u32>(mut st.kernel, 2u32)
+    })
+    let q_pong = purebloodedrtos.with_rtos_setup(|mut st| -> purebloodedrtos.Queue<u32> {
+        purebloodedrtos.Queue.new<u32>(mut st.kernel, 2u32)
+    })
+    let q_tc = purebloodedrtos.with_rtos_setup(|mut st| -> purebloodedrtos.Queue<u32> {
+        purebloodedrtos.Queue.new<u32>(mut st.kernel, 4u32)
+    })
+    let ev = purebloodedrtos.with_rtos_setup(|mut st| -> purebloodedrtos.EventGroup {
+        purebloodedrtos.EventGroup.new(mut st.kernel)
+    })
+    let t_n = purebloodedrtos.timer_create("tnotify", 25u32, false, 0x1111u64, timer_notify_cb)
+    let t_o = purebloodedrtos.timer_create("toneshot", 30u32, false, 0x2222u64, timer_oneshot_cb)
+    let t_p = purebloodedrtos.timer_create("tperiod", 20u32, true, 0x3333u64, timer_periodic_cb)
+    let t_r = purebloodedrtos.timer_create("treset", 40u32, false, 0x4444u64, timer_reset_cb)
+    let t_b = purebloodedrtos.timer_create("tblock", 20u32, false, 0x5555u64, timer_blocking_cb)
+    let st = ProbeState {
+        q_main: q_main,
+        q_xfer: q_xfer,
+        q_nb: q_nb,
+        q_smoke_ping: q_ping,
+        q_smoke_pong: q_pong,
+        q_timer_cb: q_tc,
+        event: ev,
+        sb: purebloodedrtos.StreamBuffer.new(8u32, 4u32),
+        sb_timeout: purebloodedrtos.StreamBuffer.new(8u32, 1u32),
+        mb: purebloodedrtos.MessageBuffer.new(20u32, 1u32),
+        passed: 0u32,
+        failed: 0u32,
+        flags: 0u32,
+        flag2: 0u32,
+        count_a: 0u32,
+        count_b: 0u32,
+        count_c: 0u32,
+        high_ran: 0u32,
+        high_wake_tick: 0u32,
+        stop_spin: 0u32,
+        q_result1: 0u32,
+        q_result2: 0u32,
+        q_send_status: purebloodedrtos.PD_FAIL,
+        q_none: 0u32,
+        elapsed_q: 0u32,
+        elapsed_n: 0u32,
+        notify_notified: 0u32,
+        notify_value: 0u32,
+        elapsed_ev: 0u32,
+        event_result: 0u32,
+        stream_len: 0u32,
+        stream_first: 0u8,
+        stream_last: 0u8,
+        elapsed_stream: 0u32,
+        mb_len: 0u32,
+        mb_first: 0u8,
+        timer_notify_id: t_n,
+        timer_oneshot_id: t_o,
+        timer_periodic_id: t_p,
+        timer_reset_id: t_r,
+        timer_blocking_id: t_b,
+        timer_cb_count: 0u32,
+        timer_periodic_count: 0u32,
+        timer_reset_count: 0u32,
+        timer_notify_count: 0u32,
+        timer_block_count: 0u32,
+        timer_last_period: 0u32,
+        t_notify: 0u32,
+        t_notify_timeout: 0u32,
+        t_event: 0u32,
+        t_event_timeout: 0u32,
+        t_stream: 0u32,
+        t_stream_timeout: 0u32,
+        t_message: 0u32,
+        t_qrecv: 0u32,
+        t_qrecv2: 0u32,
+        t_qtimeout: 0u32,
+        stop_smoke: 0u32,
+        smoke_a_count: 0u32,
+        smoke_b_count: 0u32,
+        smoke_c_count: 0u32,
+    }
+    let _ = std.port.set_root<ProbeState>(st)
+    let ctl = purebloodedrtos.spawn("ctl", 1536u32, 20u32, 0u32, 0i32, controller)
+    if ctl == 0u32 { return 1u8 }
+    purebloodedrtos.start(1000u32)
+    0u8
+}

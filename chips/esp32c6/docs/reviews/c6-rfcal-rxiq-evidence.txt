@@ -1,0 +1,97 @@
+=== libphy rfcal_rxiq_new ===
+
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_rx_cal.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.rfcal_rxiq_new:
+
+00000000 <rfcal_rxiq_new>:
+   0:	7179                	addi	sp,sp,-48
+   2:	600a07b7          	lui	a5,0x600a0
+   6:	ce4e                	sw	s3,28(sp)
+   8:	89ba                	mv	s3,a4
+   a:	4507a703          	lw	a4,1104(a5) # 600a0450 <.L121+0x6009ffe2>
+   e:	d422                	sw	s0,40(sp)
+  10:	8436                	mv	s0,a3
+  12:	200006b7          	lui	a3,0x20000
+  16:	d606                	sw	ra,44(sp)
+  18:	d226                	sw	s1,36(sp)
+  1a:	d04a                	sw	s2,32(sp)
+  1c:	8f55                	or	a4,a4,a3
+  1e:	44e7a823          	sw	a4,1104(a5)
+  22:	4507a703          	lw	a4,1104(a5)
+  26:	c00006b7          	lui	a3,0xc0000
+  2a:	16fd                	addi	a3,a3,-1 # bfffffff <.L121+0xbffffb91>
+  2c:	8f75                	and	a4,a4,a3
+  2e:	000004b7          	lui	s1,0x0
+			2e: R_RISCV_HI20	g_phyFuns
+			2e: R_RISCV_RELAX	*ABS*
+  32:	44e7a823          	sw	a4,1104(a5)
+  36:	0004a783          	lw	a5,0(s1) # 0 <rfcal_rxiq_new>
+			36: R_RISCV_LO12_I	g_phyFuns
+			36: R_RISCV_RELAX	*ABS*
+  3a:	892a                	mv	s2,a0
+  3c:	4701                	li	a4,0
+  3e:	0987a803          	lw	a6,152(a5)
+  42:	4681                	li	a3,0
+  44:	4781                	li	a5,0
+  46:	4505                	li	a0,1
+  48:	9802                	jalr	a6
+  4a:	86ce                	mv	a3,s3
+  4c:	00f10613          	addi	a2,sp,15
+  50:	00e10593          	addi	a1,sp,14
+  54:	854a                	mv	a0,s2
+  56:	00000097          	auipc	ra,0x0
+			56: R_RISCV_CALL	rxiq_cover_mg_mp_new
+			56: R_RISCV_RELAX	*ABS*
+  5a:	000080e7          	jalr	ra # 56 <rfcal_rxiq_new+0x56>
+  5e:	0004a783          	lw	a5,0(s1)
+			5e: R_RISCV_LO12_I	g_phyFuns
+			5e: R_RISCV_RELAX	*ABS*
+  62:	4505                	li	a0,1
+  64:	09c7a783          	lw	a5,156(a5)
+  68:	9782                	jalr	a5
+  6a:	00e14783          	lbu	a5,14(sp)
+  6e:	50b2                	lw	ra,44(sp)
+  70:	5492                	lw	s1,36(sp)
+  72:	00f40023          	sb	a5,0(s0)
+  76:	00f14783          	lbu	a5,15(sp)
+  7a:	5902                	lw	s2,32(sp)
+  7c:	49f2                	lw	s3,28(sp)
+  7e:	00f400a3          	sb	a5,1(s0)
+  82:	5422                	lw	s0,40(sp)
+  84:	6145                	addi	sp,sp,48
+  86:	8082                	ret
+=== existing ram_start_tx_tone_step wrapper (phy_pwdet_cal.blood lines 18-39) ===
+/// nibble. Shifts by 2 are arithmetic on the signed 32-bit argument.
+pub fn c6_rom_ram_start_tx_tone_step(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) needs { soc.Mmio } {
+    let neg_a2: u32 = (0u32.wrapping_sub(a2)) & 0xFFu32
+    let neg_a5: u32 = (0u32.wrapping_sub(a5)) & 0xFFu32
+    if (a0 | a3) != 0u32 {
+        let old = soc.reg_read32(C6_PHY_TONE_CFG0_REG)
+        soc.reg_write32(C6_PHY_TONE_CFG0_REG, old & 0xFFFF_FFFCu32)
+    } else {
+        let old = soc.reg_read32(C6_PHY_TONE_CFG0_REG)
+        soc.reg_write32(C6_PHY_TONE_CFG0_REG, old | 3u32)
+    }
+    let old1 = soc.reg_read32(C6_PHY_TONE_CFG3_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG3_REG, (old1 & 0xFFFF_FFFCu32) | (a1 & 3u32))
+    let old2 = soc.reg_read32(C6_PHY_TONE_CFG3_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG3_REG, (old2 & 0xFFFF_FFF3u32) | ((a4 << 2u32) & 12u32))
+    let word0: u32 = ((a0 << 18u32) | ((a1.to_i32() >> 2i32).to_u32()) | (neg_a2 << 10u32)) & 0x0FFF_FFFFu32
+    let old3 = soc.reg_read32(C6_PHY_TONE_CFG1_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG1_REG, (old3 & 0xF000_0000u32) | word0)
+    let word1: u32 = ((a3 << 18u32) | ((a4.to_i32() >> 2i32).to_u32()) | (neg_a5 << 10u32)) & 0x0FFF_FFFFu32
+    let old4 = soc.reg_read32(C6_PHY_TONE_CFG2_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG2_REG, (old4 & 0xF000_0000u32) | word1)
+}
+=== existing ram_stop_tx_tone wrapper (rf.blood lines 257-265) ===
+/// `ram_stop_tx_tone` from phy_reg.o.
+pub fn c6_phy_ram_stop_tx_tone() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_TONE_CFG1_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG1_REG, phy_stop_tx_tone_value(a))
+    let b = soc.reg_read32(C6_PHY_TONE_CFG2_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG2_REG, phy_stop_tx_tone_value(b))
+    let c = soc.reg_read32(C6_PHY_TONE_CFG0_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG0_REG, phy_stop_tx_tone_cfg0_value(c))
+}

@@ -1,0 +1,73 @@
+/// Fatal panic reporting and halt path.
+namespace runtime
+
+/// Why the runtime or an application entered the panic path.
+@derive(Copy, Eq, Show)
+pub enum PanicKind {
+    Fatal
+    Trap
+    Assertion
+    OutOfMemory
+    Uninitialized
+    UnexpectedReturn
+}
+
+/// Short stable label for a panic kind.
+pub fn PanicKind.name(kind: PanicKind) -> str {
+    match kind {
+        .Fatal => "Fatal",
+        .Trap => "Trap",
+        .Assertion => "Assertion",
+        .OutOfMemory => "OutOfMemory",
+        .Uninitialized => "Uninitialized",
+        .UnexpectedReturn => "UnexpectedReturn",
+    }
+}
+
+/// Formats a panic line without a trailing newline.
+///
+/// Convenience for logs and tests; string interpolation may use the compiler
+/// heap, so `panic_message` streams parts to `Console` instead.
+pub fn format_panic(kind: PanicKind, core: u32, message: str) -> str {
+    "PANIC [${kind.name()}] core ${core}: ${message}"
+}
+
+/// Prints a panic line on `Console` and halts the current core.
+///
+/// This function does not return on hardware: `Cpu.halt` enters the target's
+/// permanent `waiti 0` loop. Host test layers return from `halt` to observe the
+/// reported line and kind.
+pub fn panic_message(kind: PanicKind, message: str) -> () needs { Console, Cpu } {
+    Console.write("PANIC [")
+    Console.write(kind.name())
+    Console.write("] core ")
+    Console.write_u64(Cpu.core_id().to_u64())
+    Console.write(": ")
+    Console.write_line(message)
+    Cpu.halt()
+}
+
+/// Reports an unrecoverable fatal error and halts.
+pub fn panic(message: str) -> () needs { Console, Cpu } {
+    panic_message(.Fatal, message)
+}
+
+/// Reports an out-of-memory error and halts.
+pub fn panic_oom(bytes: u64) -> () needs { Console, Cpu } {
+    Console.write("PANIC [OutOfMemory] core ")
+    Console.write_u64(Cpu.core_id().to_u64())
+    Console.write(": allocation of ")
+    Console.write_u64(bytes)
+    Console.write_line(" bytes failed")
+    Cpu.halt()
+}
+
+/// Reports an unreachable/trap path and halts.
+pub fn trap(message: str) -> () needs { Console, Cpu } {
+    panic_message(.Trap, message)
+}
+
+/// Reports an assertion failure and halts.
+pub fn assertion_failed(message: str) -> () needs { Console, Cpu } {
+    panic_message(.Assertion, message)
+}

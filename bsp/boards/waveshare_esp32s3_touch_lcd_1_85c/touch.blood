@@ -1,0 +1,43 @@
+/// Board touch layer: TCA9554 touch reset, CST816 on I2C, GPIO4 interrupt,
+/// and sample-to-event tracking.
+namespace waveshare_esp32s3_touch_lcd_1_85c
+
+pub layer Touch: bsp.Touch needs { drivers.I2c, drivers.Gpio, runtime.Time } {
+    fn init() fails { bsp.BoardError } {
+        init_bus()?
+        let tca = tca9554.Config { port: I2C_PORT, addr: ADDR_TCA9554 }
+        let _ = try { tca9554.configure_outputs(tca)? } catch { _ => fail .I2c }
+        let _ = try { tca9554.reset_output(tca, TCA_TP_RST_PIN, 10u64, 50u64)? } catch { _ => fail .I2c }
+
+        let cst = cst816.Config { port: I2C_PORT, addr: ADDR_CST816 }
+        let _ = try { cst816.init(cst)? } catch { _ => fail .I2c }
+
+        let gpio_cfg = drivers.GpioConfig { mode: .Input, pull: .Up }
+        let _ = try { drivers.Gpio.configure(TP_INT, gpio_cfg)? } catch { _ => fail .GpioPin { pin: TP_INT } }
+        let _ = try { drivers.Gpio.set_interrupt(TP_INT, .NegEdge)? } catch { _ => fail .GpioPin { pin: TP_INT } }
+        let _ = try { drivers.Gpio.enable_interrupt(TP_INT, true)? } catch { _ => fail .GpioPin { pin: TP_INT } }
+    }
+
+    fn poll(mut tracker: bsp.TouchTracker) -> Option<bsp.TouchEvent> fails { bsp.BoardError } {
+        let queued = bsp.TouchTracker.next(mut tracker)
+        if queued is .Some(ev) { return .Some(ev) }
+
+        let woke = try { drivers.Gpio.interrupt_pending(TP_INT)? } catch { _ => fail .GpioPin { pin: TP_INT } }
+        if woke {
+            let _ = try { drivers.Gpio.clear_interrupt(TP_INT)? } catch { _ => fail .GpioPin { pin: TP_INT } }
+        }
+        // Idle callers should not hit the I2C bus on every poll: read the
+        // controller only on an interrupt edge or while a touch is active.
+        if !woke && !tracker.was_down { return .None }
+        let cst = cst816.Config { port: I2C_PORT, addr: ADDR_CST816 }
+        let sample = try { cst816.read_sample(cst)? } catch { _ => fail .I2c }
+        bsp.TouchTracker.feed(mut tracker, sample, woke)
+        bsp.TouchTracker.next(mut tracker)
+    }
+
+    fn read_sample() -> Option<bsp.TouchSample> fails { bsp.BoardError } {
+        let cst = cst816.Config { port: I2C_PORT, addr: ADDR_CST816 }
+        let sample = try { cst816.read_sample(cst)? } catch { _ => fail .I2c }
+        .Some(sample)
+    }
+}

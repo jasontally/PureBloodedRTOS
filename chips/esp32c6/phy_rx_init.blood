@@ -1,0 +1,155 @@
+/// Pure-Blood ESP32-C6 `phy_rx_table_init` plus ROM `enable_agc`,
+/// `disable_agc`, and `phy_wifi_enable_set`.
+namespace esp32c6
+
+pub const C6_PHY_AGC_2C_REG: u64 = 0x600A_702Cu64
+pub const C6_PHY_AGC_30_REG: u64 = 0x600A_7030u64
+
+/// `disable_agc` from ROM: set bit29 of 0x600A7030.
+pub fn c6_phy_disable_agc() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_AGC_30_REG)
+    soc.reg_write32(C6_PHY_AGC_30_REG, a | 0x2000_0000u32)
+}
+
+/// `enable_agc` from ROM: clear bit29 of 0x600A7030; set then clear bit23 of
+/// 0x600A702C (with OR 0x00800000 then AND 0xFF7FFFFF).
+pub fn c6_phy_enable_agc() needs { soc.Mmio } {
+    let a = soc.reg_read32(C6_PHY_AGC_30_REG)
+    soc.reg_write32(C6_PHY_AGC_30_REG, a & 0xDFFF_FFFFu32)
+    let b = soc.reg_read32(C6_PHY_AGC_2C_REG)
+    soc.reg_write32(C6_PHY_AGC_2C_REG, b | 0x0080_0000u32)
+    let c = soc.reg_read32(C6_PHY_AGC_2C_REG)
+    soc.reg_write32(C6_PHY_AGC_2C_REG, c & 0xFF7F_FFFFu32)
+}
+
+/// `phy_wifi_enable_set(enable)` from phy_reg.o: set or clear bit1 of
+/// 0x600A981C.
+pub fn c6_phy_wifi_enable_set(enable: bool) needs { soc.Mmio } {
+    let r = soc.reg_read32(C6_PHY_MODEM_SYSCON_CLK_CONF1_REG)
+    if enable {
+        soc.reg_write32(C6_PHY_MODEM_SYSCON_CLK_CONF1_REG, r | 2u32)
+    } else {
+        soc.reg_write32(C6_PHY_MODEM_SYSCON_CLK_CONF1_REG, r & 0xFFFF_FFFDu32)
+    }
+}
+
+/// `phy_rx_table_init` from phy_rx_gain.o: writes gain-memory entries for
+/// indices 0..78 with (a0=0x40200000, a1=0x10080, a2=0, a3=index). Vendor
+/// then stores the phy_param+0x120 halfword 0x4F4F before calling
+/// phy_reg_init (which reads p_121=0x4F, p_120=0x4F); Blood has no global
+/// phy_param storage yet, so it passes those two bytes explicitly to
+/// `c6_phy_reg_init(0x4F, 0x4F)` at the equivalent point. Return value is
+/// ignored as vendor ignores it. Finally enables AGC.
+pub fn c6_phy_rx_table_init() needs { soc.Mmio } {
+    let i: u32 = 0u32
+    while i < 79u32 {
+        c6_phy_write_gain_mem_new(0x4020_0000u32, 0x0001_0080u32, 0u32, i)
+        i += 1u32
+    }
+    let _ = c6_phy_reg_init(0x4Fu8, 0x4Fu8)
+    c6_phy_enable_agc()
+}
+
+@derive(Copy)
+priv struct RxInitMockState {
+    r2c: u32,
+    r30: u32,
+    clk1: u32,
+    gain_writes: u32,
+    ctrl_writes: u32,
+    ctrl_last: u32,
+    mem0_last: u32,
+    mem1_last: u32,
+    mem2_last: u32,
+}
+
+priv service RxInitMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+    fn set(kind: u32, v: u32)
+}
+
+priv layer RxInitMockMmio: soc.Mmio, RxInitMock {
+    let state: std.sync.Shared<std.sync.Mutex<RxInitMockState>> =
+        std.sync.Shared.new_mutex<RxInitMockState>(RxInitMockState { r2c: 0u32, r30: 0u32, clk1: 0u32, gain_writes: 0u32, ctrl_writes: 0u32, ctrl_last: 0u32, mem0_last: 0u32, mem1_last: 0u32, mem2_last: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RxInitMockState, u32>(state, |mut s: RxInitMockState| -> u32 {
+            if addr == C6_PHY_AGC_2C_REG { return s.r2c }
+            if addr == C6_PHY_AGC_30_REG { return s.r30 }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { return s.clk1 }
+            if addr == C6_PHY_GAIN_CTRL_REG { return s.gain_writes }
+            if addr == C6_PHY_GAIN_MEM0_REG { return s.mem0_last }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RxInitMockState, ()>(state, |mut s: RxInitMockState| {
+            if addr == C6_PHY_AGC_2C_REG { s.r2c = value }
+            if addr == C6_PHY_AGC_30_REG { s.r30 = value }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { s.clk1 = value }
+            if addr == C6_PHY_GAIN_CTRL_REG { s.gain_writes = value }
+            if addr == C6_PHY_GAIN_MEM0_REG { s.mem0_last = value }
+            if addr == C6_PHY_GAIN_MEM1_REG { s.mem1_last = value }
+            if addr == C6_PHY_GAIN_MEM2_REG { s.mem2_last = value }
+            if addr == C6_PHY_GAIN_CTRL_REG { s.ctrl_writes += 1u32; s.ctrl_last = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RxInitMockState, ()>(state, |mut s: RxInitMockState| {
+            s.r2c = 0u32; s.r30 = 0u32; s.clk1 = 0u32; s.gain_writes = 0u32
+            s.ctrl_writes = 0u32; s.ctrl_last = 0u32; s.mem0_last = 0u32; s.mem1_last = 0u32; s.mem2_last = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<RxInitMockState, u32>(state, |mut s: RxInitMockState| -> u32 {
+            if kind == 0u32 { return s.r2c }
+            if kind == 1u32 { return s.r30 }
+            if kind == 2u32 { return s.clk1 }
+            if kind == 3u32 { return s.gain_writes }
+            if kind == 4u32 { return s.ctrl_writes }
+            if kind == 5u32 { return s.ctrl_last }
+            if kind == 6u32 { return s.mem0_last }
+            if kind == 7u32 { return s.mem1_last }
+            s.mem2_last
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<RxInitMockState, ()>(state, |mut s: RxInitMockState| {
+            if kind == 0u32 { s.r2c = v }
+            if kind == 1u32 { s.r30 = v }
+            if kind == 2u32 { s.clk1 = v }
+        })
+    }
+}
+
+test "PHY AGC enable/disable and wifi enable helper masks" {
+    provide { RxInitMockMmio } {
+        RxInitMock.reset()
+        c6_phy_disable_agc()
+        assert RxInitMock.get(1u32) == 0x2000_0000u32
+        RxInitMock.set(0u32, 0xFFFF_FFFFu32)
+        RxInitMock.set(1u32, 0xFFFF_FFFFu32)
+        c6_phy_enable_agc()
+        assert RxInitMock.get(1u32) == 0xDFFF_FFFFu32
+        assert RxInitMock.get(0u32) == 0xFF7F_FFFFu32
+        RxInitMock.reset()
+        c6_phy_enable_agc()
+        assert RxInitMock.get(1u32) == 0u32
+        assert RxInitMock.get(0u32) == 0u32
+        RxInitMock.set(2u32, 0u32)
+        c6_phy_wifi_enable_set(true)
+        assert RxInitMock.get(2u32) == 2u32
+        c6_phy_wifi_enable_set(false)
+        assert RxInitMock.get(2u32) == 0u32
+        RxInitMock.reset()
+        c6_phy_rx_table_init()
+        assert RxInitMock.get(4u32) == 79u32
+        assert RxInitMock.get(5u32) == 0x000A_7000u32
+        assert RxInitMock.get(6u32) == 0x4020_0000u32
+        assert RxInitMock.get(7u32) == 0x0001_0080u32
+        assert RxInitMock.get(8u32) == 0u32
+        assert (RxInitMock.get(1u32) & 0x2000_0000u32) == 0u32
+        assert (RxInitMock.get(0u32) & 0x0080_0000u32) == 0u32
+    }
+}

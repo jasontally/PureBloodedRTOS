@@ -1,0 +1,293 @@
+=== libphy bt_tx_gain_init ===
+
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_tx_gain.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.bt_tx_gain_init:
+
+00000000 <bt_tx_gain_init>:
+   0:	000007b7          	lui	a5,0x0
+			0: R_RISCV_HI20	phy_param+0x51
+			0: R_RISCV_RELAX	*ABS*+0x51
+   4:	0517c583          	lbu	a1,81(a5) # 51 <.L29+0x7>
+			4: R_RISCV_LO12_I	phy_param+0x51
+			4: R_RISCV_RELAX	*ABS*+0x51
+   8:	6505                	lui	a0,0x1
+   a:	1141                	addi	sp,sp,-16
+   c:	4601                	li	a2,0
+   e:	98550513          	addi	a0,a0,-1659 # 985 <.L7+0x84d>
+  12:	c606                	sw	ra,12(sp)
+  14:	00000097          	auipc	ra,0x0
+			14: R_RISCV_CALL	set_channel_rfpll_freq
+			14: R_RISCV_RELAX	*ABS*
+  18:	000080e7          	jalr	ra # 14 <bt_tx_gain_init+0x14>
+  1c:	000007b7          	lui	a5,0x0
+			1c: R_RISCV_HI20	g_phyFuns
+			1c: R_RISCV_RELAX	*ABS*
+  20:	0007a783          	lw	a5,0(a5) # 0 <bt_tx_gain_init>
+			20: R_RISCV_LO12_I	g_phyFuns
+			20: R_RISCV_RELAX	*ABS*
+  24:	00000537          	lui	a0,0x0
+			24: R_RISCV_HI20	phy_param+0xdc
+			24: R_RISCV_RELAX	*ABS*+0xdc
+  28:	0dc50513          	addi	a0,a0,220 # dc <.L9+0x44>
+			28: R_RISCV_LO12_I	phy_param+0xdc
+			28: R_RISCV_RELAX	*ABS*+0xdc
+  2c:	53fc                	lw	a5,100(a5)
+  2e:	4599                	li	a1,6
+  30:	9782                	jalr	a5
+  32:	00000097          	auipc	ra,0x0
+			32: R_RISCV_CALL	bt_txdc_cal_new
+			32: R_RISCV_RELAX	*ABS*
+  36:	000080e7          	jalr	ra # 32 <bt_tx_gain_init+0x32>
+  3a:	00000097          	auipc	ra,0x0
+			3a: R_RISCV_CALL	bt_tx_pwctrl_init_new
+			3a: R_RISCV_RELAX	*ABS*
+  3e:	000080e7          	jalr	ra # 3a <bt_tx_gain_init+0x3a>
+  42:	40b2                	lw	ra,12(sp)
+  44:	4501                	li	a0,0
+  46:	0141                	addi	sp,sp,16
+  48:	00000317          	auipc	t1,0x0
+			48: R_RISCV_CALL	bt_set_tx_gain
+			48: R_RISCV_RELAX	*ABS*
+  4c:	00030067          	jr	t1 # 48 <bt_tx_gain_init+0x48>
+=== ROM chan_to_freq (a0>14 returns a0) ===
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+40005858 <chan_to_freq>:
+40005858:	47b9                	li	a5,14
+4000585a:	02a7e163          	bltu	a5,a0,4000587c <chan_to_freq+0x24>
+4000585e:	00f50c63          	beq	a0,a5,40005876 <chan_to_freq+0x1e>
+40005862:	4795                	li	a5,5
+40005864:	02f50533          	mul	a0,a0,a5
+40005868:	6785                	lui	a5,0x1
+4000586a:	96778793          	addi	a5,a5,-1689 # 967 <RvExcFrameSize+0x8d7>
+4000586e:	953e                	add	a0,a0,a5
+40005870:	0542                	slli	a0,a0,0x10
+40005872:	8141                	srli	a0,a0,0x10
+40005874:	8082                	ret
+40005876:	6505                	lui	a0,0x1
+40005878:	9b450513          	addi	a0,a0,-1612 # 9b4 <RvExcFrameSize+0x924>
+4000587c:	8082                	ret
+
+Disassembly of section .iram1.4:
+=== ROM set_channel_rfpll_freq (calls chan_to_freq then switch path) ===
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+40005c86 <set_channel_rfpll_freq>:
+40005c86:	1101                	addi	sp,sp,-32
+40005c88:	cc22                	sw	s0,24(sp)
+40005c8a:	ca26                	sw	s1,20(sp)
+40005c8c:	ce06                	sw	ra,28(sp)
+40005c8e:	84ae                	mv	s1,a1
+40005c90:	c632                	sw	a2,12(sp)
+40005c92:	bc7ff0ef          	jal	40005858 <chan_to_freq>
+40005c96:	842a                	mv	s0,a0
+40005c98:	757d                	lui	a0,0xfffff
+40005c9a:	6a050513          	addi	a0,a0,1696 # fffff6a0 <LP_WDT+0x9ff4daa0>
+40005c9e:	9522                	add	a0,a0,s0
+40005ca0:	0542                	slli	a0,a0,0x10
+40005ca2:	8141                	srli	a0,a0,0x10
+40005ca4:	05400793          	li	a5,84
+40005ca8:	45b2                	lw	a1,12(sp)
+40005caa:	00a7ff63          	bgeu	a5,a0,40005cc8 <set_channel_rfpll_freq+0x42>
+40005cae:	862e                	mv	a2,a1
+40005cb0:	8526                	mv	a0,s1
+40005cb2:	85a2                	mv	a1,s0
+40005cb4:	37d1                	jal	40005c78 <set_rf_freq_offset>
+40005cb6:	8522                	mv	a0,s0
+40005cb8:	a9bff0ef          	jal	40005752 <nrx_freq_set>
+40005cbc:	8522                	mv	a0,s0
+40005cbe:	40f2                	lw	ra,28(sp)
+40005cc0:	4462                	lw	s0,24(sp)
+40005cc2:	44d2                	lw	s1,20(sp)
+40005cc4:	6105                	addi	sp,sp,32
+40005cc6:	8082                	ret
+40005cc8:	408807b7          	lui	a5,0x40880
+40005ccc:	a047a783          	lw	a5,-1532(a5) # 4087fa04 <rom_phyFuns>
+40005cd0:	8626                	mv	a2,s1
+40005cd2:	0ff57513          	zext.b	a0,a0
+40005cd6:	4bdc                	lw	a5,20(a5)
+40005cd8:	9782                	jalr	a5
+40005cda:	bff1                	j	40005cb6 <set_channel_rfpll_freq+0x30>
+
+Disassembly of section .iram1.4:
+=== libphy ram_set_chan_freq_sw_start (ignores a1/a2; only a0 used) ===
+
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_hw_freq.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.ram_set_chan_freq_sw_start:
+
+00000000 <ram_set_chan_freq_sw_start>:
+   0:	1141                	addi	sp,sp,-16
+   2:	c606                	sw	ra,12(sp)
+   4:	00000097          	auipc	ra,0x0
+			4: R_RISCV_CALL	freq_chan_en_sw
+			4: R_RISCV_RELAX	*ABS*
+   8:	000080e7          	jalr	ra # 4 <ram_set_chan_freq_sw_start+0x4>
+   c:	4529                	li	a0,10
+   e:	00000097          	auipc	ra,0x0
+			e: R_RISCV_CALL	ets_delay_us
+			e: R_RISCV_RELAX	*ABS*
+  12:	000080e7          	jalr	ra # e <ram_set_chan_freq_sw_start+0xe>
+  16:	600a0737          	lui	a4,0x600a0
+
+0000001a <.L83>:
+  1a:	0cc72783          	lw	a5,204(a4) # 600a00cc <freq_i2c_data_write_new+0x6009fbe8>
+  1e:	1007f793          	andi	a5,a5,256
+  22:	dfe5                	beqz	a5,1a <.L83>
+			22: R_RISCV_RVC_BRANCH	.L83
+  24:	40b2                	lw	ra,12(sp)
+  26:	0141                	addi	sp,sp,16
+  28:	8082                	ret
+=== libphy freq_chan_en_sw ===
+
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_hw_freq.o:     file format elf32-littleriscv
+
+=== libphy phy_get_romfunc_addr (stores ram_set_chan_freq_sw_start at offset 20(a0) = rom_phyFuns+20) ===
+
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_init.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.phy_get_romfunc_addr:
+
+00000000 <phy_get_romfunc_addr>:
+   0:	00000537          	lui	a0,0x0
+			0: R_RISCV_HI20	.LANCHOR1
+			0: R_RISCV_RELAX	*ABS*
+   4:	1141                	addi	sp,sp,-16
+   6:	00050513          	mv	a0,a0
+			6: R_RISCV_LO12_I	.LANCHOR1
+			6: R_RISCV_RELAX	*ABS*
+   a:	c606                	sw	ra,12(sp)
+   c:	00000097          	auipc	ra,0x0
+			c: R_RISCV_CALL	phy_param_addr
+			c: R_RISCV_RELAX	*ABS*
+  10:	000080e7          	jalr	ra # c <phy_get_romfunc_addr+0xc>
+  14:	00000097          	auipc	ra,0x0
+			14: R_RISCV_CALL	phy_get_romfuncs
+			14: R_RISCV_RELAX	*ABS*
+  18:	000080e7          	jalr	ra # 14 <phy_get_romfunc_addr+0x14>
+  1c:	000007b7          	lui	a5,0x0
+			1c: R_RISCV_HI20	.LANCHOR0
+			1c: R_RISCV_RELAX	*ABS*
+  20:	00a7a023          	sw	a0,0(a5) # 0 <phy_get_romfunc_addr>
+			20: R_RISCV_LO12_S	.LANCHOR0
+			20: R_RISCV_RELAX	*ABS*
+  24:	000007b7          	lui	a5,0x0
+			24: R_RISCV_HI20	ram_chip_i2c_readReg_org
+			24: R_RISCV_RELAX	*ABS*
+  28:	00078793          	mv	a5,a5
+			28: R_RISCV_LO12_I	ram_chip_i2c_readReg_org
+			28: R_RISCV_RELAX	*ABS*
+  2c:	c53c                	sw	a5,72(a0)
+  2e:	000007b7          	lui	a5,0x0
+			2e: R_RISCV_HI20	ram_get_i2c_hostid
+			2e: R_RISCV_RELAX	*ABS*
+  32:	00078793          	mv	a5,a5
+			32: R_RISCV_LO12_I	ram_get_i2c_hostid
+			32: R_RISCV_RELAX	*ABS*
+  36:	c17c                	sw	a5,68(a0)
+  38:	000007b7          	lui	a5,0x0
+			38: R_RISCV_HI20	ram_get_i2c_read_mask
+			38: R_RISCV_RELAX	*ABS*
+  3c:	00078793          	mv	a5,a5
+			3c: R_RISCV_LO12_I	ram_get_i2c_read_mask
+			3c: R_RISCV_RELAX	*ABS*
+  40:	dd5c                	sw	a5,60(a0)
+  42:	000007b7          	lui	a5,0x0
+			42: R_RISCV_HI20	ram_get_i2c_mst0_mask
+			42: R_RISCV_RELAX	*ABS*
+  46:	00078793          	mv	a5,a5
+			46: R_RISCV_LO12_I	ram_get_i2c_mst0_mask
+			46: R_RISCV_RELAX	*ABS*
+  4a:	c13c                	sw	a5,64(a0)
+  4c:	000007b7          	lui	a5,0x0
+			4c: R_RISCV_HI20	ram_set_chan_freq_sw_start
+			4c: R_RISCV_RELAX	*ABS*
+  50:	00078793          	mv	a5,a5
+			50: R_RISCV_LO12_I	ram_set_chan_freq_sw_start
+			50: R_RISCV_RELAX	*ABS*
+  54:	c95c                	sw	a5,20(a0)
+  56:	000007b7          	lui	a5,0x0
+			56: R_RISCV_HI20	ram_pbus_rd_addr
+			56: R_RISCV_RELAX	*ABS*
+  5a:	00078793          	mv	a5,a5
+			5a: R_RISCV_LO12_I	ram_pbus_rd_addr
+			5a: R_RISCV_RELAX	*ABS*
+  5e:	d57c                	sw	a5,108(a0)
+  60:	000007b7          	lui	a5,0x0
+			60: R_RISCV_HI20	ram_pbus_rd_shift
+			60: R_RISCV_RELAX	*ABS*
+  64:	00078793          	mv	a5,a5
+			64: R_RISCV_LO12_I	ram_pbus_rd_shift
+			64: R_RISCV_RELAX	*ABS*
+  68:	d93c                	sw	a5,112(a0)
+  6a:	000007b7          	lui	a5,0x0
+			6a: R_RISCV_HI20	ram_start_tx_tone_step
+			6a: R_RISCV_RELAX	*ABS*
+  6e:	00078793          	mv	a5,a5
+			6e: R_RISCV_LO12_I	ram_start_tx_tone_step
+			6e: R_RISCV_RELAX	*ABS*
+  72:	08f52c23          	sw	a5,152(a0) # 98 <phy_get_romfunc_addr+0x98>
+  76:	000007b7          	lui	a5,0x0
+			76: R_RISCV_HI20	ram_pbus_xpd_tx_on
+			76: R_RISCV_RELAX	*ABS*
+  7a:	00078793          	mv	a5,a5
+			7a: R_RISCV_LO12_I	ram_pbus_xpd_tx_on
+			7a: R_RISCV_RELAX	*ABS*
+  7e:	08f52623          	sw	a5,140(a0)
+  82:	000007b7          	lui	a5,0x0
+			82: R_RISCV_HI20	ram_pwdet_tone_start
+			82: R_RISCV_RELAX	*ABS*
+  86:	00078793          	mv	a5,a5
+			86: R_RISCV_LO12_I	ram_pwdet_tone_start
+			86: R_RISCV_RELAX	*ABS*
+  8a:	d15c                	sw	a5,36(a0)
+  8c:	000007b7          	lui	a5,0x0
+			8c: R_RISCV_HI20	ram_read_sar_dout
+			8c: R_RISCV_RELAX	*ABS*
+  90:	00078793          	mv	a5,a5
+			90: R_RISCV_LO12_I	ram_read_sar_dout
+			90: R_RISCV_RELAX	*ABS*
+  94:	d55c                	sw	a5,44(a0)
+  96:	000007b7          	lui	a5,0x0
+			96: R_RISCV_HI20	ram_pwdet_wait_idle
+			96: R_RISCV_RELAX	*ABS*
+  9a:	00078793          	mv	a5,a5
+=== relocation for sw 20(a0) ===
+4c: R_RISCV_HI20 ram_set_chan_freq_sw_start; 50: R_RISCV_LO12_I ram_set_chan_freq_sw_start; 54: sw a5,20(a0)
+=== ROM phy_get_romfuncs (returns 0x4087fa04 rom_phyFuns) ===
+
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .fixed.text:
+
+Disassembly of section .init.text:
+
+Disassembly of section .text:
+
+40005d16 <phy_get_romfuncs>:
+40005d16:	408807b7          	lui	a5,0x40880
+40005d1a:	a047a503          	lw	a0,-1532(a5) # 4087fa04 <rom_phyFuns>
+40005d1e:	8082                	ret
+
+Disassembly of section .iram1.4:

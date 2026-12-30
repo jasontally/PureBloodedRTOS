@@ -1,0 +1,6 @@
+CC0-1.0
+Generated with FFmpeg sine tones (100, 250, 500, 1000, 2000, 4000, 8000,
+12000, 16000 Hz; 0.1 s each; mono 48 kHz; FLAC) for PureBlooded device
+verification. No third-party recording is included. The on-device asset is
+frequency-sweep.flac (100 Hz..16 kHz, 0.1 s per step, mono 48 kHz s16),
+encoded with FFmpeg for the first-party pure-Blood flac decoder.

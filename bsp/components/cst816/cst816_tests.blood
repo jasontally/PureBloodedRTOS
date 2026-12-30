@@ -1,0 +1,24 @@
+namespace cst816
+
+test "report sample marks pressed, lift-only, and invalid coordinates" {
+    let pressed = report_sample(Report { gesture: 0x0Cu8, points: 1u8, event: 0u8, x: 180i32, y: 179i32 })
+    assert pressed.pressed
+    assert !pressed.lift_only
+    assert pressed.x == 180i32
+
+    let lift = report_sample(Report { gesture: 0x01u8, points: 0u8, event: 1u8, x: 0x0FFFi32, y: 0x0FFFi32 })
+    assert !lift.pressed
+    assert lift.lift_only
+
+    let down_only = report_sample(Report { gesture: 0x01u8, points: 1u8, event: 1u8, x: 10i32, y: 20i32 })
+    assert !down_only.pressed
+    assert !down_only.lift_only
+
+    let release = report_sample(Report { gesture: 0u8, points: 1u8, event: 3u8, x: 10i32, y: 20i32 })
+    assert !release.pressed
+    assert !release.lift_only
+
+    let invalid = report_sample(Report { gesture: 0u8, points: 1u8, event: 0u8, x: 0x0FFFi32, y: 20i32 })
+    assert !invalid.pressed
+    assert !invalid.lift_only
+}

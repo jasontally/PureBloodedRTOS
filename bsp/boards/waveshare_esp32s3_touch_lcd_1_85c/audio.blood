@@ -1,0 +1,24 @@
+/// Board audio layer: NS4150B amplifier on GPIO15, ES8311 codec on I2C, and
+/// I2S1 standard TX transport.
+namespace waveshare_esp32s3_touch_lcd_1_85c
+
+pub layer Audio: bsp.Audio needs { drivers.I2c, drivers.Gpio, drivers.I2s, runtime.Time } {
+    fn init() fails { bsp.BoardError } {
+        init_bus()?
+        let pa_cfg = drivers.GpioConfig { mode: .Output, initial_high: false }
+        let _ = try { drivers.Gpio.configure(PA_CTRL_PIN, pa_cfg)? } catch { _ => fail .GpioPin { pin: PA_CTRL_PIN } }
+        let _ = try { drivers.Gpio.write(PA_CTRL_PIN, false)? } catch { _ => fail .GpioPin { pin: PA_CTRL_PIN } }
+
+        let codec = es8311.Config { port: I2C_PORT, addr: ADDR_ES8311 }
+        let _ = try { es8311.init(codec)? } catch { _ => fail .I2c }
+        let (id1, id2) = try { es8311.read_id(codec)? } catch { _ => fail .I2c }
+        if id1 != 0x83u8 || id2 != 0x11u8 { fail .Device }
+
+        let _ = try { drivers.I2s.configure_tx(audio_i2s_config())? } catch { _ => fail .I2s }
+        let _ = try { drivers.Gpio.write(PA_CTRL_PIN, true)? } catch { _ => fail .GpioPin { pin: PA_CTRL_PIN } }
+    }
+
+    fn set_amplifier(on: bool) fails { bsp.BoardError } {
+        let _ = try { drivers.Gpio.write(PA_CTRL_PIN, on)? } catch { _ => fail .GpioPin { pin: PA_CTRL_PIN } }
+    }
+}

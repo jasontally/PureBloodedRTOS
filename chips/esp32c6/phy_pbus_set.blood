@@ -1,0 +1,92 @@
+/// Pure-Blood ESP32-C6 `set_pbus_mem` from libphy phy_pbus.o.
+namespace esp32c6
+
+/// `set_pbus_mem()` from phy_pbus.o: builds the 12 pbus arrays from constants,
+/// rodata tables, phy_param+2 (`param_2`) and phy_param+0x14 (`param_14`),
+/// calls write_pbus_mem, then save_pbus_reg (returned as [u32;6]).
+pub fn c6_rom_set_pbus_mem(param_2: u8, param_14: u8) -> [u32; 6] needs { soc.Mmio } {
+    let dyn0: u32 = ((param_2.to_u32() << 9u32) | 0x0008_01FFu32)
+    let a0: [u32; 8] = [dyn0, 0x0044_01FFu32, 0x0017_13FFu32, 0x0048_03FFu32, 0x0054_01FFu32, 0x0004_87FFu32, 0x000F_5000u32, 0x000F_6000u32]
+    let a1: [u32; 5] = [0x0004_01FFu32, 0x0008_01FFu32, 0x0014_01FFu32, 0x0018_01FFu32, 0x0048_01FFu32]
+    let a2: [u32; 8] = [0x0005_01FFu32, 0x0014_F9FFu32, 0x0048_01FFu32, 0x0044_17FFu32, 0x00F0_0000u32, 0x00F1_0000u32, 0x00F2_0000u32, 0x00F4_0000u32]
+    let a3: [u32; 5] = [0x0004_01FFu32, 0x0048_01FFu32, 0x0014_01FFu32, 0x0018_01FFu32, 0x0044_01FFu32]
+    let a4: [u32; 3] = [0x0014_F9FFu32, 0x0057_81FFu32, 0x00F3_0000u32]
+    let a5: [u32; 1] = [0x0054_01FFu32]
+    let a6: [u32; 8] = [dyn0, 0x0044_01FFu32, 0x0017_17FFu32, 0x0048_03FFu32, 0x0054_01FFu32, 0x0004_87FFu32, 0x000F_5000u32, 0x000F_6000u32]
+    let a7: [u32; 5] = [0x0004_01FFu32, 0x0008_01FFu32, 0x0014_01FFu32, 0x0018_01FFu32, 0x0048_01FFu32]
+    let d14: u32 = (param_14.to_u32() << 12u32) | 0x0048_01FFu32
+    let a8: [u32; 8] = [0x0005_01FFu32, 0x0014_FDFFu32, d14, 0x0044_17FFu32, 0x00F0_0000u32, 0x00F1_0000u32, 0x00F2_0000u32, 0x00F4_0000u32]
+    let a9: [u32; 5] = [0x0004_01FFu32, 0x0048_01FFu32, 0x0014_01FFu32, 0x0018_01FFu32, 0x0044_01FFu32]
+    let a10: [u32; 3] = [0x0014_FDFFu32, 0x0057_81FFu32, 0x00F3_0000u32]
+    let a11: [u32; 1] = [0x0054_01FFu32]
+    c6_rom_write_pbus_mem(PbusMemInput { a0: a0, a1: a1, a2: a2, a3: a3, a4: a4, a5: a5, a6: a6, a7: a7, a8: a8, a9: a9, a10: a10, a11: a11 })
+    c6_phy_save_pbus_reg()
+}
+
+@derive(Copy)
+priv struct SetPbusMockState {
+    r: [u32; 8],
+    writes: u32,
+}
+
+priv service SetPbusMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv fn set_pbus_idx(addr: u64) -> u32 {
+    if addr == 0x600A_08E0u64 { return 0u32 }
+    if addr == 0x600A_08E4u64 { return 1u32 }
+    if addr == 0x600A_08E8u64 { return 2u32 }
+    if addr == 0x600A_08ECu64 { return 3u32 }
+    if addr == 0x600A_08F0u64 { return 4u32 }
+    if addr == 0x600A_08F4u64 { return 5u32 }
+    if addr == C6_PHY_PBUS_MEM_CTRL_REG { return 6u32 }
+    if addr == C6_PHY_PBUS_MEM_DATA_REG { return 7u32 }
+    99u32
+}
+
+priv layer SetPbusMockMmio: soc.Mmio, SetPbusMock {
+    let state: std.sync.Shared<std.sync.Mutex<SetPbusMockState>> =
+        std.sync.Shared.new_mutex<SetPbusMockState>(SetPbusMockState {
+            r: [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32], writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<SetPbusMockState, u32>(state, |mut s: SetPbusMockState| -> u32 {
+            let i = set_pbus_idx(addr)
+            if i < 8u32 { return s.r[i.to_u64()] }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<SetPbusMockState, ()>(state, |mut s: SetPbusMockState| {
+            let i = set_pbus_idx(addr)
+            if i < 8u32 { s.r[i.to_u64()] = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<SetPbusMockState, ()>(state, |mut s: SetPbusMockState| {
+            s.r = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<SetPbusMockState, u32>(state, |mut s: SetPbusMockState| -> u32 {
+            if kind < 8u32 { return s.r[kind.to_u64()] }
+            s.writes
+        })
+    }
+}
+
+test "C6 ROM set_pbus_mem writes groups and saves pbus regs" {
+    provide { SetPbusMockMmio } {
+        SetPbusMock.reset()
+        let saved = c6_rom_set_pbus_mem(0u8, 0u8)
+        assert saved[0u64] == 0x0C08_0700u32
+        assert saved[1u64] == 0x1915_140Du32
+        assert saved[5u64] == 0x3B3B_3A38u32
+        assert SetPbusMock.get(7u32) == 0x0054_01FFu32
+        assert SetPbusMock.get(8u32) == 132u32
+    }
+}

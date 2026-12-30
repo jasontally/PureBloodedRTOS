@@ -1,0 +1,174 @@
+=== libphy gen_rx_gain_table_new ===
+
+phy_rx_gain.o:     file format elf32-littleriscv
+
+
+Disassembly of section .text.gen_rx_gain_table_new:
+
+00000000 <gen_rx_gain_table_new>:
+   0:	7159                	addi	sp,sp,-112
+   2:	c6de                	sw	s7,76(sp)
+   4:	8bae                	mv	s7,a1
+   6:	000005b7          	lui	a1,0x0
+			6: R_RISCV_HI20	.LANCHOR0
+			6: R_RISCV_RELAX	*ABS*
+   a:	d4a2                	sw	s0,104(sp)
+   c:	d0ca                	sw	s2,96(sp)
+   e:	ccd2                	sw	s4,88(sp)
+  10:	cad6                	sw	s5,84(sp)
+  12:	c8da                	sw	s6,80(sp)
+  14:	c4e2                	sw	s8,72(sp)
+  16:	c2e6                	sw	s9,68(sp)
+  18:	c0ea                	sw	s10,64(sp)
+  1a:	de6e                	sw	s11,60(sp)
+  1c:	d686                	sw	ra,108(sp)
+  1e:	d2a6                	sw	s1,100(sp)
+  20:	cece                	sw	s3,92(sp)
+  22:	8b2a                	mv	s6,a0
+  24:	8c32                	mv	s8,a2
+  26:	00058593          	mv	a1,a1
+			26: R_RISCV_LO12_I	.LANCHOR0
+			26: R_RISCV_RELAX	*ABS*
+  2a:	4639                	li	a2,14
+  2c:	1008                	addi	a0,sp,32
+  2e:	8a3e                	mv	s4,a5
+  30:	8cb6                	mv	s9,a3
+  32:	8d3a                	mv	s10,a4
+  34:	8ac2                	mv	s5,a6
+  36:	00074483          	lbu	s1,0(a4)
+  3a:	00000097          	auipc	ra,0x0
+			3a: R_RISCV_CALL	memcpy
+			3a: R_RISCV_RELAX	*ABS*
+  3e:	000080e7          	jalr	ra # 3a <gen_rx_gain_table_new+0x3a>
+  42:	4901                	li	s2,0
+  44:	4401                	li	s0,0
+  46:	fffa0313          	addi	t1,s4,-1
+  4a:	4d99                	li	s11,6
+  4c:	00000eb7          	lui	t4,0x0
+			4c: R_RISCV_HI20	.LC4
+			4c: R_RISCV_RELAX	*ABS*
+  50:	05500e13          	li	t3,85
+
+00000054 <.L9>:
+  54:	008c87b3          	add	a5,s9,s0
+  58:	008d0733          	add	a4,s10,s0
+  5c:	00078783          	lb	a5,0(a5)
+  60:	00070703          	lb	a4,0(a4)
+  64:	01891f13          	slli	t5,s2,0x18
+  68:	0ff97993          	zext.b	s3,s2
+  6c:	97ba                	add	a5,a5,a4
+  6e:	418f5f13          	srai	t5,t5,0x18
+  72:	02f49263          	bne	s1,a5,96 <.L2>
+			72: R_RISCV_BRANCH	.L2
+  76:	02645063          	bge	s0,t1,96 <.L2>
+			76: R_RISCV_BRANCH	.L2
+
+0000007a <.L5>:
+  7a:	0405                	addi	s0,s0,1
+  7c:	0ff47413          	zext.b	s0,s0
+  80:	008c87b3          	add	a5,s9,s0
+  84:	00078783          	lb	a5,0(a5)
+  88:	e399                	bnez	a5,8e <.L4>
+			88: R_RISCV_RVC_BRANCH	.L4
+  8a:	fe6448e3          	blt	s0,t1,7a <.L5>
+			8a: R_RISCV_BRANCH	.L5
+
+0000008e <.L4>:
+  8e:	008d07b3          	add	a5,s10,s0
+  92:	0007c483          	lbu	s1,0(a5)
+
+00000096 <.L2>:
+  96:	00141713          	slli	a4,s0,0x1
+  9a:	9762                	add	a4,a4,s8
+  9c:	00075683          	lhu	a3,0(a4)
+  a0:	03b4c733          	div	a4,s1,s11
+  a4:	1810                	addi	a2,sp,48
+  a6:	00291593          	slli	a1,s2,0x2
+  aa:	95da                	add	a1,a1,s6
+  ac:	03b4e7b3          	rem	a5,s1,s11
+  b0:	0706                	slli	a4,a4,0x1
+  b2:	9732                	add	a4,a4,a2
+  b4:	ff075703          	lhu	a4,-16(a4)
+  b8:	00c69613          	slli	a2,a3,0xc
+  bc:	0712                	slli	a4,a4,0x4
+  be:	0742                	slli	a4,a4,0x10
+  c0:	8341                	srli	a4,a4,0x10
+  c2:	963a                	add	a2,a2,a4
+  c4:	963e                	add	a2,a2,a5
+  c6:	c190                	sw	a2,0(a1)
+  c8:	020a8863          	beqz	s5,f8 <.L6>
+			c8: R_RISCV_BRANCH	.L6
+  cc:	008c85b3          	add	a1,s9,s0
+  d0:	00058583          	lb	a1,0(a1) # 0 <gen_rx_gain_table_new>
+  d4:	000e8513          	mv	a0,t4
+			d4: R_RISCV_LO12_I	.LC4
+			d4: R_RISCV_RELAX	*ABS*
+  d8:	88a2                	mv	a7,s0
+  da:	c02e                	sw	a1,0(sp)
+  dc:	8852                	mv	a6,s4
+  de:	85ca                	mv	a1,s2
+  e0:	ce1a                	sw	t1,28(sp)
+  e2:	cc7a                	sw	t5,24(sp)
+  e4:	00000097          	auipc	ra,0x0
+			e4: R_RISCV_CALL	phy_printf
+			e4: R_RISCV_RELAX	*ABS*
+  e8:	000080e7          	jalr	ra # e4 <.L2+0x4e>
+  ec:	4372                	lw	t1,28(sp)
+  ee:	4f62                	lw	t5,24(sp)
+  f0:	05500e13          	li	t3,85
+  f4:	00000eb7          	lui	t4,0x0
+			f4: R_RISCV_HI20	.LC4
+			f4: R_RISCV_RELAX	*ABS*
+
+000000f8 <.L6>:
+  f8:	029bfd63          	bgeu	s7,s1,132 <.L7>
+			f8: R_RISCV_BRANCH	.L7
+  fc:	000a8b63          	beqz	s5,112 <.L8>
+			fc: R_RISCV_BRANCH	.L8
+ 100:	00000537          	lui	a0,0x0
+			100: R_RISCV_HI20	.LC5
+			100: R_RISCV_RELAX	*ABS*
+ 104:	85fa                	mv	a1,t5
+ 106:	00050513          	mv	a0,a0
+			106: R_RISCV_LO12_I	.LC5
+			106: R_RISCV_RELAX	*ABS*
+ 10a:	00000097          	auipc	ra,0x0
+			10a: R_RISCV_CALL	phy_printf
+			10a: R_RISCV_RELAX	*ABS*
+ 10e:	000080e7          	jalr	ra # 10a <.L6+0x12>
+
+00000112 <.L8>:
+ 112:	50b6                	lw	ra,108(sp)
+ 114:	5426                	lw	s0,104(sp)
+ 116:	854e                	mv	a0,s3
+ 118:	5496                	lw	s1,100(sp)
+ 11a:	5906                	lw	s2,96(sp)
+ 11c:	49f6                	lw	s3,92(sp)
+ 11e:	4a66                	lw	s4,88(sp)
+ 120:	4ad6                	lw	s5,84(sp)
+ 122:	4b46                	lw	s6,80(sp)
+ 124:	4bb6                	lw	s7,76(sp)
+ 126:	4c26                	lw	s8,72(sp)
+ 128:	4c96                	lw	s9,68(sp)
+ 12a:	4d06                	lw	s10,64(sp)
+ 12c:	5df2                	lw	s11,60(sp)
+ 12e:	6165                	addi	sp,sp,112
+ 130:	8082                	ret
+
+00000132 <.L7>:
+ 132:	0485                	addi	s1,s1,1
+ 134:	0905                	addi	s2,s2,1
+ 136:	0ff4f493          	zext.b	s1,s1
+ 13a:	f1c91de3          	bne	s2,t3,54 <.L9>
+			13a: R_RISCV_BRANCH	.L9
+ 13e:	05500993          	li	s3,85
+ 142:	bfc1                	j	112 <.L8>
+			142: R_RISCV_RVC_JUMP	.L8
+=== phy_rx_gain.o .rodata (44 bytes; first 14 bytes = 7 u16 T table) ===
+
+/private/var/folders/vc/fqdr_ztd7h7g6l5tl1sdzh5m0000gn/T/opencode/btools/libphy_c6/phy_rx_gain.o:     file format elf32-littleriscv
+
+Contents of section .rodata:
+ 0000 00002000 30003800 3c003e00 3f000000  .. .0.8.<.>.?...
+ 0010 40004100 43006b00 77007900 7b007f00  @.A.C.k.w.y.{...
+ 0020 41004300 6b007700 79007b00 7f00      A.C.k.w.y.{...  

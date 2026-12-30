@@ -1,0 +1,13 @@
+/// Flash device access seam.
+///
+/// The boot package reads partition tables, images, and OTA state through this
+/// service. The ESP32-S3 integration provides a live layer over the SPI flash
+/// controller; host tests provide an in-memory layer. Reads are little-endian
+/// 32-bit words at byte offsets that are multiples of four.
+namespace boot
+
+/// Word-addressable flash device.
+pub service Flash {
+    /// Reads one little-endian 32-bit word at byte `offset`.
+    fn read_u32(offset: u64) -> u32;
+}

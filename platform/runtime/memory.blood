@@ -1,0 +1,28 @@
+/// Capability-checked access to fixed platform memory.
+///
+/// The root builds a `std.mem.MemoryMap` from the owned heap regions and linker
+/// reservations, then provides `std.mem.AddressedMemory.Regions(map)` together
+/// with `Memory.Live`. Callers must hold `Memory` to open a validated
+/// `std.mem.OwnedMemory` range; the owned handle borrows its slices so the
+/// compiler keeps every slice inside the handle's lifetime.
+namespace runtime
+
+/// Opens validated fixed-memory ranges from the root's owned-region map.
+pub shareable service Memory {
+    /// Validates `[addr, addr + bytes)` for `align` and returns an owned range
+    /// handle, or `None` when the range is not in the root's memory map.
+    fn open(addr: u64, bytes: u64, align: u64) -> Option<std.mem.OwnedMemory>;
+    /// Whether `[addr, addr + bytes)` is aligned and owned by the root map.
+    fn contains(addr: u64, bytes: u64, align: u64) -> bool;
+}
+
+/// Live adapter over the standard addressed-memory capability.
+pub layer Memory.Live: Memory needs { std.mem.AddressedMemory } {
+    fn open(addr: u64, bytes: u64, align: u64) -> Option<std.mem.OwnedMemory> {
+        std.mem.OwnedMemory.open(addr, bytes, align)
+    }
+
+    fn contains(addr: u64, bytes: u64, align: u64) -> bool {
+        std.mem.AddressedMemory.contains(addr, bytes, align)
+    }
+}

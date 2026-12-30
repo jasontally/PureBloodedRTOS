@@ -1,0 +1,40 @@
+/// Live runtime.Cpu layer backed by the ESP32-S3 target port primitives.
+namespace esp32s3
+
+pub layer Cpu.Live: runtime.Cpu {
+    fn interrupt_save() -> u32 {
+        std.port.interrupt_save()
+    }
+
+    fn interrupt_restore(state: u32) {
+        std.port.interrupt_restore(state)
+    }
+
+    fn core_id() -> u32 {
+        std.port.core_id()
+    }
+
+    fn in_isr() -> bool {
+        std.port.in_isr()
+    }
+
+    fn cycle_count() -> u32 {
+        std.port.cycle_count()
+    }
+
+    fn thread_ptr() -> u32 {
+        std.target.special_read(std.target.SpecialReg.Threadptr)
+    }
+
+    fn set_thread_ptr(value: u32) {
+        std.target.special_write(std.target.SpecialReg.Threadptr, value)
+    }
+
+    fn fence() {
+        std.port.fence()
+    }
+
+    fn halt() {
+        std.port.halt()
+    }
+}

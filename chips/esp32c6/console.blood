@@ -1,0 +1,232 @@
+/// Live runtime.Console layers for ESP32-C6 USB-Serial-JTAG and UART0 output.
+namespace esp32c6
+
+/// ESP32-C6 USB-Serial-JTAG registers.
+pub const USB_SERIAL_JTAG_BASE: u64 = 0x6000_F000u64
+pub const USB_SERIAL_JTAG_EP1_REG: u64 = USB_SERIAL_JTAG_BASE + 0x0u64
+pub const USB_SERIAL_JTAG_EP1_CONF_REG: u64 = USB_SERIAL_JTAG_BASE + 0x4u64
+pub const USB_SERIAL_JTAG_WR_DONE: u32 = 1u32 << 0u32
+pub const USB_SERIAL_JTAG_TXFIFO_FREE: u32 = 1u32 << 1u32
+pub const USB_SERIAL_JTAG_RX_AVAIL: u32 = 1u32 << 2u32
+
+/// ESP32-C6 UART0 registers (assuming the bootloader configured baud/FIFO).
+pub const UART0_BASE: u64 = 0x6000_0000u64
+pub const UART0_FIFO_REG: u64 = UART0_BASE + 0x0u64
+pub const UART0_STATUS_REG: u64 = UART0_BASE + 0x1Cu64
+pub const UART_STATUS_TXFIFO_CNT_SHIFT: u32 = 16u32
+pub const UART_STATUS_TXFIFO_CNT_MASK: u32 = 0xFFu32
+pub const UART_TXFIFO_LEN: u32 = 128u32
+
+pub const UART_TXFIFO_SPIN: u32 = 1_000_000u32
+pub const USB_TXFIFO_SPIN: u32 = 100_000u32
+
+/// Nonblocking single-byte USB-Serial-JTAG write: true when accepted, false
+/// when the host is not draining the TX FIFO.
+pub fn usb_serial_jtag_try_write_byte(value: u8) -> bool needs { soc.Mmio } {
+    drivers.usb_serial_jtag_try_write(USB_SERIAL_JTAG_BASE, value)
+}
+
+/// True when the USB-Serial-JTAG RX FIFO has a byte waiting for the host to read.
+pub fn usb_serial_jtag_rx_ready() -> bool needs { soc.Mmio } {
+    drivers.usb_serial_jtag_rx_ready(USB_SERIAL_JTAG_BASE)
+}
+
+/// Nonblocking RX read from the USB-Serial-JTAG FIFO. Reading EP1 pops one byte.
+pub fn usb_serial_jtag_try_read_byte() -> Option<u8> needs { soc.Mmio } {
+    drivers.usb_serial_jtag_try_read(USB_SERIAL_JTAG_BASE)
+}
+
+/// Flushes queued USB-Serial-JTAG TX bytes to the host.
+pub fn usb_serial_jtag_flush() needs { soc.Mmio } {
+    drivers.usb_serial_jtag_flush(USB_SERIAL_JTAG_BASE)
+}
+
+/// Writes a UTF-8 string to USB-Serial-JTAG, dropping the tail if no host reads.
+pub fn usb_serial_jtag_write_bytes(value: str) needs { soc.Mmio } {
+    drivers.usb_serial_jtag_write_bytes(USB_SERIAL_JTAG_BASE, value, USB_TXFIFO_SPIN)
+}
+
+/// Writes an unsigned decimal number to USB-Serial-JTAG.
+pub fn usb_serial_jtag_write_u64(value: u64) needs { soc.Mmio } {
+    drivers.usb_serial_jtag_write_u64(USB_SERIAL_JTAG_BASE, value, USB_TXFIFO_SPIN)
+}
+
+/// Default console on the ESP32-C6 USB-Serial-JTAG port (native USB connector).
+pub layer Console.UsbSerialJtag: runtime.Console needs { soc.Mmio } {
+    fn write(text: str) {
+        usb_serial_jtag_write_bytes(text)
+    }
+
+    fn write_line(text: str) {
+        usb_serial_jtag_write_bytes(text)
+        usb_serial_jtag_write_bytes("\n")
+    }
+
+    fn write_u64(value: u64) {
+        usb_serial_jtag_write_u64(value)
+    }
+}
+
+/// Tries to write a byte to the UART0 128-byte FIFO within a bounded spin;
+/// returns false if the FIFO stays full (the caller may drop the byte).
+pub fn uart0_write_byte(value: u8) -> bool needs { soc.Mmio } {
+    let polls: u32 = 0u32
+    while polls < UART_TXFIFO_SPIN {
+        let status: u32 = soc.reg_read32(UART0_STATUS_REG)
+        let count: u32 = (status >> UART_STATUS_TXFIFO_CNT_SHIFT) & UART_STATUS_TXFIFO_CNT_MASK
+        if count < UART_TXFIFO_LEN {
+            soc.reg_write32(UART0_FIFO_REG, value.to_u32())
+            return true
+        }
+        polls += 1u32
+    }
+    false
+}
+
+/// Writes a UTF-8 string to UART0.
+pub fn uart0_write_bytes(value: str) needs { soc.Mmio } {
+    let i: u64 = 0u64
+    while i < value.len() {
+        if !uart0_write_byte(value.byte(i)) { break }
+        i += 1u64
+    }
+}
+
+test "divmod10 and decimal_digits format unsigned values" {
+    let (q, r) = runtime.divmod10(1234567890123u64)
+    assert q == 123456789012u64 && r == 3u32
+    let (d0, l0) = runtime.decimal_digits(0u64)
+    assert l0 == 1u64 && d0[0] == '0'
+    let (d1, l1) = runtime.decimal_digits(4294967295u64)
+    assert l1 == 10u64 && d1[0] == '4' && d1[9] == '5'
+}
+
+@derive(Copy, Eq, Show)
+priv struct MockReg { addr: u64, value: u32 }
+
+priv struct MockState {
+    regs: Vec<MockReg>
+    out: Vec<u8>
+    rx: Vec<u8>
+    rx_pos: u64
+    flushes: u32
+    free: bool
+}
+
+priv fn mock_empty() -> MockState {
+    MockState { regs: Vec.new<MockReg>(), out: Vec.new<u8>(), rx: Vec.new<u8>(), rx_pos: 0u64, flushes: 0u32, free: true }
+}
+
+priv service MockControl {
+    fn output_len() -> u64
+    fn output_at(i: u64) -> u8
+    fn flushes() -> u32
+    fn set_free(free: bool)
+    fn push_rx(value: u8)
+}
+
+priv layer MockMmio: soc.Mmio, MockControl {
+    let state: std.sync.Shared<std.sync.Mutex<MockState>> =
+        std.sync.Shared.new_mutex<MockState>(mock_empty())
+
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<MockState, u32>(state, |mut st: MockState| -> u32 {
+            if addr == USB_SERIAL_JTAG_EP1_CONF_REG {
+                let flags: u32 = if st.free { USB_SERIAL_JTAG_TXFIFO_FREE } else { 0u32 }
+                if st.rx_pos < st.rx.len() { return flags | USB_SERIAL_JTAG_RX_AVAIL }
+                return flags
+            }
+            if addr == USB_SERIAL_JTAG_EP1_REG {
+                if st.rx_pos < st.rx.len() {
+                    let b = st.rx[st.rx_pos]
+                    st.rx_pos += 1u64
+                    return b.to_u32()
+                }
+                return 0u32
+            }
+            if addr == UART0_STATUS_REG { return 0u32 }
+            let v: u32 = 0u32
+            for r in st.regs { if r.addr == addr { v = r.value } }
+            v
+        })
+    }
+
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<MockState, ()>(state, |mut st: MockState| {
+            if addr == USB_SERIAL_JTAG_EP1_REG { st.out.push((value & 0xFFu32).to_u8()); return }
+            if addr == USB_SERIAL_JTAG_EP1_CONF_REG {
+                if (value & USB_SERIAL_JTAG_WR_DONE) != 0u32 { st.flushes += 1u32 }
+                return
+            }
+            if addr == UART0_FIFO_REG { st.out.push((value & 0xFFu32).to_u8()); return }
+            let found: bool = false
+            for r in mut st.regs {
+                if r.addr == addr { r.value = value; found = true }
+            }
+            if !found { st.regs.push(MockReg { addr: addr, value: value }) }
+        })
+    }
+
+    fn fence() {}
+
+    fn output_len() -> u64 {
+        std.sync.Shared.with_mutex<MockState, u64>(state, |mut st: MockState| -> u64 { st.out.len() })
+    }
+    fn output_at(i: u64) -> u8 {
+        std.sync.Shared.with_mutex<MockState, u8>(state, |mut st: MockState| -> u8 { st.out[i] })
+    }
+    fn flushes() -> u32 {
+        std.sync.Shared.with_mutex<MockState, u32>(state, |mut st: MockState| -> u32 { st.flushes })
+    }
+    fn set_free(free: bool) {
+        std.sync.Shared.with_mutex<MockState, ()>(state, |mut st: MockState| { st.free = free })
+    }
+    fn push_rx(value: u8) {
+        std.sync.Shared.with_mutex<MockState, ()>(state, |mut st: MockState| { st.rx.push(value) })
+    }
+}
+
+test "usb serial console writes bytes, flushes, and drops output when full" {
+    provide { MockMmio } {
+        usb_serial_jtag_write_bytes("hi")
+        assert MockControl.output_len() == 2u64
+        assert MockControl.output_at(0u64) == 'h' && MockControl.output_at(1u64) == 'i'
+        assert MockControl.flushes() == 1u32
+        usb_serial_jtag_write_u64(123u64)
+        assert MockControl.output_len() == 5u64
+        assert MockControl.output_at(4u64) == '3'
+        MockControl.set_free(false)
+        assert !usb_serial_jtag_try_write_byte('x')
+    }
+}
+
+test "uart0 output writes bytes to the FIFO" {
+    provide { MockMmio } {
+        uart0_write_bytes("ok")
+        let n = MockControl.output_len()
+        assert n >= 2u64
+        assert MockControl.output_at(n - 2u64) == 'o' && MockControl.output_at(n - 1u64) == 'k'
+    }
+}
+
+test "usb serial console reads available bytes nonblocking" {
+    provide { MockMmio } {
+        assert !usb_serial_jtag_rx_ready()
+        match usb_serial_jtag_try_read_byte() {
+            Option.Some(_) => assert false,
+            Option.None => (),
+        }
+        MockControl.push_rx('A')
+        MockControl.push_rx('7')
+        assert usb_serial_jtag_rx_ready()
+        match usb_serial_jtag_try_read_byte() {
+            Option.Some(v) => assert v == 'A',
+            Option.None => assert false,
+        }
+        match usb_serial_jtag_try_read_byte() {
+            Option.Some(v) => assert v == '7',
+            Option.None => assert false,
+        }
+        assert !usb_serial_jtag_rx_ready()
+    }
+}

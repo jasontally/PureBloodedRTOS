@@ -1,0 +1,113 @@
+/// Live runtime.Time layer over the ESP32-S3 system timer (SYSTIMER unit 0).
+///
+/// SYSTIMER is clocked from XTAL with a fixed 2.5 divider, giving a fixed 16 MHz
+/// (62.5 ns/tick) 64-bit monotonic counter that is independent of CPU clock changes.
+namespace esp32s3
+
+/// System timer tick frequency (40 MHz XTAL / 2.5).
+pub const SYSTIMER_HZ: u32 = 16_000_000u32
+pub const SYSTIMER_TICKS_PER_US: u64 = 16u64
+
+pub const SYSTIMER_CONF_REG: u64 = soc.SYSTIMER_BASE + 0x0u64
+pub const SYSTIMER_UNIT0_OP_REG: u64 = soc.SYSTIMER_BASE + 0x4u64
+pub const SYSTIMER_UNIT0_VALUE_HI_REG: u64 = soc.SYSTIMER_BASE + 0x40u64
+pub const SYSTIMER_UNIT0_VALUE_LO_REG: u64 = soc.SYSTIMER_BASE + 0x44u64
+
+/// SYSTIMER_CONF_REG bits.
+pub const SYSTIMER_CLK_FO: u32 = 1u32 << 0u32
+pub const SYSTIMER_UNIT0_WORK_EN: u32 = 1u32 << 30u32
+pub const SYSTIMER_CLK_EN: u32 = 1u32 << 31u32
+
+/// SYSTIMER_UNIT0_OP_REG bits.
+pub const SYSTIMER_UNIT0_VALUE_VALID: u32 = 1u32 << 29u32
+pub const SYSTIMER_UNIT0_UPDATE: u32 = 1u32 << 30u32
+
+/// High word mask (20 bits) of the 64-bit unit 0 counter.
+pub const SYSTIMER_VALUE_HI_MASK: u32 = 0x000F_FFFFu32
+
+/// Converts SYSTIMER ticks (62.5 ns/tick) to nanoseconds without 64-bit division.
+pub fn systimer_ticks_to_ns(ticks: u64) -> u64 {
+    let halves: u64 = ticks >> 1u32
+    let base: u64 = halves.saturating_mul(125u64)
+    let extra: u64 = if (ticks & 1u64) != 0u64 { 62u64 } else { 0u64 }
+    base.saturating_add(extra)
+}
+
+/// Converts microseconds to SYSTIMER ticks.
+pub fn systimer_us_to_ticks(us: u64) -> u64 {
+    us.saturating_mul(SYSTIMER_TICKS_PER_US)
+}
+
+/// Enables the SYSTIMER peripheral clock and starts unit 0.
+pub fn systimer_init() -> bool needs { soc.Mmio } {
+    soc.periph_clk_enable(.Systimer)
+    soc.periph_reset_release(.Systimer)
+    let bits: u32 = SYSTIMER_CLK_EN | SYSTIMER_UNIT0_WORK_EN
+    soc.reg_update_bits(SYSTIMER_CONF_REG, bits, bits)
+    true
+}
+
+/// Takes a consistent snapshot of SYSTIMER unit 0 and returns its 64-bit tick count.
+pub fn systimer_now_ticks() -> u64 needs { soc.Mmio } {
+    soc.reg_write32(SYSTIMER_UNIT0_OP_REG, SYSTIMER_UNIT0_UPDATE)
+    let _ = soc.reg_wait_mask(SYSTIMER_UNIT0_OP_REG, SYSTIMER_UNIT0_VALUE_VALID, true, 100_000u64)
+    let value: u64 = 0u64
+    let settled: bool = false
+    let tries: u32 = 0u32
+    while !settled && tries < 8u32 {
+        let lo: u32 = soc.reg_read32(SYSTIMER_UNIT0_VALUE_LO_REG)
+        let hi: u32 = soc.reg_read32(SYSTIMER_UNIT0_VALUE_HI_REG) & SYSTIMER_VALUE_HI_MASK
+        let lo2: u32 = soc.reg_read32(SYSTIMER_UNIT0_VALUE_LO_REG)
+        if lo == lo2 {
+            value = (hi.to_u64() << 32u64) | lo.to_u64()
+            settled = true
+        }
+        tries += 1u32
+    }
+    if !settled {
+        let lo: u32 = soc.reg_read32(SYSTIMER_UNIT0_VALUE_LO_REG)
+        let hi: u32 = soc.reg_read32(SYSTIMER_UNIT0_VALUE_HI_REG) & SYSTIMER_VALUE_HI_MASK
+        value = (hi.to_u64() << 32u64) | lo.to_u64()
+    }
+    value
+}
+
+/// Monotonic nanoseconds from the 16 MHz SYSTIMER counter.
+pub fn systimer_now_ns() -> u64 needs { soc.Mmio } {
+    systimer_ticks_to_ns(systimer_now_ticks())
+}
+
+/// Busy-waits until the SYSTIMER has advanced by at least `us` microseconds.
+pub fn systimer_sleep_us(us: u64) needs { soc.Mmio } {
+    if us == 0u64 { return }
+    let start: u64 = systimer_now_ticks()
+    let delta: u64 = systimer_us_to_ticks(us)
+    let target: u64 = start.saturating_add(delta)
+    let last: u64 = start
+    let stalled: u32 = 0u32
+    while systimer_now_ticks() < target {
+        let now: u64 = systimer_now_ticks()
+        if now == last {
+            stalled += 1u32
+            if stalled >= 10_000_000u32 { return }
+        } else {
+            stalled = 0u32
+            last = now
+        }
+    }
+}
+
+/// Live monotonic time and delay service. The layer initializes SYSTIMER when provided.
+pub layer Time.Live: runtime.Time needs { soc.Mmio } {
+    let ready: bool = systimer_init()
+
+    fn now_ns() -> u64 {
+        if !ready { return 0u64 }
+        systimer_now_ns()
+    }
+
+    fn sleep_us(us: u64) {
+        if !ready { return }
+        systimer_sleep_us(us)
+    }
+}

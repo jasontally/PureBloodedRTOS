@@ -1,4 +1,6 @@
 .blood/
+**/.blood/
+target/
 *.exe
 *.dll
 *.pdb
@@ -8,3 +10,14 @@
 *.obj
 /blood_freertos
 /purebloodedrtos
+# ESP-IDF / app build outputs
+/build/
+apps/blood-esp32-demo/build/
+apps/blood-esp32-demo/sdkconfig
+apps/blood-esp32-demo/sdkconfig.old
+apps/blood-esp32-demo/main/blood/blood.o
+/apps/blood-esp32-demo/main/blood/libblooddemo.a
+__pycache__/
+*.pyc
+.DS_Store
+*.swp

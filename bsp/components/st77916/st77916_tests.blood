@@ -1,0 +1,117 @@
+namespace st77916
+
+test "init table stays inside buffer bounds" {
+    assert INIT_HDR.len() == 184u64
+    assert INIT_DATA.len() == 211u64
+    for i in 0..INIT_HDR.len() {
+        let h: u32 = INIT_HDR[i]
+        let len: u64 = ((h >> 8u32) & 0xFFu32).to_u64()
+        let off: u64 = ((h >> 16u32) & 0xFFu32).to_u64()
+        assert len <= 16u64
+        if len > 0u64 {
+            assert off + len <= INIT_DATA.len()
+        }
+    }
+    assert WIDTH == 360u32
+    assert HEIGHT == 360u32
+}
+
+@derive(Copy)
+priv struct TxRec {
+    cmd: u32
+}
+
+priv service LcdControl {
+    fn reset();
+    fn param_count() -> u64;
+    fn param_cmd(i: u64) -> u32;
+    fn color_cmd() -> u32;
+    fn rx_cmd() -> u32;
+}
+
+priv layer FakeLcd: drivers.LcdPanel, LcdControl {
+    let params: std.sync.Shared<std.sync.Mutex<Vec<TxRec>>> =
+        std.sync.Shared.new_mutex<Vec<TxRec>>(Vec.new<TxRec>())
+    let color_state: std.sync.Shared<std.sync.Mutex<u32>> =
+        std.sync.Shared.new_mutex<u32>(0u32)
+    let rx_state: std.sync.Shared<std.sync.Mutex<u32>> =
+        std.sync.Shared.new_mutex<u32>(0u32)
+
+    fn tx_param(_cfg: drivers.LcdPanelConfig, cmd: u32, _data: [u8]) fails { drivers.LcdError } {
+        std.sync.Shared.with_mutex<Vec<TxRec>, ()>(params, |mut entries: Vec<TxRec>| {
+            entries.push(TxRec { cmd })
+        })
+    }
+
+    fn tx_color(_cfg: drivers.LcdPanelConfig, cmd: u32, _pixels: [u8]) fails { drivers.LcdError } {
+        std.sync.Shared.with_mutex<u32, ()>(color_state, |mut value: u32| { value = cmd })
+    }
+
+    fn tx_color_dma(
+        _cfg: drivers.LcdPanelConfig,
+        _cmd: u32,
+        _data_addr: u64,
+        _bytes: u64,
+        _desc_addr: u64,
+    ) fails { drivers.LcdError } {}
+
+    fn tx_color_dma_start(_cfg: drivers.LcdPanelConfig, _cmd: u32, data_addr: u64, bytes: u64, desc_addr: u64) -> drivers.SpiDmaTransfer fails { drivers.LcdError } {
+        drivers.SpiDmaTransfer {
+            host: _cfg.host, cs: _cfg.cs, data_addr: data_addr, bytes: bytes, desc_addr: desc_addr,
+            quad: _cfg.quad_color, offset: 0u64, chunk_bytes: bytes, active: false, failed: false,
+        }
+    }
+
+    fn rx_param(_cfg: drivers.LcdPanelConfig, cmd: u32, mut out: [u8]) fails { drivers.LcdError } {
+        std.sync.Shared.with_mutex<u32, ()>(rx_state, |mut value: u32| { value = cmd })
+        let i: u64 = 0u64
+        while i < out.len() {
+            out[i] = 0x5Au8
+            i += 1u64
+        }
+    }
+
+    fn wait_idle(_cfg: drivers.LcdPanelConfig) -> bool { true }
+
+    fn reset() {
+        std.sync.Shared.with_mutex<Vec<TxRec>, ()>(params, |mut entries: Vec<TxRec>| { entries.clear() })
+        std.sync.Shared.with_mutex<u32, ()>(color_state, |mut value: u32| { value = 0u32 })
+        std.sync.Shared.with_mutex<u32, ()>(rx_state, |mut value: u32| { value = 0u32 })
+    }
+
+    fn param_count() -> u64 {
+        std.sync.Shared.with_mutex<Vec<TxRec>, u64>(params, |mut entries: Vec<TxRec>| entries.len())
+    }
+
+    fn param_cmd(i: u64) -> u32 {
+        std.sync.Shared.with_mutex<Vec<TxRec>, u32>(params, |mut entries: Vec<TxRec>| {
+            if i < entries.len() { entries[i].cmd } else { 0u32 }
+        })
+    }
+
+    fn color_cmd() -> u32 {
+        std.sync.Shared.with_mutex<u32, u32>(color_state, |mut value: u32| value)
+    }
+
+    fn rx_cmd() -> u32 {
+        std.sync.Shared.with_mutex<u32, u32>(rx_state, |mut value: u32| value)
+    }
+}
+
+test "command words encode the command byte in bits 15:8" {
+    provide { FakeLcd } {
+        LcdControl.reset()
+        let cfg = drivers.LcdPanelConfig { cmd_bytes: 4u8, quad_color: true }
+        let empty: [u8; 0] = []
+        tx_param(cfg, CMD_SWRESET, empty)?
+        assert LcdControl.param_cmd(0u64) == 0x02000100u32
+        let one: [u8; 1] = [0x00u8; 1]
+        tx_param(cfg, CMD_MADCTL, one)?
+        assert LcdControl.param_cmd(1u64) == 0x02003600u32
+        let pixels: [u8; 4] = [0u8; 4]
+        tx_color(cfg, pixels)?
+        assert LcdControl.color_cmd() == 0x32002C00u32
+        let _ = read_reg(cfg, 0x04u8)?
+        assert LcdControl.rx_cmd() == 0x0B000400u32
+    }
+}

@@ -1,0 +1,57 @@
+/// Board display layer: TCA9554 LCD reset, SPI2 QSPI, CO5300 AMOLED.
+namespace waveshare_esp32c6_touch_amoled_1_8
+
+pub layer Display: bsp.Display needs { drivers.I2c, drivers.Gpio, drivers.Spi, drivers.LcdPanel, runtime.Time } {
+    fn init() fails { bsp.BoardError } {
+        init_bus()?
+        reset_panel_lines(true, true)?
+        let _ = try { drivers.Spi.configure(LCD_SPI_HOST, lcd_spi_config())? } catch { _ => fail .Spi }
+        let _ = try { esp32c6.co5300_init(panel_config())? } catch {
+            esp32c6.Co5300Error.Lcd => fail .Lcd,
+            esp32c6.Co5300Error.InvalidWindow | esp32c6.Co5300Error.InvalidPixels | esp32c6.Co5300Error.InvalidBuffer => fail .InvalidConfig,
+        }
+    }
+
+    fn width() -> u32 { LCD_WIDTH }
+
+    fn height() -> u32 { LCD_HEIGHT }
+
+    fn draw_rows(y0: u32, y1: u32, pixels: [u8]) fails { bsp.BoardError } {
+        let _ = try { esp32c6.co5300_draw_rows(panel_config(), y0, y1, pixels)? } catch {
+            esp32c6.Co5300Error.Lcd => fail .Lcd,
+            esp32c6.Co5300Error.InvalidWindow | esp32c6.Co5300Error.InvalidPixels | esp32c6.Co5300Error.InvalidBuffer => fail .InvalidConfig,
+        }
+    }
+
+    fn draw_rows_dma(y0: u32, y1: u32, data_addr: u64, bytes: u64, desc_addr: u64) fails { bsp.BoardError } {
+        let _ = try { esp32c6.co5300_draw_rows_dma(panel_config(), y0, y1, data_addr, bytes, desc_addr)? } catch {
+            esp32c6.Co5300Error.Lcd => fail .Lcd,
+            esp32c6.Co5300Error.InvalidWindow | esp32c6.Co5300Error.InvalidPixels | esp32c6.Co5300Error.InvalidBuffer => fail .InvalidConfig,
+        }
+    }
+
+    fn draw_rows_dma_start(y0: u32, y1: u32, data_addr: u64, bytes: u64, desc_addr: u64) -> drivers.SpiDmaTransfer fails { bsp.BoardError } {
+        fail .Unsupported
+    }
+
+    fn wait_idle() fails { bsp.BoardError } {
+        ()
+    }
+}
+
+/// AMOLED brightness is a panel command (0..255), not a backlight PWM pin, so
+/// the LEDC `bsp.backlight_duty` policy does not apply.
+pub layer Backlight: bsp.Backlight needs { drivers.LcdPanel } {
+    fn init() fails { bsp.BoardError } {
+        ()
+    }
+
+    fn set_percent(percent: u32) fails { bsp.BoardError } {
+        let p = if percent > 100u32 { 100u32 } else { percent }
+        let level = ((p * 255u32) / 100u32).to_u8()
+        let _ = try { esp32c6.co5300_set_brightness(panel_config(), level)? } catch {
+            esp32c6.Co5300Error.Lcd => fail .Lcd,
+            esp32c6.Co5300Error.InvalidWindow | esp32c6.Co5300Error.InvalidPixels | esp32c6.Co5300Error.InvalidBuffer => fail .InvalidConfig,
+        }
+    }
+}

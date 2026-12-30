@@ -1,0 +1,138 @@
+/// Pure-Blood ESP32-C6 DC/IQ estimator readout from ROM/libphy:
+/// `dc_iq_est_high` and `dc_iq_est`. Uses the reviewed bounded IQ estimator
+/// enable/disable wrappers.
+namespace esp32c6
+
+pub const C6_PHY_IQ_EST_0_REG: u64 = 0x600A_0488u64
+pub const C6_PHY_IQ_EST_1_REG: u64 = 0x600A_048Cu64
+pub const C6_PHY_IQ_EST_2_REG: u64 = 0x600A_0490u64
+
+@derive(Copy, Eq, Show)
+pub struct DcIqEstimate {
+    pub i: i32,
+    pub q: i32,
+    pub power: i32,
+}
+
+priv fn dc_iq_readout(samples: u32, high: bool, delay_us: fn(u32) -> (), max_polls: u64) -> Option<DcIqEstimate> needs { soc.Mmio } {
+    if samples >= 0xFFFF_FFFEu32 { return .None }
+    let ok = c6_rom_iq_est_enable(samples, delay_us, max_polls)
+    let denom: i32 = (samples + 1u32).to_i32()
+    let r0: i32 = (soc.reg_read32(C6_PHY_IQ_EST_0_REG).to_i32() >> 6i32) / denom
+    let r1: i32 = (soc.reg_read32(C6_PHY_IQ_EST_1_REG).to_i32() >> 6i32) / denom
+    let r2: i32 = soc.reg_read32(C6_PHY_IQ_EST_2_REG).to_i32() / denom
+    let i2: i32 = r0.wrapping_mul(r0)
+    let q2: i32 = r1.wrapping_mul(r1)
+    let p: i32 = r2.wrapping_mul(8i32).wrapping_sub(i2.wrapping_add(q2))
+    let pv: i32 = if p < 0i32 { 0i32 } else { p }
+    let db: i32 = c6_rom_linear_to_db(pv, 0i32) + 8i32
+    let power: i32 = if high { db } else { db >> 4i32 }
+    c6_rom_iq_est_disable(delay_us)
+    if ok { .Some(DcIqEstimate { i: r0, q: r1, power: power }) } else { .None }
+}
+
+/// `dc_iq_est_high(samples, out3)` from ROM: enable IQ estimator, read three
+/// accumulator registers; `i=(reg0>>6)/(samples+1)`, `q=(reg1>>6)/(samples+1)`,
+/// `r2=reg2/(samples+1)`, `p=max(0, r2*8 - i*i - q*q)`, `power=linear_to_db(p,0)+8`;
+/// then disable estimator. Blood returns None if the bounded enable wait
+/// times out (ROM wait is unbounded; disable still runs) or if samples >=
+/// 0xFFFFFFFE (0xFFFFFFFF wraps samples+1 to zero; 0xFFFFFFFE makes denom -1
+/// where ROM MIN/-1 returns INT_MIN; Blood guards before enable to avoid
+/// overflow/divide traps).
+pub fn c6_rom_dc_iq_est_high(samples: u32, delay_us: fn(u32) -> (), max_polls: u64) -> Option<DcIqEstimate> needs { soc.Mmio } {
+    dc_iq_readout(samples, true, delay_us, max_polls)
+}
+
+/// `dc_iq_est(samples, out3)` from ROM: same readout as `dc_iq_est_high`
+/// but `power=(linear_to_db(p,0)+8)>>4`.
+pub fn c6_rom_dc_iq_est(samples: u32, delay_us: fn(u32) -> (), max_polls: u64) -> Option<DcIqEstimate> needs { soc.Mmio } {
+    dc_iq_readout(samples, false, delay_us, max_polls)
+}
+
+@derive(Copy)
+priv struct DcIqMockState {
+    iq470: u32,
+    iq474: u32,
+    iq4a0: u32,
+    r488: u32,
+    r48c: u32,
+    r490: u32,
+}
+
+priv service DcIqMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer DcIqMockMmio: soc.Mmio, DcIqMock {
+    let state: std.sync.Shared<std.sync.Mutex<DcIqMockState>> =
+        std.sync.Shared.new_mutex<DcIqMockState>(DcIqMockState {
+            iq470: 0u32, iq474: 0xFFFF_FFFFu32, iq4a0: 0x0001_0000u32,
+            r488: 2048u32, r48c: 1536u32, r490: 160u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<DcIqMockState, u32>(state, |mut s: DcIqMockState| -> u32 {
+            if addr == C6_PHY_IQ_EST_CFG0_REG { return s.iq470 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { return s.iq474 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG { return s.iq4a0 }
+            if addr == C6_PHY_IQ_EST_0_REG { return s.r488 }
+            if addr == C6_PHY_IQ_EST_1_REG { return s.r48c }
+            if addr == C6_PHY_IQ_EST_2_REG { return s.r490 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<DcIqMockState, ()>(state, |mut s: DcIqMockState| {
+            if addr == C6_PHY_IQ_EST_CFG0_REG { s.iq470 = value }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { s.iq474 = value }
+            if addr == C6_PHY_IQ_EST_STATUS_REG { s.iq4a0 = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<DcIqMockState, ()>(state, |mut s: DcIqMockState| {
+            s.iq470 = 0u32; s.iq474 = 0xFFFF_FFFFu32; s.iq4a0 = 0x0001_0000u32
+            s.r488 = 2048u32; s.r48c = 1536u32; s.r490 = 160u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<DcIqMockState, ()>(state, |mut s: DcIqMockState| {
+            if kind == 0u32 { s.iq4a0 = v }
+            if kind == 1u32 { s.r488 = v }
+            if kind == 2u32 { s.r48c = v }
+            if kind == 3u32 { s.r490 = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<DcIqMockState, u32>(state, |mut s: DcIqMockState| -> u32 {
+            if kind == 0u32 { return s.iq4a0 }
+            if kind == 1u32 { return s.r488 }
+            if kind == 2u32 { return s.r48c }
+            if kind == 3u32 { return s.r490 }
+            if kind == 4u32 { return s.iq474 }
+            s.iq470
+        })
+    }
+}
+
+priv fn dciq_no_delay(_us: u32) {}
+
+test "C6 ROM dc_iq_est and dc_iq_est_high with fake Mmio" {
+    provide { DcIqMockMmio } {
+        DcIqMock.reset()
+        let hi = c6_rom_dc_iq_est_high(3u32, dciq_no_delay, 4u64)
+        assert hi == .Some(DcIqEstimate { i: 8i32, q: 6i32, power: 380i32 })
+        assert (DcIqMock.get(4u32) & 3u32) == 0u32
+        DcIqMock.reset()
+        let lo = c6_rom_dc_iq_est(3u32, dciq_no_delay, 4u64)
+        assert lo == .Some(DcIqEstimate { i: 8i32, q: 6i32, power: 23i32 })
+        assert (DcIqMock.get(4u32) & 3u32) == 0u32
+        DcIqMock.reset()
+        DcIqMock.set(0u32, 0u32)
+        assert c6_rom_dc_iq_est_high(3u32, dciq_no_delay, 2u64) is .None
+        DcIqMock.reset()
+        assert c6_rom_dc_iq_est_high(0xFFFF_FFFFu32, dciq_no_delay, 2u64) is .None
+        assert c6_rom_dc_iq_est_high(0xFFFF_FFFEu32, dciq_no_delay, 2u64) is .None
+    }
+}

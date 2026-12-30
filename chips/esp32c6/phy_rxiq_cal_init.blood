@@ -1,0 +1,260 @@
+/// Pure-Blood ESP32-C6 `rxiq_cal_init` from libphy phy_rx_gain.o.
+/// Orchestrates channel ana, txcap, pbus modes/loopback, IQ swap RMWs,
+/// set_rx_gain_cal_iq_new, and phy_param DCO word transforms.
+namespace esp32c6
+
+@derive(Copy, Eq, Show)
+pub struct RxiqCalInitResult {
+    pub ran: bool,
+    pub dco: [u16; 4],
+    pub flag_a4: u32,
+    pub chan_ana: Option<u16>,
+}
+
+/// `rxiq_cal_init(a0, a1, a2)` from phy_rx_gain.o: incoming a1 is only passed
+/// to chip_v7_set_chan_ana, whose ROM body overwrites a1 with phy_param+0x4F
+/// (Blood passes that byte as explicit `param_4f`); a1 is otherwise unused.
+/// If phy_param+0xA4 word has bit 10 set (0x400), returns with ran=false and
+/// unchanged dco/flag. Otherwise chip_v7_set_chan_ana(6, param_4f) -> chan
+/// halfword (Blood returns Option<u16>; vendor discards the return, Blood sets
+/// ok=false if None);
+/// set_txcap_reg(param_dc[6],6); RMW 0x600A0910 OR 0x4000 then OR 0x8000;
+/// pbus debug mode (ROM pbus_debugmode ignores caller a0 and loads a0=1 before
+/// slot104 ram_pbus_force_mode, so Blood c6_phy_pbus_force_mode(true) matches
+/// even though call-site a0 holds set_txcap_reg's return); pbus_xpd_rx_on(0)
+/// (slot132 is ram_pbus_xpd_rx_on after phy_get_romfunc_addr; that callee
+/// ignores its incoming a1/a2 and reads phy_param+2 for force_test(0,2) and
+/// uses incoming a0 for force_test(1,2), so Blood passes explicit param_2);
+/// loopback_mode_en(true);
+/// if a0!=0 pbus_rd(1,1) then force_test(1,1,(rd|2)&0xFFFF). RMW 0x600A0450:
+/// set bit29, OR 0x2000, clear bit30, clear bit14 (four read-back passes).
+/// set_rx_gain_cal_iq_new(0,128,a2=phy_param+0xD4,a3=0): vendor callee writes
+/// its u16 result through saved a2 pointer at 0x21e-0x220; Blood wrapper
+/// returns that u16 instead of taking a pointer, so dco[0]=cal_v is the same
+/// store. Vendor a3=0 is do_print (debug print omitted in Blood wrapper),
+/// mapped to false. Vendor callee also reads phy_param+0x10 bit3 and
+/// phy_param+0xD0 halfword internally (at 0x1c/0xa2); Blood passes them
+/// explicitly as param_10/param_d0. Then transform 4 halfwords at +0xD4..+0xDA:
+/// `((v>>1)&0x1F80)|(v&0x7F)`. If a2==0 cleanup: RMW 0x450 set bit30,
+/// OR 0x4000, clear bit29; clear bit15 of 0x600A0910; loopback_mode_en(false);
+/// pbus_xpd_tx_off; pbus work mode. Finally flag_a4 |= 0x400 (on every ran
+/// path including cleanup). Returns None if any bounded wait fails (cleanup
+/// still runs; ROM ignores returns); on None the flag update is dropped and
+/// callers must treat calibration as not-ran.
+/// Debug prints omitted in set_rx_gain_cal_iq_new already. phy_param arrays
+/// are explicit inputs/returned state (no global phy_param storage).
+pub fn c6_rom_rxiq_cal_init(
+        a0_rd: u32,
+        a2_done: u32,
+        param_2: u8,
+        param_4f: u8,
+        param_10: u16,
+        param_d0: u16,
+        flag_a4: u32,
+        dco_in: [u16; 4],
+        txcap_buf: [u8; 6],
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> Option<RxiqCalInitResult> needs { soc.Mmio } {
+    if (flag_a4 & 0x0000_0400u32) != 0u32 {
+        return .Some(RxiqCalInitResult { ran: false, dco: dco_in, flag_a4: flag_a4, chan_ana: .None })
+    }
+    let ok: bool = true
+    let ca = c6_rom_chip_v7_set_chan_ana(6u32, param_4f, delay_us, max_polls)
+    let chan_ana: Option<u16> = ca
+    if ca is .None { ok = false }
+    if !c6_rom_set_txcap_reg(txcap_buf, 6u32, max_polls) { ok = false }
+    let s0 = soc.reg_read32(C6_PHY_PBUS_FORCE_STATUS_REG)
+    soc.reg_write32(C6_PHY_PBUS_FORCE_STATUS_REG, s0 | 0x0000_4000u32)
+    let s1 = soc.reg_read32(C6_PHY_PBUS_FORCE_STATUS_REG)
+    soc.reg_write32(C6_PHY_PBUS_FORCE_STATUS_REG, s1 | 0x0000_8000u32)
+    c6_phy_pbus_force_mode(true, delay_us)
+    if !c6_rom_pbus_xpd_rx_on(0u32, param_2, max_polls) { ok = false }
+    if !c6_rom_loopback_mode_en(true, max_polls) { ok = false }
+    if a0_rd != 0u32 {
+        let rd: u32 = c6_rom_pbus_rd(1u32, 1u32).to_u32()
+        let v: u32 = (rd | 2u32) & 0xFFFFu32
+        if !c6_phy_pbus_force_test(1u32, 1u32, v, max_polls) { ok = false }
+    }
+    let q0 = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+    soc.reg_write32(C6_PHY_IQ_SWAP_REG, q0 | 0x2000_0000u32)
+    let q1 = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+    soc.reg_write32(C6_PHY_IQ_SWAP_REG, q1 | 0x0000_2000u32)
+    let q2 = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+    soc.reg_write32(C6_PHY_IQ_SWAP_REG, q2 & 0xBFFF_FFFFu32)
+    let q3 = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+    soc.reg_write32(C6_PHY_IQ_SWAP_REG, q3 & 0xFFFF_BFFFu32)
+    let dco: [u16; 4] = dco_in
+    let cal = c6_rom_set_rx_gain_cal_iq_new(0u32, 128u32, false, param_d0, param_10, delay_us, max_polls)
+    let cal_v: u16 = match cal {
+        .Some(v) => v,
+        .None => { ok = false; dco_in[0u64] },
+    }
+    dco[0u64] = cal_v
+    for i in 0..4u64 {
+        let v: u32 = dco[i].to_u32()
+        let tv: u32 = ((v >> 1u32) & 0x0000_1F80u32) | (v & 0x0000_007Fu32)
+        dco[i] = tv.to_u16()
+    }
+    if a2_done == 0u32 {
+        let r0 = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+        soc.reg_write32(C6_PHY_IQ_SWAP_REG, r0 | 0x4000_0000u32)
+        let r1 = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+        soc.reg_write32(C6_PHY_IQ_SWAP_REG, r1 | 0x0000_4000u32)
+        let r2 = soc.reg_read32(C6_PHY_IQ_SWAP_REG)
+        soc.reg_write32(C6_PHY_IQ_SWAP_REG, r2 & 0xDFFF_FFFFu32)
+        let c0 = soc.reg_read32(C6_PHY_PBUS_FORCE_STATUS_REG)
+        soc.reg_write32(C6_PHY_PBUS_FORCE_STATUS_REG, c0 & 0xFFFF_7FFFu32)
+        if !c6_rom_loopback_mode_en(false, max_polls) { ok = false }
+        if !c6_rom_pbus_xpd_tx_off(max_polls) { ok = false }
+        c6_phy_pbus_force_mode(false, delay_us)
+    }
+    let flag_out: u32 = flag_a4 | 0x0000_0400u32
+    if !ok { return .None }
+    .Some(RxiqCalInitResult { ran: true, dco: dco, flag_a4: flag_out, chan_ana: chan_ana })
+}
+
+priv struct RxiqCalInitMockState {
+    swap: u32,
+    iq470: u32,
+    iq474: u32,
+    iq4a0: u32,
+    r488: u32,
+    r48c: u32,
+    r490: u32,
+    c414: u32,
+    c420: u32,
+    c424: u32,
+    c42c: u32,
+    pbus904: u32,
+    pbus910: u32,
+    pbus914: u32,
+    pbus_90c: u32,
+    freq_ctrl: u32,
+    nrx: u32,
+    i2c_ctrl: u32,
+    i2c_conf2: u32,
+    i2c_cmd1: u32,
+    last_i2c_cmd: u32,
+    writes: u32,
+}
+
+priv service RxiqCalInitMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer RxiqCalInitMockMmio: soc.Mmio, RxiqCalInitMock {
+    let state: std.sync.Shared<std.sync.Mutex<RxiqCalInitMockState>> =
+        std.sync.Shared.new_mutex<RxiqCalInitMockState>(RxiqCalInitMockState {
+            swap: 0u32, iq470: 0u32, iq474: 0xFFFF_FFFFu32, iq4a0: 0x0001_0000u32,
+            r488: 0u32, r48c: 0u32, r490: 0u32,
+            c414: 0u32, c420: 0u32, c424: 0u32, c42c: 0u32,
+            pbus904: 0u32, pbus910: 0u32, pbus914: 0u32, pbus_90c: 0u32,
+            freq_ctrl: 0u32, nrx: 0u32,
+            i2c_ctrl: 0u32, i2c_conf2: 4u32, i2c_cmd1: 0u32, last_i2c_cmd: 0u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RxiqCalInitMockState, u32>(state, |mut s: RxiqCalInitMockState| -> u32 {
+            if addr == C6_PHY_IQ_SWAP_REG { return s.swap }
+            if addr == C6_PHY_IQ_EST_CFG0_REG { return s.iq470 }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { return s.iq474 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG { return s.iq4a0 }
+            if addr == C6_PHY_IQ_EST_0_REG { return s.r488 }
+            if addr == C6_PHY_IQ_EST_1_REG { return s.r48c }
+            if addr == C6_PHY_IQ_EST_2_REG { return s.r490 }
+            if addr == C6_PHY_IQ_MISC_QR_REG { return 0x0000_1000u32 }
+            if addr == C6_PHY_IQ_MISC_QI_REG { return 0x0000_2000u32 }
+            if addr == C6_PHY_IQ_MISC_II_REG { return 0x0000_3000u32 }
+            if addr == C6_PHY_IQ_MISC_IR_REG { return 0x0000_4000u32 }
+            if addr == C6_PHY_TONE_CFG0_REG { return s.c414 }
+            if addr == C6_PHY_TONE_CFG1_REG { return s.c420 }
+            if addr == C6_PHY_TONE_CFG2_REG { return s.c424 }
+            if addr == C6_PHY_TONE_CFG3_REG { return s.c42c }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.pbus904 }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.pbus910 }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.pbus_90c }
+            if addr == 0x600A_0914u64 { return s.pbus914 }
+            if addr == C6_PHY_FREQ_CTRL_REG { return s.freq_ctrl }
+            if addr == C6_PHY_FREQ_BUSY_REG { return 0x100u32 }
+            if addr == C6_PHY_NRX_FREQ_REG { return s.nrx }
+            if addr == C6_PHY_I2C_CTRL_REG { return s.i2c_ctrl }
+            if addr == C6_PHY_I2C_CONF2_REG { return s.i2c_conf2 }
+            if addr == C6_PHY_I2C_BASE + 4u64 {
+                if (s.i2c_cmd1 & 0x0100_0000u32) == 0u32 { return 0x005C_0000u32 }
+                return 0u32
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RxiqCalInitMockState, ()>(state, |mut s: RxiqCalInitMockState| {
+            if addr == C6_PHY_IQ_SWAP_REG { s.swap = value }
+            if addr == C6_PHY_IQ_EST_CFG0_REG { s.iq470 = value }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { s.iq474 = value }
+            if addr == C6_PHY_TONE_CFG0_REG { s.c414 = value }
+            if addr == C6_PHY_TONE_CFG1_REG { s.c420 = value }
+            if addr == C6_PHY_TONE_CFG2_REG { s.c424 = value }
+            if addr == C6_PHY_TONE_CFG3_REG { s.c42c = value }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.pbus904 = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.pbus910 = value }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { s.pbus_90c = value }
+            if addr == C6_PHY_FREQ_CTRL_REG { s.freq_ctrl = value }
+            if addr == C6_PHY_NRX_FREQ_REG { s.nrx = value }
+            if addr == C6_PHY_I2C_CTRL_REG { s.i2c_ctrl = value }
+            if addr == C6_PHY_I2C_BASE + 4u64 {
+                s.i2c_cmd1 = value
+                if (value & 0x0100_0000u32) != 0u32 { s.last_i2c_cmd = value }
+            }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RxiqCalInitMockState, ()>(state, |mut s: RxiqCalInitMockState| {
+            s.swap = 0u32; s.iq470 = 0u32; s.iq474 = 0xFFFF_FFFFu32; s.iq4a0 = 0x0001_0000u32
+            s.r488 = 0u32; s.r48c = 0u32; s.r490 = 0u32
+            s.c414 = 0u32; s.c420 = 0u32; s.c424 = 0u32; s.c42c = 0u32
+            s.pbus904 = 0u32; s.pbus910 = 0u32; s.pbus914 = 0u32; s.pbus_90c = 0u32
+            s.freq_ctrl = 0u32; s.nrx = 0u32
+            s.i2c_ctrl = 0u32; s.i2c_conf2 = 4u32; s.i2c_cmd1 = 0u32; s.last_i2c_cmd = 0u32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<RxiqCalInitMockState, u32>(state, |mut s: RxiqCalInitMockState| -> u32 {
+            if kind == 0u32 { return s.writes }
+            if kind == 1u32 { return s.last_i2c_cmd }
+            if kind == 2u32 { return s.pbus_90c }
+            if kind == 3u32 { return s.pbus910 }
+            s.nrx
+        })
+    }
+}
+
+priv fn rxiq_init_no_delay(_us: u32) {}
+
+test "C6 ROM rxiq_cal_init normal, cleanup-skip, and already-flag paths" {
+    provide { RxiqCalInitMockMmio } {
+        let dco_in: [u16; 4] = [0u16, 0u16, 0u16, 0u16]
+        let buf: [u8; 6] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+        RxiqCalInitMock.reset()
+        let r = c6_rom_rxiq_cal_init(0u32, 0u32, 0u8, 1u8, 0u16, 0u16, 0u32, dco_in, buf, rxiq_init_no_delay, 4u64)
+        assert r is .Some
+        let v = r ?? RxiqCalInitResult { ran: false, dco: dco_in, flag_a4: 0u32, chan_ana: .None }
+        assert v.ran
+        assert v.dco[0u64] == 0x0FC1u16
+        assert v.dco[1u64] == 0u16
+        assert v.dco[3u64] == 0u16
+        assert v.flag_a4 == 0x400u32
+        assert v.chan_ana == .Some(6u16)
+        assert RxiqCalInitMock.get(2u32) & 0x0800_0000u32 == 0x0800_0000u32
+        assert RxiqCalInitMock.get(1u32) == 0x051C_0067u32
+        RxiqCalInitMock.reset()
+        let r2 = c6_rom_rxiq_cal_init(0u32, 1u32, 0u8, 1u8, 0u16, 0u16, 0u32, dco_in, buf, rxiq_init_no_delay, 4u64)
+        assert r2 == .Some(RxiqCalInitResult { ran: true, dco: [0x0FC1u16, 0u16, 0u16, 0u16], flag_a4: 0x400u32, chan_ana: .Some(6u16) })
+        assert RxiqCalInitMock.get(1u32) == 0x055C_0067u32
+        RxiqCalInitMock.reset()
+        let r3 = c6_rom_rxiq_cal_init(0u32, 0u32, 0u8, 1u8, 0u16, 0u16, 0x400u32, dco_in, buf, rxiq_init_no_delay, 4u64)
+        assert r3 == .Some(RxiqCalInitResult { ran: false, dco: dco_in, flag_a4: 0x400u32, chan_ana: .None })
+        assert RxiqCalInitMock.get(0u32) == 0u32
+    }
+}

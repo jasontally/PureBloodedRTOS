@@ -1,0 +1,68 @@
+/// Internal ESP32-S3 GDMA helpers shared by the DMA-capable driver services.
+///
+/// Registers follow ESP-IDF `soc/esp32s3/register/soc/gdma_reg.h` and
+/// `esp_hal_dma/esp32s3/include/hal/gdma_ll.h`. Descriptors are 12-byte
+/// internal-SRAM link items: `(size | length << 12 | eof << 30 | owner << 31,
+/// buffer, next)`.
+namespace drivers
+
+priv const GDMA_CH_STRIDE: u64 = 0xC0u64
+priv const GDMA_IN_BASE: u64 = 0x00u64
+priv const GDMA_OUT_BASE: u64 = 0x60u64
+priv const GDMA_CONF0: u64 = 0x00u64
+priv const GDMA_CONF1: u64 = 0x04u64
+priv const GDMA_INT_RAW: u64 = 0x08u64
+priv const GDMA_INT_ENA: u64 = 0x10u64
+priv const GDMA_INT_CLR: u64 = 0x14u64
+/// GDMA OUT channel EOF interrupt bit (INT_RAW/ENA/CLR bit 1).
+priv const GDMA_OUT_EOF_INT: u32 = 1u32 << 1u32
+priv const GDMA_LINK: u64 = 0x20u64
+// GDMA_OUT_EOF_DES_ADDR_CHx (out base + 0x28): descriptor address of the
+// latest transfer that signalled EOF.
+priv const GDMA_EOF_DESC_ADDR: u64 = 0x28u64
+priv const GDMA_PERI_SEL: u64 = 0x48u64
+priv const GDMA_MISC_CONF: u64 = 0x3C8u64
+priv const GDMA_CLK_EN: u32 = 1u32 << 4u32
+
+/// Maximum bytes in one GDMA link descriptor.
+pub const GDMA_DESC_MAX_BYTES: u64 = 4092u64
+/// Bytes in one 12-byte GDMA descriptor.
+pub const GDMA_DESC_BYTES: u64 = 12u64
+
+priv fn gdma_out_reg(ch: u8, off: u64) -> u64 {
+    soc.GDMA_BASE + ch.to_u64() * GDMA_CH_STRIDE + GDMA_OUT_BASE + off
+}
+
+priv fn gdma_in_reg(ch: u8, off: u64) -> u64 {
+    soc.GDMA_BASE + ch.to_u64() * GDMA_CH_STRIDE + GDMA_IN_BASE + off
+}
+
+priv fn gdma_enable() needs { soc.Mmio } {
+    // Enable the shared GDMA module once. Do not pulse the module reset here:
+    // another DMA channel may be active (for example I2S audio on core 1 and
+    // SPI display on core 0). Each caller resets only its own channel through
+    // GDMA_OUT_CONF0.RST before starting a transfer, matching ESP-IDF's
+    // gdma_start()/gdma_ll_tx_reset_channel() split.
+    soc.periph_clk_enable(.Dma)
+    // Release the module reset without asserting it: ESP-IDF clears
+    // SYSTEM_PERIP_RST_EN1.DMA_RST before using GDMA, and the bit resets
+    // asserted on ESP32-S3. Do not pulse it here because the SPI display may
+    // already use another GDMA channel concurrently.
+    soc.periph_reset_release(.Dma)
+    // Force the GDMA register clock on without changing other shared
+    // MISC_CONF fields (ESP-IDF gdma_ll_enable_module_clk uses a field set).
+    soc.reg_set_bits(soc.GDMA_BASE + GDMA_MISC_CONF, GDMA_CLK_EN)
+}
+
+/// Descriptor word 0: size/length in bytes, End-Of-List flag, DMA ownership.
+priv fn gdma_desc_word0(bytes: u64, last: bool) -> u32 {
+    let b: u32 = (bytes & 0xFFFu64).to_u32()
+    let eof: u32 = if last { 1u32 << 30u32 } else { 0u32 }
+    b | (b << 12u32) | eof | (1u32 << 31u32)
+}
+
+priv fn gdma_write_desc(desc_addr: u64, data_addr: u64, bytes: u64, last: bool, next_addr: u64) needs { soc.Mmio } {
+    soc.reg_write32(desc_addr, gdma_desc_word0(bytes, last))
+    soc.reg_write32(desc_addr + 4u64, (data_addr & 0xFFFF_FFFFu64).to_u32())
+    soc.reg_write32(desc_addr + 8u64, (next_addr & 0xFFFF_FFFFu64).to_u32())
+}

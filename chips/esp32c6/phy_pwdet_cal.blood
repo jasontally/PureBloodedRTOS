@@ -1,0 +1,284 @@
+/// Pure-Blood ESP32-C6 power-detect calibration helpers from ROM/libphy:
+/// `ram_start_tx_tone_step`, `rom_pwdet_wait_idle`, `rom_pwdet_tone_start`,
+/// `rom_read_sar_dout`, `get_tone_sar_dout`, `pwdet_ref_code`, and
+/// `pwdet_code_cal`. Vendor `phy_param` fields are returned explicitly.
+namespace esp32c6
+
+pub const C6_PHY_TONE_CFG3_REG: u64 = C6_PHY_BB_BASE + 0x42Cu64
+pub const C6_PHY_PWDET_CTRL0_REG: u64 = 0x600A_0810u64
+pub const C6_PHY_PWDET_STATUS_REG: u64 = 0x600A_0814u64
+pub const C6_PHY_TONE_DATA_REG: u64 = 0x600A_0820u64
+pub const C6_PHY_SAR_DOUT_BASE_REG: u64 = 0x600A_0824u64
+
+/// `ram_start_tx_tone_step(a0..a5)` from phy_reg.o: configures tone registers.
+/// If (a0|a3) is nonzero, clears low two bits of 0x600A0414; otherwise sets
+/// them to 3. Programs 0x600A042C low two bits from a1&3 and bits 2..3 from
+/// (a4<<2)&12. Writes 0x600A0420 and 0x600A0424 with masked fields:
+/// ((x<<18) | (y>>2) | (((-z)&0xFF)<<10)) & 0x0FFFFFFF, preserving the high
+/// nibble. Shifts by 2 are arithmetic on the signed 32-bit argument.
+pub fn c6_rom_ram_start_tx_tone_step(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) needs { soc.Mmio } {
+    let neg_a2: u32 = (0u32.wrapping_sub(a2)) & 0xFFu32
+    let neg_a5: u32 = (0u32.wrapping_sub(a5)) & 0xFFu32
+    if (a0 | a3) != 0u32 {
+        let old = soc.reg_read32(C6_PHY_TONE_CFG0_REG)
+        soc.reg_write32(C6_PHY_TONE_CFG0_REG, old & 0xFFFF_FFFCu32)
+    } else {
+        let old = soc.reg_read32(C6_PHY_TONE_CFG0_REG)
+        soc.reg_write32(C6_PHY_TONE_CFG0_REG, old | 3u32)
+    }
+    let old1 = soc.reg_read32(C6_PHY_TONE_CFG3_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG3_REG, (old1 & 0xFFFF_FFFCu32) | (a1 & 3u32))
+    let old2 = soc.reg_read32(C6_PHY_TONE_CFG3_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG3_REG, (old2 & 0xFFFF_FFF3u32) | ((a4 << 2u32) & 12u32))
+    let word0: u32 = ((a0 << 18u32) | ((a1.to_i32() >> 2i32).to_u32()) | (neg_a2 << 10u32)) & 0x0FFF_FFFFu32
+    let old3 = soc.reg_read32(C6_PHY_TONE_CFG1_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG1_REG, (old3 & 0xF000_0000u32) | word0)
+    let word1: u32 = ((a3 << 18u32) | ((a4.to_i32() >> 2i32).to_u32()) | (neg_a5 << 10u32)) & 0x0FFF_FFFFu32
+    let old4 = soc.reg_read32(C6_PHY_TONE_CFG2_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG2_REG, (old4 & 0xF000_0000u32) | word1)
+}
+
+/// `rom_pwdet_wait_idle` from ROM: poll 0x600A0814 bits 27:24 until they equal
+/// 7. Bounded by `max_polls` with at least one check; returns false on timeout.
+pub fn c6_rom_pwdet_wait_idle(max_polls: u64) -> bool needs { soc.Mmio } {
+    let polls: u64 = 0u64
+    while true {
+        let v = soc.reg_read32(C6_PHY_PWDET_STATUS_REG)
+        if ((v >> 24u32) & 7u32) == 7u32 { return true }
+        polls += 1u64
+        if polls >= max_polls { return false }
+    }
+    false
+}
+
+/// `rom_pwdet_tone_start` from ROM: set bit18 of 0x600A0420, delay 1us, clear
+/// then set bit0 of 0x600A0810, delay 2us, wait idle (bounded), then clear
+/// bit18 of 0x600A0420. Returns the wait-idle result.
+pub fn c6_rom_pwdet_tone_start(delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let r = soc.reg_read32(C6_PHY_TONE_CFG1_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG1_REG, r | 0x0004_0000u32)
+    delay_us(1u32)
+    let a = soc.reg_read32(C6_PHY_PWDET_CTRL0_REG)
+    soc.reg_write32(C6_PHY_PWDET_CTRL0_REG, a & 0xFFFF_FFFEu32)
+    let b = soc.reg_read32(C6_PHY_PWDET_CTRL0_REG)
+    soc.reg_write32(C6_PHY_PWDET_CTRL0_REG, b | 1u32)
+    delay_us(2u32)
+    let ok = c6_rom_pwdet_wait_idle(max_polls)
+    let c = soc.reg_read32(C6_PHY_TONE_CFG1_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG1_REG, c & 0xFFFB_FFFFu32)
+    ok
+}
+
+/// `rom_read_sar_dout(ptr)` from ROM: reads eight consecutive words at
+/// 0x600A0824..0x600A0840, masks each with 0x1FFF, and stores u16 values in
+/// `buf` in order.
+pub fn c6_rom_read_sar_dout(mut buf: [u16; 8]) needs { soc.Mmio } {
+    for i in 0..8u64 {
+        let v = soc.reg_read32(C6_PHY_SAR_DOUT_BASE_REG + i * 4u64)
+        buf[i] = (v & 0x1FFFu32).to_u16()
+    }
+}
+
+/// `get_tone_sar_dout(count)` from ROM: repeat `count` times: start tone
+/// (bounded), read the eight SAR values, add buf[1] to the sum; return
+/// (sum / count) & 0xFFFF. Returns None for count==0 (ROM divide trap) or
+/// tone-start timeout.
+pub fn c6_rom_get_tone_sar_dout(count: u32, delay_us: fn(u32) -> (), max_polls: u64) -> Option<u32> needs { soc.Mmio } {
+    if count == 0u32 { return .None }
+    let sum: u32 = 0u32
+    let i: u32 = 0u32
+    while i < count {
+        if !c6_rom_pwdet_tone_start(delay_us, max_polls) { return .None }
+        let buf: [u16; 8] = [0u16; 8]
+        c6_rom_read_sar_dout(mut buf)
+        sum = sum.wrapping_add(buf[1].to_u32())
+        i += 1u32
+    }
+    .Some((sum / count) & 0xFFFFu32)
+}
+
+/// `pwdet_ref_code(a0)` from ROM: program tone step (1,128,a0&0xFF,0,0,0);
+/// write 0x600A0820=0, read 4-sample tone ref into ref_a (phy_param+0x1A);
+/// write 0x5555, read ref_b (phy_param+0x1C); write 0xAAAA. Returns
+/// Some([ref_a,ref_b]) if both tone reads succeeded; the writes always run.
+pub fn c6_rom_pwdet_ref_code(arg: u32, delay_us: fn(u32) -> (), max_polls: u64) -> Option<[u16; 2]> needs { soc.Mmio } {
+    c6_rom_ram_start_tx_tone_step(1u32, 128u32, arg & 0xFFu32, 0u32, 0u32, 0u32)
+    let ok = true
+    let ref_a: u16 = 0u16
+    let ref_b: u16 = 0u16
+    soc.reg_write32(C6_PHY_TONE_DATA_REG, 0u32)
+    if c6_rom_get_tone_sar_dout(4u32, delay_us, max_polls) is .Some(v) {
+        ref_a = v.to_u16()
+    } else {
+        ok = false
+    }
+    soc.reg_write32(C6_PHY_TONE_DATA_REG, 0x5555u32)
+    if c6_rom_get_tone_sar_dout(4u32, delay_us, max_polls) is .Some(v) {
+        ref_b = v.to_u16()
+    } else {
+        ok = false
+    }
+    soc.reg_write32(C6_PHY_TONE_DATA_REG, 0xAAAAu32)
+    if ok { .Some([ref_a, ref_b]) } else { .None }
+}
+
+/// Result of `pwdet_code_cal`: updated phy_param+0xA4 flags, whether the
+/// calibration ran, success of all bounded steps, and the two reference codes.
+@derive(Copy, Eq, Show)
+pub struct PwdetCalResult {
+    pub flags: u32,
+    pub ran: bool,
+    pub ok: bool,
+    pub ref_a: u16,
+    pub ref_b: u16,
+}
+
+/// `pwdet_code_cal` from phy_init.o: if flags (phy_param+0xA4) bit24
+/// (0x01000000) is already set, returns flags unchanged with ran=false.
+/// Otherwise runs ram_txcal_debuge_mode (explicit param_12 and DCO entry 0),
+/// pwdet_ref_code(80), txcal_work_mode (explicit param_2), and sets flags
+/// bit24. `ok` is false if any bounded step fails; the ROM ignores results.
+pub fn c6_rom_pwdet_code_cal(flags: u32, param_12: u8, dco_entry0: [u16; 4], param_2: u8, delay_us: fn(u32) -> (), max_polls: u64) -> PwdetCalResult needs { soc.Mmio } {
+    if (flags & 0x0100_0000u32) != 0u32 {
+        return PwdetCalResult { flags: flags, ran: false, ok: true, ref_a: 0u16, ref_b: 0u16 }
+    }
+    let ok1 = c6_rom_ram_txcal_debuge_mode(param_12, dco_entry0, delay_us, max_polls)
+    let ok2 = true
+    let ref_a: u16 = 0u16
+    let ref_b: u16 = 0u16
+    if c6_rom_pwdet_ref_code(80u32, delay_us, max_polls) is .Some(vals) {
+        ref_a = vals[0u64]
+        ref_b = vals[1u64]
+    } else {
+        ok2 = false
+    }
+    let ok3 = c6_rom_txcal_work_mode(param_2, delay_us, max_polls)
+    let new_flags: u32 = flags | 0x0100_0000u32
+    PwdetCalResult {
+        flags: new_flags,
+        ran: true,
+        ok: ok1 && ok2 && ok3,
+        ref_a: ref_a,
+        ref_b: ref_b,
+    }
+}
+
+@derive(Copy)
+priv struct PwdetCalMockState {
+    c414: u32,
+    c420: u32,
+    c424: u32,
+    c42c: u32,
+    c814: u32,
+    c820: u32,
+    sar: [u32; 8],
+    writes820: u32,
+}
+
+priv service PwdetCalMock {
+    fn reset()
+    fn set(kind: u32, v: u32)
+    fn get(kind: u32) -> u32
+}
+
+priv layer PwdetCalMockMmio: soc.Mmio, PwdetCalMock {
+    let state: std.sync.Shared<std.sync.Mutex<PwdetCalMockState>> =
+        std.sync.Shared.new_mutex<PwdetCalMockState>(PwdetCalMockState {
+            c414: 0u32, c420: 0u32, c424: 0u32, c42c: 0u32, c814: 0x0700_0000u32,
+            c820: 0u32, sar: [0u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32], writes820: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PwdetCalMockState, u32>(state, |mut s: PwdetCalMockState| -> u32 {
+            if addr == C6_PHY_TONE_CFG0_REG { return s.c414 }
+            if addr == C6_PHY_TONE_CFG1_REG { return s.c420 }
+            if addr == C6_PHY_TONE_CFG2_REG { return s.c424 }
+            if addr == C6_PHY_TONE_CFG3_REG { return s.c42c }
+            if addr == C6_PHY_PWDET_STATUS_REG { return s.c814 }
+            if addr == C6_PHY_TONE_DATA_REG { return s.c820 }
+            if addr >= C6_PHY_SAR_DOUT_BASE_REG && addr < C6_PHY_SAR_DOUT_BASE_REG + 32u64 {
+                let idx = (addr - C6_PHY_SAR_DOUT_BASE_REG) / 4u64
+                return s.sar[idx]
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PwdetCalMockState, ()>(state, |mut s: PwdetCalMockState| {
+            if addr == C6_PHY_TONE_CFG0_REG { s.c414 = value }
+            if addr == C6_PHY_TONE_CFG1_REG { s.c420 = value }
+            if addr == C6_PHY_TONE_CFG2_REG { s.c424 = value }
+            if addr == C6_PHY_TONE_CFG3_REG { s.c42c = value }
+            if addr == C6_PHY_TONE_DATA_REG { s.c820 = value; s.writes820 += 1u32 }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PwdetCalMockState, ()>(state, |mut s: PwdetCalMockState| {
+            s.c414 = 0u32; s.c420 = 0u32; s.c424 = 0u32; s.c42c = 0u32
+            s.c814 = 0x0700_0000u32; s.c820 = 0u32
+            s.sar = [0u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+            s.writes820 = 0u32
+        })
+    }
+    fn set(kind: u32, v: u32) {
+        std.sync.Shared.with_mutex<PwdetCalMockState, ()>(state, |mut s: PwdetCalMockState| {
+            if kind == 0u32 { s.c414 = v }
+            if kind == 1u32 { s.c420 = v }
+            if kind == 2u32 { s.c424 = v }
+            if kind == 3u32 { s.c42c = v }
+            if kind == 4u32 { s.c814 = v }
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<PwdetCalMockState, u32>(state, |mut s: PwdetCalMockState| -> u32 {
+            if kind == 0u32 { return s.c414 }
+            if kind == 1u32 { return s.c420 }
+            if kind == 2u32 { return s.c424 }
+            if kind == 3u32 { return s.c42c }
+            if kind == 4u32 { return s.c820 }
+            s.writes820
+        })
+    }
+}
+
+priv fn pwdet_cal_no_delay(_us: u32) {}
+
+test "C6 ROM ram_start_tx_tone_step register math with fake Mmio" {
+    provide { PwdetCalMockMmio } {
+        PwdetCalMock.reset()
+        PwdetCalMock.set(0u32, 0xFFFF_FFFFu32)
+        PwdetCalMock.set(1u32, 0xFFFF_FFFFu32)
+        PwdetCalMock.set(2u32, 0xFFFF_FFFFu32)
+        PwdetCalMock.set(3u32, 0xFFFF_FFFFu32)
+        c6_rom_ram_start_tx_tone_step(1u32, 128u32, 80u32, 0u32, 0u32, 0u32)
+        assert PwdetCalMock.get(0u32) == 0xFFFF_FFFCu32
+        assert PwdetCalMock.get(3u32) == 0xFFFF_FFF0u32
+        assert PwdetCalMock.get(1u32) == 0xF006_C020u32
+        assert PwdetCalMock.get(2u32) == 0xF000_0000u32
+        PwdetCalMock.reset()
+        PwdetCalMock.set(0u32, 0xFFFF_FFF0u32)
+        c6_rom_ram_start_tx_tone_step(0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+        assert PwdetCalMock.get(0u32) == 0xFFFF_FFF3u32
+    }
+}
+
+test "C6 ROM pwdet_ref_code and pwdet_code_cal with fake Mmio" {
+    provide { PwdetCalMockMmio } {
+        PwdetCalMock.reset()
+        assert c6_rom_pwdet_ref_code(80u32, pwdet_cal_no_delay, 4u64) == .Some([100u16, 100u16])
+        assert PwdetCalMock.get(4u32) == 0x0000_AAAAu32
+        assert PwdetCalMock.get(5u32) == 3u32
+        PwdetCalMock.reset()
+        let r = c6_rom_pwdet_code_cal(0u32, 12u8, [256u16, 256u16, 256u16, 256u16], 5u8, pwdet_cal_no_delay, 4u64)
+        assert r.ran
+        assert r.ok
+        assert r.flags == 0x0100_0000u32
+        assert r.ref_a == 100u16
+        assert r.ref_b == 100u16
+        let before = PwdetCalMock.get(5u32)
+        let r2 = c6_rom_pwdet_code_cal(0x0100_0000u32, 12u8, [256u16, 256u16, 256u16, 256u16], 5u8, pwdet_cal_no_delay, 4u64)
+        assert !r2.ran
+        assert r2.flags == 0x0100_0000u32
+        assert PwdetCalMock.get(5u32) == before
+    }
+}

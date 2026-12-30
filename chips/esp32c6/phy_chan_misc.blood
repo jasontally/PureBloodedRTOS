@@ -1,0 +1,191 @@
+/// Pure-Blood ESP32-C6 `chip_v7_set_chan_misc` from libphy phy_rfpll.o.
+namespace esp32c6
+
+@derive(Eq, Show)
+pub struct ChanMiscResult {
+    pub chan_ok: bool,
+    pub wifi: WifiSetTxGainResult,
+    pub wr: Option<u32>,
+}
+
+@derive(Eq, Show)
+pub struct ChanMiscInput {
+    pub channel: u32,
+    pub param_121: u8,
+    pub param_11f: i8,
+    pub param_11c: u16,
+    pub param_2: u8,
+    pub pp_6: u8,
+    pub pp_7: u8,
+    pub param_8: u8,
+    pub param_f7: i8,
+    pub param_123: u8,
+    pub param_d4: u16,
+    pub param_d0: u16,
+    pub phy_18e: u16,
+    pub phy_190: u16,
+    pub phy_192: u16,
+    pub phy_194: u16,
+    pub param_16e: u16,
+    pub param_170: u16,
+    pub cal: [i8; 3],
+    pub txcap6: [u8; 6],
+    pub root_words: [u16; 14],
+}
+
+/// `chip_v7_set_chan_misc(channel)` from phy_rfpll.o: set_chan_reg(true,
+/// param_11f, param_11c, txcap6) (ROM reads those globals; Blood takes them
+/// explicitly so caller must match phy_param values); wifi_set_tx_gain(channel,
+/// debug=false, explicit phy_param fields); wr_rx_gain_mem(mode=0,
+/// count=param_121+1, table85 zeros (unused when flag=true), aux_pairs zeros,
+/// dco_pair=[p16e,p170], roots from root_words at index ((channel-1)&0xFE),
+/// flag=true, explicit param_2/param_d4 globals). Channel contract 1..14
+/// (root_words has 14 u16 covering indices 0..13); out-of-range returns
+/// wr=None after channel/wifi steps and skips the wr writes (ROM has no guard;
+/// behaviour for those channels is unverified). ROM ignores returns; Blood
+/// reports them.
+pub fn c6_rom_chip_v7_set_chan_misc(
+        inp: ChanMiscInput,
+        delay_us: fn(u32) -> (),
+        max_polls: u64) -> ChanMiscResult needs { soc.Mmio } {
+    let chan_ok: bool = c6_rom_set_chan_reg(true, inp.param_11f, inp.param_11c, inp.txcap6, max_polls)
+    let wifi = c6_rom_wifi_set_tx_gain(inp.channel, inp.cal, inp.param_f7, inp.param_123, inp.param_8, inp.pp_6, inp.pp_7, inp.phy_18e, inp.phy_190, inp.phy_192, inp.phy_194, inp.param_d0, false, delay_us)
+    let count: u32 = (inp.param_121.to_u32() + 1u32) & 0xFFu32
+    let table85: [u32; 85] = [
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32,
+    ]
+    let aux: [[u16; 2]; 9] = [[0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16], [0u16, 0u16]]
+    let dco_pair: [u16; 2] = [inp.param_16e, inp.param_170]
+    if inp.channel == 0u32 || inp.channel > 14u32 {
+        return ChanMiscResult { chan_ok: chan_ok, wifi: wifi, wr: .None }
+    }
+    let ridx: u64 = (((inp.channel.wrapping_sub(1u32)) & 0xFEu32) & 0x3FFu32).to_u64()
+    let roots: [u16; 2] = [inp.root_words[ridx], inp.root_words[ridx + 1u64]]
+    let wr = c6_rom_wr_rx_gain_mem(0u32, count, table85, aux, dco_pair, roots, true, inp.param_2, inp.param_d4, delay_us, max_polls)
+    ChanMiscResult { chan_ok: chan_ok, wifi: wifi, wr: wr }
+}
+
+@derive(Copy)
+priv struct ChanMiscMockState {
+    r4400: u32, r0900: u32, r7c00: u32, r780c: u32, r981c: u32, r702c: u32, r70a0: u32,
+    pbus_mode: u32, pbus_test: u32, pbus_status: u32, clk1: u32, top2c: u32,
+    i2c_cmd: u32, writes: u32,
+}
+
+priv service ChanMiscMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer ChanMiscMockMmio: soc.Mmio, ChanMiscMock {
+    let state: std.sync.Shared<std.sync.Mutex<ChanMiscMockState>> =
+        std.sync.Shared.new_mutex<ChanMiscMockState>(ChanMiscMockState {
+            r4400: 0u32, r0900: 0u32, r7c00: 0u32, r780c: 0u32, r981c: 0u32, r702c: 0u32, r70a0: 0u32,
+            pbus_mode: 0u32, pbus_test: 0u32, pbus_status: 0u32, clk1: 0u32, top2c: 0u32,
+            i2c_cmd: 0u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<ChanMiscMockState, u32>(state, |mut s: ChanMiscMockState| -> u32 {
+            if addr == C6_PHY_MAC_CHAN_OFFSET_REG { return s.r4400 }
+            if addr == C6_PHY_FBW_SEL_REG { return s.r0900 }
+            if addr == C6_PHY_CBW2040_REG { return s.r7c00 }
+            if addr == C6_PHY_FBW_CFG_REG { return s.r780c }
+            if addr == C6_PHY_11P_CLK_CONF1_REG { return s.r981c }
+            if addr == C6_PHY_RX_COMP_0_REG { return s.r702c }
+            if addr == C6_PHY_RX_COMP_1_REG { return s.r70a0 }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.pbus_mode }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.pbus_test }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.pbus_status }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { return s.clk1 }
+            if addr == C6_PHY_TOP_REG_2C { return s.top2c }
+            if addr == C6_PHY_FREQ_BUSY_REG { return 0x100u32 }
+            if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
+            if addr == C6_PHY_I2C_CTRL_REG { return 0u32 }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 { return 0u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<ChanMiscMockState, ()>(state, |mut s: ChanMiscMockState| {
+            if addr == C6_PHY_MAC_CHAN_OFFSET_REG { s.r4400 = value }
+            if addr == C6_PHY_FBW_SEL_REG { s.r0900 = value }
+            if addr == C6_PHY_CBW2040_REG { s.r7c00 = value }
+            if addr == C6_PHY_FBW_CFG_REG { s.r780c = value }
+            if addr == C6_PHY_11P_CLK_CONF1_REG { s.r981c = value }
+            if addr == C6_PHY_RX_COMP_0_REG { s.r702c = value }
+            if addr == C6_PHY_RX_COMP_1_REG { s.r70a0 = value }
+            if addr == C6_PHY_PBUS_FORCE_MODE_REG { s.pbus_mode = value }
+            if addr == C6_PHY_PBUS_FORCE_TEST_REG { s.pbus_test = value }
+            if addr == C6_PHY_PBUS_FORCE_STATUS_REG { s.pbus_status = value }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { s.clk1 = value }
+            if addr == C6_PHY_TOP_REG_2C { s.top2c = value }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                if (value & 0x0100_0000u32) != 0u32 { s.i2c_cmd = value }
+            }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<ChanMiscMockState, ()>(state, |mut s: ChanMiscMockState| {
+            s.r4400 = 0u32; s.r0900 = 0u32; s.r7c00 = 0u32; s.r780c = 0u32; s.r981c = 0u32; s.r702c = 0u32; s.r70a0 = 0u32
+            s.pbus_mode = 0u32; s.pbus_test = 0u32; s.pbus_status = 0u32; s.clk1 = 0u32; s.top2c = 0u32
+            s.i2c_cmd = 0u32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<ChanMiscMockState, u32>(state, |mut s: ChanMiscMockState| -> u32 {
+            if kind == 0u32 { return s.r4400 }
+            if kind == 1u32 { return s.i2c_cmd }
+            if kind == 2u32 { return s.pbus_mode }
+            s.writes
+        })
+    }
+}
+
+priv fn chan_misc_no_delay(_us: u32) {}
+
+priv fn chan_misc_test_input(ch: u32) -> ChanMiscInput {
+    let cal: [i8; 3] = [10i8, 20i8, -30i8]
+    let txcap: [u8; 6] = [0x11u8, 0x22u8, 0u8, 0u8, 0u8, 0u8]
+    let roots: [u16; 14] = [1u16, 2u16, 3u16, 4u16, 5u16, 6u16, 7u16, 8u16, 9u16, 10u16, 11u16, 12u16, 13u16, 14u16]
+    ChanMiscInput {
+        channel: ch, param_121: 0u8, param_11f: 2i8, param_11c: 1u16, param_2: 0u8,
+        pp_6: 0u8, pp_7: 1u8, param_8: 0u8, param_f7: 0i8, param_123: 0u8,
+        param_d4: 0u16, param_d0: 0u16, phy_18e: 0u16, phy_190: 0u16,
+        phy_192: 0u16, phy_194: 0u16, param_16e: 0u16, param_170: 0u16,
+        cal: cal, txcap6: txcap, root_words: roots,
+    }
+}
+
+test "C6 ROM chip_v7_set_chan_misc chains channel, wifi gain, and rx gain mem" {
+    provide { ChanMiscMockMmio } {
+        ChanMiscMock.reset()
+        let inp = chan_misc_test_input(1u32)
+        let r = c6_rom_chip_v7_set_chan_misc(inp, chan_misc_no_delay, 4u64)
+        assert r.chan_ok
+        assert !r.wifi.ran
+        assert r.wifi.tables.out1[0] == -10i8
+        assert r.wr == .Some(53u32)
+        assert ChanMiscMock.get(0u32) == 3u32
+        assert ChanMiscMock.get(1u32) == 0x0531_026Bu32
+        assert (ChanMiscMock.get(2u32) & 0x0800_0000u32) == 0x0800_0000u32
+        ChanMiscMock.reset()
+        let r0 = c6_rom_chip_v7_set_chan_misc(chan_misc_test_input(0u32), chan_misc_no_delay, 4u64)
+        assert r0.wr == .None
+        ChanMiscMock.reset()
+        let r15 = c6_rom_chip_v7_set_chan_misc(chan_misc_test_input(15u32), chan_misc_no_delay, 4u64)
+        assert r15.wr == .None
+        ChanMiscMock.reset()
+        let r14 = c6_rom_chip_v7_set_chan_misc(chan_misc_test_input(14u32), chan_misc_no_delay, 4u64)
+        assert r14.wr == .Some(53u32)
+    }
+}

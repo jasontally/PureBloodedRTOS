@@ -1,0 +1,41 @@
+/// Shared unsigned decimal formatting helpers used by chip console layers,
+/// probes, and app logging.
+namespace runtime
+
+/// Divides a u64 by 10 with a 32-bit remainder using only shifts and compares.
+pub fn divmod10(value: u64) -> (u64, u32) {
+    let q: u64 = 0u64
+    let rem: u32 = 0u32
+    let i: u32 = 64u32
+    while i > 0u32 {
+        i -= 1u32
+        rem = (rem << 1u32) | ((value >> i) & 1u64).to_u32()
+        if rem >= 10u32 {
+            rem -= 10u32
+            q = q | (1u64 << i)
+        }
+    }
+    (q, rem)
+}
+
+/// Formats an unsigned 64-bit decimal value into a buffer and its length.
+pub fn decimal_digits(value: u64) -> ([u8; 20], u64) {
+    let digits: [u8; 20] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if value == 0u64 {
+        digits[0] = '0'
+        return (digits, 1u64)
+    }
+    let n: u64 = value
+    let len: u64 = 0u64
+    while n > 0u64 {
+        let (q, r) = divmod10(n)
+        digits[19u64 - len] = '0' + r.to_u8()
+        len += 1u64
+        n = q
+    }
+    let out: [u8; 20] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..len {
+        out[i] = digits[20u64 - len + i]
+    }
+    (out, len)
+}

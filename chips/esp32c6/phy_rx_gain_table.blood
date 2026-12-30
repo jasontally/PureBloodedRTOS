@@ -1,0 +1,112 @@
+/// Pure-Blood ESP32-C6 `gen_rx_gain_table_new` from libphy phy_rx_gain.o.
+namespace esp32c6
+
+pub const C6_PHY_RX_GAIN_T_SMALL: [u16; 7] = [
+    0x0000u16, 0x0020u16, 0x0030u16, 0x0038u16, 0x003Cu16, 0x003Eu16, 0x003Fu16,
+]
+
+@derive(Eq, Show)
+pub struct GenRxGainResult {
+    pub out: [u32; 85],
+    pub count: u8,
+}
+
+/// `gen_rx_gain_table_new(out85, max_gain, gain_tab, a_bytes, b_bytes, len,
+/// debug)` from phy_rx_gain.o: debug prints omitted. Copies the 7-entry u16
+/// table C6_PHY_RX_GAIN_T_SMALL (= rodata[0..14]); s1 starts as u8 b_bytes[0],
+/// s0 starts 0, s2 counts 0..84. Each iteration: if s1 as u32 equals signed
+/// a_bytes[s0]+b_bytes[s0] and s0 < len-1, advance s0 while a_bytes[s0]==0
+/// and s0 < len-1, then s1 = u8 b_bytes[s0]. Emit out[s2] = ((gain_tab[s0] <<
+/// 12) + ((T[s1/6] << 4) & 0xFFFF) + (s1 % 6)). If max_gain >= s1 (u8), s1++,
+/// s2++ and continue until 85; otherwise return count=s2. After 85 emits
+/// count=85. Caller contract: max_gain <= 40 (the loop emits s1 up to
+/// max_gain+1, so s1/6 must stay in the 7-entry table; ROM callers pass 33/28),
+/// len <= 8 (array bound), and any b_bytes value used (loaded as u8) must be
+/// <= 41. The top guard (max_gain/len) returns count=0 with zeroed output;
+/// the in-loop s1>41 guard returns count=0 with partial output instead of
+/// trapping (Blood additions; ROM would read uninitialised memory/out of
+/// bounds). Both guards are kept: top for output length contract, in-loop for
+/// table-index safety.
+pub fn c6_rom_gen_rx_gain_table_new(
+        max_gain: u8,
+        gain_tab: [u16; 8],
+        a_bytes: [i8; 8],
+        b_bytes: [i8; 8],
+        len: u8,
+        debug: bool) -> GenRxGainResult {
+    let _ = debug
+    let out: [u32; 85] = [
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32,
+    ]
+    if max_gain > 40u8 || len > 8u8 {
+        return GenRxGainResult { out: out, count: 0u8 }
+    }
+    let len_i: i32 = len.to_i32()
+    let t1: i32 = len_i - 1i32
+    let s1: u32 = b_bytes[0u64].to_u32() & 0xFFu32
+    let s2: u32 = 0u32
+    let s0: i32 = 0i32
+    let result_count: u8 = 0u8
+    let done: bool = false
+    while !done && s2 < 85u32 {
+        let a_s: i32 = a_bytes[s0.to_u64()].to_i32()
+        let b_s: i32 = b_bytes[s0.to_u64()].to_i32()
+        let sum: i32 = a_s + b_s
+        if s1.to_i32() == sum && s0 < t1 {
+            let advancing: bool = true
+            while advancing {
+                s0 = (s0 + 1i32) & 0xFFi32
+                let av: i32 = a_bytes[s0.to_u64()].to_i32()
+                if av != 0i32 { advancing = false }
+                else if !(s0 < t1) { advancing = false }
+            }
+            s1 = b_bytes[s0.to_u64()].to_u32() & 0xFFu32
+        }
+        if s1 > 41u32 {
+            result_count = 0u8
+            done = true
+        } else {
+            let g: u32 = gain_tab[s0.to_u64()].to_u32()
+            let div: u32 = s1 / 6u32
+            let rem: u32 = s1 % 6u32
+            let tv: u32 = (C6_PHY_RX_GAIN_T_SMALL[div.to_u64()].to_u32() << 4u32) & 0xFFFFu32
+            out[s2.to_u64()] = (g << 12u32).wrapping_add(tv).wrapping_add(rem)
+            if max_gain.to_u32() >= s1 {
+                s1 = (s1 + 1u32) & 0xFFu32
+                s2 += 1u32
+            } else {
+                result_count = s2.to_u8()
+                done = true
+            }
+        }
+    }
+    if !done { result_count = 85u8 }
+    GenRxGainResult { out: out, count: result_count }
+}
+
+test "C6 ROM gen_rx_gain_table_new emits interpolated entries" {
+    let gain: [u16; 8] = [0u16, 7u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+    let a: [i8; 8] = [0i8, 1i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8]
+    let b: [i8; 8] = [0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8]
+    let r = c6_rom_gen_rx_gain_table_new(2u8, gain, a, b, 2u8, false)
+    assert r.count == 3u8
+    assert r.out[0] == 0x7000u32
+    assert r.out[1] == 0x7001u32
+    assert r.out[2] == 0x7002u32
+    assert r.out[3] == 0x7003u32
+    let bad = c6_rom_gen_rx_gain_table_new(41u8, gain, a, b, 2u8, false)
+    assert bad.count == 0u8
+    let badlen = c6_rom_gen_rx_gain_table_new(2u8, gain, a, b, 9u8, false)
+    assert badlen.count == 0u8
+    let badb: [i8; 8] = [-1i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8, 0i8]
+    let badb_res = c6_rom_gen_rx_gain_table_new(0u8, gain, a, badb, 2u8, false)
+    assert badb_res.count == 0u8
+}
