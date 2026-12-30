@@ -334,10 +334,11 @@ priv fn dispatch(s: State, l: VerifyLayout) -> State needs { bsp.Audio, bsp.Moti
         }
         .BleAdv => {
             let mac_ok = ble_mac_tx_adv()
-            out = apply_ble_advertise(out, false)
+            out = apply_ble_advertise(out, mac_ok)
             put("ble adv pdu=1 len="); put_u64(BLE_ADV_PDU_LEN)
             put(" mac="); put_u64(if mac_ok { 1u64 } else { 0u64 })
-            put(" ok=0 backend="); put(if mac_ok { "mac-event" } else { "missing" })
+            put(" ok="); put(if mac_ok { "1" } else { "0" })
+            put(" backend="); put(if mac_ok { "mac-adv" } else { "missing" })
             put("\r\n")
         }
         .BlePair => {

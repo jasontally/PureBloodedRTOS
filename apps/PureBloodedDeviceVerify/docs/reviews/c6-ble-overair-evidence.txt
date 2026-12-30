@@ -1,0 +1,17 @@
+ESP32-C6 DeviceVerify BLE over-air advertising evidence
+Image: /tmp/deviceverify.bin at flash 0x100000 on /dev/cu.usbmodem3101
+SHA256: fd5424b507b1ed4869f4c8263d97c8f00934cbc817c0bf16883ffffb7119ca79
+Host receiver: macOS CoreBluetooth CBCentralManager scan (allow duplicates, 14 s)
+Device trigger: UART tap BLE tile (271,211), then ADV button (184,177) 30 times
+Host scanner output:
+FOUND name=PUREBLOOD-C6 adv=PUREBLOOD-C6 rssi=-45
+FOUND name=PUREBLOOD-C6 adv=PUREBLOOD-C6 rssi=-44
+Device UART output (30 occurrences):
+ble adv pdu=1 len=25 mac=1 ok=1 backend=mac-adv
+ack tap x=184 y=177 us=141061 draw_us=139518
+...
+Final 60 s reboot gate: port remained present
+15 s serial capture: one boot banner, bytes=2330, panic=0, WDT=0, backtrace=0
+phy_init=1 status=1 flags=26269352 cal0=89 cal1=1
+bt_bb_init=1 bb2008=234881024 bb2018=370157578
+ble_mac_tx=1 silent=1 flac_sweep=1 lp_core=1
