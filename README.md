@@ -22,11 +22,16 @@ difference; every difference is documented in
 ## Platform status
 
 - **Tested:** Waveshare ESP32-S3-Touch-LCD-1.85C board with an **ESP32-S3
-  (dual-core Xtensa LX7)**. Kernel tests run on the host; the port, SMP
-  scheduling, tick, interrupts, queues, notifications, timers, and context
-  switching are verified on this board.
-- **In progress:** **ESP32-C6 (single-core 32-bit RISC-V, RV32IMAC)** support
-  and testing. Do not assume ESP32-C6 or other RISC-V boards are verified yet.
+  (dual-core Xtensa LX7)** and Waveshare ESP32-C6-Touch-AMOLED-1.8 (V2) board
+  with an **ESP32-C6 (single-core 32-bit RISC-V, RV32IMAC)**.
+- Kernel tests run on the host. On ESP32-S3, the port, SMP scheduling, tick,
+  interrupts, queues, notifications, timers, and context switching are
+  verified on hardware. On ESP32-C6, the direct-switch port with the
+  SYSTIMER/PLIC interrupt tick passed a 20-check hardware probe: startup,
+  yield and context switch, preemptive time slicing, queues, task
+  notifications, event groups, stream/message buffers, software timers,
+  critical sections, and a 180 s smoke run at 1000 Hz.
+  [Probe evidence](https://github.com/jasontally/PureBloodedESP32C6/blob/master/docs/reviews/c6-rtos-probe.md).
 - Other ESP32 variants and host operating systems are not claimed.
 
 ## Status
@@ -146,7 +151,7 @@ L6 APPLICATIONS
 L5 BOARD SUPPORT + KERNEL (peers; BSP and RTOS do not depend on each other)
   PureBloodedBSP: bsp -> Platform drivers; components tca9554/cst816/st77916/es8311;
                   boards waveshare_esp32s3_touch_lcd_1_85c + waveshare_esp32c6_touch_amoled_1_8
-  PureBloodedRTOS: kernel + host sim port + ESP32-S3 port; ESP32-C6 port in progress;
+  PureBloodedRTOS: kernel + host sim, ESP32-S3 and ESP32-C6 ports;
                    no Platform package deps; used by ESP32-S3 apps only
 
 L4 PLATFORM DRIVERS + LIVE INTEGRATION LAYERS

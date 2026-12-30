@@ -203,10 +203,16 @@ lowering (`std.target.halt`), and pure-Blood 64-bit divide/mod helpers.
   scheduling. IRQ map: tick core 0 = CPU IRQ 6, tick core 1 = CPU IRQ 15,
   cross-core yield = CPU IRQ 0. Bootloader and application images were
   restored and booted after each probe.
-- **Coverage caveat:** tested on ESP32-S3 (Xtensa LX7) only. ESP32-C6
-  (single-core 32-bit RISC-V, RV32IMAC) port and testing is in progress.
-- **Remaining:** merge `std.port`, `std.target`, `@section`, and the `esp32s3`
-  target into a Blood release; port and verify ESP32-C6 (RISC-V); port the
-  remaining hardware-only FreeRTOS tests. Hardware testing needs a backup of
-  the board's flash image and the ability to recover through ROM download
-  mode.
+- **ESP32-C6 (single-core RISC-V RV32IMAC) hardware:** verified with the
+  direct-switch port and SYSTIMER target0 -> PLIC CPU line 2 interrupt tick at
+  1000 Hz, `number_of_cores=1`, timers enabled. The 20-check probe passed with
+  no panic: startup/yield/context switch, preemptive time slicing, delayed
+  higher-priority wake, queues, notifications, event groups, stream/message
+  buffers, software timers, tick delivery under a critical section, and a
+  180 s smoke run (181,984 ticks). Timer-callback wake ran from the timer
+  daemon task; no separate hardware peripheral ISR wake path was routed. See
+  [c6-rtos-probe.md](https://github.com/jasontally/PureBloodedESP32C6/blob/master/docs/reviews/c6-rtos-probe.md).
+- **Remaining:** merge `std.port`, `std.target`, `@section`, `esp32s3` and the
+  RISC-V targets into a Blood release; port the remaining hardware-only
+  FreeRTOS tests. Hardware testing needs a backup of the board's flash image
+  and the ability to recover through ROM download mode.

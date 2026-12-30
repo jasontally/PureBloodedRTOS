@@ -97,8 +97,13 @@ group names the reference behavior and the ESP-IDF/upstream tests it covers.
   notification wake, timer callback dispatch outside the spinlock, self-IPI
   and cross-core IRQ delivery, and concurrent dual-core SMP scheduling. See
   [port.md](port.md) and [gaps.md](gaps.md) for the recorded probes.
-- Coverage caveat: tested on ESP32-S3 (Xtensa LX7) only. ESP32-C6 (RISC-V)
-  port and testing is in progress. No other board or architecture is claimed.
+- ESP32-C6 port (RISC-V RV32IMAC): hardware probe covers startup, spawn,
+  yield, context switch, preemptive tick/time slicing, delayed wake, queues,
+  notifications, event groups, stream/message buffers, software timers,
+  critical sections, and a 180 s smoke run at 1000 Hz (20/20 checks).
+- Coverage caveat: verified on ESP32-S3 (Xtensa LX7) and ESP32-C6 (RISC-V
+  RV32IMAC) only. ESP32-C6 wake was tested from a software-timer callback, not
+  a separate hardware peripheral ISR. No other board or architecture is claimed.
 
 ## Gate
 

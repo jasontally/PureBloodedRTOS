@@ -98,9 +98,9 @@
 <text x="794" y="374.0" font-family="OpenMono" font-weight="700" font-size="11.5" fill="#ff6b78">kernel  </text>
 <text x="849.2" y="374.0" font-family="OpenMono" font-weight="400" font-size="11.5" fill="#ddd5c8">scheduler · SMP · queues · timers</text>
 <text x="794" y="392.5" font-family="OpenMono" font-weight="700" font-size="11.5" fill="#ff6b78">ports  </text>
-<text x="842.3" y="392.5" font-family="OpenMono" font-weight="400" font-size="11.5" fill="#ddd5c8">host sim · ESP32-S3 (verified)</text>
+<text x="842.3" y="392.5" font-family="OpenMono" font-weight="400" font-size="11.5" fill="#ddd5c8">host sim · ESP32-S3 · ESP32-C6</text>
 <text x="794" y="411.0" font-family="OpenMono" font-weight="700" font-size="11.5" fill="#ff6b78">       </text>
-<text x="842.3" y="411.0" font-family="OpenMono" font-weight="400" font-size="11.5" fill="#ddd5c8">ESP32-C6 (in progress)</text>
+<text x="842.3" y="411.0" font-family="OpenMono" font-weight="400" font-size="11.5" fill="#ddd5c8">both hardware ports verified</text>
 <text x="794" y="429.5" font-family="OpenMono" font-weight="700" font-size="11.5" fill="#ff6b78">deps  </text>
 <text x="835.4" y="429.5" font-family="OpenMono" font-weight="400" font-size="11.5" fill="#ddd5c8">no package dependencies; compiler prims</text>
 <text x="794" y="448.0" font-family="OpenMono" font-weight="700" font-size="11.5" fill="#ff6b78">used  </text>

@@ -69,8 +69,9 @@ their negative impact.
    on core 1, and cross-core yield kicks against `std.port`; these paths are
    verified on ESP32-S3 hardware. Hardware-only FreeRTOS tests
    (FPU/PIE/DSP/watchpoints/spinlock timing/tickless idle) are not claimed as
-   ported. Platform coverage caveat: tested on ESP32-S3 (Xtensa LX7) only;
-   ESP32-C6 (RISC-V) support and testing is in progress.
+   ported. Platform coverage: ESP32-S3 (Xtensa LX7) and ESP32-C6 (single-core
+   RISC-V RV32IMAC) are verified on hardware; no other boards or architectures
+   are claimed.
 
 6. **Typed queues instead of raw byte buffers.** (Type and memory safety.)
    Blood is statically typed and has no untyped memory copy/void pointer.
@@ -207,12 +208,13 @@ their negative impact.
 
 ## Caveats (most impactful first)
 
-1. **Platform coverage is ESP32-S3 (Xtensa LX7) only today.** The kernel,
-   ESP32-S3 port, and integrated platform are verified on the
-   Waveshare ESP32-S3-Touch-LCD-1.85C board (dual-core Xtensa LX7). Support
-   and testing for ESP32-C6 (single-core 32-bit RISC-V, RV32IMAC) is in
-   progress. Do not assume other ESP32 variants or RISC-V boards are verified
-   yet.
+1. **Platform coverage is ESP32-S3 and ESP32-C6 today.** The kernel and ports
+   are verified on the Waveshare ESP32-S3-Touch-LCD-1.85C board (dual-core
+   Xtensa LX7) and the Waveshare ESP32-C6-Touch-AMOLED-1.8 V2 board
+   (single-core 32-bit RISC-V, RV32IMAC). The C6 probe runs single-core with
+   timers enabled and wakes from a timer daemon callback, not a separate
+   hardware peripheral ISR path. Do not assume other ESP32 variants or RISC-V
+   boards are verified.
 
 2. **Function pointers for callbacks are captureless.** (API ergonomics.)
    Blood stored function values (`fn(...)`) cannot capture outer state. Task

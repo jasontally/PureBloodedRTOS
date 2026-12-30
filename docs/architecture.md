@@ -39,9 +39,9 @@ plus the ESP-IDF wrapper in [components/freertos](https://github.com/espressif/e
      (dual-core support, stack word size). Register/timer/MMIO, interrupt, and
      context-switch support live behind `std.port` in the compiler runtime,
      pure Blood with no C, assembly, or FFI shim. Verified on ESP32-S3
-     hardware; ESP32-C6 (RISC-V) needs `std.port` compiler runtime support and
-     a target description, then reuses `port/common.blood`; see
-     [gaps.md](gaps.md) and [port.md](port.md).
+     hardware; the ESP32-C6 (RISC-V) target uses the same shared port with
+     `port/esp32c6.blood` target facts and a SYSTIMER/PLIC interrupt tick,
+     verified on C6 hardware; see [gaps.md](gaps.md) and [port.md](port.md).
 
 ## Kernel ownership model
 

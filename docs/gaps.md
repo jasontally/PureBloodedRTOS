@@ -1,10 +1,11 @@
-# Pure-Blood ESP32-S3 port status and gaps
+# Pure-Blood ESP32-S3 and ESP32-C6 port status and gaps
 
-The kernel core is pure Blood and target-independent. The ESP32-S3 port in
-`port/esp32s3.blood` implements the port contract against the pure-Blood
-target interface (`std.target`, `std.port`, `@section`), with no C, assembly,
-FFI, or hand-written shims. Verified on ESP32-S3 (Xtensa LX7) hardware;
-ESP32-C6 (RISC-V) support and testing is in progress.
+The kernel core is pure Blood and target-independent. The port implementation
+is shared in `port/common.blood`; `port/esp32s3.blood` and
+`port/esp32c6.blood` supply target facts. Both ports use the pure-Blood target
+interface (`std.target`, `std.port`, `@section`), with no C, assembly, FFI, or
+hand-written shims. Verified on ESP32-S3 (Xtensa LX7) and ESP32-C6 (RISC-V
+RV32IMAC) hardware.
 
 ## Landed by Blood target support
 
@@ -21,10 +22,14 @@ ESP32-C6 (RISC-V) support and testing is in progress.
   values including captureless `fn` fields, up to 32 independent slots),
   IRQ registration/enable/disable/clear, `tick_timer_start`/`stop`,
   `send_crosscore_yield`, and `register_crosscore_handler`.
-- `port/esp32s3.blood` type-checks with the target compiler and sealed std
-  store, including the cross-core spinlock (`std.sync.Atomic<u32>` in the
-  root), task start/delete/reap, tick/cross-core ISRs, and blocking wrappers
-  for queues, event groups, stream/message buffers, notifications, and timers.
+- `port/esp32s3.blood` and `port/esp32c6.blood` type-check with the target
+  compiler and sealed std store, including the cross-core spinlock
+  (`std.sync.Atomic<u32>` in the root), task start/delete/reap, tick/cross-core
+  ISRs, and blocking wrappers for queues, event groups, stream/message buffers,
+  notifications, and timers.
+- ESP32-C6 uses SYSTIMER target0 interrupts routed through PLIC CPU line 2 by
+  `std.port.tick_timer_start`, with a preemptive switch at ISR exit. No
+  cooperative polling is used.
 
 ## Verification status
 
@@ -35,19 +40,37 @@ spinlock, self-IPI and cross-core IRQ delivery, and concurrent dual-core SMP
 scheduling. Check, lint, host tests, ELF, and staticlib builds pass with the
 target compiler.
 
+Verified on the ESP32-C6 (RISC-V RV32IMAC) board with the interrupt-driven
+SYSTIMER/PLIC tick, `number_of_cores=1`, timers enabled, 1000 Hz tick, and six
+software-timer slots: 20 of 20 probe checks passed, with no panic, backtrace,
+watchdog, or reset. The probe covered startup/yield/context switch, preemptive
+time slicing, a delayed higher-priority wake, queues (foreground blocking
+receive, cross-task send wake, tick timeout, non-blocking full/empty), task
+notifications (task wake, timeout, wake from a timer callback), event groups
+(mask completion and timeout), stream and message buffers (trigger level, timeout,
+blocking receive), software timers (one-shot callback outside the lock,
+periodic/stop, reset, blocking command queue), tick delivery under a critical
+section, and a 180 s smoke run at 1000 Hz (90,000/90,000/180 loop counts,
+181,984 ticks, no panic). Host gates with the same compiler: 91/91 tests,
+check ok, lint 0. Evidence:
+[`PureBloodedESP32C6/docs/reviews/c6-rtos-probe.md`](https://github.com/jasontally/PureBloodedESP32C6/blob/master/docs/reviews/c6-rtos-probe.md).
+
 ## Remaining gaps
 
 1. **Release/upstream:** no released compiler has `std.port`, `std.target`,
-   `@section`, and the `esp32s3` target yet. They are published on the public
-   fork [jasontally/blood](https://github.com/jasontally/blood), branch
-   `pureblooded-target` (based on Blood v0.0.26). `package.blood` loads
-   `port/` unconditionally, so device builds need a compiler built from that
-   branch and its sealed std store until those primitives reach a release.
-2. **ESP32-C6 (RISC-V):** support and testing is in progress. No ESP32-C6
-   build or hardware result is claimed yet.
-3. **Other targets and boards:** not tested; only the Waveshare
-   ESP32-S3-Touch-LCD-1.85C board with ESP32-S3 (dual-core Xtensa LX7) is
-   verified.
+   `@section`, or the ESP32 targets yet. They are published on the public fork
+   [jasontally/blood](https://github.com/jasontally/blood): branch
+   `pureblooded-target` for `esp32s3`, and branch `riscv-port` for
+   `riscv32imac`/`riscv32imafc`. `package.blood` loads `port/` unconditionally,
+   so device builds need a compiler built from the matching branch and its
+   sealed std store until those primitives reach a release.
+2. **ESP32-C6 coverage limits:** the probe ran single-core with timers enabled
+   and exercised wake from a software-timer callback (timer daemon task). It
+   did not route a separate hardware peripheral ISR wake path. Only the
+   Waveshare ESP32-C6-Touch-AMOLED-1.8 (V2) board is verified.
+3. **Other targets and boards:** not tested; the verified boards are the
+   Waveshare ESP32-S3-Touch-LCD-1.85C (ESP32-S3, dual-core Xtensa LX7) and
+   Waveshare ESP32-C6-Touch-AMOLED-1.8 V2 (ESP32-C6, RISC-V RV32IMAC).
 4. **Hardware-only FreeRTOS tests:** FPU/PIE/DSP/watchpoints, spinlock timing,
    and tickless idle tests are not ported or claimed.
 
