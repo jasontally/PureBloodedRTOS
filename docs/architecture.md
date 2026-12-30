@@ -181,7 +181,9 @@ interrupt yield, and spinlock/critical-section nesting. The pure-Blood port
 uses Blood compiler/std primitives for interrupt save/restore, special
 registers, context create/switch, vectors, and ISA/tick/cross-core dispatch;
 no C, assembly, or FFI shim is used. It is verified on ESP32-S3 (Xtensa LX7)
-hardware; ESP32-C6 (RISC-V) support and testing is in progress. See
+hardware; the ESP32-C6 (RISC-V) direct-switch port uses a SYSTIMER
+target0/PLIC interrupt tick with preemptive switch at ISR exit and is verified
+on C6 hardware. See
 [port.md](port.md) for the design and verification summary and
 [gaps.md](gaps.md) for remaining gaps.
 

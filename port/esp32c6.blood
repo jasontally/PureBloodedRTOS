@@ -1,49 +1,10 @@
-// ESP32-C6 cooperative tick and target facts for the shared RTOS port.
-//
-// Until C6 PLIC/SYSTIMER interrupt delivery is wired, the C6 target provides a
-// pure-Blood SYSTIMER tick that the idle and timer task loops poll. Direct
-// context switching, kernel scheduling, spawn, yield, delay and timers run on
-// the same shared port/kernel code; only tick delivery is cooperative.
+// ESP32-C6 target facts for the shared RTOS port: single-core direct-switch
+// target. Tick delivery is a SYSTIMER target0 interrupt routed through PLIC
+// CPU line 2 by std.port.tick_timer_start; no cooperative polling is used.
 namespace purebloodedrtos
-
-pub const C6_SYSTIMER_BASE: u64 = 0x6000_A000u64
-pub const C6_SYSTIMER_CONF_REG: u64 = C6_SYSTIMER_BASE + 0x0u64
-pub const C6_SYSTIMER_UNIT0_OP_REG: u64 = C6_SYSTIMER_BASE + 0x4u64
-pub const C6_SYSTIMER_UNIT0_VALUE_HI_REG: u64 = C6_SYSTIMER_BASE + 0x40u64
-pub const C6_SYSTIMER_UNIT0_VALUE_LO_REG: u64 = C6_SYSTIMER_BASE + 0x44u64
-pub const C6_SYSTIMER_VALUE_HI_MASK: u32 = 0x000F_FFFFu32
-pub const C6_SYSTIMER_HZ: u64 = 16_000_000u64
 
 /// True on Xtensa syscall-switch targets (ESP32-S3 dual core); false on
 /// direct-switch targets (ESP32-C6 single core).
 pub fn port_dual_core() -> bool {
     std.target.special_read(.PortMode) == 0u32
-}
-
-pub fn c6_systimer_init() {
-    let bits: u32 = (1u32 << 30u32) | (1u32 << 31u32)
-    let conf = std.hw.mmio_read32(C6_SYSTIMER_CONF_REG)
-    std.hw.mmio_write32(C6_SYSTIMER_CONF_REG, conf | bits)
-}
-
-pub fn c6_systimer_ticks() -> u64 {
-    std.hw.mmio_write32(C6_SYSTIMER_UNIT0_OP_REG, 1u32 << 30u32)
-    let polls: u32 = 0u32
-    while polls < 100_000u32 {
-        if (std.hw.mmio_read32(C6_SYSTIMER_UNIT0_OP_REG) & (1u32 << 29u32)) != 0u32 { break }
-        polls += 1u32
-    }
-    let tries: u32 = 0u32
-    while tries < 8u32 {
-        let lo = std.hw.mmio_read32(C6_SYSTIMER_UNIT0_VALUE_LO_REG)
-        let hi = std.hw.mmio_read32(C6_SYSTIMER_UNIT0_VALUE_HI_REG) & C6_SYSTIMER_VALUE_HI_MASK
-        let lo2 = std.hw.mmio_read32(C6_SYSTIMER_UNIT0_VALUE_LO_REG)
-        if lo == lo2 {
-            return (hi.to_u64() << 32u64) | lo.to_u64()
-        }
-        tries += 1u32
-    }
-    let lo = std.hw.mmio_read32(C6_SYSTIMER_UNIT0_VALUE_LO_REG)
-    let hi = std.hw.mmio_read32(C6_SYSTIMER_UNIT0_VALUE_HI_REG) & C6_SYSTIMER_VALUE_HI_MASK
-    (hi.to_u64() << 32u64) | lo.to_u64()
 }

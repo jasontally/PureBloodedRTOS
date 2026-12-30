@@ -41,8 +41,6 @@ pub struct RtosState {
     started: bool,
     secondary_started: u32,
     tick_hz: u32,
-    coop_period: u64,
-    coop_next: u64,
     timer_task: u32,
     zombies: Vec<Zombie>,
     lock: std.sync.Atomic<u32>,
@@ -103,8 +101,6 @@ pub fn init(config: Config) -> () {
         started: false,
         secondary_started: 0,
         tick_hz: 1000,
-        coop_period: 0u64,
-        coop_next: 0u64,
         timer_task: 0,
         zombies: zombies,
         lock: std.sync.Atomic.new<u32>(0u32),
@@ -485,31 +481,10 @@ priv fn user_task_entry(param: u32) {
     halt()
 }
 
-/// Cooperative C6 tick delivery: called from idle/timer loops. When the
-/// SYSTIMER period elapses, run the normal tick ISR body; direct-switch
-/// targets context-switch from there because in_isr() is false. Ceiling: a
-/// task that never blocks or yields starves tick delivery until the next
-/// idle/timer loop pass; replace with SYSTIMER/PLIC interrupt ticks later.
-priv fn coop_tick_poll() {
-    if port_dual_core() { return }
-    let due = borrow_rtos(|mut st| -> bool {
-        if st.coop_period == 0u64 { return false }
-        let now = c6_systimer_ticks()
-        if now >= st.coop_next {
-            st.coop_next = st.coop_next + st.coop_period
-            if now > st.coop_next + st.coop_period { st.coop_next = now + st.coop_period }
-            return true
-        }
-        false
-    })
-    if due { tick_isr() }
-}
-
 @section(".iram1.text")
 priv fn idle_task_entry(_arg: u32) {
     after_switch()
     while true {
-        coop_tick_poll()
         // Reap terminated tasks and resolve the idle hook under the lock.
         let irq = std.port.interrupt_save()
         port_lock()
@@ -559,7 +534,6 @@ priv fn idle_task_entry(_arg: u32) {
 priv fn timer_task_entry(_arg: u32) {
     after_switch()
     while true {
-        coop_tick_poll()
         // Process due timers/commands under the lock; callbacks are deferred.
         let irq = std.port.interrupt_save()
         port_lock()
@@ -699,19 +673,11 @@ pub fn start(hz: u32) -> () {
         return
     }
     let core = std.port.core_id()
+    assert hz > 0u32
     if port_dual_core() {
         std.port.register_crosscore_handler(crosscore_isr)
-        assert std.port.tick_timer_start(core, hz, tick_isr)
-    } else {
-        assert hz > 0u32
-        c6_systimer_init()
-        let period = C6_SYSTIMER_HZ / hz.to_u64()
-        assert period > 0u64
-        borrow_rtos(|mut st| {
-            st.coop_period = period
-            st.coop_next = c6_systimer_ticks() + period
-        })
     }
+    assert std.port.tick_timer_start(core, hz, tick_isr)
     let next = borrow_rtos(|mut st| -> Option<std.port.ContextId> {
         st.kernel.set_active_core(core)
         select_initial_locked(mut st, core)

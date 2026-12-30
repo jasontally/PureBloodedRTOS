@@ -8,7 +8,9 @@ is the ESP32-S3 target description (`PORT_DUAL_CORE = true`,
 kernel/port fixes, not a copy of the port. `blood check` and `blood lint` pass
 with `port/` loaded, and `blood build --target esp32s3` builds both ELF and
 `--emit staticlib` port probes. Verified on ESP32-S3 (Xtensa LX7) hardware,
-including dual-core SMP; ESP32-C6 (RISC-V) support and testing is in progress.
+including dual-core SMP; the ESP32-C6 (RISC-V) single-core direct-switch port
+uses a SYSTIMER target0 periodic interrupt routed to PLIC CPU line 2, with
+preemptive context switch at ISR exit, and is verified on C6 hardware.
 
 The port is pure Blood and uses no C, assembly, FFI, or hand-written shims.
 
