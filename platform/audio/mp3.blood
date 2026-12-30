@@ -1,0 +1,253 @@
+/// Pure-Blood MP3 (MPEG-1 Layer III) frame header, side-info, and file summary
+/// parser for the first decoder stage. PCM/Huffman/synthesis decoding is the
+/// documented next step; this parser validates frames and exposes Granule
+/// side-info fields needed by the decoder.
+namespace audio
+
+pub const MP3_SIDE_INFO_MONO: u64 = 17u64
+pub const MP3_SIDE_INFO_STEREO: u64 = 32u64
+
+@derive(Copy, Eq, Show)
+pub struct Mp3Header {
+    pub protection_absent: bool,
+    pub bitrate_kbps: u16,
+    pub sample_rate: u32,
+    pub padding: bool,
+    pub channel_mode: u8,
+    pub channels: u8,
+    pub frame_len: u32,
+    pub side_info_len: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Mp3SideInfo {
+    pub main_data_begin: u16,
+    pub private_bits: u8,
+    pub first_part2_3_length: u16,
+    pub first_big_values: u16,
+    pub first_global_gain: u8,
+    pub first_block_type: u8,
+    pub total_big_values: u32,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Mp3Summary {
+    pub data_offset: u64,
+    pub total_bytes: u64,
+    pub frame_count: u32,
+    pub bitrate_kbps: u16,
+    pub sample_rate: u32,
+    pub channels: u8,
+    pub first_main_data_begin: u16,
+    pub first_part2_3_length: u16,
+    pub first_big_values: u16,
+    pub total_big_values: u32,
+}
+
+/// Returns offset after an ID3v2 tag at file start (syncsafe size; optional
+/// footer flag adds 10 bytes), or 0 if no ID3v2 header. Rejects truncated tags.
+pub fn id3v2_offset(data: [u8]) -> Option<u64> {
+    if data.len() < 10u64 { return .Some(0u64) }
+    if data[0u64] != 'I' || data[1u64] != 'D' || data[2u64] != '3' { return .Some(0u64) }
+    if (data[6u64] & 0x80u8) != 0u8 || (data[7u64] & 0x80u8) != 0u8 || (data[8u64] & 0x80u8) != 0u8 || (data[9u64] & 0x80u8) != 0u8 { return .None }
+    let size: u64 = (data[6u64].to_u64() << 21u64) | (data[7u64].to_u64() << 14u64)
+        | (data[8u64].to_u64() << 7u64) | data[9u64].to_u64()
+    let footer: u64 = if (data[5u64] & 0x10u8) != 0u8 { 10u64 } else { 0u64 }
+    let total: u64 = 10u64 + size + footer
+    if data.len() < total { return .None }
+    .Some(total)
+}
+
+/// Parses a 4-byte MPEG-1 Layer III frame header (sync 0x7FF, version 3,
+/// layer 1, valid bitrate index 1..14, sample rate 44100/48000/32000, mono or
+/// stereo). Frame length = 144*bitrate*1000/sample_rate + padding. MPEG-2/2.5
+/// and other layers are rejected as a documented ceiling.
+pub fn parse_header(data: [u8]) -> Option<Mp3Header> {
+    if data.len() < 4u64 { return .None }
+    let h: u32 = (data[0u64].to_u32() << 24u32) | (data[1u64].to_u32() << 16u32)
+        | (data[2u64].to_u32() << 8u32) | data[3u64].to_u32()
+    if ((h >> 21u32) & 0x7FFu32) != 0x7FFu32 { return .None }
+    let ver: u32 = (h >> 19u32) & 3u32
+    let layer: u32 = (h >> 17u32) & 3u32
+    if ver != 3u32 || layer != 1u32 { return .None }
+    let prot: u32 = (h >> 16u32) & 1u32
+    let br: u32 = (h >> 12u32) & 15u32
+    let sr: u32 = (h >> 10u32) & 3u32
+    if br == 0u32 || br == 15u32 || sr == 3u32 { return .None }
+    let bitrate: u32 = match br {
+        1u32 => 32u32, 2u32 => 40u32, 3u32 => 48u32, 4u32 => 56u32, 5u32 => 64u32, 6u32 => 80u32,
+        7u32 => 96u32, 8u32 => 112u32, 9u32 => 128u32, 10u32 => 160u32, 11u32 => 192u32,
+        12u32 => 224u32, 13u32 => 256u32, _ => 320u32,
+    }
+    let rate: u32 = match sr { 0u32 => 44100u32, 1u32 => 48000u32, _ => 32000u32 }
+    let pad: u32 = (h >> 9u32) & 1u32
+    let mode: u32 = (h >> 6u32) & 3u32
+    let channels: u8 = if mode == 3u32 { 1u8 } else { 2u8 }
+    let flen: u32 = (144u32 * bitrate * 1000u32 / rate) + pad
+    .Some(Mp3Header {
+        protection_absent: prot != 0u32, bitrate_kbps: bitrate.to_u16(),
+        sample_rate: rate, padding: pad != 0u32, channel_mode: mode.to_u8(),
+        channels: channels, frame_len: flen,
+        side_info_len: if channels == 1u8 { MP3_SIDE_INFO_MONO } else { MP3_SIDE_INFO_STEREO },
+    })
+}
+
+priv fn read_bits(data: [u8], start_bit: u64, count: u32) -> u32 {
+    let v: u32 = 0u32
+    let i: u32 = 0u32
+    while i < count {
+        let bitpos: u64 = start_bit + i.to_u64()
+        let byte = data[(bitpos >> 3u64)]
+        let bit: u32 = (byte.to_u32() >> (7u32 - ((bitpos & 7u64).to_u32()))) & 1u32
+        v = (v << 1u32) | bit
+        i += 1u32
+    }
+    v
+}
+
+/// Parses MPEG-1 Layer III side info at offset 4 (or 6 with CRC) from a frame
+/// starting at data[0]. Returns main_data_begin, private bits, first
+/// granule/channel fields, and sum of big_values over both granules/channels.
+/// Rejects short frames, bad header, window-switching reserved block_type 0,
+/// or missing side bytes.
+pub fn parse_side_info(data: [u8], hdr: Mp3Header) -> Option<Mp3SideInfo> {
+    let off: u64 = if hdr.protection_absent { 4u64 } else { 6u64 }
+    if hdr.frame_len.to_u64() < off + hdr.side_info_len { return .None }
+    if data.len() < off + hdr.side_info_len { return .None }
+    let base: u64 = off * 8u64
+    let mdb: u16 = read_bits(data, base, 9u32).to_u16()
+    let priv_count: u32 = if hdr.channels == 1u8 { 5u32 } else { 3u32 }
+    let priv_bits: u8 = read_bits(data, base + 9u64, priv_count).to_u8()
+    let pos: u64 = base + 9u64 + priv_count.to_u64() + 4u64 * hdr.channels.to_u64()
+    let first_p23: u16 = 0u16
+    let first_bv: u16 = 0u16
+    let first_gg: u8 = 0u8
+    let first_bt: u8 = 0u8
+    let total_bv: u32 = 0u32
+    let g: u32 = 0u32
+    while g < 2u32 {
+        let c: u32 = 0u32
+        while c < hdr.channels.to_u32() {
+            if pos + 59u64 > base + hdr.side_info_len * 8u64 { return .None }
+            let p23 = read_bits(data, pos, 12u32)
+            let bv = read_bits(data, pos + 12u64, 9u32)
+            let gg = read_bits(data, pos + 21u64, 8u32)
+            let _scf = read_bits(data, pos + 29u64, 4u32)
+            let ws = read_bits(data, pos + 33u64, 1u32)
+            let cur: u64 = pos + 34u64
+            let bt: u32 = 0u32
+            if ws != 0u32 {
+                bt = read_bits(data, cur, 2u32)
+                if bt == 0u32 { return .None }
+                let _mixed = read_bits(data, cur + 2u64, 1u32)
+                let _t0 = read_bits(data, cur + 3u64, 5u32)
+                let _t1 = read_bits(data, cur + 8u64, 5u32)
+                let _sb0 = read_bits(data, cur + 13u64, 3u32)
+                let _sb1 = read_bits(data, cur + 16u64, 3u32)
+                let _sb2 = read_bits(data, cur + 19u64, 3u32)
+                cur += 22u64
+            } else {
+                let _t0 = read_bits(data, cur, 5u32)
+                let _t1 = read_bits(data, cur + 5u64, 5u32)
+                let _t2 = read_bits(data, cur + 10u64, 5u32)
+                let _r0 = read_bits(data, cur + 15u64, 4u32)
+                let _r1 = read_bits(data, cur + 19u64, 3u32)
+                cur += 22u64
+            }
+            let _preflag = read_bits(data, cur, 1u32)
+            cur += 3u64
+            if g == 0u32 && c == 0u32 {
+                first_p23 = p23.to_u16()
+                first_bv = bv.to_u16()
+                first_gg = gg.to_u8()
+                first_bt = bt.to_u8()
+            }
+            total_bv += bv
+            pos = cur
+            c += 1u32
+        }
+        g += 1u32
+    }
+    .Some(Mp3SideInfo {
+        main_data_begin: mdb, private_bits: priv_bits,
+        first_part2_3_length: first_p23, first_big_values: first_bv,
+        first_global_gain: first_gg, first_block_type: first_bt,
+        total_big_values: total_bv,
+    })
+}
+
+/// Scans all frames in an MP3 file after optional ID3v2 and returns summary
+/// metadata. Requires at least one frame, exact end on frame boundary, and
+/// consistent sample rate/channels across frames; rejects bad sync/headers or
+/// inconsistent format.
+pub fn summarize_mp3(data: [u8]) -> Option<Mp3Summary> {
+    let start = id3v2_offset(data) ?? return .None
+    if start >= data.len() { return .None }
+    let off: u64 = start
+    let count: u32 = 0u32
+    let total_bv: u32 = 0u32
+    let first_mdb: u16 = 0u16
+    let first_p23: u16 = 0u16
+    let first_bv: u16 = 0u16
+    let bitrate: u16 = 0u16
+    let rate: u32 = 0u32
+    let channels: u8 = 0u8
+    while off < data.len() {
+        let hdr = parse_header(data[off..]) ?? return .None
+        let si = parse_side_info(data[off..], hdr) ?? return .None
+        if count == 0u32 {
+            bitrate = hdr.bitrate_kbps
+            rate = hdr.sample_rate
+            channels = hdr.channels
+            first_mdb = si.main_data_begin
+            first_p23 = si.first_part2_3_length
+            first_bv = si.first_big_values
+        } else if hdr.sample_rate != rate || hdr.channels != channels {
+            return .None
+        }
+        total_bv += si.total_big_values
+        off += hdr.frame_len.to_u64()
+        count += 1u32
+    }
+    if off != data.len() || count == 0u32 { return .None }
+    .Some(Mp3Summary {
+        data_offset: start, total_bytes: data.len(), frame_count: count,
+        bitrate_kbps: bitrate, sample_rate: rate, channels: channels,
+        first_main_data_begin: first_mdb, first_part2_3_length: first_p23,
+        first_big_values: first_bv, total_big_values: total_bv,
+    })
+}
+
+test "MP3 header/side-info and summary with synthetic MPEG1 Layer III frame" {
+    let f: [u8; 384] = [0u8; 384]
+    f[0u64] = 0xFFu8; f[1u64] = 0xFBu8; f[2u64] = 0x94u8; f[3u64] = 0xC4u8
+    let h = parse_header(f[0..4u64]) ?? return
+    assert h.bitrate_kbps == 128u16 && h.sample_rate == 48000u32 && h.channels == 1u8
+    assert h.frame_len == 384u32 && h.side_info_len == 17u64 && h.protection_absent
+    let si = parse_side_info(f[0..384u64], h) ?? return
+    assert si.main_data_begin == 0u16 && si.first_part2_3_length == 0u16 && si.total_big_values == 0u32
+    let sum = summarize_mp3(f[0..384u64]) ?? return
+    assert sum.frame_count == 1u32 && sum.total_bytes == 384u64 && sum.data_offset == 0u64
+    assert sum.sample_rate == 48000u32 && sum.channels == 1u8
+    f[1u64] = 0x00u8
+    assert parse_header(f[0..4u64]) is .None
+    let short: [u8; 3] = [0xFFu8, 0xFBu8, 0x90u8]
+    assert parse_header(short[0..3u64]) is .None
+    let fake_id3: [u8; 10] = ['I', 'D', '3', 4u8, 0u8, 0u8, 0u8, 0u8, 0u8, 10u8]
+    assert id3v2_offset(fake_id3[0..10u64]) is .None
+    // Non-zero granule fields after 9+5+4=18 bit mono side-info header.
+    let nz: [u8; 384] = [0u8; 384]
+    nz[0u64] = 0xFFu8; nz[1u64] = 0xFBu8; nz[2u64] = 0x94u8; nz[3u64] = 0xC4u8
+    nz[6u64] = 0x04u8; nz[7u64] = 0x8Cu8; nz[8u64] = 0x2Bu8; nz[9u64] = 0x90u8
+    let nh = parse_header(nz[0..4u64]) ?? return
+    let ns = parse_side_info(nz[0..384u64], nh) ?? return
+    assert ns.main_data_begin == 0u16 && ns.first_part2_3_length == 291u16
+    assert ns.first_big_values == 21u16 && ns.first_global_gain == 200u8
+    assert ns.first_block_type == 0u8 && ns.total_big_values == 21u32
+    // ID3v2 tag with footer flag 0x10: size10 + header10 + footer10 = 30.
+    let ft: [u8; 30] = ['I', 'D', '3', 4u8, 0u8, 0x10u8, 0u8, 0u8, 0u8, 10u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        '3', 'D', 'I', 4u8, 0u8, 0x10u8, 0u8, 0u8, 0u8, 10u8]
+    assert id3v2_offset(ft[0..30u64]) == Option.Some(30u64)
+    assert id3v2_offset(ft[0..29u64]) is .None
+}

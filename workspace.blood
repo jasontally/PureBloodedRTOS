@@ -6,6 +6,7 @@ Workspace {
         "platform/drivers",
         "platform/boot",
         "platform/net",
+        "platform/audio",
         "chips/esp32s3",
         "chips/esp32c6",
         "bsp/bsp",

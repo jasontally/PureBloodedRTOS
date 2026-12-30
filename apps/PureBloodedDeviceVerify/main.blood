@@ -634,6 +634,11 @@ priv fn verify_task(_arg: u32) {
         put("slaac="); put(if slaac_ok { "1" } else { "0" }); put("\r\n")
         let dhcp6_ok = net.dhcp6_self_test()
         put("dhcp6="); put(if dhcp6_ok { "1" } else { "0" }); put("\r\n")
+        let mp3_ok: bool = match audio.summarize_mp3(sweep_mp3()) {
+            Option.Some(s) => s.frame_count == 40u32 && s.total_bytes == 15380u64 && s.sample_rate == 48000u32 && s.channels == 1u8,
+            Option.None => false,
+        }
+        put("mp3="); put(if mp3_ok { "1" } else { "0" }); put("\r\n")
         // Canonical owners: esp32c6.C6_PHY_BT_FILTER_REG (0x600A0900) and
         // esp32c6.C6_PHY_RFRX_SAT_CTRL_REG (0x600A705C) in rf.blood.
         let rf_bt = soc.reg_read32(0x600A_0900u64)
