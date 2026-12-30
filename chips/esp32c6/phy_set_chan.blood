@@ -118,7 +118,8 @@ priv layer SetChanMockMmio: soc.Mmio, SetChanMock {
             if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
             if addr == C6_PHY_I2C_CTRL_REG { return 0u32 }
             if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 { return s.resp }
-            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0700_0000u32 }
+            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0701_C000u32 }
+            if addr == C6_PHY_SAR_DOUT_BASE_REG { return 0x00C8_0000u32 }
             if addr == C6_PHY_SAR_DOUT_BASE_REG + 4u64 { return 100u32 }
             0u32
         })

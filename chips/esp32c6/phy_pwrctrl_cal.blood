@@ -161,7 +161,8 @@ priv layer PwrctrlMockMmio: soc.Mmio, PwrctrlMock {
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PwrctrlMockState, u32>(state, |mut s: PwrctrlMockState| -> u32 {
             let _ = s
-            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0700_0000u32 }
+            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0701_C000u32 }
+            if addr == C6_PHY_SAR_DOUT_BASE_REG { return 0x00C8_0000u32 }
             if addr == C6_PHY_SAR_DOUT_BASE_REG + 4u64 { return 100u32 }
             if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
             0u32

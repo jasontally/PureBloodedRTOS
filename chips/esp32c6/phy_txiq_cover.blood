@@ -94,7 +94,8 @@ priv layer TxiqCoverMockMmio: soc.Mmio, TxiqCoverMock {
             if addr == C6_PHY_IQ_SWAP_REG { return s.iq }
             if addr == C6_PHY_TONE_CFG1_REG { return s.r420 }
             if addr == C6_PHY_TONE_CFG3_REG { return s.r42c }
-            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0700_0000u32 }
+            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0701_C000u32 }
+            if addr == C6_PHY_SAR_DOUT_BASE_REG { return 0x00C8_0000u32 }
             if addr == C6_PHY_SAR_DOUT_BASE_REG + 4u64 { return 100u32 }
             0u32
         })

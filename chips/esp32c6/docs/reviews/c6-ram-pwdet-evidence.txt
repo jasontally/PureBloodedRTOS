@@ -1,0 +1,158 @@
+=== libphy phy_pwdet.o .text.ram_pwdet_wait_idle ===
+phy_pwdet.o:     file format elf32-littleriscv
+Disassembly of section .text.ram_pwdet_wait_idle:
+00000000 <ram_pwdet_wait_idle>:
+   0:	600a16b7          	lui	a3,0x600a1
+   4:	471d                	li	a4,7
+00000006 <.L11>:
+   6:	8146a783          	lw	a5,-2028(a3) # 600a0814 <.L2+0x600a0792>
+   a:	83b9                	srli	a5,a5,0xe
+   c:	8b9d                	andi	a5,a5,7
+   e:	fee79ce3          	bne	a5,a4,6 <.L11>
+			e: R_RISCV_BRANCH	.L11
+  12:	8082                	ret
+=== libphy phy_pwdet.o .text.ram_pwdet_tone_start ===
+phy_pwdet.o:     file format elf32-littleriscv
+Disassembly of section .text.ram_pwdet_tone_start:
+00000000 <ram_pwdet_tone_start>:
+   0:	6000e737          	lui	a4,0x6000e
+   4:	431c                	lw	a5,0(a4)
+   6:	1141                	addi	sp,sp,-16
+   8:	200006b7          	lui	a3,0x20000
+   c:	c606                	sw	ra,12(sp)
+   e:	8fd5                	or	a5,a5,a3
+  10:	c31c                	sw	a5,0(a4)
+  12:	600a0737          	lui	a4,0x600a0
+  16:	42072783          	lw	a5,1056(a4) # 600a0420 <.L2+0x600a039e>
+  1a:	000406b7          	lui	a3,0x40
+  1e:	4505                	li	a0,1
+  20:	8fd5                	or	a5,a5,a3
+  22:	42f72023          	sw	a5,1056(a4)
+  26:	00000097          	auipc	ra,0x0
+			26: R_RISCV_CALL	ets_delay_us
+			26: R_RISCV_RELAX	*ABS*
+  2a:	000080e7          	jalr	ra # 26 <ram_pwdet_tone_start+0x26>
+  2e:	600a17b7          	lui	a5,0x600a1
+  32:	8107a703          	lw	a4,-2032(a5) # 600a0810 <.L2+0x600a078e>
+  36:	4509                	li	a0,2
+  38:	9b79                	andi	a4,a4,-2
+  3a:	80e7a823          	sw	a4,-2032(a5)
+  3e:	8107a703          	lw	a4,-2032(a5)
+  42:	00176713          	ori	a4,a4,1
+  46:	80e7a823          	sw	a4,-2032(a5)
+  4a:	00000097          	auipc	ra,0x0
+			4a: R_RISCV_CALL	ets_delay_us
+			4a: R_RISCV_RELAX	*ABS*
+  4e:	000080e7          	jalr	ra # 4a <ram_pwdet_tone_start+0x4a>
+  52:	600a16b7          	lui	a3,0x600a1
+  56:	471d                	li	a4,7
+00000058 <.L3>:
+  58:	8146a783          	lw	a5,-2028(a3) # 600a0814 <.L2+0x600a0792>
+  5c:	83b9                	srli	a5,a5,0xe
+  5e:	8b9d                	andi	a5,a5,7
+  60:	fee79ce3          	bne	a5,a4,58 <.L3>
+			60: R_RISCV_BRANCH	.L3
+  64:	000007b7          	lui	a5,0x0
+			64: R_RISCV_HI20	phy_param+0x1a1
+			64: R_RISCV_RELAX	*ABS*+0x1a1
+  68:	1a17c783          	lbu	a5,417(a5) # 1a1 <.L2+0x11f>
+			68: R_RISCV_LO12_I	phy_param+0x1a1
+			68: R_RISCV_RELAX	*ABS*+0x1a1
+  6c:	cb99                	beqz	a5,82 <.L2>
+			6c: R_RISCV_RVC_BRANCH	.L2
+  6e:	600a06b7          	lui	a3,0x600a0
+  72:	4206a783          	lw	a5,1056(a3) # 600a0420 <.L2+0x600a039e>
+  76:	fffc0737          	lui	a4,0xfffc0
+  7a:	177d                	addi	a4,a4,-1 # fffbffff <.L2+0xfffbff7d>
+  7c:	8ff9                	and	a5,a5,a4
+  7e:	42f6a023          	sw	a5,1056(a3)
+00000082 <.L2>:
+  82:	40b2                	lw	ra,12(sp)
+  84:	0141                	addi	sp,sp,16
+  86:	8082                	ret
+=== libphy phy_pwdet.o .text.ram_read_sar_dout ===
+phy_pwdet.o:     file format elf32-littleriscv
+Disassembly of section .text.ram_read_sar_dout:
+00000000 <ram_read_sar_dout>:
+   0:	600a17b7          	lui	a5,0x600a1
+   4:	6609                	lui	a2,0x2
+   6:	82478693          	addi	a3,a5,-2012 # 600a0824 <.L2+0x600a07a2>
+   a:	167d                	addi	a2,a2,-1 # 1fff <.L2+0x1f7d>
+   c:	83478713          	addi	a4,a5,-1996
+00000010 <.L14>:
+  10:	429c                	lw	a5,0(a3)
+  12:	0691                	addi	a3,a3,4
+  14:	0511                	addi	a0,a0,4
+  16:	0017d593          	srli	a1,a5,0x1
+  1a:	83c5                	srli	a5,a5,0x11
+  1c:	8df1                	and	a1,a1,a2
+  1e:	8ff1                	and	a5,a5,a2
+  20:	feb51e23          	sh	a1,-4(a0)
+  24:	fef51f23          	sh	a5,-2(a0)
+  28:	fee694e3          	bne	a3,a4,10 <.L14>
+			28: R_RISCV_BRANCH	.L14
+  2c:	8082                	ret
+=== libphy phy_init.o phy_get_romfunc_addr override stores for slots 36/40/44 ===
+			7a: R_RISCV_LO12_I	ram_pbus_xpd_tx_on
+			7a: R_RISCV_RELAX	*ABS*
+  7e:	08f52623          	sw	a5,140(a0)
+  82:	000007b7          	lui	a5,0x0
+			82: R_RISCV_HI20	ram_pwdet_tone_start
+			82: R_RISCV_RELAX	*ABS*
+  86:	00078793          	mv	a5,a5
+			86: R_RISCV_LO12_I	ram_pwdet_tone_start
+			86: R_RISCV_RELAX	*ABS*
+  8a:	d15c                	sw	a5,36(a0)
+  8c:	000007b7          	lui	a5,0x0
+			8c: R_RISCV_HI20	ram_read_sar_dout
+			8c: R_RISCV_RELAX	*ABS*
+  90:	00078793          	mv	a5,a5
+			90: R_RISCV_LO12_I	ram_read_sar_dout
+			90: R_RISCV_RELAX	*ABS*
+  94:	d55c                	sw	a5,44(a0)
+  96:	000007b7          	lui	a5,0x0
+			96: R_RISCV_HI20	ram_pwdet_wait_idle
+			96: R_RISCV_RELAX	*ABS*
+  9a:	00078793          	mv	a5,a5
+			9a: R_RISCV_LO12_I	ram_pwdet_wait_idle
+			9a: R_RISCV_RELAX	*ABS*
+  9e:	d51c                	sw	a5,40(a0)
+=== ROM get_tone_sar_dout (uses g_phyFuns slots 36 and 44, sums buf[1]) ===
+/Users/jtally/.espressif/tools/esp-rom-elfs/20260528/esp32c6_rev0_rom.elf:     file format elf32-littleriscv
+Disassembly of section .text:
+4000491c <get_tone_sar_dout>:
+4000491c:	7179                	addi	sp,sp,-48
+4000491e:	d422                	sw	s0,40(sp)
+40004920:	d226                	sw	s1,36(sp)
+40004922:	d04a                	sw	s2,32(sp)
+40004924:	ce4e                	sw	s3,28(sp)
+40004926:	d606                	sw	ra,44(sp)
+40004928:	89aa                	mv	s3,a0
+4000492a:	4481                	li	s1,0
+4000492c:	4401                	li	s0,0
+4000492e:	40880937          	lui	s2,0x40880
+40004932:	01341d63          	bne	s0,s3,4000494c <get_tone_sar_dout+0x30>
+40004936:	0284d533          	divu	a0,s1,s0
+4000493a:	50b2                	lw	ra,44(sp)
+4000493c:	5422                	lw	s0,40(sp)
+4000493e:	5492                	lw	s1,36(sp)
+40004940:	5902                	lw	s2,32(sp)
+40004942:	49f2                	lw	s3,28(sp)
+40004944:	6145                	addi	sp,sp,48
+40004946:	0542                	slli	a0,a0,0x10
+40004948:	8141                	srli	a0,a0,0x10
+4000494a:	8082                	ret
+4000494c:	a0492783          	lw	a5,-1532(s2) # 4087fa04 <rom_phyFuns>
+40004950:	0405                	addi	s0,s0,1
+40004952:	0ff47413          	zext.b	s0,s0
+40004956:	53dc                	lw	a5,36(a5)
+40004958:	9782                	jalr	a5
+4000495a:	a0492783          	lw	a5,-1532(s2)
+4000495e:	850a                	mv	a0,sp
+40004960:	57dc                	lw	a5,44(a5)
+40004962:	9782                	jalr	a5
+40004964:	00215783          	lhu	a5,2(sp)
+40004968:	94be                	add	s1,s1,a5
+4000496a:	b7e1                	j	40004932 <get_tone_sar_dout+0x16>
+=== mapping note ===
+phy_get_romfunc_addr installs g_phyFuns slot36=ram_pwdet_tone_start (offset 36), slot40=ram_pwdet_wait_idle (offset 40), slot44=ram_read_sar_dout (offset 44) after register_chipv7_phy entry; libphy calibration path therefore uses the phy_pwdet.o implementations, not standalone ROM rom_* bodies. New Blood wrappers implement libphy versions; c6_rom_get_tone_sar_dout now calls them. Test mock updates: PWDET status 0x0701C000 has bits16:14=7 and bits26:24=7; SAR word0 0x00C80000 gives high field (>>17)&0x1FFF=100 while SAR word1=100 keeps old direct-ROM read test expectation; phy_txtone_pwr expectation now includes CFG1 bit18 still set when param_1a1=0.

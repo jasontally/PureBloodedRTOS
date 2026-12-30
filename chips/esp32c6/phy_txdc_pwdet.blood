@@ -196,13 +196,14 @@ priv service TxdcPwdetMock {
 priv layer TxdcPwdetMockMmio: soc.Mmio, TxdcPwdetMock {
     let state: std.sync.Shared<std.sync.Mutex<TxdcPwdetMockState>> =
         std.sync.Shared.new_mutex<TxdcPwdetMockState>(TxdcPwdetMockState {
-            test_reg: 0u32, pwdet_status: 0x0700_0000u32, sar1: 0u32,
+            test_reg: 0u32, pwdet_status: 0x0701_C000u32, sar1: 0u32,
             tone4: 0u32, tone0: 0u32, polls: 0u32, ready_after: 0u32,
         })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<TxdcPwdetMockState, u32>(state, |mut s: TxdcPwdetMockState| -> u32 {
             if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.test_reg }
             if addr == C6_PHY_PWDET_STATUS_REG { return s.pwdet_status }
+            if addr == C6_PHY_SAR_DOUT_BASE_REG { return (s.sar1 & 0x1FFFu32) << 17u32 }
             if addr == C6_PHY_SAR_DOUT_BASE_REG + 4u64 { return s.sar1 }
             if addr == C6_PHY_TONE_CFG2_REG { return s.tone4 }
             if addr == C6_PHY_TONE_CFG1_REG { return s.tone0 }
@@ -219,7 +220,7 @@ priv layer TxdcPwdetMockMmio: soc.Mmio, TxdcPwdetMock {
     fn fence() {}
     fn reset() {
         std.sync.Shared.with_mutex<TxdcPwdetMockState, ()>(state, |mut s: TxdcPwdetMockState| {
-            s.test_reg = 0u32; s.pwdet_status = 0x0700_0000u32; s.sar1 = 0u32
+            s.test_reg = 0u32; s.pwdet_status = 0x0701_C000u32; s.sar1 = 0u32
             s.tone4 = 0u32; s.tone0 = 0u32; s.polls = 0u32; s.ready_after = 0u32
         })
     }

@@ -81,7 +81,8 @@ priv layer TxtoneMockMmio: soc.Mmio, TxtoneMock {
         std.sync.Shared.with_mutex<TxtoneMockState, u32>(state, |mut s: TxtoneMockState| -> u32 {
             if addr == C6_PHY_TONE_CFG1_REG { return s.r420 }
             if addr == C6_PHY_TONE_CFG3_REG { return s.r42c }
-            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0700_0000u32 }
+            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0701_C000u32 }
+            if addr == C6_PHY_SAR_DOUT_BASE_REG { return 0x00C8_0000u32 }
             if addr == C6_PHY_SAR_DOUT_BASE_REG + 4u64 { return 100u32 }
             0u32
         })
@@ -116,15 +117,16 @@ test "C6 ROM txtone_linear_pwr and txiq_get_mis_pwr with fake Mmio" {
         assert c6_rom_txtone_linear_pwr(50u16, 60u16, txtone_no_delay, 4u64) == .Some(18432i32)
         TxtoneMock.reset()
         assert c6_rom_txiq_get_mis_pwr(0u32, 0u32, 0u32, 50u16, 60u16, txtone_no_delay, 4u64) == .Some([18432u16, 18432u16])
-        // tone_start sets then clears bit18 of CFG1 (0x420), clearing the cfg bit18 -> 0x280000
-        assert (TxtoneMock.get(0u32) & 0x0FFF_FFFFu32) == 0x0028_0000u32
+        // libphy ram_pwdet_tone_start leaves bit18 of CFG1 (0x420) set when
+        // phy_param+0x1A1 is zero (default init flow): 0x280000 | 0x40000.
+        assert (TxtoneMock.get(0u32) & 0x0FFF_FFFFu32) == 0x002C_0000u32
         assert (TxtoneMock.get(1u32) & 3u32) == 0u32
         assert TxtoneMock.get(2u32) > 0u32
         // a0=0: hi nibble of 0x420 is unchanged (0); full final value.
-        assert TxtoneMock.get(0u32) == 0x0028_0000u32
+        assert TxtoneMock.get(0u32) == 0x002C_0000u32
         TxtoneMock.reset()
         assert c6_rom_txiq_get_mis_pwr(2u32, 0u32, 0u32, 50u16, 60u16, txtone_no_delay, 4u64) == .Some([18432u16, 18432u16])
         // a0=2: ((~2)&1)|(2<<3)=0x11 -> <<24 & 0xF0000000 = 0x10000000
-        assert TxtoneMock.get(0u32) == 0x1028_0000u32
+        assert TxtoneMock.get(0u32) == 0x102C_0000u32
     }
 }

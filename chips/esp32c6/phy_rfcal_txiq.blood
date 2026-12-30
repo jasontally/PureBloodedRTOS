@@ -127,6 +127,7 @@ priv layer RfcalTxiqMockMmio: soc.Mmio, RfcalTxiqMock {
             if addr == C6_PHY_PBUS_FORCE_MODE_REG { return s.force_mode }
             if addr == C6_PHY_PBUS_FORCE_TEST_REG { return s.force_test }
             if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.pbus_status }
+            if addr == C6_PHY_SAR_DOUT_BASE_REG { return 0x00C8_0000u32 }
             if addr == C6_PHY_SAR_DOUT_BASE_REG + 4u64 { return 100u32 }
             if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
             if addr == C6_PHY_I2C_CTRL_REG { return 0u32 }
@@ -154,7 +155,7 @@ priv layer RfcalTxiqMockMmio: soc.Mmio, RfcalTxiqMock {
     fn fence() {}
     fn reset() {
         std.sync.Shared.with_mutex<RfcalTxiqMockState, ()>(state, |mut s: RfcalTxiqMockState| {
-            s.iq = 0u32; s.r420 = 0u32; s.r42c = 0u32; s.status = 0x0700_0000u32; s.pbus_status = 0u32
+            s.iq = 0u32; s.r420 = 0u32; s.r42c = 0u32; s.status = 0x0701_C000u32; s.pbus_status = 0u32
             s.r418 = 0x0040_0000u32; s.force_mode = 0u32; s.force_test = 0u32; s.writes = 0u32; s.cmd = 0u32
         })
     }

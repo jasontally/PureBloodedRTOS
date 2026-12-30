@@ -82,8 +82,9 @@ priv layer PowerAttenMockMmio: soc.Mmio, PowerAttenMock {
     let state: std.sync.Shared<std.sync.Mutex<PowerAttenMockState>> =
         std.sync.Shared.new_mutex<PowerAttenMockState>(PowerAttenMockState { writes: 0u32 })
     fn read32(addr: u64) -> u32 {
-        if addr == C6_PHY_PWDET_STATUS_REG { return 0x0700_0000u32 }
-        if addr == C6_PHY_SAR_DOUT_BASE_REG + 4u64 { return 100u32 }
+        if addr == C6_PHY_PWDET_STATUS_REG { return 0x0701_C000u32 }
+        if addr == C6_PHY_SAR_DOUT_BASE_REG { return 0x00C8_0000u32 }
+            if addr == C6_PHY_SAR_DOUT_BASE_REG + 4u64 { return 100u32 }
         0u32
     }
     fn write32(_addr: u64, _value: u32) {

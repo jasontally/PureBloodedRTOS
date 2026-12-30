@@ -191,7 +191,8 @@ priv layer PwrctrlInitMockMmio: soc.Mmio, PwrctrlInitMock {
             if addr == C6_PHY_PBUS_FORCE_STATUS_REG { return s.pbus_status }
             if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { return s.clk1 }
             if addr == C6_PHY_TOP_REG_2C { return s.top2c }
-            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0700_0000u32 }
+            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0701_C000u32 }
+            if addr == C6_PHY_SAR_DOUT_BASE_REG { return 0x00C8_0000u32 }
             if addr == C6_PHY_SAR_DOUT_BASE_REG + 4u64 { return 100u32 }
             if addr == C6_PHY_FREQ_BUSY_REG { return 0x100u32 }
             if addr == C6_PHY_TONE_CFG0_REG { return s.tone0 }

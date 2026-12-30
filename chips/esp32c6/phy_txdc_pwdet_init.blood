@@ -127,7 +127,7 @@ priv service TxdcPwdetInitMock {
 priv layer TxdcPwdetInitMockMmio: soc.Mmio, TxdcPwdetInitMock {
     let state: std.sync.Shared<std.sync.Mutex<TxdcPwdetInitMockState>> =
         std.sync.Shared.new_mutex<TxdcPwdetInitMockState>(TxdcPwdetInitMockState {
-            test_reg: 0u32, r810: 0u32, r814: 0x0700_0000u32, r81c: 0u32, r914: 0u32,
+            test_reg: 0u32, r810: 0u32, r814: 0x0701_C000u32, r81c: 0u32, r914: 0u32,
             tone0: 0u32, tone1: 0u32, tone2: 0u32, tone3: 0u32,
         })
     fn read32(addr: u64) -> u32 {
@@ -159,7 +159,7 @@ priv layer TxdcPwdetInitMockMmio: soc.Mmio, TxdcPwdetInitMock {
     fn fence() {}
     fn reset() {
         std.sync.Shared.with_mutex<TxdcPwdetInitMockState, ()>(state, |mut s: TxdcPwdetInitMockState| {
-            s.test_reg = 0u32; s.r810 = 0u32; s.r814 = 0x0700_0000u32; s.r81c = 0u32; s.r914 = 0u32
+            s.test_reg = 0u32; s.r810 = 0u32; s.r814 = 0x0701_C000u32; s.r81c = 0u32; s.r914 = 0u32
             s.tone0 = 0u32; s.tone1 = 0u32; s.tone2 = 0u32; s.tone3 = 0u32
         })
     }

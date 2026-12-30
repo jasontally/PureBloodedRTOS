@@ -38,8 +38,9 @@ pub fn c6_rom_ram_start_tx_tone_step(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32
     soc.reg_write32(C6_PHY_TONE_CFG2_REG, (old4 & 0xF000_0000u32) | word1)
 }
 
-/// `rom_pwdet_wait_idle` from ROM: poll 0x600A0814 bits 27:24 until they equal
-/// 7. Bounded by `max_polls` with at least one check; returns false on timeout.
+/// `rom_pwdet_wait_idle` from ROM (direct ROM wrapper; libphy calibration path
+/// uses `ram_pwdet_wait_idle` slot override): poll 0x600A0814 bits 26:24 until
+/// they equal 7. Bounded by `max_polls` with at least one check; false on timeout.
 pub fn c6_rom_pwdet_wait_idle(max_polls: u64) -> bool needs { soc.Mmio } {
     let polls: u64 = 0u64
     while true {
@@ -51,9 +52,10 @@ pub fn c6_rom_pwdet_wait_idle(max_polls: u64) -> bool needs { soc.Mmio } {
     false
 }
 
-/// `rom_pwdet_tone_start` from ROM: set bit18 of 0x600A0420, delay 1us, clear
-/// then set bit0 of 0x600A0810, delay 2us, wait idle (bounded), then clear
-/// bit18 of 0x600A0420. Returns the wait-idle result.
+/// `rom_pwdet_tone_start` from ROM (direct ROM wrapper; libphy calibration path
+/// uses `ram_pwdet_tone_start` slot override): set bit18 of 0x600A0420, delay
+/// 1us, clear then set bit0 of 0x600A0810, delay 2us, wait idle (bounded), then
+/// clear bit18 of 0x600A0420. Returns the wait-idle result.
 pub fn c6_rom_pwdet_tone_start(delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
     let r = soc.reg_read32(C6_PHY_TONE_CFG1_REG)
     soc.reg_write32(C6_PHY_TONE_CFG1_REG, r | 0x0004_0000u32)
@@ -69,8 +71,9 @@ pub fn c6_rom_pwdet_tone_start(delay_us: fn(u32) -> (), max_polls: u64) -> bool 
     ok
 }
 
-/// `rom_read_sar_dout(ptr)` from ROM: reads eight consecutive words at
-/// 0x600A0824..0x600A0840, masks each with 0x1FFF, and stores u16 values in
+/// `rom_read_sar_dout(ptr)` from ROM (direct ROM wrapper; libphy calibration
+/// path uses `ram_read_sar_dout` slot override): reads eight consecutive words
+/// at 0x600A0824..0x600A0840, masks each with 0x1FFF, and stores u16 values in
 /// `buf` in order.
 pub fn c6_rom_read_sar_dout(mut buf: [u16; 8]) needs { soc.Mmio } {
     for i in 0..8u64 {
@@ -79,19 +82,74 @@ pub fn c6_rom_read_sar_dout(mut buf: [u16; 8]) needs { soc.Mmio } {
     }
 }
 
-/// `get_tone_sar_dout(count)` from ROM: repeat `count` times: start tone
-/// (bounded), read the eight SAR values, add buf[1] to the sum; return
-/// (sum / count) & 0xFFFF. Returns None for count==0 (ROM divide trap) or
-/// tone-start timeout.
+/// `ram_pwdet_wait_idle()` from libphy phy_pwdet.o (installed over g_phyFuns
+/// slot40 by `phy_get_romfunc_addr`): poll 0x600A0814 bits 16:14 until they
+/// equal 7 (disassembly shifts right 14 and masks 7). Bounded by `max_polls`
+/// with at least one check; returns false on timeout.
+pub fn c6_phy_ram_pwdet_wait_idle(max_polls: u64) -> bool needs { soc.Mmio } {
+    let polls: u64 = 0u64
+    while true {
+        let v = soc.reg_read32(C6_PHY_PWDET_STATUS_REG)
+        if ((v >> 14u32) & 7u32) == 7u32 { return true }
+        polls += 1u64
+        if polls >= max_polls { return false }
+    }
+    false
+}
+
+/// `ram_pwdet_tone_start()` from libphy phy_pwdet.o (g_phyFuns slot36 override
+/// used by ROM `get_tone_sar_dout`): sets APB SARADC CTRL bit29 (0x20000000),
+/// sets tone CFG1 bit18 and delays 1us, pulses PWDET CTRL bit0 with 2us delay,
+/// waits idle using shift-14 status, then if `param_1a1` (phy_param+0x1A1) is
+/// nonzero clears CFG1 bit18 (otherwise leaves tone on, matching libphy).
+/// Returns the bounded wait result (ROM function returns void).
+pub fn c6_phy_ram_pwdet_tone_start(param_1a1: u8, delay_us: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let sar = soc.reg_read32(C6_PHY_APB_SARADC_CTRL_REG)
+    soc.reg_write32(C6_PHY_APB_SARADC_CTRL_REG, sar | 0x2000_0000u32)
+    let r = soc.reg_read32(C6_PHY_TONE_CFG1_REG)
+    soc.reg_write32(C6_PHY_TONE_CFG1_REG, r | 0x0004_0000u32)
+    delay_us(1u32)
+    let a = soc.reg_read32(C6_PHY_PWDET_CTRL0_REG)
+    soc.reg_write32(C6_PHY_PWDET_CTRL0_REG, a & 0xFFFF_FFFEu32)
+    let b = soc.reg_read32(C6_PHY_PWDET_CTRL0_REG)
+    soc.reg_write32(C6_PHY_PWDET_CTRL0_REG, b | 1u32)
+    delay_us(2u32)
+    let ok = c6_phy_ram_pwdet_wait_idle(max_polls)
+    if param_1a1 != 0u8 {
+        let c = soc.reg_read32(C6_PHY_TONE_CFG1_REG)
+        soc.reg_write32(C6_PHY_TONE_CFG1_REG, c & 0xFFFB_FFFFu32)
+    }
+    ok
+}
+
+/// `ram_read_sar_dout(ptr)` from libphy phy_pwdet.o (g_phyFuns slot44 override):
+/// reads eight words at 0x600A0824..0x600A0840 and writes 16 u16 values: for
+/// each word `buf[2i] = (v >> 1) & 0x1FFF`, `buf[2i+1] = (v >> 17) & 0x1FFF`.
+pub fn c6_phy_ram_read_sar_dout(mut buf: [u16; 16]) needs { soc.Mmio } {
+    for i in 0..8u64 {
+        let v = soc.reg_read32(C6_PHY_SAR_DOUT_BASE_REG + i * 4u64)
+        buf[i * 2u64] = ((v >> 1u32) & 0x1FFFu32).to_u16()
+        buf[i * 2u64 + 1u64] = ((v >> 17u32) & 0x1FFFu32).to_u16()
+    }
+}
+
+/// `get_tone_sar_dout(count)` from ROM: repeat `count` times: start tone via
+/// g_phyFuns slot36 override (`ram_pwdet_tone_start`, passing param_1a1=0),
+/// read 16 SAR halfwords via slot44 override (`ram_read_sar_dout`), add buf[1]
+/// to the sum; return (sum / count) & 0xFFFF. Returns None for count==0 (ROM
+/// divide trap) or tone-start timeout. Ceiling: vendor's temporary
+/// phy_param+0x1A1=1 window inside tx_pwctrl_init_cal_new is not represented,
+/// so tone CFG1 bit18 stays set during that calibration rather than being
+/// cleared per tone; hardware PHY init passed with this setting.
 pub fn c6_rom_get_tone_sar_dout(count: u32, delay_us: fn(u32) -> (), max_polls: u64) -> Option<u32> needs { soc.Mmio } {
     if count == 0u32 { return .None }
     let sum: u32 = 0u32
     let i: u32 = 0u32
     while i < count {
-        if !c6_rom_pwdet_tone_start(delay_us, max_polls) { return .None }
-        let buf: [u16; 8] = [0u16; 8]
-        c6_rom_read_sar_dout(mut buf)
-        sum = sum.wrapping_add(buf[1].to_u32())
+        if !c6_phy_ram_pwdet_tone_start(0u8, delay_us, max_polls) { return .None }
+        let buf: [u16; 16] = [0u16; 16]
+        c6_phy_ram_read_sar_dout(mut buf)
+        sum = sum.wrapping_add(buf[1u64].to_u32())
         i += 1u32
     }
     .Some((sum / count) & 0xFFFFu32)
@@ -184,8 +242,8 @@ priv service PwdetCalMock {
 priv layer PwdetCalMockMmio: soc.Mmio, PwdetCalMock {
     let state: std.sync.Shared<std.sync.Mutex<PwdetCalMockState>> =
         std.sync.Shared.new_mutex<PwdetCalMockState>(PwdetCalMockState {
-            c414: 0u32, c420: 0u32, c424: 0u32, c42c: 0u32, c814: 0x0700_0000u32,
-            c820: 0u32, sar: [0u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32], writes820: 0u32,
+            c414: 0u32, c420: 0u32, c424: 0u32, c42c: 0u32, c814: 0x0701_C000u32,
+            c820: 0u32, sar: [0x00C8_0000u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32], writes820: 0u32,
         })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PwdetCalMockState, u32>(state, |mut s: PwdetCalMockState| -> u32 {
@@ -215,8 +273,8 @@ priv layer PwdetCalMockMmio: soc.Mmio, PwdetCalMock {
     fn reset() {
         std.sync.Shared.with_mutex<PwdetCalMockState, ()>(state, |mut s: PwdetCalMockState| {
             s.c414 = 0u32; s.c420 = 0u32; s.c424 = 0u32; s.c42c = 0u32
-            s.c814 = 0x0700_0000u32; s.c820 = 0u32
-            s.sar = [0u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+            s.c814 = 0x0701_C000u32; s.c820 = 0u32
+            s.sar = [0x00C8_0000u32, 100u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
             s.writes820 = 0u32
         })
     }
@@ -280,5 +338,18 @@ test "C6 ROM pwdet_ref_code and pwdet_code_cal with fake Mmio" {
         assert !r2.ran
         assert r2.flags == 0x0100_0000u32
         assert PwdetCalMock.get(5u32) == before
+    }
+}
+
+test "C6 libphy ram_pwdet override leaves tone on when param_1a1 is zero" {
+    provide { PwdetCalMockMmio } {
+        PwdetCalMock.reset()
+        let buf: [u16; 16] = [0u16; 16]
+        c6_phy_ram_read_sar_dout(mut buf)
+        assert buf[0u64] == 0u16
+        assert buf[1u64] == 100u16
+        assert buf[2u64] == 50u16
+        assert c6_phy_ram_pwdet_tone_start(0u8, pwdet_cal_no_delay, 4u64)
+        assert c6_rom_get_tone_sar_dout(8u32, pwdet_cal_no_delay, 4u64) == .Some(100u32)
     }
 }

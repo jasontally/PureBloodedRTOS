@@ -331,7 +331,8 @@ priv layer BbInitMockMmio: soc.Mmio, BbInitMock {
             if addr == C6_PHY_APB_SARADC_CTRL_REG { return s.sar }
             if addr == C6_PHY_FREQ_CTRL_REG { return s.freq_ctrl }
             if addr == C6_PHY_FREQ_BUSY_REG { return 0x100u32 }
-            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0700_0000u32 }
+            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0701_C000u32 }
+            if addr == C6_PHY_SAR_DOUT_BASE_REG { return 0x00C8_0000u32 }
             if addr >= C6_PHY_SAR_DOUT_BASE_REG && addr < C6_PHY_SAR_DOUT_BASE_REG + 32u64 { return 100u32 }
             if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
             if addr == C6_PHY_I2C_CTRL_REG { return 0u32 }
