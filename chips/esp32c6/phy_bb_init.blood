@@ -1,0 +1,408 @@
+/// Pure-Blood ESP32-C6 `bb_init` orchestration from libphy.a phy_init.o.
+/// Runs the reviewed TX/RX calibration and baseband init wrappers in vendor
+/// order, threading the explicit `PhyParam` image instead of global storage.
+namespace esp32c6
+
+priv fn bb_get4(p: PhyParam, off: u64) -> [u16; 4] {
+    [c6_phy_param_get16(p, off), c6_phy_param_get16(p, off + 2u64),
+     c6_phy_param_get16(p, off + 4u64), c6_phy_param_get16(p, off + 6u64)]
+}
+
+priv fn bb_put4(mut p: PhyParam, off: u64, v: [u16; 4]) {
+    c6_phy_param_set16(mut p, off, v[0u64])
+    c6_phy_param_set16(mut p, off + 2u64, v[1u64])
+    c6_phy_param_set16(mut p, off + 4u64, v[2u64])
+    c6_phy_param_set16(mut p, off + 6u64, v[3u64])
+}
+
+priv fn bb_get_txdc_table(p: PhyParam) -> [[u16; 4]; 5] {
+    let t: [[u16; 4]; 5] = [[0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16]]
+    for i in 0..5u64 { t[i] = bb_get4(p, 0xA8u64 + i * 8u64) }
+    t
+}
+
+priv fn bb_put_txdc_table(mut p: PhyParam, t: [[u16; 4]; 5]) {
+    for i in 0..5u64 { bb_put4(mut p, 0xA8u64 + i * 8u64, t[i]) }
+}
+
+priv fn bb_get_dco104(p: PhyParam) -> [[u16; 4]; 5] {
+    let t: [[u16; 4]; 5] = [[0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16], [0u16, 0u16, 0u16, 0u16]]
+    for i in 0..5u64 { t[i] = bb_get4(p, 0x104u64 + i * 8u64) }
+    t
+}
+
+priv fn bb_get3u8(p: PhyParam, off: u64) -> [u8; 3] {
+    [c6_phy_param_get8(p, off), c6_phy_param_get8(p, off + 1u64), c6_phy_param_get8(p, off + 2u64)]
+}
+
+priv fn bb_put3u8(mut p: PhyParam, off: u64, v: [u8; 3]) {
+    c6_phy_param_set8(mut p, off, v[0u64])
+    c6_phy_param_set8(mut p, off + 1u64, v[1u64])
+    c6_phy_param_set8(mut p, off + 2u64, v[2u64])
+}
+
+priv fn bb_get6(p: PhyParam, off: u64) -> [u8; 6] {
+    [c6_phy_param_get8(p, off), c6_phy_param_get8(p, off + 1u64),
+     c6_phy_param_get8(p, off + 2u64), c6_phy_param_get8(p, off + 3u64),
+     c6_phy_param_get8(p, off + 4u64), c6_phy_param_get8(p, off + 5u64)]
+}
+
+priv fn bb_put6(mut p: PhyParam, off: u64, v: [u8; 6]) {
+    for i in 0..6u64 { c6_phy_param_set8(mut p, off + i, v[i]) }
+}
+
+priv fn bb_get14u16(p: PhyParam, off: u64) -> [u16; 14] {
+    let a: [u16; 14] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+    for i in 0..14u64 { a[i] = c6_phy_param_get16(p, off + i * 2u64) }
+    a
+}
+
+priv fn bb_put14u16(mut p: PhyParam, off: u64, a: [u16; 14]) {
+    for i in 0..14u64 { c6_phy_param_set16(mut p, off + i * 2u64, a[i]) }
+}
+
+priv fn bb_get16u16(p: PhyParam, off: u64) -> [u16; 16] {
+    let a: [u16; 16] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+    for i in 0..16u64 { a[i] = c6_phy_param_get16(p, off + i * 2u64) }
+    a
+}
+
+priv fn bb_put16u16(mut p: PhyParam, off: u64, a: [u16; 16]) {
+    for i in 0..16u64 { c6_phy_param_set16(mut p, off + i * 2u64, a[i]) }
+}
+
+priv fn bb_get2u16(p: PhyParam, off: u64) -> [u16; 2] {
+    [c6_phy_param_get16(p, off), c6_phy_param_get16(p, off + 2u64)]
+}
+
+priv fn bb_put2u16(mut p: PhyParam, off: u64, a: [u16; 2]) {
+    c6_phy_param_set16(mut p, off, a[0u64])
+    c6_phy_param_set16(mut p, off + 2u64, a[1u64])
+}
+
+/// `bb_init()` from phy_init.o. `st_in` is the explicit `phy_param` image.
+/// Sets APB SARADC bit 29 and frequency control bits in 0x600A00C0, then runs
+/// the TX DC/power-detect/txcap/TSENS/TX power/TX IQ calibration block when
+/// phy_param+0xA4 bit3 is clear, sets bit3, runs BT TX gain init, saves pbus
+/// registers, re-runs TSENS, runs RX IQ init, RX table init, RX saturation
+/// check, RX gain table init, RX saturation reset, `phy_reg_init`, channel 11,
+/// clears the frequency/APB control bits, and disables Wi-Fi when
+/// phy_param+0x19E is nonzero. Returns None if any bounded calibration call
+/// fails (ROM ignores return values); otherwise returns the updated image.
+pub fn c6_phy_bb_init(move st_in: PhyParam, delay_us: fn(u32) -> (), max_polls: u64) -> Option<PhyParam> needs { soc.Mmio } {
+    let st: PhyParam = st_in
+    let sar = soc.reg_read32(C6_PHY_APB_SARADC_CTRL_REG)
+    soc.reg_write32(C6_PHY_APB_SARADC_CTRL_REG, sar | 0x2000_0000u32)
+    let freq = soc.reg_read32(C6_PHY_FREQ_CTRL_REG)
+    soc.reg_write32(C6_PHY_FREQ_CTRL_REG, (freq & 0xE7FF_FFFFu32) | 0x1000_0000u32)
+    let mut_flags = c6_phy_param_get32(st, 0xA4u64)
+    if (mut_flags & 8u32) == 0u32 {
+        let t0 = bb_get_txdc_table(st)
+        let t1 = match c6_rom_txdc_cal_init_new(c6_phy_param_get16(st, 0x10u64), c6_phy_param_get8(st, 0x02u64), t0, 15u32, 0u32, 0u32, delay_us, max_polls) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        bb_put_txdc_table(mut st, t1)
+        let pwdet = c6_rom_pwdet_code_cal(c6_phy_param_get32(st, 0xA4u64), c6_phy_param_get8(st, 0x12u64), t1[0u64], c6_phy_param_get8(st, 0x02u64), delay_us, max_polls)
+        if !pwdet.ok { return .None }
+        c6_phy_param_set32(mut st, 0xA4u64, pwdet.flags)
+        c6_phy_param_set16(mut st, 0x1Au64, pwdet.ref_a)
+        c6_phy_param_set16(mut st, 0x1Cu64, pwdet.ref_b)
+        let txcap = match c6_rom_tx_cap_init_loop(c6_phy_param_get16(st, 0x10u64), c6_phy_param_get8(st, 0x02u64), c6_phy_param_get8(st, 0x51u64), [256i16, 256i16], delay_us, max_polls) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        bb_put6(mut st, 0xDCu64, [txcap.caps[0u64][0u64], txcap.caps[0u64][1u64], txcap.caps[1u64][0u64], txcap.caps[1u64][1u64], txcap.caps[2u64][0u64], txcap.caps[2u64][1u64]])
+        let ts1 = match c6_tsens_temp_read_new(max_polls) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        c6_phy_param_set16(mut st, 0x00u64, (ts1.temp.to_u32() & 0xFFFFu32).to_u16())
+        c6_phy_param_set8(mut st, 0x16u64, (ts1.index & 0xFFu32).to_u8())
+        let pwr = match c6_rom_tx_pwctrl_init_new(
+                c6_phy_param_get32(st, 0xA4u64), c6_phy_param_get8(st, 0x02u64),
+                c6_phy_param_get8(st, 0x12u64), t1[0u64],
+                c6_phy_param_get8(st, 0x03u64), c6_phy_param_get8(st, 0x2Bu64),
+                c6_phy_param_get8(st, 0x51u64), c6_phy_param_get16(st, 0x0Eu64),
+                c6_phy_param_get16(st, 0x10u64), c6_phy_param_get8(st, 0x18u64).to_i8(),
+                bb_get6(st, 0xDCu64), bb_get3u8(st, 0xF1u64),
+                c6_phy_param_get8(st, 0xF4u64), bb_get3u8(st, 0xF7u64),
+                delay_us, max_polls) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        c6_phy_param_set32(mut st, 0xA4u64, pwr.flags)
+        if pwr.ran {
+            c6_phy_param_set16(mut st, 0x1Au64, pwr.refs[0u64])
+            c6_phy_param_set16(mut st, 0x1Cu64, pwr.refs[1u64])
+            bb_put3u8(mut st, 0xF1u64, pwr.cal.s1)
+            c6_phy_param_set8(mut st, 0xF4u64, pwr.cal.out_s8)
+            bb_put3u8(mut st, 0xF7u64, pwr.cal.workspace)
+            c6_phy_param_set8(mut st, 0x18u64, pwr.cal.param_18.to_u8())
+            c6_phy_param_set16(mut st, 0x11Cu64, pwr.param_11c)
+            c6_phy_param_set8(mut st, 0x1A1u64, 0u8)
+        }
+        let pwt = match c6_rom_txdc_cal_pwdet_init(
+                c6_phy_param_get16(st, 0xA8u64), c6_phy_param_get16(st, 0xAAu64),
+                c6_phy_param_get16(st, 0xB0u64), c6_phy_param_get16(st, 0xB2u64),
+                c6_phy_param_get16(st, 0x10u64), false, delay_us, max_polls) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        c6_phy_param_set16(mut st, 0x18Eu64, pwt.f18e)
+        c6_phy_param_set16(mut st, 0x190u64, pwt.f190)
+        c6_phy_param_set16(mut st, 0x192u64, pwt.f192)
+        c6_phy_param_set16(mut st, 0x194u64, pwt.f194)
+        let txiq = c6_rom_txiq_cal_init_new(
+            c6_phy_param_get32(st, 0xA4u64), c6_phy_param_get8(st, 0x18u64).to_i8(),
+            c6_phy_param_get8(st, 0x12u64), c6_phy_param_get8(st, 0x2Bu64),
+            c6_phy_param_get16(st, 0x0Eu64), c6_phy_param_get8(st, 0x02u64),
+            t1[0u64], c6_phy_param_get16(st, 0x1Au64), c6_phy_param_get16(st, 0x1Cu64),
+            delay_us, max_polls)
+        if !txiq.ok { return .None }
+        c6_phy_param_set32(mut st, 0xA4u64, txiq.flags)
+        if txiq.ran {
+            c6_phy_param_set16(mut st, 0xD0u64, txiq.cal_d0)
+            c6_phy_param_set16(mut st, 0xE6u64, txiq.cal_e6)
+        }
+        c6_phy_param_set32(mut st, 0xA4u64, c6_phy_param_get32(st, 0xA4u64) | 8u32)
+    }
+    let bt = match c6_rom_bt_tx_gain_init(
+            c6_phy_param_get32(st, 0xA4u64), c6_phy_param_get8(st, 0x02u64),
+            c6_phy_param_get8(st, 0x03u64), c6_phy_param_get8(st, 0x08u64),
+            c6_phy_param_get16(st, 0x10u64), c6_phy_param_get8(st, 0x12u64),
+            c6_phy_param_get8(st, 0x13u64), c6_phy_param_get8(st, 0x14u64),
+            c6_phy_param_get8(st, 0x18u64).to_i8(), c6_phy_param_get16(st, 0x0Eu64),
+            c6_phy_param_get8(st, 0x2Bu64), c6_phy_param_get8(st, 0x51u64),
+            c6_phy_param_get8(st, 0x124u64), c6_phy_param_get16(st, 0xD0u64),
+            bb_get6(st, 0xDCu64), bb_get_dco104(st),
+            bb_get3u8(st, 0xF1u64), c6_phy_param_get8(st, 0xF4u64),
+            bb_get3u8(st, 0xF7u64), c6_phy_param_get16(st, 0x1Au64),
+            c6_phy_param_get16(st, 0x1Cu64), delay_us, max_polls) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    c6_phy_param_set32(mut st, 0xA4u64, bt.flags)
+    if bt.txdc.ran { bb_put4(mut st, 0x104u64, bt.txdc.txdc) }
+    if bt.pwctrl.ran {
+        bb_put3u8(mut st, 0xF8u64, bt.pwctrl.cal.workspace)
+        bb_put3u8(mut st, 0xFBu64, bt.pwctrl.cal.s1)
+        c6_phy_param_set8(mut st, 0xFEu64, bt.pwctrl.cal.out_s8)
+        c6_phy_param_set8(mut st, 0x18u64, bt.pwctrl.cal.param_18.to_u8())
+        c6_phy_param_set16(mut st, 0x100u64, bt.pwctrl.param_100)
+        c6_phy_param_set8(mut st, 0x1A1u64, 0u8)
+    }
+    let saved = c6_rom_set_pbus_mem(c6_phy_param_get8(st, 0x02u64), c6_phy_param_get8(st, 0x14u64))
+    for i in 0..6u64 { c6_phy_param_set32(mut st, 0x30u64 + i * 4u64, saved[i]) }
+    let ts2 = match c6_tsens_temp_read_new(max_polls) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    c6_phy_param_set16(mut st, 0x00u64, (ts2.temp.to_u32() & 0xFFFFu32).to_u16())
+    c6_phy_param_set8(mut st, 0x16u64, (ts2.index & 0xFFu32).to_u8())
+    let rx = match c6_rom_rxiq_cal_init(0u32, 0u32, c6_phy_param_get8(st, 0x02u64),
+            c6_phy_param_get8(st, 0x4Fu64), c6_phy_param_get16(st, 0x10u64),
+            c6_phy_param_get16(st, 0xD0u64), c6_phy_param_get32(st, 0xA4u64),
+            bb_get4(st, 0xD4u64), bb_get6(st, 0xDCu64), delay_us, max_polls) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    c6_phy_param_set32(mut st, 0xA4u64, rx.flag_a4)
+    bb_put4(mut st, 0xD4u64, rx.dco)
+    match rx.chan_ana {
+        .Some(c) => { c6_phy_param_set16(mut st, 0x11Cu64, c) },
+        .None => {},
+    }
+    c6_phy_rx_table_init()
+    c6_phy_param_set8(mut st, 0x120u64, 0x4Fu8)
+    c6_phy_param_set8(mut st, 0x121u64, 0x4Fu8)
+    c6_phy_rfrx_sat_rst(false)
+    match c6_phy_check_rx_sat(c6_phy_param_get8(st, 0x02u64), delay_us, max_polls) {
+        .Some(det) => { if det { c6_phy_param_set8(mut st, 0x1A4u64, 1u8) } },
+        .None => return .None,
+    }
+    let gs_in = RxGainTableState {
+        flag_a4: c6_phy_param_get32(st, 0xA4u64),
+        count_120: c6_phy_param_get8(st, 0x120u64),
+        count_121: c6_phy_param_get8(st, 0x121u64),
+        param_198: c6_phy_param_get16(st, 0x198u64),
+        aux_a: bb_get14u16(st, 0x132u64),
+        aux_b: bb_get16u16(st, 0x14Eu64),
+        s9: bb_get2u16(st, 0x16Eu64),
+        roots: bb_get14u16(st, 0x172u64),
+        param_1a2: c6_phy_param_get16(st, 0x1A2u64),
+        chan_ana: .None,
+    }
+    let gs = match c6_rom_set_rx_gain_table(gs_in, c6_phy_param_get16(st, 0u64),
+            c6_phy_param_get8(st, 0x02u64), c6_phy_param_get8(st, 0x4Fu64),
+            c6_phy_param_get16(st, 0x10u64), c6_phy_param_get8(st, 0x1A4u64),
+            c6_phy_param_get16(st, 0xD4u64), delay_us, max_polls) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    c6_phy_param_set32(mut st, 0xA4u64, gs.flag_a4)
+    c6_phy_param_set8(mut st, 0x120u64, gs.count_120)
+    c6_phy_param_set8(mut st, 0x121u64, gs.count_121)
+    c6_phy_param_set16(mut st, 0x198u64, gs.param_198)
+    c6_phy_param_set16(mut st, 0x1A2u64, gs.param_1a2)
+    bb_put14u16(mut st, 0x132u64, gs.aux_a)
+    bb_put16u16(mut st, 0x14Eu64, gs.aux_b)
+    bb_put2u16(mut st, 0x16Eu64, gs.s9)
+    bb_put14u16(mut st, 0x172u64, gs.roots)
+    match gs.chan_ana {
+        .Some(c) => { c6_phy_param_set16(mut st, 0x11Cu64, c) },
+        .None => {},
+    }
+    c6_phy_rfrx_sat_rst(true)
+    // Vendor phy_reg_init takes no arguments and reads phy_param+0x120/+0x121
+    // itself (phy_init.o .iram1: lbu 288/289 of phy_param); pass current state.
+    let _ = c6_phy_reg_init(c6_phy_param_get8(st, 0x121u64), c6_phy_param_get8(st, 0x120u64))
+    let roots = bb_get14u16(st, 0x172u64)
+    let chan_inp = ChanSetInput {
+        chan_or_freq: 11u32,
+        arg1: 0u8,
+        param_20: c6_phy_param_get16(st, 0x20u64).to_i16(),
+        param_51: c6_phy_param_get8(st, 0x51u64),
+        param_26: c6_phy_param_get8(st, 0x26u64),
+        param_28: c6_phy_param_get8(st, 0x28u64),
+        param_29: c6_phy_param_get8(st, 0x29u64),
+        pp_e8: c6_phy_param_get8(st, 0xE8u64),
+        pp_e9: c6_phy_param_get8(st, 0xE9u64),
+        pp_ea: c6_phy_param_get8(st, 0xEAu64),
+        pp_24: c6_phy_param_get8(st, 0x24u64).to_i8(),
+        pp_6: c6_phy_param_get8(st, 0x06u64),
+        misc: ChanMiscInput {
+            channel: 11u32,
+            param_121: c6_phy_param_get8(st, 0x121u64),
+            param_11f: 0i8,
+            param_11c: 11u16,
+            param_2: c6_phy_param_get8(st, 0x02u64),
+            pp_6: c6_phy_param_get8(st, 0x06u64),
+            pp_7: c6_phy_param_get8(st, 0x07u64),
+            param_8: c6_phy_param_get8(st, 0x08u64),
+            param_f7: c6_phy_param_get8(st, 0xF7u64).to_i8(),
+            param_123: c6_phy_param_get8(st, 0x123u64),
+            param_d4: c6_phy_param_get16(st, 0xD4u64),
+            param_d0: c6_phy_param_get16(st, 0xD0u64),
+            phy_18e: c6_phy_param_get16(st, 0x18Eu64),
+            phy_190: c6_phy_param_get16(st, 0x190u64),
+            phy_192: c6_phy_param_get16(st, 0x192u64),
+            phy_194: c6_phy_param_get16(st, 0x194u64),
+            param_16e: c6_phy_param_get16(st, 0x16Eu64),
+            param_170: c6_phy_param_get16(st, 0x170u64),
+            cal: [c6_phy_param_get8(st, 0xF1u64).to_i8(), c6_phy_param_get8(st, 0xF2u64).to_i8(), c6_phy_param_get8(st, 0xF3u64).to_i8()],
+            txcap6: bb_get6(st, 0xDCu64),
+            root_words: roots,
+        },
+    }
+    if !c6_rom_chip_v7_set_chan(chan_inp, delay_us, max_polls) { return .None }
+    c6_phy_param_set16(mut st, 0x11Cu64, 11u16)
+    c6_phy_param_set8(mut st, 0x11Eu64, 0u8)
+    c6_phy_param_set8(mut st, 0x11Fu64, 0u8)
+    let f2 = soc.reg_read32(C6_PHY_FREQ_CTRL_REG)
+    soc.reg_write32(C6_PHY_FREQ_CTRL_REG, f2 & 0xE7FF_FFFFu32)
+    let sar2 = soc.reg_read32(C6_PHY_APB_SARADC_CTRL_REG)
+    soc.reg_write32(C6_PHY_APB_SARADC_CTRL_REG, sar2 & 0xDFFF_FFFFu32)
+    if c6_phy_param_get8(st, 0x19Eu64) != 0u8 { c6_phy_wifi_enable_set(false) }
+    .Some(st)
+}
+
+@derive(Copy)
+priv struct BbInitMockState {
+    freq_ctrl: u32,
+    sar: u32,
+    i2c_resp: u32,
+    clk1: u32,
+    writes: u32,
+}
+
+priv service BbInitMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer BbInitMockMmio: soc.Mmio, BbInitMock {
+    let state: std.sync.Shared<std.sync.Mutex<BbInitMockState>> =
+        std.sync.Shared.new_mutex<BbInitMockState>(BbInitMockState {
+            freq_ctrl: 0u32, sar: 0u32, i2c_resp: 0x0005_0000u32, clk1: 2u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<BbInitMockState, u32>(state, |mut s: BbInitMockState| -> u32 {
+            if addr == C6_PHY_APB_SARADC_CTRL_REG { return s.sar }
+            if addr == C6_PHY_FREQ_CTRL_REG { return s.freq_ctrl }
+            if addr == C6_PHY_FREQ_BUSY_REG { return 0x100u32 }
+            if addr == C6_PHY_PWDET_STATUS_REG { return 0x0700_0000u32 }
+            if addr >= C6_PHY_SAR_DOUT_BASE_REG && addr < C6_PHY_SAR_DOUT_BASE_REG + 32u64 { return 100u32 }
+            if addr == C6_PHY_I2C_CONF2_REG { return 4u32 }
+            if addr == C6_PHY_I2C_CTRL_REG { return 0u32 }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 { return s.i2c_resp }
+            if addr == C6_PHY_IQ_EST_CFG1_REG { return 0xFFFF_FFFFu32 }
+            if addr == C6_PHY_IQ_EST_STATUS_REG { return 0x0001_0000u32 }
+            if addr == C6_PHY_IQ_EST_0_REG { return 2048u32 }
+            if addr == C6_PHY_IQ_EST_1_REG { return 1536u32 }
+            if addr == C6_PHY_IQ_EST_2_REG { return 160u32 }
+            if addr == C6_PHY_TXDC_CTRL_REG { return 0x0040_0000u32 }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { return s.clk1 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<BbInitMockState, ()>(state, |mut s: BbInitMockState| {
+            s.writes += 1u32
+            if addr == C6_PHY_APB_SARADC_CTRL_REG { s.sar = value }
+            if addr == C6_PHY_FREQ_CTRL_REG { s.freq_ctrl = value }
+            if addr == C6_PHY_MODEM_SYSCON_CLK_CONF1_REG { s.clk1 = value }
+            if addr == C6_PHY_I2C_BASE || addr == C6_PHY_I2C_BASE + 4u64 {
+                if (value & 0x0100_0000u32) == 0u32 { s.i2c_resp = 0x0005_0000u32 } else { s.i2c_resp = 0u32 }
+            }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<BbInitMockState, ()>(state, |mut s: BbInitMockState| {
+            s.freq_ctrl = 0u32; s.sar = 0u32; s.i2c_resp = 0x0005_0000u32; s.clk1 = 2u32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<BbInitMockState, u32>(state, |mut s: BbInitMockState| -> u32 {
+            if kind == 0u32 { return s.freq_ctrl }
+            if kind == 1u32 { return s.sar }
+            if kind == 2u32 { return s.writes }
+            s.clk1
+        })
+    }
+}
+
+priv fn bb_no_delay(_us: u32) {}
+
+test "C6 bb_init runs full calibration orchestration with fake Mmio" {
+    provide { BbInitMockMmio } {
+        BbInitMock.reset()
+        let st0 = phy_param_default()
+        c6_phy_param_set8(mut st0, 0x19Eu64, 1u8)
+        let r = c6_phy_bb_init(move st0, bb_no_delay, 4u64)
+        match r {
+            .Some(st) => {
+                assert c6_phy_param_get8(st, 0x120u64) <= 79u8
+                assert c6_phy_param_get8(st, 0x121u64) <= 79u8
+                let flags = c6_phy_param_get32(st, 0xA4u64)
+                assert (flags & 0x0100_0000u32) != 0u32
+                assert (flags & 0x0010_0000u32) != 0u32
+                assert (flags & 0x0000_8000u32) != 0u32
+                assert (flags & 0x0000_4000u32) != 0u32
+                assert (flags & 0x0000_1000u32) != 0u32
+                assert (flags & 0x0000_0400u32) != 0u32
+                assert (flags & 0x0000_0200u32) != 0u32
+                assert (flags & 0x0000_0080u32) != 0u32
+                assert (flags & 0x0000_0008u32) != 0u32
+                assert c6_phy_param_get16(st, 0x1Au64) == 100u16
+                assert c6_phy_param_get16(st, 0x11Cu64) == 11u16
+            }
+            .None => assert false,
+        }
+        assert (BbInitMock.get(0u32) & 0x1000_0000u32) == 0u32
+        assert (BbInitMock.get(1u32) & 0x2000_0000u32) == 0u32
+        assert BbInitMock.get(2u32) > 0u32
+        assert (BbInitMock.get(3u32) & 2u32) == 0u32
+    }
+}

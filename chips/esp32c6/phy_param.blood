@@ -1,0 +1,86 @@
+/// Pure-Blood ESP32-C6 `phy_param` state image. Vendor libphy keeps a global
+/// 0x1A8-byte `phy_param` in `.data.phy_param` (phy_init.o), initialized with
+/// the bytes below and mutated by PHY calibration/init functions. Blood has no
+/// closed global mutable PHY state, so orchestration passes this explicit
+/// image and returns the updated image.
+namespace esp32c6
+
+pub const C6_PHY_PARAM_LEN: u64 = 0x1A8u64
+
+@derive(Eq)
+pub struct PhyParam {
+    pub bytes: [u8; 424],
+}
+
+/// Initial `.data.phy_param` image from libphy phy_init.o. Only nonzero bytes
+/// are listed: +0x02=0xBF, +0x03=0x20, +0x06=0x54, +0x0A=0x01, +0x0B=0x01,
+/// +0x0E=0x6A, +0x0F=0x01, +0x12=0x16, +0x13=0x17, +0x14=0x01, +0x15=0x40,
+/// +0x16=0x02, +0x18=0x50, +0x24=0x30, +0x1A0=0x01.
+pub fn phy_param_default() -> PhyParam {
+    let bytes: [u8; 424] = [0u8; 424]
+    bytes[0x02u64] = 0xBFu8
+    bytes[0x03u64] = 0x20u8
+    bytes[0x06u64] = 0x54u8
+    bytes[0x0Au64] = 0x01u8
+    bytes[0x0Bu64] = 0x01u8
+    bytes[0x0Eu64] = 0x6Au8
+    bytes[0x0Fu64] = 0x01u8
+    bytes[0x12u64] = 0x16u8
+    bytes[0x13u64] = 0x17u8
+    bytes[0x14u64] = 0x01u8
+    bytes[0x15u64] = 0x40u8
+    bytes[0x16u64] = 0x02u8
+    bytes[0x18u64] = 0x50u8
+    bytes[0x24u64] = 0x30u8
+    bytes[0x1A0u64] = 0x01u8
+    PhyParam { bytes: bytes }
+}
+
+pub fn c6_phy_param_get8(p: PhyParam, off: u64) -> u8 {
+    p.bytes[off]
+}
+
+pub fn c6_phy_param_get16(p: PhyParam, off: u64) -> u16 {
+    p.bytes[off].to_u32().to_u16() | (p.bytes[off + 1u64].to_u32() << 8u32).to_u16()
+}
+
+pub fn c6_phy_param_get32(p: PhyParam, off: u64) -> u32 {
+    p.bytes[off].to_u32() | (p.bytes[off + 1u64].to_u32() << 8u32) |
+        (p.bytes[off + 2u64].to_u32() << 16u32) | (p.bytes[off + 3u64].to_u32() << 24u32)
+}
+
+pub fn c6_phy_param_set8(mut p: PhyParam, off: u64, v: u8) {
+    p.bytes[off] = v
+}
+
+pub fn c6_phy_param_set16(mut p: PhyParam, off: u64, v: u16) {
+    p.bytes[off] = (v.to_u32() & 0xFFu32).to_u8()
+    p.bytes[off + 1u64] = ((v.to_u32() >> 8u32) & 0xFFu32).to_u8()
+}
+
+pub fn c6_phy_param_set32(mut p: PhyParam, off: u64, v: u32) {
+    p.bytes[off] = (v & 0xFFu32).to_u8()
+    p.bytes[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    p.bytes[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    p.bytes[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+test "C6 phy_param defaults and little-endian getters/setters" {
+    let p = phy_param_default()
+    assert c6_phy_param_get8(p, 0x02u64) == 0xBFu8
+    assert c6_phy_param_get16(p, 0x0Eu64) == 0x016Au16
+    assert c6_phy_param_get32(p, 0x10u64) == 0x1716_0000u32
+    assert c6_phy_param_get8(p, 0x24u64) == 0x30u8
+    assert c6_phy_param_get8(p, 0x1A0u64) == 0x01u8
+    assert c6_phy_param_get8(p, 0x1A7u64) == 0u8
+    c6_phy_param_set8(mut p, 0x02u64, 0x12u8)
+    c6_phy_param_set16(mut p, 0x0Eu64, 0x1234u16)
+    c6_phy_param_set32(mut p, 0xA4u64, 0x89AB_CDEFu32)
+    assert c6_phy_param_get8(p, 0x02u64) == 0x12u8
+    assert c6_phy_param_get16(p, 0x0Eu64) == 0x1234u16
+    assert p.bytes[0x0Eu64] == 0x34u8
+    assert p.bytes[0x0Fu64] == 0x12u8
+    assert c6_phy_param_get32(p, 0xA4u64) == 0x89AB_CDEFu32
+    assert p.bytes[0xA4u64] == 0xEFu8
+    assert p.bytes[0xA7u64] == 0x89u8
+}
