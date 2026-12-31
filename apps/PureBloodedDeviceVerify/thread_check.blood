@@ -127,6 +127,41 @@ pub fn thread_c6_radio_probe(cfg: net.ThreadConfig) -> bool needs { soc.Mmio } {
     false
 }
 
+/// Exercises the net.thread timer loop: start attach, let ParentRequest time
+/// out to Failed, retry automatically through next_tx with a fresh challenge,
+/// then detach. Full secure attach/replay is covered by thread_attach_self_test.
+pub fn thread_loop_smoke() -> bool {
+    let ds = net.thread_dataset_empty()
+    ds.channel = 15u16; ds.has_channel = true
+    ds.pan_id = 0x1234u16; ds.has_pan_id = true
+    ds.has_ext_pan_id = true; ds.has_network_name = true; ds.network_name_len = 1u8
+    ds.has_network_key = true; ds.has_mesh_local_prefix = true
+    ds.mesh_local_prefix = [0xFD, 0, 0x0D, 0xB8, 0, 0, 0, 0]
+    ds.has_security_policy = true; ds.has_active_timestamp = true
+    let dev_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 1]
+    let Some(cfg) = net.thread_config_from_dataset(ds, dev_ext) else { return false }
+    let key: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let mode: u8 = net.MLE_MODE_RX_ON_WHEN_IDLE | net.MLE_MODE_FULL_NETWORK_DATA
+    let svc = net.thread_service_new(cfg, key, 1u32, mode, 120u32)
+    let lp = net.thread_loop_new(move svc, 0u32, 1000u32)
+    let frame: [u8; 256] = [0u8; 256]
+    let Some(fn1) = net.thread_loop_start(mut lp, mut frame[0..256u64]) else { return false }
+    if fn1 == 0u64 || !(lp.service.runtime.attach_state is .ParentRequest) { return false }
+    let ch1 = lp.service.runtime.challenge
+    if !net.thread_loop_advance(mut lp, 1000u32) { return false }
+    if !(lp.service.runtime.attach_state is .Failed) || lp.timeouts != 1u32 { return false }
+    let retry: [u8; 256] = [0u8; 256]
+    let Some(rn) = net.thread_loop_next_tx(mut lp, mut retry[0..256u64]) else { return false }
+    if rn == 0u64 || lp.attempts != 2u32 || !(lp.service.runtime.attach_state is .ParentRequest) { return false }
+    if lp.service.runtime.challenge == ch1 || lp.service.runtime.challenge[0] != 1u8 { return false }
+    let lp2 = net.thread_loop_detach(mut lp)
+    lp2.elapsed_ms == 0u32 && lp2.service.runtime.attach_state is .Idle
+}
+
 test "DeviceVerify Thread secure attach and replay self-test" {
     assert thread_attach_self_test()
+}
+
+test "DeviceVerify Thread loop timer retry smoke" {
+    assert thread_loop_smoke()
 }

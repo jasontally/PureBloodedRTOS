@@ -1175,7 +1175,8 @@ priv fn uart_trailing_space(line: [u8], len: u64, i: u64) -> bool {
 }
 
 /// Parses `T x y down`, `P x y`, `S`, `H`, `L`, `Z` (Thread self-test), or
-/// `R` (Thread C6 radio probe) from a UART command line.
+/// `R` (Thread C6 radio probe), or `V` (Thread timer-loop smoke) from a UART
+/// command line.
 pub fn parse_uart_command(line: [u8], len: u64) -> UartCommand {
     if len == 0u64 { return uart_bad() }
     let op: u8 = line[0]
@@ -1198,6 +1199,10 @@ pub fn parse_uart_command(line: [u8], len: u64) -> UartCommand {
     if op == 'R' {
         if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
         return UartCommand { kind: 7u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
+    if op == 'V' {
+        if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
+        return UartCommand { kind: 8u32, x: 0i32, y: 0i32, down: 0u32 }
     }
     if op != 'T' && op != 'P' { return uart_bad() }
     let i0 = uart_skip_spaces(line, len, 1u64)
@@ -1264,7 +1269,7 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|lp|thread|thread_radio|help\r\n")
+        put("ack help cmd=touch|tap|status|lp|thread|thread_radio|thread_loop|help\r\n")
         return st
     }
     if cmd.kind == 5u32 {
@@ -1293,6 +1298,11 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         let us: u64 = (runtime.now_ns() - l0) / 1000u64
         put("ack thread_radio ok="); put(if ok { "1" } else { "0" })
         put(" us="); put_u64(us); put("\r\n")
+        return st
+    }
+    if cmd.kind == 8u32 {
+        let ok = thread_loop_smoke()
+        put("ack thread_loop ok="); put(if ok { "1" } else { "0" }); put("\r\n")
         return st
     }
     if cmd.kind == 3u32 {
@@ -1574,6 +1584,10 @@ test "uart command parser handles touch tap status and rejects bad lines" {
     assert parse_uart_command(z[0..2u64], 2u64).kind == 6u32
     let r: [u8; 2] = ['R', ' ']
     assert parse_uart_command(r[0..2u64], 2u64).kind == 7u32
+    let v: [u8; 2] = ['V', ' ']
+    assert parse_uart_command(v[0..2u64], 2u64).kind == 8u32
+    let vbad: [u8; 4] = ['V', ' ', '1', ' ']
+    assert parse_uart_command(vbad[0..4u64], 4u64).kind == 0u32
     let zbad: [u8; 4] = ['Z', ' ', '1', ' ']
     assert parse_uart_command(zbad[0..4u64], 4u64).kind == 0u32
     let rbad: [u8; 3] = ['R', 'x', ' ']

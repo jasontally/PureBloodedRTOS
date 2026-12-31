@@ -1,0 +1,242 @@
+/// Pure-Blood Thread MLE UDP/timer loop: drives attach retries, Child ID
+/// Request emission after a Parent Response, attach timeout failure/reset, and
+/// secured frame RX through net.thread_service. Radio TX/RX, monotonic time,
+/// and socket delivery are caller-owned; this module owns no timers itself and
+/// advances only by the caller-supplied millisecond delta.
+namespace net
+
+@derive(Eq, Show)
+pub struct ThreadLoop {
+    pub service: ThreadService,
+    pub retry_ms: u32,
+    pub timeout_ms: u32,
+    pub elapsed_ms: u32,
+    pub challenge_counter: u32,
+    pub child_id_sent: bool,
+    pub attempts: u32,
+    pub rx_accepted: u32,
+    pub timeouts: u32,
+}
+
+pub fn thread_loop_new(move service: ThreadService, retry_ms: u32, timeout_ms: u32) -> ThreadLoop {
+    ThreadLoop {
+        service: service, retry_ms: retry_ms, timeout_ms: timeout_ms,
+        elapsed_ms: 0u32, challenge_counter: 0u32, child_id_sent: false,
+        attempts: 0u32, rx_accepted: 0u32, timeouts: 0u32,
+    }
+}
+
+/// Deterministic challenge bytes for attempt `n`; not a security RNG, the
+/// caller may replace `runtime.challenge` after start if stronger bytes exist.
+priv fn thread_loop_challenge(n: u32) -> [u8; 8] {
+    let out: [u8; 8] = [0u8; 8]
+    out[0] = (n & 0xFFu32).to_u8()
+    out[1] = ((n >> 8u32) & 0xFFu32).to_u8()
+    out[2] = ((n >> 16u32) & 0xFFu32).to_u8()
+    out[3] = ((n >> 24u32) & 0xFFu32).to_u8()
+    out[4] = 0x5Au8
+    out[5] = 0xA5u8
+    out[6] = 0x3Cu8
+    out[7] = 0xC3u8
+    out
+}
+
+/// Starts attach when Idle or Failed, resets the attach timer, and returns the
+/// first secured Parent Request frame. Fails while another attach is active,
+/// while TX is queued, or after a parent was selected (Child ID Request phase).
+pub fn thread_loop_start(mut lp: ThreadLoop, mut out: [u8]) -> Option<u64> {
+    if !(lp.service.runtime.attach_state is .Idle) &&
+        !(lp.service.runtime.attach_state is .Failed) { return .None }
+    if lp.service.tx_active { return .None }
+    let n = lp.challenge_counter
+    let ch = thread_loop_challenge(n)
+    let frame = thread_service_start_attach(mut lp.service, ch, mut out) ?? return .None
+    lp.challenge_counter = n.wrapping_add(1u32)
+    lp.elapsed_ms = 0u32
+    lp.child_id_sent = false
+    lp.attempts = lp.attempts.wrapping_add(1u32)
+    .Some(frame)
+}
+
+/// Advances the attach timer by `delta_ms`. A ParentRequest or ChildIdRequest
+/// timeout moves attach to Failed, clears candidate/TX/reassembly state, and
+/// returns true; the next `thread_loop_next_tx` retries via `thread_loop_start`.
+/// Attached and Idle states never time out.
+pub fn thread_loop_advance(mut lp: ThreadLoop, delta_ms: u32) -> bool {
+    if lp.service.runtime.attach_state is .Attached ||
+        lp.service.runtime.attach_state is .Idle ||
+        lp.service.runtime.attach_state is .Failed {
+        lp.elapsed_ms = 0u32
+        return false
+    }
+    let before = lp.elapsed_ms
+    lp.elapsed_ms = before.saturating_add(delta_ms)
+    if lp.elapsed_ms < lp.timeout_ms { return false }
+    let Some(s1) = mle_attach_step(lp.service.runtime.attach_state, .Timeout) else { return false }
+    lp.service.runtime.attach_state = s1
+    lp.service.runtime.has_candidate = false
+    lp.service.runtime.candidate = mle_parent_candidate_empty()
+    lp.service.runtime.parent_ext = [0u8; 8]
+    lp.service.tx_active = false
+    lp.service.tx_off = 0u64
+    lp.service.tx_len = 0u64
+    lp.service.rx_active = false
+    lp.service.rx_len = 0u64
+    lp.elapsed_ms = 0u32
+    lp.child_id_sent = false
+    lp.timeouts = lp.timeouts.wrapping_add(1u32)
+    true
+}
+
+/// Supplies the next secured MAC frame to transmit: queued fragments first,
+/// then a Child ID Request once a Parent Response selected a parent, then an
+/// automatic retry after a timeout. Returns None when there is nothing to send.
+pub fn thread_loop_next_tx(mut lp: ThreadLoop, mut out: [u8]) -> Option<u64> {
+    if lp.service.tx_active {
+        return thread_service_next_tx_frame(mut lp.service, mut out)
+    }
+    if lp.service.runtime.attach_state is .ChildIdRequest {
+        if lp.child_id_sent { return .None }
+        let frame = thread_service_build_child_id_request(mut lp.service, mut out) ?? return .None
+        lp.child_id_sent = true
+        lp.elapsed_ms = 0u32
+        return .Some(frame)
+    }
+    if lp.service.runtime.attach_state is .Failed {
+        return thread_loop_start(mut lp, mut out)
+    }
+    .None
+}
+
+/// Feeds one received secured IEEE 802.15.4 MAC frame into the service. On an
+/// accepted Parent Response resets the attach timer and arms Child ID Request;
+/// on an accepted Child ID Response marks attached and clears the timer.
+pub fn thread_loop_rx(mut lp: ThreadLoop, frame: [u8], mut plain: [u8]) -> bool {
+    let in_parent = lp.service.runtime.attach_state is .ParentRequest
+    let ok = thread_service_rx_frame(mut lp.service, frame, mut plain)
+    if !ok { return false }
+    lp.rx_accepted = lp.rx_accepted.wrapping_add(1u32)
+    if in_parent && lp.service.runtime.attach_state is .ChildIdRequest {
+        lp.elapsed_ms = 0u32
+        lp.child_id_sent = false
+    } else if lp.service.runtime.attach_state is .Attached {
+        lp.elapsed_ms = 0u32
+        lp.child_id_sent = false
+    }
+    true
+}
+
+pub fn thread_loop_detach(mut lp: ThreadLoop) -> ThreadLoop {
+    let out = lp
+    out.service = thread_service_detach(mut lp.service)
+    out.elapsed_ms = 0u32
+    out.child_id_sent = false
+    out
+}
+
+test "Thread loop timer retry, fragmented attach, duplicate reject, detach" {
+    let ds = thread_dataset_empty()
+    ds.channel = 15u16; ds.has_channel = true
+    ds.pan_id = 0x1234u16; ds.has_pan_id = true
+    ds.has_ext_pan_id = true; ds.has_network_name = true; ds.network_name_len = 1u8
+    ds.has_network_key = true; ds.has_mesh_local_prefix = true
+    ds.mesh_local_prefix = [0xFD, 0, 0x0D, 0xB8, 0, 0, 0, 0]
+    ds.has_security_policy = true; ds.has_active_timestamp = true
+    let dev_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 1]
+    let peer_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 2]
+    let Some(cfg) = thread_config_from_dataset(ds, dev_ext) else { assert false; return }
+    let key: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let mode: u8 = MLE_MODE_RX_ON_WHEN_IDLE | MLE_MODE_FULL_NETWORK_DATA
+    let svc = thread_service_new(cfg, key, 1u32, mode, 120u32)
+    let lp0 = thread_loop_new(move svc, 0u32, 1000u32)
+    let dev_ip = thread_link_local(dev_ext)
+    let peer_ip = thread_link_local(peer_ext)
+    let frame: [u8; 256] = [0u8; 256]
+    // Attempt 1 starts, then times out before any response.
+    let Some(fn1) = thread_loop_start(mut lp0, mut frame[0..256u64]) else { assert false; return }
+    assert fn1 > 0u64 && lp0.service.runtime.attach_state is .ParentRequest
+    assert lp0.attempts == 1u32 && lp0.timeouts == 0u32
+    assert !thread_loop_advance(mut lp0, 400u32)
+    assert thread_loop_advance(mut lp0, 600u32)
+    assert lp0.service.runtime.attach_state is .Failed && lp0.timeouts == 1u32
+    assert !lp0.service.tx_active && lp0.elapsed_ms == 0u32
+    // Attempt 2 is emitted automatically by next_tx with a fresh challenge.
+    let retry: [u8; 256] = [0u8; 256]
+    let Some(rn) = thread_loop_next_tx(mut lp0, mut retry[0..256u64]) else { assert false; return }
+    assert rn > 0u64 && lp0.attempts == 2u32
+    assert lp0.service.runtime.attach_state is .ParentRequest
+    let ch = lp0.service.runtime.challenge
+    assert ch[0] == 1u8 && ch[4] == 0x5Au8
+    // Peer Parent Response for attempt 2 (fragmented 6LoWPAN, MAC 10/11, MLE 5).
+    let ld = MleLeaderData { partition_id: 7u32, weighting: 1u8,
+        data_version: 2u8, stable_data_version: 3u8, leader_router_id: 4u8 }
+    let con = MleConnectivity { flags: 0xC0u8, link_quality3: 3u8, link_quality2: 2u8,
+        link_quality1: 1u8, leader_cost: 0u8, id_sequence: 5u8, active_routers: 1u8 }
+    let pch: [u8; 8] = [0x20u8, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27]
+    let ptlvs: [u8; 256] = [0u8; 256]
+    let Some(ptn) = mle_parent_response_tlvs(0x1400u16, ld, 10u32, 5u32, ch, pch,
+        0x40u8, con, 3u16, mut ptlvs[0..256u64]) else { assert false; return }
+    let pmsg: [u8; 256] = [0u8; 256]
+    let Some(pmn) = mle_encrypt_message(MLE_CMD_PARENT_RESPONSE, ptlvs[0..ptn], key,
+        1u32, 5u32, peer_ext, peer_ip, dev_ip, mut pmsg[0..256u64]) else { assert false; return }
+    let plow: [u8; 256] = [0u8; 256]
+    let Some(pln) = thread_build_mle_lowpan(peer_ext, dev_ip, pmsg[0..pmn],
+        mut plow[0..256u64]) else { assert false; return }
+    assert pln > 88u64 && pln <= 176u64
+    let f1: [u8; 94] = [0u8; 94]
+    let Some(f1n) = build_frag1(pln.to_u16(), 0x2222u16, plow[0..88u64],
+        mut f1[0..94u64]) else { assert false; return }
+    let f2: [u8; 94] = [0u8; 94]
+    let Some(f2n) = build_fragn(pln.to_u16(), 0x2222u16, 88u16,
+        plow[88u64..pln], mut f2[0..94u64]) else { assert false; return }
+    let dev_wire: [u8; 8] = [0x01u8, 0, 0, 0, 0, 0, 0, 0x02u8]
+    let peer_wire: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 0x02u8]
+    let pf1: [u8; 256] = [0u8; 256]
+    let Some(pf1n) = i154_build_secured_data_frame(mut pf1, 1u8, [0x34u8, 0x12u8],
+        dev_wire, peer_wire, true, false, i154_key_index(1u32), 10u32,
+        key, f1[0..f1n]) else { assert false; return }
+    let pf2: [u8; 256] = [0u8; 256]
+    let Some(pf2n) = i154_build_secured_data_frame(mut pf2, 2u8, [0x34u8, 0x12u8],
+        dev_wire, peer_wire, true, false, i154_key_index(1u32), 11u32,
+        key, f2[0..f2n]) else { assert false; return }
+    let plain: [u8; 256] = [0u8; 256]
+    assert !thread_loop_rx(mut lp0, pf1[0..pf1n], mut plain[0..256u64])
+    assert thread_loop_rx(mut lp0, pf2[0..pf2n], mut plain[0..256u64])
+    assert lp0.service.runtime.attach_state is .ChildIdRequest && !lp0.child_id_sent
+    assert lp0.rx_accepted == 1u32 && lp0.elapsed_ms == 0u32
+    assert !thread_loop_rx(mut lp0, pf2[0..pf2n], mut plain[0..256u64])
+    // Child ID Request fragments emitted and drained.
+    let creq: [u8; 256] = [0u8; 256]
+    let Some(crn) = thread_loop_next_tx(mut lp0, mut creq[0..256u64]) else { assert false; return }
+    assert crn > 0u64 && lp0.child_id_sent && lp0.service.tx_active
+    let more: [u8; 256] = [0u8; 256]
+    let Some(crn2) = thread_loop_next_tx(mut lp0, mut more[0..256u64]) else { assert false; return }
+    assert crn2 > 0u64 && !lp0.service.tx_active
+    assert thread_loop_next_tx(mut lp0, mut more[0..256u64]) is .None
+    // Child ID Response attaches.
+    let nd: [u8; 3] = [1u8, 2u8, 3u8]
+    let rtlvs: [u8; 256] = [0u8; 256]
+    let Some(rtn) = mle_child_id_response_tlvs(0x1400u16, ld, 0x1401u16,
+        nd[0..3u64], mut rtlvs[0..256u64]) else { assert false; return }
+    let rmsg: [u8; 256] = [0u8; 256]
+    let Some(rmn) = mle_encrypt_message(MLE_CMD_CHILD_ID_RESPONSE, rtlvs[0..rtn], key,
+        1u32, 6u32, peer_ext, peer_ip, dev_ip, mut rmsg[0..256u64]) else { assert false; return }
+    let rlow: [u8; 256] = [0u8; 256]
+    let Some(rln) = thread_build_mle_lowpan(peer_ext, dev_ip, rmsg[0..rmn],
+        mut rlow[0..256u64]) else { assert false; return }
+    let rframe: [u8; 256] = [0u8; 256]
+    let Some(rfn) = i154_build_secured_data_frame(mut rframe, 3u8, [0x34u8, 0x12u8],
+        dev_wire, peer_wire, true, false, i154_key_index(1u32), 12u32,
+        key, rlow[0..rln]) else { assert false; return }
+    assert thread_loop_rx(mut lp0, rframe[0..rfn], mut plain[0..256u64])
+    assert lp0.service.runtime.attach_state is .Attached
+    assert lp0.service.runtime.state.rloc16 == 0x1401u16
+    assert lp0.rx_accepted == 2u32
+    // Attached never times out; MAC replay of the same frame rejects.
+    assert !thread_loop_advance(mut lp0, 100_000u32)
+    assert lp0.timeouts == 1u32
+    assert !thread_loop_rx(mut lp0, rframe[0..rfn], mut plain[0..256u64])
+    let lp1 = thread_loop_detach(mut lp0)
+    assert lp1.service.runtime.attach_state is .Idle && lp1.service.neighbors.count == 0u8
+    assert lp1.child_id_sent == false && lp1.elapsed_ms == 0u32
+}
