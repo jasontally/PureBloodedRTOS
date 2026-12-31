@@ -336,4 +336,20 @@ test "BLE AES-CCM encrypt vector and roundtrip" {
     assert d[0u64] == 0u8 && d[9u64] == 9u8
     c[2u64] = c[2u64] ^ 1u8
     assert !ble_ccm_decrypt(key, nonce, 3u8, c, mut d)
+    // Empty plaintext under encryption is a 4-byte MIC-only LL PDU.
+    // Node.js OpenSSL aes-128-ccm reference for this key/nonce/AAD=1 is da321e23.
+    let e1: [u8; 1] = [0u8; 1]
+    let m4: [u8; 4] = [0u8; 4]
+    assert ble_ccm_encrypt(key, nonce, 1u8, e1[0..0u64], mut m4[0..4u64])
+    assert m4[0u64] == 0xDAu8 && m4[1u64] == 0x32u8 && m4[2u64] == 0x1Eu8 && m4[3u64] == 0x23u8
+    let z1: [u8; 1] = [0u8; 1]
+    assert ble_ccm_decrypt(key, nonce, 1u8, m4[0..4u64], mut z1[0..0u64])
+    let bad: [u8; 4] = [0xDAu8, 0x32u8, 0x1Eu8, 0x23u8]
+    let ti: u64 = 0u64
+    while ti < 4u64 {
+        bad[ti] = bad[ti] ^ 1u8
+        assert !ble_ccm_decrypt(key, nonce, 1u8, bad[0..4u64], mut z1[0..0u64])
+        bad[ti] = bad[ti] ^ 1u8
+        ti += 1u64
+    }
 }

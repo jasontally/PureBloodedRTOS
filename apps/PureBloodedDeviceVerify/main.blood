@@ -304,11 +304,25 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
     let sn: u8 = 0u8
     let nesn: u8 = 0u8
     let pending: bool = false
-    let txq: [u8; 27] = [0u8; 27]
-    let txq_len: u8 = 0u8
+    let txq: [u8; 256] = [0u8; 256]
+    let txq_len: u64 = 0u64
+    let txq_offset: u64 = 0u64
     let txq_llid: u8 = 1u8
     let txq_pending: bool = false
     let txq_encrypted: bool = false
+    let txq_stage_after: u32 = 0u32
+    let att_db = gatt_db_default()
+    let att_rsp: [u8; 256] = [0u8; 256]
+    let sc_active: bool = false
+    let sc_zero: [u8; 32] = [0u8; 32]
+    let sc_nzero: [u8; 16] = [0u8; 16]
+    let sc_smp = sc_smp_responder(3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8, sc_zero, sc_nzero,
+        conn.adv_addr, conn.adv_addr_type, conn.init_addr, conn.init_addr_type)
+    let sc_out: [u8; 80] = [0u8; 80]
+    let asm: [u8; 128] = [0u8; 128]
+    let asm_len: u64 = 0u64
+    let asm_total: u64 = 0u64
+    let asm_active: bool = false
     // SMP Legacy Just Works / LL encryption state.
     let preq: [u8; 7] = [0u8; 7]
     let pres: [u8; 7] = [0u8; 7]
@@ -336,38 +350,83 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
     // stage: 0 none, 1 wait confirm, 2 wait random, 3 wait enc_req, 4 enc_rsp queued,
     // 5 ready start_enc_req, 6 start_enc_req queued, 7 wait start_enc_rsp, 8 start_enc_rsp queued.
     let stage: u32 = 0u32
-    while events < 24u32 {
+    while events < 160u32 {
         if !txq_pending && stage == 5u32 {
             txq[0u64] = LL_OP_START_ENC_REQ
-            txq_len = 1u8
+            txq_len = 1u64
+            txq_offset = 0u64
             txq_llid = 3u8
             txq_encrypted = false
+            txq_stage_after = 2u32
             txq_pending = true
             stage = 6u32
         }
-        let txw: [u8; 32] = [0u8; 32]
-        if txq_pending {
-            txw[1u64] = txq_len
-            let k: u64 = 0u64
-            while k < txq_len.to_u64() { txw[2u64 + k] = txq[k]; k += 1u64 }
+        let txw: [u8; 40] = [0u8; 40]
+        let frag_len: u64 = 0u64
+        let tx_send_llid: u8 = if txq_pending { if txq_llid == 2u8 && txq_offset > 0u64 { 1u8 } else { txq_llid } } else { 1u8 }
+        if !txq_pending && enc_tx {
+            // After encryption starts, an empty LL PDU carries a 4-byte MIC.
+            let e0: [u8; 1] = [0u8; 1]
+            let m4: [u8; 4] = [0u8; 4]
+            let nonce = ble_ll_nonce(tx_ctr, false, iv)
+            if ble_ccm_encrypt(sk, nonce, 1u8, e0[0..0u64], mut m4[0..4u64]) {
+                txw[1u64] = 4u8
+                let mk: u64 = 0u64
+                while mk < 4u64 { txw[2u64 + mk] = m4[mk]; mk += 1u64 }
+            } else {
+                smp_err = true
+            }
         }
-        if !esp32c6.c6_ble_write_buffer(BLE_TX_BUF_ADDR, txw[0..32u64]) {
+        if txq_pending {
+            let remain: u64 = txq_len - txq_offset
+            // Encrypted fragments add a 4-byte MIC; keep on-air payload <=27
+            // since no LE Data Length Update is negotiated (we answer 27).
+            let max_frag: u64 = if txq_encrypted { 23u64 } else { 27u64 }
+            let take: u64 = if remain > max_frag { max_frag } else { remain }
+            frag_len = take
+            if txq_encrypted {
+                let pbuf: [u8; 27] = [0u8; 27]
+                let pk: u64 = 0u64
+                while pk < take { pbuf[pk] = txq[txq_offset + pk]; pk += 1u64 }
+                let ebuf: [u8; 31] = [0u8; 31]
+                let nonce = ble_ll_nonce(tx_ctr, false, iv)
+                if !ble_ccm_encrypt(sk, nonce, tx_send_llid, pbuf[0..take], mut ebuf[0..take + 4u64]) {
+                    smp_err = true
+                }
+                txw[1u64] = (take + 4u64).to_u8()
+                let ek: u64 = 0u64
+                while ek < take + 4u64 { txw[2u64 + ek] = ebuf[ek]; ek += 1u64 }
+            } else {
+                txw[1u64] = take.to_u8()
+                let k: u64 = 0u64
+                while k < take { txw[2u64 + k] = txq[txq_offset + k]; k += 1u64 }
+            }
+        }
+        if !esp32c6.c6_ble_write_buffer(BLE_TX_BUF_ADDR, txw[0..40u64]) {
             put("ble conn txbuf=0\r\n")
             return false
         }
         let (chan, open_us, next_u) = esp32c6.c6_ble_conn_event_plan(st)
         let wide: i64 = esp32c6.c6_ble_widening_us(st.entry_us, st.anchor_us, st.sca)
         let listen_us: i64 = 2i64 * wide + conn.win_size.to_i64() * 1250i64 + 40i64
-        let ev = esp32c6.c6_ble_conn_event(chan.to_u32(), open_us, listen_us, BLE_TX_BUF_ADDR, BLE_PREV_BUF_ADDR, BLE_RX_BUF_ADDR, if txq_pending { txq_llid } else { 1u8 }, sn, nesn, pending)
+        let ev = esp32c6.c6_ble_conn_event(chan.to_u32(), open_us, listen_us, BLE_TX_BUF_ADDR, BLE_PREV_BUF_ADDR, BLE_RX_BUF_ADDR, tx_send_llid, sn, nesn, pending)
+        if ev.tx_new && !txq_pending && enc_tx { tx_ctr += 1u64 }
         if ev.tx_new && txq_pending {
             if txq_encrypted { tx_ctr += 1u64 }
-            txq_pending = false
-            txq_encrypted = false
-            txq_len = 0u8
-            txq_llid = 1u8
-            if stage == 4u32 { stage = 5u32 }
-            else if stage == 6u32 { enc_rx = true; stage = 7u32 }
-            else if stage == 8u32 { paired = true; stage = 9u32 }
+            txq_offset += frag_len
+            if txq_offset >= txq_len {
+                txq_pending = false
+                txq_encrypted = false
+                txq_len = 0u64
+                txq_offset = 0u64
+                txq_llid = 1u8
+                let after: u32 = txq_stage_after
+                txq_stage_after = 0u32
+                if after == 1u32 { stage = 5u32 }
+                else if after == 2u32 { enc_rx = true; stage = 7u32 }
+                else if after == 3u32 { paired = true; stage = 9u32 }
+                else if after == 4u32 { stage = 3u32 }
+            }
         }
         sn = ev.sn
         nesn = ev.nesn
@@ -390,7 +449,7 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
                     let rn: u64 = raw_n
                     let payload_ok: bool = true
                     if enc_rx {
-                        if raw_n < 5u64 {
+                        if raw_n < 4u64 {
                             payload_ok = false
                         } else {
                             let cbuf: [u8; 27] = [0u8; 27]
@@ -416,18 +475,18 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
                         if op == LL_OP_FEATURE_REQ && !txq_pending {
                             let feat: [u8; 8] = [0x21u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
                             let n = build_ll_feature_rsp(mut txq[0..27u64], feat) ?? 0u64
-                            if n > 0u64 { txq_len = n.to_u8(); txq_llid = 3u8; txq_pending = true }
+                            if n > 0u64 { txq_len = n; txq_offset = 0u64; txq_llid = 3u8; txq_pending = true }
                         } else if op == LL_OP_FEATURE_REQ && txq_pending {
                             dropped += 1u32
                         } else if op == LL_OP_VERSION_IND && !txq_pending {
                             let n = build_ll_version_ind(mut txq[0..27u64], 0x0Bu8, 0x02E5u16, 0u16) ?? 0u64
-                            if n > 0u64 { txq_len = n.to_u8(); txq_llid = 3u8; txq_pending = true }
+                            if n > 0u64 { txq_len = n; txq_offset = 0u64; txq_llid = 3u8; txq_pending = true }
                         } else if op == LL_OP_VERSION_IND && txq_pending {
                             dropped += 1u32
                         } else if op == LL_OP_LENGTH_REQ && !txq_pending {
-                            let lim = LlLength { max_rx_octets: 251u16, max_rx_time: 2120u16, max_tx_octets: 251u16, max_tx_time: 2120u16 }
+                            let lim = LlLength { max_rx_octets: 27u16, max_rx_time: 328u16, max_tx_octets: 27u16, max_tx_time: 328u16 }
                             let n = build_ll_length(mut txq[0..27u64], LL_OP_LENGTH_RSP, lim) ?? 0u64
-                            if n > 0u64 { txq_len = n.to_u8(); txq_llid = 3u8; txq_pending = true }
+                            if n > 0u64 { txq_len = n; txq_offset = 0u64; txq_llid = 3u8; txq_pending = true }
                         } else if op == LL_OP_LENGTH_REQ && txq_pending {
                             dropped += 1u32
                         } else if op == LL_OP_ENC_REQ && stage == 3u32 && rn >= 23u64 && !txq_pending {
@@ -451,31 +510,32 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
                             while k < 8u64 { txq[1u64 + k] = skd[8u64 + k]; k += 1u64 }
                             let q: u64 = 0u64
                             while q < 4u64 { txq[9u64 + q] = iv[4u64 + q]; q += 1u64 }
-                            txq_len = 13u8
+                            txq_len = 13u64
+                            txq_offset = 0u64
                             txq_llid = 3u8
                             txq_encrypted = false
+                            txq_stage_after = 1u32
                             txq_pending = true
                             stage = 4u32
                         } else if op == LL_OP_ENC_REQ {
                             dropped += 1u32
                         } else if op == LL_OP_START_ENC_RSP && enc_rx && !enc_tx && !txq_pending {
                             enc_tx = true
-                            let plain1: [u8; 1] = [LL_OP_START_ENC_RSP]
-                            let cbuf2: [u8; 5] = [0u8; 5]
-                            let nonce = ble_ll_nonce(tx_ctr, false, iv)
-                            if ble_ccm_encrypt(sk, nonce, 3u8, plain1[0..1u64], mut cbuf2[0..5u64]) {
-                                let ck: u64 = 0u64
-                                while ck < 5u64 { txq[ck] = cbuf2[ck]; ck += 1u64 }
-                                txq_len = 5u8
-                                txq_llid = 3u8
-                                txq_encrypted = true
-                                txq_pending = true
-                                stage = 8u32
-                            } else {
-                                smp_err = true
-                            }
+                            txq[0u64] = LL_OP_START_ENC_RSP
+                            txq_len = 1u64
+                            txq_offset = 0u64
+                            txq_llid = 3u8
+                            txq_encrypted = true
+                            txq_stage_after = 3u32
+                            txq_pending = true
+                            stage = 8u32
+                        } else if op == LL_OP_START_ENC_RSP {
+                            dropped += 1u32
                         }
-                    } else if payload_ok && rn >= 5u64 && rllid == 2u8 {
+                    } else if payload_ok && rn >= 5u64 && rllid == 2u8 &&
+                        !((rxp[2u64] == 0x04u8 && rxp[3u64] == 0x00u8) ||
+                          (rxp[2u64] == 0x06u8 && rxp[3u64] == 0x00u8 &&
+                           (sc_active || (rn >= 11u64 && rxp[4u64] == SMP_CODE_PAIRING_REQ && (rxp[7u64] & 0x08u8) != 0u8)))) {
                         let cid: u16 = rxp[2u64].to_u16() | (rxp[3u64].to_u16() << 8u16)
                         if cid == 0x0006u16 {
                             saw_smp += 1u32
@@ -489,8 +549,10 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
                                     let qi: u64 = 0u64
                                     while qi < 7u64 { pres[qi] = txq[4u64 + qi]; qi += 1u64 }
                                     sconfirm = ble_sm_c1([0u8; 16], srand, preq, pres, conn.init_addr_type, conn.adv_addr_type, conn.init_addr, conn.adv_addr)
-                                    txq_len = 11u8
+                                    txq_len = 11u64
+                                    txq_offset = 0u64
                                     txq_llid = 2u8
+                                    txq_encrypted = false
                                     txq_pending = true
                                     stage = 1u32
                                 }
@@ -503,8 +565,10 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
                                 txq[4u64] = SMP_CODE_PAIRING_CONFIRM
                                 let sj: u64 = 0u64
                                 while sj < 16u64 { txq[5u64 + sj] = sconfirm[sj]; sj += 1u64 }
-                                txq_len = 21u8
+                                txq_len = 21u64
+                                txq_offset = 0u64
                                 txq_llid = 2u8
+                                txq_encrypted = false
                                 txq_pending = true
                                 stage = 2u32
                             } else if code == SMP_CODE_PAIRING_RANDOM && stage == 2u32 && rn >= 21u64 && !txq_pending {
@@ -522,10 +586,114 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
                                     txq[4u64] = SMP_CODE_PAIRING_RANDOM
                                     let ri2: u64 = 0u64
                                     while ri2 < 16u64 { txq[5u64 + ri2] = srand[ri2]; ri2 += 1u64 }
-                                    txq_len = 21u8
+                                    txq_len = 21u64
+                                    txq_offset = 0u64
                                     txq_llid = 2u8
+                                    txq_encrypted = false
                                     txq_pending = true
                                     stage = 3u32
+                                }
+                            }
+                        }
+                    } else if payload_ok && (rllid == 2u8 || rllid == 1u8) {
+                        let wants_new: bool = (rllid == 1u8 && asm_active) ||
+                            (rllid == 2u8 && rn >= 4u64 &&
+                             ((rxp[2u64].to_u16() | (rxp[3u64].to_u16() << 8u16)) == L2CAP_CID_ATT ||
+                              ((rxp[2u64].to_u16() | (rxp[3u64].to_u16() << 8u16)) == L2CAP_CID_SMP &&
+                               (sc_active || (rn >= 11u64 && rxp[4u64] == SMP_CODE_PAIRING_REQ && (rxp[7u64] & 0x08u8) != 0u8)))))
+                        if wants_new {
+                            let process: bool = false
+                            if rllid == 2u8 {
+                                asm_len = rn
+                                let ai: u64 = 0u64
+                                while ai < rn { asm[ai] = rxp[ai]; ai += 1u64 }
+                                asm_total = 4u64 + (rxp[0u64].to_u64() | (rxp[1u64].to_u64() << 8u64))
+                                asm_active = asm_len < asm_total
+                                if asm_len >= asm_total { process = true }
+                            } else if asm_active {
+                                if asm_len + rn <= 128u64 {
+                                    let bi: u64 = 0u64
+                                    while bi < rn { asm[asm_len + bi] = rxp[bi]; bi += 1u64 }
+                                    asm_len += rn
+                                } else {
+                                    asm_active = false
+                                    smp_err = true
+                                }
+                                if asm_active && asm_len >= asm_total {
+                                    asm_active = false
+                                    process = true
+                                }
+                            }
+                            if process {
+                                let cid2: u16 = l2cap_cid(asm[0..asm_len], asm_len) ?? 0u16
+                                let plen: u64 = l2cap_payload_len(asm[0..asm_len], asm_len) ?? 0u64
+                                if cid2 == L2CAP_CID_ATT && paired && plen > 0u64 && plen <= 252u64 {
+                                    if !txq_pending {
+                                        let alen = att_handle(mut att_db, asm[4u64..4u64 + plen], plen, mut att_rsp[0..256u64])
+                                        if alen > 0u64 {
+                                            let w = l2cap_wrap(L2CAP_CID_ATT, att_rsp[0..alen], mut txq[0..256u64])
+                                            if w > 0u64 {
+                                                txq_len = w
+                                                txq_offset = 0u64
+                                                txq_llid = 2u8
+                                                txq_encrypted = true
+                                                txq_stage_after = 0u32
+                                                txq_pending = true
+                                            } else {
+                                                dropped += 1u32
+                                                smp_err = true
+                                            }
+                                        }
+                                    } else {
+                                        dropped += 1u32
+                                    }
+                                } else if cid2 == L2CAP_CID_SMP && plen >= 1u64 && plen <= 76u64 {
+                                    if txq_pending { dropped += 1u32 } else {
+                                    let code2: u8 = asm[4u64]
+                                    if !sc_active && code2 == SMP_CODE_PAIRING_REQ && plen >= 7u64 && (asm[7u64] & 0x08u8) != 0u8 {
+                                        let rv32 = std.sys.Random.bytes(32u64) ?? Vec.filled<u8>(0u64, 0u8)
+                                        let rv16b = std.sys.Random.bytes(16u64) ?? Vec.filled<u8>(0u64, 0u8)
+                                        if rv32.len() < 32u64 || rv16b.len() < 16u64 {
+                                            smp_err = true
+                                        } else {
+                                            let sc_priv: [u8; 32] = [0u8; 32]
+                                            let sc_nonce: [u8; 16] = [0u8; 16]
+                                            let pi: u64 = 0u64
+                                            while pi < 32u64 { sc_priv[pi] = rv32[pi]; pi += 1u64 }
+                                            let ni: u64 = 0u64
+                                            while ni < 16u64 { sc_nonce[ni] = rv16b[ni]; ni += 1u64 }
+                                            sc_smp = sc_smp_responder(3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8,
+                                                sc_priv, sc_nonce, conn.adv_addr, conn.adv_addr_type,
+                                                conn.init_addr, conn.init_addr_type)
+                                            sc_active = true
+                                        }
+                                    }
+                                    if sc_active {
+                                        saw_smp += 1u32
+                                        last_smp = code2
+                                        let sc_n = sc_smp_rx(mut sc_smp, asm[4u64..4u64 + plen], plen, mut sc_out[0..80u64])
+                                        if sc_smp.state is .Failed { smp_err = true; sc_active = false }
+                                        if sc_n > 0u64 {
+                                            let w = l2cap_wrap(L2CAP_CID_SMP, sc_out[0..sc_n], mut txq[0..256u64])
+                                            if w > 0u64 {
+                                                txq_len = w
+                                                txq_offset = 0u64
+                                                txq_llid = 2u8
+                                                txq_encrypted = false
+                                                txq_stage_after = 0u32
+                                                txq_pending = true
+                                                if sc_smp.state is .Complete {
+                                                    let kk: u64 = 0u64
+                                                    while kk < 16u64 { stk[kk] = sc_smp.ltk[kk]; kk += 1u64 }
+                                                    txq_stage_after = 4u32
+                                                }
+                                            } else {
+                                                smp_err = true
+                                                sc_active = false
+                                            }
+                                        }
+                                    }
+                                    }
                                 }
                             }
                         }
