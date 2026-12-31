@@ -19,3 +19,20 @@ Restored final DeviceVerify image afterwards: sha256
 06a13d79ad0b65987fb746fe8f5258f053e8fe43f01cc7d04e9d51a6bde09796; 60 s gate
 passed; serial shows phy_init=1 status=1 flags=26269352 cal0=89 cal1=1,
 bt_bb_init=1, ble_mac_tx=1, silent=1, flac_sweep=1, no panic/WDT/backtrace.
+
+---
+Fresh run after latest BLE/Wi-Fi commits (source tree cf90718 + WPA2 WIP)
+Image: /tmp/adaptivedemo.bin SHA256 f96c619e649c2d9089946798a5d406f1e3203b12ff26f3b167782a2aa9fb6729
+flashed at 0x100000 on /dev/cu.usbmodem3101 (blood-dev-new10, riscv32imac).
+Source starts silent: st[blooddemocore.P_VOL_LEVEL] = 0
+(./apps/PureBloodedAdaptiveDemo/main.blood:218-220).
+60 s reboot gate: /dev/cu.usbmodem3101 remained present for all 60 s.
+15 s serial capture: bytes=1768, panic=0, WDT=0, backtrace=0.
+Banner/run excerpt:
+=== ICHOR SKIMMER / CRIMSON SYNTH (ESP32-C6) ===
+fit=368 off=0,40
+detail=2
+frame=0 ms=...
+frame=100 ms=121 hash=41779
+frame=110 ms=122 hash=17322
+(No panic/WDT/backtrace; display and touch init succeeded.)
