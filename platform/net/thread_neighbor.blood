@@ -118,15 +118,19 @@ pub fn thread_neighbor_table_find(t: ThreadNeighborTable, ext_addr: [u8; 8]) -> 
     .None
 }
 
-/// Adds or replaces a valid neighbor entry. A full table is unchanged.
-pub fn thread_neighbor_table_upsert(t: ThreadNeighborTable, n: ThreadNeighbor) -> ThreadNeighborTable {
-    if !n.valid { return t }
+/// Adds or replaces a valid neighbor entry. Invalid input leaves the table
+/// unchanged (Some original); a full table returns None so callers fail closed.
+pub fn thread_neighbor_table_upsert(t: ThreadNeighborTable, n: ThreadNeighbor) -> Option<ThreadNeighborTable> {
+    if !n.valid {
+        let same = t
+        return .Some(same)
+    }
     let out = t
     let i: u64 = 0u64
     while i < THREAD_NEIGHBOR_CAPACITY {
         if out.entries[i].valid && out.entries[i].ext_addr == n.ext_addr {
             out.entries[i] = n
-            return out
+            return .Some(out)
         }
         i += 1u64
     }
@@ -135,11 +139,11 @@ pub fn thread_neighbor_table_upsert(t: ThreadNeighborTable, n: ThreadNeighbor) -
         if !out.entries[i].valid {
             out.entries[i] = n
             out.count = out.count.wrapping_add(1u8)
-            return out
+            return .Some(out)
         }
         i += 1u64
     }
-    out
+    .None
 }
 
 pub fn thread_neighbor_table_mle_rx(t: ThreadNeighborTable, ext_addr: [u8; 8],
@@ -221,8 +225,8 @@ test "Thread neighbor table upsert, lookup, and replay isolation" {
     assert t0.count == 0u8 && thread_neighbor_table_find(t0, e1) is .None
     let n1 = thread_neighbor_new(e1, 0x1400u16, 1u32, 5u32, 7u32)
     let n2 = thread_neighbor_new(e2, 0x1000u16, 1u32, 1u32, 1u32)
-    let t1 = thread_neighbor_table_upsert(t0, n1)
-    let t2 = thread_neighbor_table_upsert(t1, n2)
+    let Some(t1) = thread_neighbor_table_upsert(t0, n1) else { assert false; return }
+    let Some(t2) = thread_neighbor_table_upsert(t1, n2) else { assert false; return }
     assert t2.count == 2u8
     let (t3, r1) = thread_neighbor_table_mle_rx(t2, e1, 1u32, 7u32)
     assert r1 is .Accept
@@ -240,11 +244,26 @@ test "Thread neighbor table upsert, lookup, and replay isolation" {
     let (t6, r4) = thread_neighbor_table_link_rx(t5, unknown, 1u32, 1u32)
     assert r4 is .Accept && t6.count == 2u8
     let n1b = thread_neighbor_new(e1, 0x1401u16, 2u32, 9u32, 9u32)
-    let t7 = thread_neighbor_table_upsert(t6, n1b)
+    let Some(t7) = thread_neighbor_table_upsert(t6, n1b) else { assert false; return }
     assert t7.count == 2u8
     let Some(f1b) = thread_neighbor_table_find(t7, e1) else { assert false; return }
     assert f1b.rloc16 == 0x1401u16 && f1b.key_sequence == 2u32
     let nempty = thread_neighbor_empty()
-    let t8 = thread_neighbor_table_upsert(t7, nempty)
+    let Some(t8) = thread_neighbor_table_upsert(t7, nempty) else { assert false; return }
     assert t8.count == 2u8
+    // A ninth distinct neighbor fails closed; existing table stays full.
+    let full: ThreadNeighborTable = t0
+    let k: u8 = 1u8
+    while k <= 8u8 {
+        let e: [u8; 8] = [0x02u8, 0xAAu8, 0u8, 0u8, 0u8, 0u8, 0u8, k]
+        let nn = thread_neighbor_new(e, 0x1400u16, 1u32, 1u32, 1u32)
+        let Some(nf) = thread_neighbor_table_upsert(full, nn) else { assert false; return }
+        assert nf.count == k
+        full = nf
+        k += 1u8
+    }
+    let extra: [u8; 8] = [0x02u8, 0xBBu8, 0u8, 0u8, 0u8, 0u8, 0u8, 9u8]
+    let nextra = thread_neighbor_new(extra, 0x1400u16, 1u32, 1u32, 1u32)
+    assert thread_neighbor_table_upsert(full, nextra) is .None
+    assert full.count == 8u8
 }

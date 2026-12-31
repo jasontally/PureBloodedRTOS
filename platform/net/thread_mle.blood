@@ -220,7 +220,7 @@ test "MLE AES-128, CCM* and secured message match Node AES-128-CCM vector" {
     let sec: [u8; 10] = [0u8; 10]
     assert mle_build_security_header(1u32, 0x01020304u32, mut sec[0..10u64])
     assert sec == [0x15u8, 0x04u8, 0x03u8, 0x02u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x02u8]
-    let sh = mle_parse_security_header(sec[0..10u64]) ?? return
+    let Some(sh) = mle_parse_security_header(sec[0..10u64]) else { assert false; return }
     assert sh.frame_counter == 0x01020304u32 && sh.key_sequence == 1u32 && sh.key_index == 2u8
     let badsec: [u8; 10] = [0x14u8, 4u8, 3u8, 2u8, 1u8, 0u8, 0u8, 0u8, 1u8, 2u8]
     assert mle_parse_security_header(badsec[0..10u64]) is .None
@@ -233,8 +233,8 @@ test "MLE AES-128, CCM* and secured message match Node AES-128-CCM vector" {
     let receiver_ip = ipv6_from_bytes([0xFEu8, 0x80u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2])
     let tlvs: [u8; 13] = [0u8, 2u8, 0x12u8, 0x34u8, 1u8, 1u8, 0x0Fu8, 3u8, 4u8, 0xDEu8, 0xADu8, 0xBEu8, 0xEFu8]
     let msg: [u8; 64] = [0u8; 64]
-    let n = mle_encrypt_message(9u8, tlvs[0..13u64], key, 1u32, 0x01020304u32,
-        sender_ext, sender_ip, receiver_ip, mut msg[0..64u64]) ?? return
+    let Some(n) = mle_encrypt_message(9u8, tlvs[0..13u64], key, 1u32, 0x01020304u32,
+        sender_ext, sender_ip, receiver_ip, mut msg[0..64u64]) else { assert false; return }
     assert n == 29u64
     let expect: [u8; 29] = [0x00u8, 0x15u8, 0x04u8, 0x03u8, 0x02u8, 0x01u8, 0x00u8, 0x00u8,
         0x00u8, 0x01u8, 0x02u8, 0x4Fu8, 0xDDu8, 0x4Eu8, 0x3Du8, 0x95u8, 0x24u8, 0xEAu8,
@@ -242,8 +242,8 @@ test "MLE AES-128, CCM* and secured message match Node AES-128-CCM vector" {
     let i: u64 = 0u64
     while i < n { assert msg[i] == expect[i]; i += 1u64 }
     let plain: [u8; 32] = [0u8; 32]
-    let v = mle_decrypt_message(msg[0..n], key, sender_ext, sender_ip, receiver_ip,
-        mut plain[0..32u64]) ?? return
+    let Some(v) = mle_decrypt_message(msg[0..n], key, sender_ext, sender_ip, receiver_ip,
+        mut plain[0..32u64]) else { assert false; return }
     assert v.secured && v.command == 9u8 && v.payload_off == 1u64 && v.payload_len == 13u64
     assert v.key_sequence == 1u32 && v.frame_counter == 0x01020304u32
     assert plain[0u64] == 9u8 && plain[1u64] == 0u8 && plain[13u64] == 0xEFu8
@@ -275,11 +275,11 @@ test "MLE AES-128, CCM* and secured message match Node AES-128-CCM vector" {
 test "MLE unsecured message and TLV lookup" {
     let tlvs: [u8; 7] = [0u8, 2u8, 0x12u8, 0x34u8, 1u8, 1u8, 0x0Fu8]
     let msg: [u8; 32] = [0u8; 32]
-    let n = mle_build_unsecured(16u8, tlvs[0..7u64], mut msg[0..32u64]) ?? return
+    let Some(n) = mle_build_unsecured(16u8, tlvs[0..7u64], mut msg[0..32u64]) else { assert false; return }
     assert n == 9u64 && msg[0u64] == 0xFFu8 && msg[1u64] == 16u8
-    let v = mle_parse_unsecured(msg[0..n]) ?? return
+    let Some(v) = mle_parse_unsecured(msg[0..n]) else { assert false; return }
     assert !v.secured && v.command == 16u8 && v.payload_off == 2u64 && v.payload_len == 7u64
-    let t = mle_tlv_find(msg[2u64..n], 1u8) ?? return
+    let Some(t) = mle_tlv_find(msg[2u64..n], 1u8) else { assert false; return }
     assert t.len == 1u8 && msg[2u64 + t.value_off] == 0x0Fu8
     assert mle_tlv_find(msg[2u64..n], 3u8) is .None
     assert mle_tlv_find(msg[2u64..n - 1u64], 1u8) is .None

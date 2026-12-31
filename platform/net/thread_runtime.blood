@@ -129,14 +129,15 @@ pub fn thread_runtime_handle_parent_response(mut rt: ThreadMleRuntime,
     let peer_ext: [u8; 8] = mle_ext_from_ip(u.src)
     let Some(v) = mle_decrypt_message(payload[0..u.payload_len], rt.key, peer_ext,
         u.src, u.dst, mut plain_out) else { return false }
+    if v.key_sequence != rt.key_sequence { return false }
     if v.command != MLE_CMD_PARENT_RESPONSE { return false }
     let tlvs = plain_out[v.payload_off..v.payload_off + v.payload_len]
     let Some(cand) = mle_parse_parent_response(tlvs, peer_ext, rt.challenge) else { return false }
+    let Some(s1) = mle_attach_step(rt.attach_state, .ParentResponse) else { return false }
+    let Some(s2) = mle_attach_step(s1, .ParentSelected) else { return false }
     rt.candidate = cand
     rt.has_candidate = true
     rt.parent_ext = peer_ext
-    let Some(s1) = mle_attach_step(rt.attach_state, .ParentResponse) else { return false }
-    let Some(s2) = mle_attach_step(s1, .ParentSelected) else { return false }
     rt.attach_state = s2
     true
 }
@@ -175,6 +176,7 @@ pub fn thread_runtime_handle_child_id_response(mut rt: ThreadMleRuntime,
     if peer_ext != rt.parent_ext { return false }
     let Some(v) = mle_decrypt_message(payload[0..u.payload_len], rt.key, peer_ext,
         u.src, u.dst, mut plain_out) else { return false }
+    if v.key_sequence != rt.key_sequence { return false }
     if v.command != MLE_CMD_CHILD_ID_RESPONSE { return false }
     let tlvs = plain_out[v.payload_off..v.payload_off + v.payload_len]
     let Some(res) = mle_parse_child_id_response(tlvs) else { return false }

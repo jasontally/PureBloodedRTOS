@@ -1,0 +1,433 @@
+/// Pure-Blood net.thread service layer: combines Thread MLE runtime, neighbor
+/// frame-counter/replay table, secure 802.15.4 MAC frames, and MLE UDP/IPv6/
+/// 6LoWPAN framing for Parent Request/Response and Child ID Request/Response.
+/// C6 radio TX/RX, timers, and std.sys.Net socket mapping are separate layers.
+/// MAC link counters advance immediately after MAC MIC verification (matching
+/// OpenThread link-layer order); MLE counters/runtime attach state change only
+/// after MLE MIC, header replay, and runtime acceptance checks pass.
+namespace net
+
+@derive(Eq, Show)
+pub struct ThreadService {
+    pub runtime: ThreadMleRuntime,
+    pub neighbors: ThreadNeighborTable,
+    pub mac_sequence: u8,
+    pub mac_frame_counter: u32,
+    pub tx_active: bool,
+    pub tx_tag: u16,
+    pub tx_len: u64,
+    pub tx_off: u64,
+    pub tx_dst_ip: Ipv6Addr,
+    pub tx_dst_mac: [u8; 8],
+    pub tx_buf: [u8; 256],
+    pub rx_active: bool,
+    pub rx_tag: u16,
+    pub rx_expected: u16,
+    pub rx_len: u64,
+    pub rx_buf: [u8; 256],
+}
+
+pub fn thread_service_new(config: ThreadConfig, key: [u8; 16], key_sequence: u32,
+        device_mode: u8, timeout: u32) -> ThreadService {
+    ThreadService {
+        runtime: thread_runtime_new(config, key, key_sequence, device_mode, timeout),
+        neighbors: thread_neighbor_table_new(),
+        mac_sequence: 0u8, mac_frame_counter: 0u32,
+        tx_active: false, tx_tag: 0u16, tx_len: 0u64, tx_off: 0u64,
+        tx_dst_ip: ipv6_zero(), tx_dst_mac: [0u8; 8], tx_buf: [0u8; 256],
+        rx_active: false, rx_tag: 0u16, rx_expected: 0u16, rx_len: 0u64,
+        rx_buf: [0u8; 256],
+    }
+}
+
+pub fn thread_service_detach(mut svc: ThreadService) -> ThreadService {
+    let out = svc
+    out.runtime = thread_runtime_detach(svc.runtime)
+    out.neighbors = thread_neighbor_table_new()
+    out.tx_active = false
+    out.rx_active = false
+    out.tx_len = 0u64
+    out.tx_off = 0u64
+    out.rx_len = 0u64
+    out
+}
+
+/// Extended address canonical (IPv6 IID) -> over-the-air wire byte order.
+priv fn thread_service_ext_wire(ext: [u8; 8]) -> [u8; 8] {
+    let out: [u8; 8] = [0u8; 8]
+    let i: u64 = 0u64
+    while i < 8u64 { out[i] = ext[7u64 - i]; i += 1u64 }
+    out
+}
+
+/// Secures one lowpan payload (<=94 bytes for the 125-byte PSDU profile) into
+/// a 802.15.4 MAC frame and advances MAC sequence/frame counters.
+priv fn thread_service_wrap_lowpan(mut svc: ThreadService, dst_ip: Ipv6Addr,
+        dst_mac_ext: [u8; 8], lowpan: [u8], mut out: [u8]) -> Option<u64> {
+    let pan: u16 = svc.runtime.state.config.pan_id
+    let pan_le: [u8; 2] = [(pan & 0xFFu16).to_u8(), (pan >> 8u16).to_u8()]
+    let src_wire: [u8; 8] = thread_service_ext_wire(svc.runtime.state.config.ext_addr)
+    let dst_wire: [u8; 8] = thread_service_ext_wire(dst_mac_ext)
+    let n = i154_build_secured_data_frame(mut out, svc.mac_sequence, pan_le,
+        dst_wire, src_wire, true, false, i154_key_index(svc.runtime.key_sequence),
+        svc.mac_frame_counter, svc.runtime.key, lowpan) ?? return .None
+    svc.mac_sequence = svc.mac_sequence.wrapping_add(1u8)
+    svc.mac_frame_counter = svc.mac_frame_counter.wrapping_add(1u32)
+    svc.runtime.link_frame_counter = svc.mac_frame_counter
+    .Some(n)
+}
+
+/// Wraps an MLE UDP payload into 6LoWPAN/IPv6/UDP and a secured 802.15.4 MAC
+/// frame when it fits one frame; larger datagrams require queue+next_tx_frame.
+pub fn thread_service_wrap_mle_frame(mut svc: ThreadService, dst_ip: Ipv6Addr,
+        dst_mac_ext: [u8; 8], mle: [u8], mut out: [u8]) -> Option<u64> {
+    let low: [u8; 140] = [0u8; 140]
+    let ln = thread_build_mle_lowpan(svc.runtime.state.config.ext_addr, dst_ip,
+        mle, mut low[0..140u64]) ?? return .None
+    if ln > 94u64 { return .None }
+    thread_service_wrap_lowpan(mut svc, dst_ip, dst_mac_ext, low[0..ln], mut out)
+}
+
+/// Queues a 6LoWPAN-fragmented MLE datagram for transmission. Datagrams <=94
+/// bytes emit directly; larger ones use FRAG1/FRAGN with 88-byte payloads so
+/// every fragment offset stays 8-octet aligned. Returns false if a datagram is
+/// still queued or the datagram exceeds 256 bytes / build fails.
+pub fn thread_service_queue_mle(mut svc: ThreadService, dst_ip: Ipv6Addr,
+        dst_mac_ext: [u8; 8], mle: [u8]) -> bool {
+    if svc.tx_active { return false }
+    let Some(ln) = thread_build_mle_lowpan(svc.runtime.state.config.ext_addr, dst_ip,
+        mle, mut svc.tx_buf[0..256u64]) else { return false }
+    if ln > 256u64 { return false }
+    svc.tx_len = ln
+    svc.tx_off = 0u64
+    svc.tx_tag = svc.tx_tag.wrapping_add(1u16)
+    svc.tx_dst_ip = dst_ip
+    svc.tx_dst_mac = dst_mac_ext
+    svc.tx_active = true
+    true
+}
+
+/// Emits the next secured MAC frame for the queued MLE datagram, fragmenting
+/// with 6LoWPAN FRAG1/FRAGN as needed. Returns None when nothing is queued.
+pub fn thread_service_next_tx_frame(mut svc: ThreadService, mut out: [u8]) -> Option<u64> {
+    if !svc.tx_active { return .None }
+    let remain: u64 = svc.tx_len - svc.tx_off
+    let first: bool = svc.tx_off == 0u64
+    let max_payload: u64 = 88u64
+    let take: u64 = if remain > max_payload { max_payload } else { remain }
+    let start: u64 = svc.tx_off
+    if first && svc.tx_len <= 94u64 {
+        let n = thread_service_wrap_lowpan(mut svc, svc.tx_dst_ip, svc.tx_dst_mac,
+            svc.tx_buf[0..svc.tx_len], mut out) ?? return .None
+        svc.tx_active = false
+        return .Some(n)
+    }
+    let frag: [u8; 94] = [0u8; 94]
+    let fn_len: u64 = if first {
+        build_frag1(svc.tx_len.to_u16(), svc.tx_tag, svc.tx_buf[0..take],
+            mut frag[0..94u64]) ?? return .None
+    } else {
+        build_fragn(svc.tx_len.to_u16(), svc.tx_tag, start.to_u16(),
+            svc.tx_buf[start..start + take], mut frag[0..94u64]) ?? return .None
+    }
+    let n = thread_service_wrap_lowpan(mut svc, svc.tx_dst_ip, svc.tx_dst_mac,
+        frag[0..fn_len], mut out) ?? return .None
+    svc.tx_off = start + take
+    if svc.tx_off >= svc.tx_len { svc.tx_active = false }
+    .Some(n)
+}
+
+/// Starts attach, queues the secured Parent Request to link-local All Routers
+/// ff02::2 with 802.15.4 extended broadcast dest, and returns its first frame.
+pub fn thread_service_start_attach(mut svc: ThreadService, challenge: [u8; 8],
+        mut out: [u8]) -> Option<u64> {
+    // Ceiling: runtime state/counter change before queue/next_tx_frame; the
+    // tx_active pre-check and small Parent Request size make later failure
+    // unreachable today. Move queueing ahead of runtime mutation if larger
+    // queued MLE messages are added.
+    if svc.tx_active { return .None }
+    let mle: [u8; 128] = [0u8; 128]
+    let mn = thread_runtime_start_attach(mut svc.runtime, challenge,
+        mut mle[0..128u64]) ?? return .None
+    let bcast: [u8; 8] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    if !thread_service_queue_mle(mut svc, thread_mle_all_routers(), bcast, mle[0..mn]) {
+        return .None
+    }
+    thread_service_next_tx_frame(mut svc, mut out)
+}
+
+/// Builds the runtime's Child ID Request into queued secured MAC frames and
+/// returns the first frame (caller drains further fragments with next_tx_frame).
+pub fn thread_service_build_child_id_request(mut svc: ThreadService,
+        mut out: [u8]) -> Option<u64> {
+    // Ceiling: as in start_attach, runtime MLE counter advances before queueing;
+    // tx_active pre-check and bounded Child ID Request size cover today's path.
+    if svc.tx_active { return .None }
+    if !(svc.runtime.attach_state is .ChildIdRequest) || !svc.runtime.has_candidate { return .None }
+    let mle: [u8; 128] = [0u8; 128]
+    let mn = thread_runtime_build_child_id_request(mut svc.runtime,
+        mut mle[0..128u64]) ?? return .None
+    let parent_ext: [u8; 8] = svc.runtime.parent_ext
+    if !thread_service_queue_mle(mut svc, thread_link_local(parent_ext), parent_ext,
+        mle[0..mn]) { return .None }
+    thread_service_next_tx_frame(mut svc, mut out)
+}
+
+/// Receives one secured 802.15.4 MAC frame: authenticates/decrypts MAC,
+/// enforces link replay for known neighbors, reassembles 6LoWPAN fragments
+/// (in-order FRAG1/FRAGN up to 256 bytes), dispatches completed MLE Parent
+/// Response or Child ID Response through the runtime, and updates MLE/link
+/// neighbor state. Returns true only when a complete MLE message was accepted;
+/// fragment frames return false until the final fragment completes.
+pub fn thread_service_rx_frame(mut svc: ThreadService, frame: [u8],
+        mut plain_out: [u8]) -> bool {
+    let low: [u8; 140] = [0u8; 140]
+    let Some(v) = i154_open_secured_frame(frame, svc.runtime.key, mut low[0..140u64]) else { return false }
+    if v.key_index != i154_key_index(svc.runtime.key_sequence) { return false }
+    let src_ext: [u8; 8] = thread_service_ext_wire(v.src_ext)
+    let dst_ext: [u8; 8] = thread_service_ext_wire(v.dest_ext)
+    if dst_ext != svc.runtime.state.config.ext_addr { return false }
+    let (nt, res) = thread_neighbor_table_link_rx(svc.neighbors, src_ext,
+        svc.runtime.key_sequence, v.frame_counter)
+    if res is .Duplicate || res is .Rejected { return false }
+    svc.neighbors = nt
+    let payload = low[0..v.payload_len]
+    if v.payload_len == 0u64 { return false }
+    let data: [u8; 256] = [0u8; 256]
+    let data_len: u64 = 0u64
+    let complete: bool = false
+    if payload[0u64] == LOWPAN_DISPATCH_IPV6 {
+        let i: u64 = 0u64
+        while i < v.payload_len { data[i] = payload[i]; i += 1u64 }
+        data_len = v.payload_len
+        complete = true
+    } else {
+        let Some(fv) = parse_fragment(payload) else { return false }
+        if fv.datagram_size > 256u16 { return false }
+        if fv.first {
+            svc.rx_active = true
+            svc.rx_tag = fv.datagram_tag
+            svc.rx_expected = fv.datagram_size
+            svc.rx_len = 0u64
+        } else {
+            if !svc.rx_active || fv.datagram_tag != svc.rx_tag ||
+                fv.datagram_size != svc.rx_expected ||
+                fv.offset_bytes.to_u64() != svc.rx_len { return false }
+        }
+        let start: u64 = svc.rx_len
+        if start + fv.payload_len > fv.datagram_size.to_u64() { return false }
+        let i: u64 = 0u64
+        while i < fv.payload_len {
+            svc.rx_buf[start + i] = payload[fv.payload_offset + i]
+            i += 1u64
+        }
+        svc.rx_len = start + fv.payload_len
+        if svc.rx_len == svc.rx_expected.to_u64() {
+            let j: u64 = 0u64
+            while j < svc.rx_len { data[j] = svc.rx_buf[j]; j += 1u64 }
+            data_len = svc.rx_len
+            svc.rx_active = false
+            complete = true
+        }
+    }
+    if !complete { return false }
+    thread_service_process_lowpan(mut svc, data[0..data_len], src_ext,
+        v.frame_counter.wrapping_add(1u32), mut plain_out)
+}
+
+priv fn thread_service_process_lowpan(mut svc: ThreadService, lowpan_payload: [u8],
+        src_ext: [u8; 8], link_next: u32, mut plain_out: [u8]) -> bool {
+    // Parse the plaintext MLE UDP/security header first so replay checks run
+    // before the runtime commits any attach state.
+    let payload_buf: [u8; 128] = [0u8; 128]
+    let Some(u) = thread_parse_mle_udp(lowpan_payload, mut payload_buf[0..128u64]) else { return false }
+    if u.payload_len < 11u64 || payload_buf[0] != MLE_SECURITY_SUITE_154 { return false }
+    let Some(mh) = mle_parse_security_header(payload_buf[1u64..11u64]) else { return false }
+    if mh.key_sequence != svc.runtime.key_sequence { return false }
+    if svc.runtime.attach_state is .ParentRequest {
+        let existing = thread_neighbor_table_find(svc.neighbors, src_ext)
+        if existing is .None && svc.neighbors.count.to_u64() >= THREAD_NEIGHBOR_CAPACITY {
+            return false
+        }
+        let (nt_mle, rpre) = thread_neighbor_table_mle_rx(svc.neighbors, src_ext,
+            svc.runtime.key_sequence, mh.frame_counter)
+        if rpre is .Duplicate || rpre is .Rejected { return false }
+        if !thread_runtime_handle_parent_response(mut svc.runtime, lowpan_payload,
+            mut plain_out) { return false }
+        let cand_rloc: u16 = svc.runtime.candidate.rloc16
+        let seed = thread_neighbor_new(src_ext, cand_rloc, svc.runtime.key_sequence,
+            link_next, mh.frame_counter.wrapping_add(1u32))
+        let prev = thread_neighbor_table_find(nt_mle, src_ext)
+        match prev {
+            Option.Some(e) => {
+                if e.link_frame_counter > seed.link_frame_counter {
+                    seed.link_frame_counter = e.link_frame_counter
+                }
+                if e.link_ack_frame_counter > seed.link_ack_frame_counter {
+                    seed.link_ack_frame_counter = e.link_ack_frame_counter
+                }
+                if e.mle_frame_counter > seed.mle_frame_counter {
+                    seed.mle_frame_counter = e.mle_frame_counter
+                }
+            }
+            Option.None => (),
+        }
+        // The capacity pre-check above guarantees an absent neighbor has a
+        // slot; replacement of an existing entry always succeeds. This guard
+        // stays as a fail-closed invariant if table removal is added later.
+        let Some(nt_seed) = thread_neighbor_table_upsert(nt_mle, seed) else { return false }
+        svc.neighbors = nt_seed
+        return true
+    } else if svc.runtime.attach_state is .ChildIdRequest {
+        if thread_neighbor_table_find(svc.neighbors, src_ext) is .None { return false }
+        let (nt_mle, rpre) = thread_neighbor_table_mle_rx(svc.neighbors, src_ext,
+            svc.runtime.key_sequence, mh.frame_counter)
+        if rpre is .Duplicate || rpre is .Rejected { return false }
+        if !thread_runtime_handle_child_id_response(mut svc.runtime, lowpan_payload,
+            mut plain_out) { return false }
+        svc.neighbors = nt_mle
+        return true
+    }
+    false
+}
+
+test "net.thread service full secured MAC+MLE attach and replay reject" {
+    let ds = thread_dataset_empty()
+    ds.channel = 15u16; ds.has_channel = true
+    ds.pan_id = 0x1234u16; ds.has_pan_id = true
+    ds.has_ext_pan_id = true; ds.has_network_name = true; ds.network_name_len = 1u8
+    ds.has_network_key = true; ds.has_mesh_local_prefix = true
+    ds.mesh_local_prefix = [0xFD, 0, 0x0D, 0xB8, 0, 0, 0, 0]
+    ds.has_security_policy = true; ds.has_active_timestamp = true
+    let dev_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 1]
+    let peer_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 2]
+    let Some(cfg) = thread_config_from_dataset(ds, dev_ext) else { assert false; return }
+    let key: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let mode: u8 = MLE_MODE_RX_ON_WHEN_IDLE | MLE_MODE_FULL_NETWORK_DATA
+    let svc = thread_service_new(cfg, key, 1u32, mode, 120u32)
+    let dev_ip = thread_link_local(dev_ext)
+    let peer_ip = thread_link_local(peer_ext)
+    let ch: [u8; 8] = [0x10u8, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17]
+    let pch: [u8; 8] = [0x20u8, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27]
+    let frame: [u8; 256] = [0u8; 256]
+    let Some(fn_len) = thread_service_start_attach(mut svc, ch, mut frame[0..256u64]) else { assert false; return }
+    assert fn_len > 0u64 && svc.runtime.attach_state is .ParentRequest
+    assert svc.mac_frame_counter == 1u32 && svc.runtime.link_frame_counter == 1u32
+    let opened: [u8; 140] = [0u8; 140]
+    let Some(pv) = i154_open_secured_frame(frame[0..fn_len], key, mut opened[0..140u64]) else { assert false; return }
+    assert pv.dest_ext == [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    assert pv.src_ext == thread_service_ext_wire(dev_ext)
+    // Existing neighbor with a much higher ACK counter must not be rolled back
+    // when the Parent Response re-seeds/updates the entry.
+    let npre = thread_neighbor_new(peer_ext, 0x1400u16, 1u32, 1u32, 0u32)
+    npre.link_ack_frame_counter = 99u32
+    let Some(nt_pre) = thread_neighbor_table_upsert(svc.neighbors, npre) else { assert false; return }
+    svc.neighbors = nt_pre
+    // Peer Parent Response: MAC counter 10/11 (fragmented), MLE counter 5.
+    let ld = MleLeaderData { partition_id: 7u32, weighting: 1u8,
+        data_version: 2u8, stable_data_version: 3u8, leader_router_id: 4u8 }
+    let con = MleConnectivity { flags: 0xC0u8, link_quality3: 3u8, link_quality2: 2u8,
+        link_quality1: 1u8, leader_cost: 0u8, id_sequence: 5u8, active_routers: 1u8 }
+    let ptlvs: [u8; 256] = [0u8; 256]
+    let Some(ptn) = mle_parent_response_tlvs(0x1400u16, ld, 10u32, 5u32, ch, pch,
+        0x40u8, con, 3u16, mut ptlvs[0..256u64]) else { assert false; return }
+    let pmsg: [u8; 256] = [0u8; 256]
+    let Some(pmn) = mle_encrypt_message(MLE_CMD_PARENT_RESPONSE, ptlvs[0..ptn], key,
+        1u32, 5u32, peer_ext, peer_ip, dev_ip, mut pmsg[0..256u64]) else { assert false; return }
+    let plow: [u8; 256] = [0u8; 256]
+    let Some(pln) = thread_build_mle_lowpan(peer_ext, dev_ip, pmsg[0..pmn], mut plow[0..256u64]) else { assert false; return }
+    // Parent Response lowpan exceeds one secure MAC frame: peer fragments it.
+    assert pln > 88u64 && pln <= 176u64
+    let frag1: [u8; 94] = [0u8; 94]
+    let Some(f1n) = build_frag1(pln.to_u16(), 0x1111u16, plow[0..88u64],
+        mut frag1[0..94u64]) else { assert false; return }
+    let frag2: [u8; 94] = [0u8; 94]
+    let Some(f2n) = build_fragn(pln.to_u16(), 0x1111u16, 88u16,
+        plow[88u64..pln], mut frag2[0..94u64]) else { assert false; return }
+    let pframe1: [u8; 256] = [0u8; 256]
+    let Some(pf1n) = i154_build_secured_data_frame(mut pframe1, 1u8, [0x34u8, 0x12u8],
+        thread_service_ext_wire(dev_ext), thread_service_ext_wire(peer_ext), true, false,
+        i154_key_index(1u32), 10u32, key, frag1[0..f1n]) else { assert false; return }
+    let pframe2: [u8; 256] = [0u8; 256]
+    let Some(pf2n) = i154_build_secured_data_frame(mut pframe2, 2u8, [0x34u8, 0x12u8],
+        thread_service_ext_wire(dev_ext), thread_service_ext_wire(peer_ext), true, false,
+        i154_key_index(1u32), 11u32, key, frag2[0..f2n]) else { assert false; return }
+    let plain: [u8; 256] = [0u8; 256]
+    // First fragment authenticates but does not complete the MLE message yet.
+    assert !thread_service_rx_frame(mut svc, pframe1[0..pf1n], mut plain[0..256u64])
+    assert svc.runtime.attach_state is .ParentRequest && svc.rx_active
+    assert thread_service_rx_frame(mut svc, pframe2[0..pf2n], mut plain[0..256u64])
+    assert svc.runtime.attach_state is .ChildIdRequest && svc.runtime.has_candidate
+    let Some(peer_n) = thread_neighbor_table_find(svc.neighbors, peer_ext) else { assert false; return }
+    assert peer_n.valid && peer_n.rloc16 == 0x1400u16 && peer_n.key_sequence == 1u32
+    assert peer_n.link_frame_counter == 12u32 && peer_n.mle_frame_counter == 6u32
+    assert peer_n.link_ack_frame_counter == 99u32
+    // Replaying the final MAC fragment is dropped by neighbor link replay state.
+    assert !thread_service_rx_frame(mut svc, pframe2[0..pf2n], mut plain[0..256u64])
+    assert svc.runtime.attach_state is .ChildIdRequest
+    // Build secure Child ID Request; it fragments across two MAC frames.
+    let creq: [u8; 256] = [0u8; 256]
+    let Some(crn) = thread_service_build_child_id_request(mut svc, mut creq[0..256u64]) else { assert false; return }
+    assert crn > 0u64 && svc.tx_active
+    let Some(crv) = i154_open_secured_frame(creq[0..crn], key, mut opened[0..140u64]) else { assert false; return }
+    assert crv.dest_ext == thread_service_ext_wire(peer_ext)
+    assert crv.src_ext == thread_service_ext_wire(dev_ext)
+    let more: [u8; 256] = [0u8; 256]
+    let Some(crn2) = thread_service_next_tx_frame(mut svc, mut more[0..256u64]) else { assert false; return }
+    assert crn2 > 0u64 && !svc.tx_active && svc.mac_frame_counter == 3u32
+    // Peer Child ID Response: duplicate MLE counter 5 (same as Parent Response)
+    // in a fresh MAC frame must reject before runtime state commits.
+    let nd: [u8; 3] = [1u8, 2u8, 3u8]
+    let rtlvs: [u8; 256] = [0u8; 256]
+    let Some(rtn) = mle_child_id_response_tlvs(0x1400u16, ld, 0x1401u16,
+        nd[0..3u64], mut rtlvs[0..256u64]) else { assert false; return }
+    let dupmsg: [u8; 256] = [0u8; 256]
+    let Some(dmn) = mle_encrypt_message(MLE_CMD_CHILD_ID_RESPONSE, rtlvs[0..rtn], key,
+        1u32, 5u32, peer_ext, peer_ip, dev_ip, mut dupmsg[0..256u64]) else { assert false; return }
+    let duplow: [u8; 256] = [0u8; 256]
+    let Some(dln) = thread_build_mle_lowpan(peer_ext, dev_ip, dupmsg[0..dmn], mut duplow[0..256u64]) else { assert false; return }
+    let dupframe: [u8; 256] = [0u8; 256]
+    let Some(dfn) = i154_build_secured_data_frame(mut dupframe, 3u8, [0x34u8, 0x12u8],
+        thread_service_ext_wire(dev_ext), thread_service_ext_wire(peer_ext), true, false, i154_key_index(1u32), 12u32,
+        key, duplow[0..dln]) else { assert false; return }
+    assert !thread_service_rx_frame(mut svc, dupframe[0..dfn], mut plain[0..256u64])
+    assert svc.runtime.attach_state is .ChildIdRequest && svc.runtime.state.role is .Detached
+    let Some(pn_after_dup) = thread_neighbor_table_find(svc.neighbors, peer_ext) else { assert false; return }
+    assert pn_after_dup.link_frame_counter == 13u32 && pn_after_dup.mle_frame_counter == 6u32
+    // Valid Child ID Response: MAC counter 13, MLE counter 6.
+    let rmsg: [u8; 256] = [0u8; 256]
+    let Some(rmn) = mle_encrypt_message(MLE_CMD_CHILD_ID_RESPONSE, rtlvs[0..rtn], key,
+        1u32, 6u32, peer_ext, peer_ip, dev_ip, mut rmsg[0..256u64]) else { assert false; return }
+    let rlow: [u8; 256] = [0u8; 256]
+    let Some(rln) = thread_build_mle_lowpan(peer_ext, dev_ip, rmsg[0..rmn], mut rlow[0..256u64]) else { assert false; return }
+    let rframe: [u8; 256] = [0u8; 256]
+    let Some(rfn) = i154_build_secured_data_frame(mut rframe, 4u8, [0x34u8, 0x12u8],
+        thread_service_ext_wire(dev_ext), thread_service_ext_wire(peer_ext), true, false, i154_key_index(1u32), 13u32,
+        key, rlow[0..rln]) else { assert false; return }
+    assert thread_service_rx_frame(mut svc, rframe[0..rfn], mut plain[0..256u64])
+    assert svc.runtime.attach_state is .Attached && svc.runtime.state.role is .Child
+    assert svc.runtime.state.rloc16 == 0x1401u16 && svc.runtime.state.parent_rloc16 == 0x1400u16
+    let Some(peer_n2) = thread_neighbor_table_find(svc.neighbors, peer_ext) else { assert false; return }
+    assert peer_n2.link_frame_counter == 14u32 && peer_n2.mle_frame_counter == 7u32
+    assert !thread_service_rx_frame(mut svc, rframe[0..rfn], mut plain[0..256u64])
+    // Full neighbor table must reject an unknown Parent Response before runtime
+    // state commits (no silent seeding drop).
+    let svc_full = thread_service_new(cfg, key, 1u32, mode, 120u32)
+    let fk: u8 = 1u8
+    while fk <= 8u8 {
+        let fe: [u8; 8] = [0x02u8, 0xAAu8, 0u8, 0u8, 0u8, 0u8, 0u8, fk]
+        let fnb = thread_neighbor_new(fe, 0x1400u16, 1u32, 1u32, 1u32)
+        let Some(nft) = thread_neighbor_table_upsert(svc_full.neighbors, fnb) else { assert false; return }
+        svc_full.neighbors = nft
+        fk += 1u8
+    }
+    assert svc_full.neighbors.count == 8u8
+    let fout: [u8; 256] = [0u8; 256]
+    let Some(ffn) = thread_service_start_attach(mut svc_full, ch, mut fout[0..256u64]) else { assert false; return }
+    assert ffn > 0u64 && svc_full.runtime.attach_state is .ParentRequest
+    assert !thread_service_rx_frame(mut svc_full, pframe1[0..pf1n], mut plain[0..256u64])
+    assert !thread_service_rx_frame(mut svc_full, pframe2[0..pf2n], mut plain[0..256u64])
+    assert svc_full.runtime.attach_state is .ParentRequest && !svc_full.runtime.has_candidate
+    let svc2 = thread_service_detach(mut svc)
+    assert svc2.runtime.attach_state is .Idle && svc2.neighbors.count == 0u8
+}
