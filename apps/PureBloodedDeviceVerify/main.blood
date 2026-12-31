@@ -798,6 +798,14 @@ priv fn verify_task(_arg: u32) {
         let pcm_us: u64 = (runtime.now_ns() - pcm_l0) / 1000u64
         put("mp3_pcm="); put(if mp3_pcm_ok { "1" } else { "0" })
         put(" len="); put_u64(46080u64); put(" us="); put_u64(pcm_us); put("\r\n")
+        let stereo_l0 = runtime.now_ns()
+        let mp3_stereo_ok: bool = match audio.decode_mp3_to_pcm(stereo_sweep()) {
+            Option.Some(p) => p.len() == 25344u64 && p[6000u64] > 504i16 && p[6000u64] < 511i16 && p[6001u64] > -1949i16 && p[6001u64] < -1942i16,
+            Option.None => false,
+        }
+        let stereo_us: u64 = (runtime.now_ns() - stereo_l0) / 1000u64
+        put("mp3_stereo="); put(if mp3_stereo_ok { "1" } else { "0" })
+        put(" us="); put_u64(stereo_us); put("\r\n")
         // Canonical owners: esp32c6.C6_PHY_BT_FILTER_REG (0x600A0900) and
         // esp32c6.C6_PHY_RFRX_SAT_CTRL_REG (0x600A705C) in rf.blood.
         let rf_bt = soc.reg_read32(0x600A_0900u64)

@@ -1,0 +1,5 @@
+CC0-1.0
+Generated with FFmpeg sine tones (left 1000 Hz, right 4000 Hz, 0.2 s, 48 kHz
+stereo, 128 kb/s MP3 via libmp3lame) for PureBlooded stereo MP3 decoder
+verification. No third-party recording is included. Output audio is not
+covered by libmp3lame's LGPL; source tones are dedicated CC0-1.0.

@@ -1,0 +1,16 @@
+DeviceVerify stereo MP3 PCM boot self-test evidence
+Image: /tmp/deviceverify.bin at 0x100000 on /dev/cu.usbmodem3101
+SHA256: c58401c7546a5e5a2938d3b3cc8b138928a36037993ac7224936a49ab70b8d3f
+60 s reboot gate: port remained present
+15 s boot capture (bytes=2478, panic/WDT/backtrace absent):
+silent=1 flac_sweep=1
+loopback=1 netlink=1 ipv6=1 lowpan=1 tcp=1 dhcp=1 slaac=1 dhcp6=1 mp3=1
+mp3_pcm=1 len=46080 us=4471484
+mp3_stereo=1 us=1787696
+lp_core=1 phy_init=1 status=1 flags=26269352 cal0=89 cal1=1
+bt_bb_init=1 bb2008=234881024 bb2018=370157578
+ble_mac_tx=1 ble_ll=1
+Host: stereo_sweep.blood test passed; 25344 samples (12672 stereo frames),
+left 1kHz/right 4kHz Goertzel separation >100x, sum-abs ranges match C minimum
+reference (L 23,849,281 R 23,275,615). Asset CC0-1.0 generated with FFmpeg
+libmp3lame from 1000/4000 Hz sine sources.
