@@ -1,0 +1,591 @@
+/// Pure-Blood WPA2-PSK (CCMP) handshake primitives for DeviceVerify:
+/// SHA-1, HMAC-SHA1, PBKDF2-HMAC-SHA1 PMK, SHA-1 PRF PTK, and EAPOL-Key
+/// messages 1-4 (IEEE 802.11-2020 12.7). No vendor crypto library is used.
+namespace purebloodeddeviceverify
+
+pub const WPA2_EAPOL_INFO: u64 = 5u64
+pub const WPA2_EAPOL_KEYLEN: u64 = 7u64
+pub const WPA2_EAPOL_REPLAY: u64 = 9u64
+pub const WPA2_EAPOL_NONCE: u64 = 17u64
+pub const WPA2_EAPOL_RSC: u64 = 65u64
+pub const WPA2_EAPOL_MIC: u64 = 81u64
+pub const WPA2_EAPOL_DLEN: u64 = 97u64
+pub const WPA2_EAPOL_DATA: u64 = 99u64
+pub const WPA2_INFO_VER: u16 = 2u16
+pub const WPA2_INFO_PAIRWISE: u16 = 8u16
+pub const WPA2_INFO_INSTALL: u16 = 0x40u16
+pub const WPA2_INFO_ACK: u16 = 0x80u16
+pub const WPA2_INFO_HAS_MIC: u16 = 0x100u16
+pub const WPA2_INFO_SECURE: u16 = 0x200u16
+pub const WPA2_INFO_ENCRYPTED: u16 = 0x1000u16
+
+/// RSN IE used by ESP-IDF/WPA2 station assoc and M2: CCMP group/pairwise,
+/// PSK AKM, SPP-capable capabilities word 0x0400 (bytes 00 04).
+pub const WPA2_RSNE: [u8; 22] = [
+    0x30u8, 20u8, 1u8, 0u8, 0u8, 0x0Fu8, 0xACu8, 4u8, 1u8, 0u8,
+    0u8, 0x0Fu8, 0xACu8, 4u8, 1u8, 0u8, 0u8, 0x0Fu8, 0xACu8, 2u8, 0u8, 4u8,
+]
+
+pub struct Sha1Ctx {
+    pub h: [u32; 5],
+    pub buf: [u8; 64],
+    pub n: u32,
+    pub total_bits: u64,
+}
+
+fn rotl32(x: u32, n: u32) -> u32 {
+    (x << n) | (x >> (32u32 - n))
+}
+
+pub fn sha1_init() -> Sha1Ctx {
+    Sha1Ctx {
+        h: [0x6745_2301u32, 0xEFCD_AB89u32, 0x98BA_DCFEu32, 0x1032_5476u32, 0xC3D2_E1F0u32],
+        buf: [0u8; 64], n: 0u32, total_bits: 0u64,
+    }
+}
+
+fn sha1_block(h: [u32; 5], block: [u8; 64]) -> [u32; 5] {
+    let w: [u32; 80] = [0u32; 80]
+    let i: u64 = 0u64
+    while i < 16u64 {
+        let o: u64 = i * 4u64
+        w[i] = (block[o].to_u32() << 24u32) | (block[o + 1u64].to_u32() << 16u32) |
+            (block[o + 2u64].to_u32() << 8u32) | block[o + 3u64].to_u32()
+        i += 1u64
+    }
+    while i < 80u64 {
+        w[i] = rotl32(w[i - 3u64] ^ w[i - 8u64] ^ w[i - 14u64] ^ w[i - 16u64], 1u32)
+        i += 1u64
+    }
+    let a: u32 = h[0u64]
+    let b: u32 = h[1u64]
+    let c: u32 = h[2u64]
+    let d: u32 = h[3u64]
+    let e: u32 = h[4u64]
+    let t: u64 = 0u64
+    while t < 80u64 {
+        let f: u32 = if t < 20u64 {
+            (b & c) | ((~b) & d)
+        } else if t < 40u64 {
+            b ^ c ^ d
+        } else if t < 60u64 {
+            (b & c) | (b & d) | (c & d)
+        } else {
+            b ^ c ^ d
+        }
+        let k: u32 = if t < 20u64 { 0x5A82_7999u32 } else if t < 40u64 { 0x6ED9_EBA1u32 } else if t < 60u64 { 0x8F1B_BCDCu32 } else { 0xCA62_C1D6u32 }
+        let temp: u32 = rotl32(a, 5u32).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(w[t])
+        e = d
+        d = c
+        c = rotl32(b, 30u32)
+        b = a
+        a = temp
+        t += 1u64
+    }
+    [h[0u64].wrapping_add(a), h[1u64].wrapping_add(b), h[2u64].wrapping_add(c),
+     h[3u64].wrapping_add(d), h[4u64].wrapping_add(e)]
+}
+
+pub fn sha1_update(ctx: Sha1Ctx, data: [u8]) -> Sha1Ctx {
+    let s = ctx
+    let i: u64 = 0u64
+    while i < data.len() {
+        s.buf[s.n.to_u64()] = data[i]
+        s.n += 1u32
+        s.total_bits = s.total_bits.wrapping_add(8u64)
+        if s.n == 64u32 {
+            let block: [u8; 64] = [0u8; 64]
+            let k: u64 = 0u64
+            while k < 64u64 { block[k] = s.buf[k]; k += 1u64 }
+            s.h = sha1_block(s.h, block)
+            s.n = 0u32
+        }
+        i += 1u64
+    }
+    s
+}
+
+pub fn sha1_final(ctx: Sha1Ctx) -> [u8; 20] {
+    let s = ctx
+    let bits: u64 = s.total_bits
+    s.buf[s.n.to_u64()] = 0x80u8
+    s.n += 1u32
+    if s.n > 56u32 {
+        let k: u64 = s.n.to_u64()
+        while k < 64u64 { s.buf[k] = 0u8; k += 1u64 }
+        let block: [u8; 64] = [0u8; 64]
+        let j: u64 = 0u64
+        while j < 64u64 { block[j] = s.buf[j]; j += 1u64 }
+        s.h = sha1_block(s.h, block)
+        s.n = 0u32
+    }
+    let p: u64 = s.n.to_u64()
+    while p < 56u64 { s.buf[p] = 0u8; p += 1u64 }
+    s.buf[56u64] = ((bits >> 56u64) & 0xFFu64).to_u8()
+    s.buf[57u64] = ((bits >> 48u64) & 0xFFu64).to_u8()
+    s.buf[58u64] = ((bits >> 40u64) & 0xFFu64).to_u8()
+    s.buf[59u64] = ((bits >> 32u64) & 0xFFu64).to_u8()
+    s.buf[60u64] = ((bits >> 24u64) & 0xFFu64).to_u8()
+    s.buf[61u64] = ((bits >> 16u64) & 0xFFu64).to_u8()
+    s.buf[62u64] = ((bits >> 8u64) & 0xFFu64).to_u8()
+    s.buf[63u64] = (bits & 0xFFu64).to_u8()
+    let block: [u8; 64] = [0u8; 64]
+    let j: u64 = 0u64
+    while j < 64u64 { block[j] = s.buf[j]; j += 1u64 }
+    let h = sha1_block(s.h, block)
+    let out: [u8; 20] = [0u8; 20]
+    let q: u64 = 0u64
+    while q < 5u64 {
+        out[q * 4u64] = ((h[q] >> 24u32) & 0xFFu32).to_u8()
+        out[q * 4u64 + 1u64] = ((h[q] >> 16u32) & 0xFFu32).to_u8()
+        out[q * 4u64 + 2u64] = ((h[q] >> 8u32) & 0xFFu32).to_u8()
+        out[q * 4u64 + 3u64] = (h[q] & 0xFFu32).to_u8()
+        q += 1u64
+    }
+    out
+}
+
+pub fn sha1_hash(data: [u8]) -> [u8; 20] {
+    let c = sha1_init()
+    c = sha1_update(c, data)
+    sha1_final(c)
+}
+
+/// HMAC-SHA1 over one data slice.
+pub fn hmac_sha1(key: [u8], data: [u8]) -> [u8; 20] {
+    let k: [u8; 64] = [0u8; 64]
+    if key.len() > 64u64 {
+        let kh = sha1_hash(key)
+        let i: u64 = 0u64
+        while i < 20u64 { k[i] = kh[i]; i += 1u64 }
+    } else {
+        let i: u64 = 0u64
+        while i < key.len() { k[i] = key[i]; i += 1u64 }
+    }
+    let ipad: [u8; 64] = [0u8; 64]
+    let opad: [u8; 64] = [0u8; 64]
+    let i: u64 = 0u64
+    while i < 64u64 {
+        ipad[i] = k[i] ^ 0x36u8
+        opad[i] = k[i] ^ 0x5Cu8
+        i += 1u64
+    }
+    let c1 = sha1_init()
+    c1 = sha1_update(c1, ipad[0..64u64])
+    c1 = sha1_update(c1, data)
+    let inner = sha1_final(c1)
+    let c2 = sha1_init()
+    c2 = sha1_update(c2, opad[0..64u64])
+    c2 = sha1_update(c2, inner[0..20u64])
+    sha1_final(c2)
+}
+
+/// PBKDF2-HMAC-SHA1, 4096 iterations, 32-byte WPA2 PSK PMK for an 8..63 byte
+/// passphrase and a 1..32 byte SSID (IEEE 802.11-2020 12.7.1.3).
+pub fn wpa2_pmk(pass: [u8], ssid: [u8]) -> [u8; 32] requires pass.len() >= 8u64 && pass.len() <= 63u64 && ssid.len() >= 1u64 && ssid.len() <= 32u64 {
+    let out: [u8; 32] = [0u8; 32]
+    let block: u32 = 1u32
+    while block <= 2u32 {
+        let msg: [u8; 36] = [0u8; 36]
+        let sl: u64 = ssid.len()
+        let i: u64 = 0u64
+        while i < sl { msg[i] = ssid[i]; i += 1u64 }
+        msg[sl] = ((block >> 24u32) & 0xFFu32).to_u8()
+        msg[sl + 1u64] = ((block >> 16u32) & 0xFFu32).to_u8()
+        msg[sl + 2u64] = ((block >> 8u32) & 0xFFu32).to_u8()
+        msg[sl + 3u64] = (block & 0xFFu32).to_u8()
+        let u: [u8; 20] = hmac_sha1(pass, msg[0..sl + 4u64])
+        let t: [u8; 20] = [0u8; 20]
+        let j: u64 = 0u64
+        while j < 20u64 { t[j] = u[j]; j += 1u64 }
+        let iter: u32 = 1u32
+        while iter < 4096u32 {
+            let next: [u8; 20] = hmac_sha1(pass, u[0..20u64])
+            let k: u64 = 0u64
+            while k < 20u64 {
+                t[k] = t[k] ^ next[k]
+                u[k] = next[k]
+                k += 1u64
+            }
+            iter += 1u32
+        }
+        let take: u64 = if block == 1u32 { 20u64 } else { 12u64 }
+        let base: u64 = if block == 1u32 { 0u64 } else { 20u64 }
+        let q: u64 = 0u64
+        while q < take { out[base + q] = t[q]; q += 1u64 }
+        block += 1u32
+    }
+    out
+}
+
+/// IEEE 802.11i SHA-1 PRF: HMAC-SHA1(key, label || 0 || data || i), 48 bytes
+/// (KCK 16, KEK 16, TK 16). `label` must not include the zero separator.
+pub fn wpa2_prf_48(key: [u8], label: [u8], data: [u8], mut out: [u8; 48]) requires label.len() + data.len() + 2u64 <= 128u64 {
+    let gen: u32 = 0u32
+    let pos: u64 = 0u64
+    while pos < 48u64 && gen <= 3u32 {
+        let msg: [u8; 128] = [0u8; 128]
+        let n: u64 = 0u64
+        let i: u64 = 0u64
+        while i < label.len() { msg[n] = label[i]; n += 1u64; i += 1u64 }
+        msg[n] = 0u8
+        n += 1u64
+        i = 0u64
+        while i < data.len() { msg[n] = data[i]; n += 1u64; i += 1u64 }
+        msg[n] = gen.to_u8()
+        n += 1u64
+        let h = hmac_sha1(key, msg[0..n])
+        let take: u64 = if 48u64 - pos < 20u64 { 48u64 - pos } else { 20u64 }
+        i = 0u64
+        while i < take { out[pos + i] = h[i]; i += 1u64 }
+        pos += take
+        gen += 1u32
+    }
+}
+
+/// Derives PTK (48 bytes) for WPA2-PSK from PMK, AA/SPA and ANonce/SNonce.
+pub fn wpa2_ptk(pmk: [u8; 32], aa: [u8; 6], spa: [u8; 6], anonce: [u8; 32], snonce: [u8; 32], mut out: [u8; 48]) {
+    let data: [u8; 76] = [0u8; 76]
+    let a_less: bool = {
+        let i: u64 = 0u64
+        let lt: bool = false
+        let diff: bool = false
+        while i < 6u64 && !diff {
+            if aa[i] < spa[i] { lt = true; diff = true }
+            else if aa[i] > spa[i] { diff = true }
+            i += 1u64
+        }
+        lt
+    }
+    let n_less: bool = {
+        let i: u64 = 0u64
+        let lt: bool = false
+        let diff: bool = false
+        while i < 32u64 && !diff {
+            if anonce[i] < snonce[i] { lt = true; diff = true }
+            else if anonce[i] > snonce[i] { diff = true }
+            i += 1u64
+        }
+        lt
+    }
+    let i: u64 = 0u64
+    while i < 6u64 {
+        data[i] = if a_less { aa[i] } else { spa[i] }
+        data[6u64 + i] = if a_less { spa[i] } else { aa[i] }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < 32u64 {
+        data[12u64 + j] = if n_less { anonce[j] } else { snonce[j] }
+        data[44u64 + j] = if n_less { snonce[j] } else { anonce[j] }
+        j += 1u64
+    }
+    let label: [u8; 22] = ['P', 'a', 'i', 'r', 'w', 'i', 's', 'e', ' ', 'k', 'e', 'y', ' ',
+        'e', 'x', 'p', 'a', 'n', 's', 'i', 'o', 'n']
+    wpa2_prf_48(pmk[0..32u64], label[0..22u64], data[0..76u64], mut out)
+}
+
+/// EAPOL-Key frame including the 4-byte EAPOL header; MIC is computed with
+/// the 16 MIC bytes zeroed and copied to offset 81.
+pub fn wpa2_build_m2(kck: [u8], replay: [u8; 8], snonce: [u8; 32], mut out: [u8; 128]) -> u64 {
+    if kck.len() < 16u64 { return 0u64 }
+    let len: u64 = 99u64 + 22u64
+    let i: u64 = 0u64
+    while i < len { out[i] = 0u8; i += 1u64 }
+    out[0u64] = 1u8
+    out[1u64] = 3u8
+    out[2u64] = (((len - 4u64) >> 8u64) & 0xFFu64).to_u8()
+    out[3u64] = ((len - 4u64) & 0xFFu64).to_u8()
+    out[4u64] = 2u8
+    let info: u16 = WPA2_INFO_VER | WPA2_INFO_PAIRWISE | WPA2_INFO_HAS_MIC
+    out[WPA2_EAPOL_INFO] = ((info.to_u32() >> 8u32) & 0xFFu32).to_u8()
+    out[WPA2_EAPOL_INFO + 1u64] = (info.to_u32() & 0xFFu32).to_u8()
+    // RSN M2/M4 carry Key Length 0 (wpa_supplicant wpa_supplicant_send_2_of_4).
+    out[WPA2_EAPOL_KEYLEN] = 0u8
+    out[WPA2_EAPOL_KEYLEN + 1u64] = 0u8
+    let k: u64 = 0u64
+    while k < 8u64 { out[WPA2_EAPOL_REPLAY + k] = replay[k]; k += 1u64 }
+    let n: u64 = 0u64
+    while n < 32u64 { out[WPA2_EAPOL_NONCE + n] = snonce[n]; n += 1u64 }
+    let d: u64 = 0u64
+    while d < 22u64 { out[WPA2_EAPOL_DATA + d] = WPA2_RSNE[d]; d += 1u64 }
+    out[WPA2_EAPOL_DLEN] = 0u8
+    out[WPA2_EAPOL_DLEN + 1u64] = 22u8
+    let m = hmac_sha1(kck[0..16u64], out[0..len])
+    let q: u64 = 0u64
+    while q < 16u64 { out[WPA2_EAPOL_MIC + q] = m[q]; q += 1u64 }
+    len
+}
+
+pub fn wpa2_build_m4(kck: [u8], replay: [u8; 8], mut out: [u8; 128]) -> u64 {
+    if kck.len() < 16u64 { return 0u64 }
+    let len: u64 = 99u64
+    let i: u64 = 0u64
+    while i < len { out[i] = 0u8; i += 1u64 }
+    out[0u64] = 1u8
+    out[1u64] = 3u8
+    out[2u64] = (((len - 4u64) >> 8u64) & 0xFFu64).to_u8()
+    out[3u64] = ((len - 4u64) & 0xFFu64).to_u8()
+    out[4u64] = 2u8
+    let info: u16 = WPA2_INFO_VER | WPA2_INFO_PAIRWISE | WPA2_INFO_HAS_MIC | WPA2_INFO_SECURE
+    out[WPA2_EAPOL_INFO] = ((info.to_u32() >> 8u32) & 0xFFu32).to_u8()
+    out[WPA2_EAPOL_INFO + 1u64] = (info.to_u32() & 0xFFu32).to_u8()
+    let k: u64 = 0u64
+    while k < 8u64 { out[WPA2_EAPOL_REPLAY + k] = replay[k]; k += 1u64 }
+    let m = hmac_sha1(kck[0..16u64], out[0..len])
+    let q: u64 = 0u64
+    while q < 16u64 { out[WPA2_EAPOL_MIC + q] = m[q]; q += 1u64 }
+    len
+}
+
+pub fn wpa2_eapol_info(e: [u8], len: u64) -> Option<u16> {
+    if len < 99u64 || e.len() < 99u64 || e[1u64] != 3u8 || e[4u64] != 2u8 { return .None }
+    let body: u64 = 4u64 + ((e[2u64].to_u64() << 8u64) | e[3u64].to_u64())
+    if body < 99u64 || body > len || body > e.len() { return .None }
+    .Some(((e[WPA2_EAPOL_INFO].to_u32() << 8u32) | e[WPA2_EAPOL_INFO + 1u64].to_u32()).to_u16())
+}
+
+pub fn wpa2_eapol_whole(e: [u8], len: u64) -> u64 {
+    if len < 99u64 || e.len() < 99u64 || e[1u64] != 3u8 || e[4u64] != 2u8 { return 0u64 }
+    let body: u64 = 4u64 + ((e[2u64].to_u64() << 8u64) | e[3u64].to_u64())
+    if body < 99u64 || body > len || body > e.len() { return 0u64 }
+    let dlen: u64 = (e[WPA2_EAPOL_DLEN].to_u64() << 8u64) | e[WPA2_EAPOL_DLEN + 1u64].to_u64()
+    if dlen > body - 99u64 { return 0u64 }
+    body
+}
+
+pub fn wpa2_eapol_replay(e: [u8], mut out: [u8; 8]) requires e.len() >= 99u64 {
+    let i: u64 = 0u64
+    while i < 8u64 { out[i] = e[WPA2_EAPOL_REPLAY + i]; i += 1u64 }
+}
+
+pub fn wpa2_eapol_nonce(e: [u8], mut out: [u8; 32]) requires e.len() >= 99u64 {
+    let i: u64 = 0u64
+    while i < 32u64 { out[i] = e[WPA2_EAPOL_NONCE + i]; i += 1u64 }
+}
+
+/// Verifies the EAPOL-Key MIC over the declared EAPOL body length, ignoring
+/// any trailing bytes past the EAPOL header's length field.
+pub fn wpa2_eapol_mic_ok(kck: [u8], e: [u8], len: u64) -> bool {
+    if kck.len() < 16u64 || len < 99u64 || e.len() < len || len > 512u64 { return false }
+    let whole = wpa2_eapol_whole(e[0..len], len)
+    if whole < 99u64 || whole > 512u64 { return false }
+    let c: [u8; 512] = [0u8; 512]
+    let i: u64 = 0u64
+    while i < whole { c[i] = e[i]; i += 1u64 }
+    let z: u64 = 0u64
+    while z < 16u64 { c[WPA2_EAPOL_MIC + z] = 0u8; z += 1u64 }
+    let m = hmac_sha1(kck[0..16u64], c[0..whole])
+    let diff: u8 = 0u8
+    let q: u64 = 0u64
+    while q < 16u64 {
+        diff = diff | (m[q] ^ e[WPA2_EAPOL_MIC + q])
+        q += 1u64
+    }
+    diff == 0u8
+}
+
+/// Extracts an EAPOL frame from an unprotected FromDS 802.11 data frame (24,
+/// 26, or 30 byte header for Data, QoS Data, or QoS Data with HT Control,
+/// SNAP 88:8e) from `bssid` to WIFI_STA_MAC into `out`.
+pub fn wpa2_extract_eapol(frame: [u8], len: u64, bssid: [u8; 6], mut out: [u8; 512]) -> u64 {
+    if len < 32u64 || len > frame.len() { return 0u64 }
+    if (frame[0u64] & 0x0Cu8) != 0x08u8 { return 0u64 }
+    // Reject Protected and non-FromDS frames. The Order bit means a 4-byte HT
+    // Control field follows the QoS Control field in QoS Data frames (some
+    // ESP-IDF APs set it on EAPOL M1); a non-QoS frame with Order is invalid.
+    if (frame[1u64] & 0x40u8) != 0u8 || (frame[1u64] & 0x03u8) != 0x02u8 { return 0u64 }
+    let qos: bool = (frame[0u64] & 0x80u8) != 0u8
+    let order: bool = (frame[1u64] & 0x80u8) != 0u8
+    if order && !qos { return 0u64 }
+    let a: u64 = 0u64
+    while a < 6u64 {
+        if frame[4u64 + a] != WIFI_STA_MAC[a] || frame[10u64 + a] != bssid[a] { return 0u64 }
+        a += 1u64
+    }
+    let hdr: u64 = if qos { if order { 30u64 } else { 26u64 } } else { 24u64 }
+    if len < hdr + 8u64 { return 0u64 }
+    if frame[hdr] != 0xAAu8 || frame[hdr + 1u64] != 0xAAu8 || frame[hdr + 2u64] != 0x03u8 ||
+        frame[hdr + 6u64] != 0x88u8 || frame[hdr + 7u64] != 0x8Eu8 { return 0u64 }
+    let n: u64 = len - hdr - 8u64
+    if n > 512u64 { return 0u64 }
+    let i: u64 = 0u64
+    while i < n { out[i] = frame[hdr + 8u64 + i]; i += 1u64 }
+    n
+}
+
+/// Wraps EAPOL in an 802.11 ToDS QoS Data frame to the AP (26-byte header
+/// with QoS Control 0 + RFC 1042 LLC/SNAP 88:8e), matching an ESP-IDF STA.
+pub fn wpa2_wrap_eapol(seq: u16, bssid: [u8; 6], eapol: [u8], mut out: [u8; 160]) -> u64 {
+    let total: u64 = 26u64 + 8u64 + eapol.len()
+    if eapol.len() == 0u64 || total > 160u64 { return 0u64 }
+    let i: u64 = 0u64
+    while i < total { out[i] = 0u8; i += 1u64 }
+    out[0u64] = 0x88u8
+    out[1u64] = 0x01u8
+    let a: u64 = 0u64
+    while a < 6u64 {
+        out[4u64 + a] = bssid[a]
+        out[10u64 + a] = WIFI_STA_MAC[a]
+        out[16u64 + a] = bssid[a]
+        a += 1u64
+    }
+    let sc: u16 = (seq & 0x0FFFu16) << 4u16
+    out[22u64] = (sc.to_u32() & 0xFFu32).to_u8()
+    out[23u64] = ((sc.to_u32() >> 8u32) & 0xFFu32).to_u8()
+    out[26u64] = 0xAAu8
+    out[27u64] = 0xAAu8
+    out[28u64] = 0x03u8
+    out[32u64] = 0x88u8
+    out[33u64] = 0x8Eu8
+    let k: u64 = 0u64
+    while k < eapol.len() { out[34u64 + k] = eapol[k]; k += 1u64 }
+    total
+}
+
+test "SHA-1 abc, HMAC-SHA1 and WPA2 PMK vectors" {
+    let d: [u8; 3] = ['a', 'b', 'c']
+    let h = sha1_hash(d[0..3u64])
+    let a: [u8; 20] = [0xA9u8, 0x99u8, 0x3Eu8, 0x36u8, 0x47u8, 0x06u8, 0x81u8, 0x6Au8, 0xBAu8, 0x3Eu8,
+        0x25u8, 0x71u8, 0x78u8, 0x50u8, 0xC2u8, 0x6Cu8, 0x9Cu8, 0xD0u8, 0xD8u8, 0x9Du8]
+    let i: u64 = 0u64
+    while i < 20u64 { assert h[i] == a[i]; i += 1u64 }
+    let key: [u8; 20] = [0x0Bu8, 0x0Bu8, 0x0Bu8, 0x0Bu8, 0x0Bu8, 0x0Bu8, 0x0Bu8, 0x0Bu8, 0x0Bu8, 0x0Bu8,
+        0x0Bu8, 0x0Bu8, 0x0Bu8, 0x0Bu8, 0x0Bu8, 0x0Bu8, 0x0Bu8, 0x0Bu8, 0x0Bu8, 0x0Bu8]
+    let msg: [u8; 8] = ['H', 'i', ' ', 'T', 'h', 'e', 'r', 'e']
+    let m = hmac_sha1(key[0..20u64], msg[0..8u64])
+    assert m[0u64] == 0xB6u8 && m[1u64] == 0x17u8 && m[19u64] == 0x00u8
+    let pass: [u8; 8] = ['p', 'a', 's', 's', 'w', 'o', 'r', 'd']
+    let ssid: [u8; 4] = ['I', 'E', 'E', 'E']
+    let pmk = wpa2_pmk(pass[0..8u64], ssid[0..4u64])
+    let exp: [u8; 32] = [0xF4u8, 0x2Cu8, 0x6Fu8, 0xC5u8, 0x2Du8, 0xF0u8, 0xEBu8, 0xEFu8, 0x9Eu8, 0xBBu8, 0x4Bu8, 0x90u8, 0xB3u8, 0x8Au8, 0x5Fu8, 0x90u8,
+        0x2Eu8, 0x83u8, 0xFEu8, 0x1Bu8, 0x13u8, 0x5Au8, 0x70u8, 0xE2u8, 0x3Au8, 0xEDu8, 0x76u8, 0x2Eu8, 0x97u8, 0x10u8, 0xA1u8, 0x2Eu8]
+    let q: u64 = 0u64
+    while q < 32u64 { assert pmk[q] == exp[q]; q += 1u64 }
+}
+
+test "WPA2 PTK and M2 match independent Python vector" {
+    let pmk: [u8; 32] = [0xF4u8, 0x2Cu8, 0x6Fu8, 0xC5u8, 0x2Du8, 0xF0u8, 0xEBu8, 0xEFu8, 0x9Eu8, 0xBBu8, 0x4Bu8, 0x90u8, 0xB3u8, 0x8Au8, 0x5Fu8, 0x90u8,
+        0x2Eu8, 0x83u8, 0xFEu8, 0x1Bu8, 0x13u8, 0x5Au8, 0x70u8, 0xE2u8, 0x3Au8, 0xEDu8, 0x76u8, 0x2Eu8, 0x97u8, 0x10u8, 0xA1u8, 0x2Eu8]
+    let aa: [u8; 6] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8]
+    let spa: [u8; 6] = [0xC6u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x06u8]
+    let anonce: [u8; 32] = [0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8,
+        0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8]
+    let snonce: [u8; 32] = [0x55u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let ptk: [u8; 48] = [0u8; 48]
+    wpa2_ptk(pmk, aa, spa, anonce, snonce, mut ptk)
+    let exp_ptk: [u8; 48] = [0xFAu8, 0x61u8, 0x4Fu8, 0xEBu8, 0x25u8, 0x8Bu8, 0xFBu8, 0xC4u8, 0x92u8, 0x78u8, 0x2Cu8, 0xF8u8, 0x63u8, 0x75u8, 0xA6u8, 0xBFu8,
+        0x23u8, 0x10u8, 0xBAu8, 0x5Du8, 0xF8u8, 0x64u8, 0x7Bu8, 0x9Au8, 0xC1u8, 0xE8u8, 0xAFu8, 0x25u8, 0x21u8, 0x53u8, 0x89u8, 0xECu8,
+        0xD1u8, 0x90u8, 0x48u8, 0xBDu8, 0x97u8, 0x2Au8, 0x2Eu8, 0x39u8, 0x73u8, 0xCEu8, 0xA5u8, 0xE9u8, 0x74u8, 0x9Au8, 0xC2u8, 0x21u8]
+    let i: u64 = 0u64
+    while i < 48u64 { assert ptk[i] == exp_ptk[i]; i += 1u64 }
+    let replay: [u8; 8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8]
+    let m2: [u8; 128] = [0u8; 128]
+    let n = wpa2_build_m2(ptk[0..16u64], replay, snonce, mut m2)
+    assert n == 121u64
+    assert m2[0u64] == 1u8 && m2[1u64] == 3u8 && m2[2u64] == 0u8 && m2[3u64] == 0x75u8
+    assert m2[5u64] == 0x01u8 && m2[6u64] == 0x0Au8 && m2[7u64] == 0u8 && m2[8u64] == 0u8
+    let mic: [u8; 16] = [0xB0u8, 0xD1u8, 0x86u8, 0x11u8, 0x0Cu8, 0xD5u8, 0x0Eu8, 0xBDu8, 0x0Au8, 0x0Bu8, 0xE1u8, 0xB9u8, 0x3Bu8, 0x31u8, 0x8Au8, 0x86u8]
+    i = 0u64
+    while i < 16u64 { assert m2[81u64 + i] == mic[i]; i += 1u64 }
+}
+
+test "WPA2 M2/M4 builders extract and MIC verify" {
+    let kck: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8]
+    let replay: [u8; 8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8]
+    let snonce: [u8; 32] = [0x55u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let m2: [u8; 128] = [0u8; 128]
+    let n = wpa2_build_m2(kck[0..16u64], replay, snonce, mut m2)
+    assert n == 121u64
+    assert wpa2_eapol_mic_ok(kck[0..16u64], m2[0..n], n)
+    assert wpa2_eapol_info(m2[0..n], n) == .Some(WPA2_INFO_VER | WPA2_INFO_PAIRWISE | WPA2_INFO_HAS_MIC)
+    let m4: [u8; 128] = [0u8; 128]
+    let n4 = wpa2_build_m4(kck[0..16u64], replay, mut m4)
+    assert n4 == 99u64 && m4[2u64] == 0u8 && m4[3u64] == 0x5Fu8
+    assert wpa2_eapol_whole(m4[0..n4], n4) == 99u64 && wpa2_eapol_mic_ok(kck[0..16u64], m4[0..n4], n4)
+    let bssid: [u8; 6] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8]
+    let frame: [u8; 160] = [0u8; 160]
+    let flen = wpa2_wrap_eapol(1u16, bssid, m2[0..n], mut frame)
+    assert flen == 34u64 + 121u64
+    // Build a FromDS AP frame: addr1=STA, addr2=BSSID, fc1=0x02.
+    let apf: [u8; 160] = [0u8; 160]
+    let i: u64 = 0u64
+    while i < flen { apf[i] = frame[i]; i += 1u64 }
+    apf[1u64] = 0x02u8
+    let a: u64 = 0u64
+    while a < 6u64 {
+        apf[4u64 + a] = WIFI_STA_MAC[a]
+        apf[10u64 + a] = bssid[a]
+        a += 1u64
+    }
+    let ext: [u8; 512] = [0u8; 512]
+    let elen = wpa2_extract_eapol(apf[0..flen], flen, bssid, mut ext)
+    assert elen == 121u64 && wpa2_eapol_mic_ok(kck[0..16u64], ext[0..elen], elen)
+}
+
+test "WPA2 extract rejects malformed frames and MIC ignores trailing bytes" {
+    let kck: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8]
+    let replay: [u8; 8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8]
+    let snonce: [u8; 32] = [0x55u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let m2: [u8; 128] = [0u8; 128]
+    let n = wpa2_build_m2(kck[0..16u64], replay, snonce, mut m2)
+    let bssid: [u8; 6] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8]
+    let frame: [u8; 160] = [0u8; 160]
+    let flen = wpa2_wrap_eapol(1u16, bssid, m2[0..n], mut frame)
+    assert flen == 34u64 + 121u64
+    let apf: [u8; 160] = [0u8; 160]
+    let i: u64 = 0u64
+    while i < flen { apf[i] = frame[i]; i += 1u64 }
+    apf[1u64] = 0x02u8
+    let a: u64 = 0u64
+    while a < 6u64 {
+        apf[4u64 + a] = WIFI_STA_MAC[a]
+        apf[10u64 + a] = bssid[a]
+        a += 1u64
+    }
+    let ext: [u8; 512] = [0u8; 512]
+    assert wpa2_extract_eapol(apf[0..flen], flen, bssid, mut ext) == 121u64
+    apf[1u64] = 0x42u8
+    assert wpa2_extract_eapol(apf[0..flen], flen, bssid, mut ext) == 0u64
+    // QoS Data with Order/HT Control: 4 extra bytes after QoS Control.
+    let htf: [u8; 160] = [0u8; 160]
+    let hi: u64 = 0u64
+    while hi < flen { htf[hi] = apf[hi]; hi += 1u64 }
+    let hj: u64 = flen
+    while hj > 26u64 { htf[hj + 3u64] = htf[hj - 1u64]; hj -= 1u64 }
+    htf[26u64] = 0u8; htf[27u64] = 0u8; htf[28u64] = 0u8; htf[29u64] = 0u8
+    htf[1u64] = 0x82u8
+    assert wpa2_extract_eapol(htf[0..flen + 4u64], flen + 4u64, bssid, mut ext) == 121u64
+    apf[1u64] = 0x82u8
+    assert wpa2_extract_eapol(apf[0..flen], flen, bssid, mut ext) == 0u64
+    apf[0u64] = 0x08u8
+    assert wpa2_extract_eapol(apf[0..flen], flen, bssid, mut ext) == 0u64
+    apf[0u64] = 0x88u8
+    apf[1u64] = 0x02u8
+    let other: [u8; 6] = [9u8, 2u8, 3u8, 4u8, 5u8, 6u8]
+    assert wpa2_extract_eapol(apf[0..flen], flen, other, mut ext) == 0u64
+    apf[26u64] = 0x00u8
+    assert wpa2_extract_eapol(apf[0..flen], flen, bssid, mut ext) == 0u64
+    apf[26u64] = 0xAAu8
+    // Trailing bytes after the declared EAPOL body do not change the MIC.
+    let body: [u8; 128] = [0u8; 128]
+    let bi: u64 = 0u64
+    while bi < n { body[bi] = m2[bi]; bi += 1u64 }
+    assert wpa2_eapol_info(body[0..n], n) == .Some(WPA2_INFO_VER | WPA2_INFO_PAIRWISE | WPA2_INFO_HAS_MIC)
+    body[n] = 0xEEu8
+    assert wpa2_eapol_mic_ok(kck[0..16u64], body[0..n + 1u64], n + 1u64)
+    // PTK is independent of which nonce is provided first.
+    let pmk: [u8; 32] = [0xF4u8, 0x2Cu8, 0x6Fu8, 0xC5u8, 0x2Du8, 0xF0u8, 0xEBu8, 0xEFu8, 0x9Eu8, 0xBBu8, 0x4Bu8, 0x90u8, 0xB3u8, 0x8Au8, 0x5Fu8, 0x90u8,
+        0x2Eu8, 0x83u8, 0xFEu8, 0x1Bu8, 0x13u8, 0x5Au8, 0x70u8, 0xE2u8, 0x3Au8, 0xEDu8, 0x76u8, 0x2Eu8, 0x97u8, 0x10u8, 0xA1u8, 0x2Eu8]
+    let anonce: [u8; 32] = [0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8,
+        0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8]
+    let p1: [u8; 48] = [0u8; 48]
+    let p2: [u8; 48] = [0u8; 48]
+    wpa2_ptk(pmk, bssid, WIFI_STA_MAC, anonce, snonce, mut p1)
+    wpa2_ptk(pmk, WIFI_STA_MAC, bssid, snonce, anonce, mut p2)
+    let k: u64 = 0u64
+    while k < 48u64 { assert p1[k] == p2[k]; k += 1u64 }
+}

@@ -42,6 +42,23 @@ priv fn reg_default_init_data() -> [u8; 76] {
     d
 }
 
+/// Builds PHY init data with the 18 TX power table entries (bytes 2..19)
+/// capped at `power_dbm * 4` (quarter-dBm units), matching IDF's
+/// LIMIT(max_tx_power*4, 0, default cap) per rate/channel entry. Other init
+/// bytes are calibration/control fields, not power limits. `power_dbm` is
+/// clamped to 21 dBm (0x54), the largest default table entry.
+pub fn c6_phy_init_data_tx_power(power_dbm: u8) -> [u8; 76] {
+    let d: [u8; 76] = reg_default_init_data()
+    let lim: u8 = if power_dbm >= 21u8 { 0x54u8 } else { power_dbm * 4u8 }
+    let i: u64 = 0u64
+    while i < 18u64 {
+        let cur: u8 = d[2u64 + i]
+        if lim < cur { d[2u64 + i] = lim }
+        i += 1u64
+    }
+    d
+}
+
 priv fn reg_copy_param_bytes(mut st: PhyParam, src: [u8; 424]) {
     for i in 0..424u64 { c6_phy_param_set8(mut st, i, src[i]) }
 }
@@ -367,4 +384,16 @@ test "C6 register_chipv7_phy mode 1 recovers backed-up calibration data" {
             .None => assert false,
         }
     }
+}
+
+test "PHY TX power init-data cap clamps table entries" {
+    let p20 = c6_phy_init_data_tx_power(20u8)
+    assert p20[0u64] == 0x0Au8
+    assert p20[2u64] == 0x50u8 && p20[3u64] == 0x50u8 && p20[7u64] == 0x4Cu8
+    assert p20[13u64] == 0x3Cu8 && p20[19u64] == 0x48u8
+    let p10 = c6_phy_init_data_tx_power(10u8)
+    let i: u64 = 0u64
+    while i < 18u64 { assert p10[2u64 + i] == 0x28u8; i += 1u64 }
+    let p30 = c6_phy_init_data_tx_power(30u8)
+    assert p30[2u64] == 0x54u8 && p30[19u64] == 0x48u8
 }
