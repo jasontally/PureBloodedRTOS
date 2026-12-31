@@ -98,9 +98,20 @@ pub fn thread_attach_self_test() -> bool {
     svc2.runtime.attach_state is .Idle && svc2.neighbors.count == 0u8
 }
 
+/// Default test Thread configuration for the DeviceVerify radio probe
+/// (channel 15, PAN 0x1234, device extended address ...01).
+pub fn thread_probe_config() -> net.ThreadConfig {
+    net.ThreadConfig {
+        ext_addr: [0x02u8, 0, 0, 0, 0, 0, 0, 1],
+        mesh_local_prefix: [0xFD, 0, 0x0D, 0xB8, 0, 0, 0, 0],
+        pan_id: 0x1234u16, channel: 15u8, ext_pan_id: [0u8; 8],
+        network_name: [0u8; 16], network_name_len: 0u8,
+    }
+}
+
 /// Initializes the C6 802.15.4 radio for Thread config and runs an ED scan.
-/// Caller must have completed C6 full PHY calibration first (the runbook/probe
-/// app does this before calling). Any completed ED sample counts as success
+/// Caller must have completed C6 full PHY calibration first (DeviceVerify boot
+/// does this before the UART loop). Any completed ED sample counts as success
 /// (presence gate only); the poll cap is a bounded wait (~timeout varies with CPU).
 pub fn thread_c6_radio_probe(cfg: net.ThreadConfig) -> bool needs { soc.Mmio } {
     if !esp32c6.c6_thread_radio_init(cfg) { return false }

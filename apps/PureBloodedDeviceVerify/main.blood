@@ -1174,7 +1174,8 @@ priv fn uart_trailing_space(line: [u8], len: u64, i: u64) -> bool {
     uart_skip_spaces(line, len, i) == len
 }
 
-/// Parses `T x y down`, `P x y`, `S`, or `H` from a UART command line.
+/// Parses `T x y down`, `P x y`, `S`, `H`, `L`, `Z` (Thread self-test), or
+/// `R` (Thread C6 radio probe) from a UART command line.
 pub fn parse_uart_command(line: [u8], len: u64) -> UartCommand {
     if len == 0u64 { return uart_bad() }
     let op: u8 = line[0]
@@ -1189,6 +1190,14 @@ pub fn parse_uart_command(line: [u8], len: u64) -> UartCommand {
     if op == 'H' {
         if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
         return UartCommand { kind: 4u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
+    if op == 'Z' {
+        if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
+        return UartCommand { kind: 6u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
+    if op == 'R' {
+        if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
+        return UartCommand { kind: 7u32, x: 0i32, y: 0i32, down: 0u32 }
     }
     if op != 'T' && op != 'P' { return uart_bad() }
     let i0 = uart_skip_spaces(line, len, 1u64)
@@ -1246,7 +1255,7 @@ priv fn screen_code(s: Screen) -> u64 {
 /// real touch, redraws if needed, and prints an ack with latency in microseconds
 /// from the first command byte to ack (`us`) and the display draw portion
 /// (`draw_us`).
-priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: VerifyLayout, phy: esp32c6.PhyParam) -> State needs { bsp.Audio, bsp.Motion, bsp.Display, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio, std.sys.Random } {
+priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: VerifyLayout, phy: esp32c6.PhyParam, phy_calibrated: bool) -> State needs { bsp.Audio, bsp.Motion, bsp.Display, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio, std.sys.Random } {
     let cmd = parse_uart_command(line, len)
     let st: State = s
     let t0: u64 = if rx_t0 == 0u64 { runtime.now_ns() } else { rx_t0 }
@@ -1255,7 +1264,7 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|lp|help\r\n")
+        put("ack help cmd=touch|tap|status|lp|thread|thread_radio|help\r\n")
         return st
     }
     if cmd.kind == 5u32 {
@@ -1264,6 +1273,25 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         let us: u64 = (runtime.now_ns() - l0) / 1000u64
         put("ack lp ok="); put(if ok { "1" } else { "0" })
         put(" counter="); put_u64(c2.to_u64())
+        put(" us="); put_u64(us); put("\r\n")
+        return st
+    }
+    if cmd.kind == 6u32 {
+        let ok = thread_attach_self_test()
+        put("ack thread ok="); put(if ok { "1" } else { "0" }); put("\r\n")
+        return st
+    }
+    if cmd.kind == 7u32 {
+        // Idle bench command: retunes the radio to 802.15.4, so do not run
+        // during an active BLE/Wi-Fi session; requires boot PHY calibration.
+        if !phy_calibrated {
+            put("ack thread_radio ok=0 phy_fallback=1\r\n")
+            return st
+        }
+        let l0 = runtime.now_ns()
+        let ok = thread_c6_radio_probe(thread_probe_config())
+        let us: u64 = (runtime.now_ns() - l0) / 1000u64
+        put("ack thread_radio ok="); put(if ok { "1" } else { "0" })
         put(" us="); put_u64(us); put("\r\n")
         return st
     }
@@ -1443,6 +1471,10 @@ priv fn verify_task(_arg: u32) {
                 esp32c6.phy_param_default()
             },
         }
+        let phy_calibrated: bool = match phy_init {
+            Option.Some(_) => true,
+            Option.None => false,
+        }
         esp32c6.c6_bt_bb_v2_init()
         let bb2008 = soc.reg_read32(0x600A_2008u64)
         let bb2018 = soc.reg_read32(0x600A_2018u64)
@@ -1453,6 +1485,8 @@ priv fn verify_task(_arg: u32) {
         put("ble_mac_tx="); put(if ble_mac_ok { "1" } else { "0" }); put("\r\n")
         let ble_ll_ok = ble_ll_self_test()
         put("ble_ll="); put(if ble_ll_ok { "1" } else { "0" }); put("\r\n")
+        let thread_ok = thread_attach_self_test()
+        put("thread_attach="); put(if thread_ok { "1" } else { "0" }); put("\r\n")
 
         let tracker = bsp.TouchTracker.new(w.to_i32() - 1i32, h.to_i32() - 1i32)
         let touch_err_logged = false
@@ -1494,7 +1528,7 @@ priv fn verify_task(_arg: u32) {
                             if discarding {
                                 discarding = false
                             } else if line_len > 0u64 {
-                                st = handle_uart_command(line[0..line_len], line_len, rx_t0, st, l, phy_state)
+                                st = handle_uart_command(line[0..line_len], line_len, rx_t0, st, l, phy_state, phy_calibrated)
                             }
                             line_len = 0u64
                             rx_t0 = 0u64
@@ -1537,7 +1571,13 @@ test "uart command parser handles touch tap status and rejects bad lines" {
     let lp: [u8; 2] = ['L', ' ']
     assert parse_uart_command(lp[0..2u64], 2u64).kind == 5u32
     let z: [u8; 2] = ['Z', ' ']
-    assert parse_uart_command(z[0..2u64], 2u64).kind == 0u32
+    assert parse_uart_command(z[0..2u64], 2u64).kind == 6u32
+    let r: [u8; 2] = ['R', ' ']
+    assert parse_uart_command(r[0..2u64], 2u64).kind == 7u32
+    let zbad: [u8; 4] = ['Z', ' ', '1', ' ']
+    assert parse_uart_command(zbad[0..4u64], 4u64).kind == 0u32
+    let rbad: [u8; 3] = ['R', 'x', ' ']
+    assert parse_uart_command(rbad[0..3u64], 3u64).kind == 0u32
     let bad: [u8; 4] = ['T', ' ', '1', ' ']
     assert parse_uart_command(bad[0..4u64], 4u64).kind == 0u32
     let big: [u8; 26] = ['T', ' ', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', '9', ' ', '1', ' ', '1']
