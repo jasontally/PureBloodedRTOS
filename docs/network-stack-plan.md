@@ -32,7 +32,7 @@ not as linked code or copied APIs.
 - Verification image work lives in `apps/PureBloodedDeviceVerify` and the board
   packages in `bsp`.
 
-## Verified seams (installed Blood 0.0.26)
+## Verified seams (installed Blood 0.0.29)
 
 Checked against the installed `~/.blood/default/share/skill/std.sig`: `Net`
 (line 5716), `Poll` (5997), `Random` (4076), plus the repo sources below.

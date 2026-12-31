@@ -4,7 +4,7 @@ Status: interface_ready (package `runtime`, namespace `runtime`). Pure Blood,
 `caps: []`, no FFI, no heap in startup/panic paths, no drivers/bootloader/RTOS
 kernel/board code.
 
-The package compiles and tests with the pinned stable compiler (0.0.26). Its
+The package compiles and tests with the pinned stable compiler (0.0.29). Its
 hardware-facing operations live behind small Blood services (`Cpu`, `Time`,
 `Console`, `Memory`) and a caller-owned `InterruptTable`, plus `soc.Mmio` for
 the heap and startup register helpers. `Memory` is the zero-FFI path for fixed

@@ -4,7 +4,7 @@ Status: interface_ready (package `esp32s3`, namespace `esp32s3`). Pure Blood,
 `caps: []`, no FFI/C/assembly. Depends on `soc`, `runtime`, and `boot`, and on
 the `std.hw`/`std.target`/`std.port`/`@section` primitives from the public fork
 [jasontally/blood](https://github.com/jasontally/blood), branch
-`pureblooded-target` (based on Blood v0.0.26). Host checks use a matching
+`pureblooded-target` (based on Blood v0.0.29). Host checks use a matching
 sealed std store (`BLOOD_STD_STORE=DIR` with a compiler built from that
 branch); host tests provide the in-memory `Mock` layer. Verified on ESP32-S3
 (Xtensa LX7); ESP32-C6 (RISC-V) support and testing is in progress.

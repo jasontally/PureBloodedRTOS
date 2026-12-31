@@ -2,7 +2,7 @@
 
 > **Implementation status (latest):** the public fork
 > [jasontally/blood](https://github.com/jasontally/blood), branch
-> `pureblooded-target` (based on Blood v0.0.26), has bare-metal target
+> `pureblooded-target` (based on Blood v0.0.29), has bare-metal target
 > support: `TargetOsKind.None`, `ParsedEnv.Elf`,
 > `TargetRuntime.BareMetal`, `CAbi.Xtensa`, `LlvmTarget.Esp32s3`, triple
 > `xtensa-esp32s3-unknown` (LLVM/linker spelling `xtensa-esp-unknown-elf`),

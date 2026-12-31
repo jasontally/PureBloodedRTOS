@@ -17,5 +17,5 @@ Workspace {
         "apps/PureBloodedDeviceVerify",
         "apps/PureBloodedAdaptiveDemo",
     ]
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
 }

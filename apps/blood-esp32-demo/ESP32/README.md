@@ -7,7 +7,7 @@ implementation landed.
 
 The ESP32 research lives here. The working compiler is the public fork
 [jasontally/blood](https://github.com/jasontally/blood), branch
-`pureblooded-target` (based on Blood v0.0.26), plus the demo in this repository
+`pureblooded-target` (based on Blood v0.0.29), plus the demo in this repository
 and the PureBlooded projects listed in its README.
 
 ## Board and machine status
@@ -17,7 +17,7 @@ and the PureBlooded projects listed in its README.
 | Board | Waveshare `ESP32-S3-Touch-LCD-1.85C-BOX-EN` (SKU 30685), ESP32-S3R8, 16 MB flash, 8 MB octal PSRAM, 1.85" 360x360 round LCD, speaker box, 3.7 V battery support |
 | Hardware revision | **V2** for current stock. Waveshare discontinued V1 on 2026-01-30. Verify the V2 sticker / `Rev2.0` silkscreen / `Rev2.0` factory UI, or scan I2C for ES8311 `0x18` and ES7210 `0x40`. V1 had PCM5101 + ICS-43434 and no I2C audio chips. |
 | USB device | `/dev/cu.usbmodem1101` (`/dev/tty.usbmodem1101`) is Espressif VID `0x303a`, PID `0x1001`, "USB JTAG_serial debug unit": ESP32-S3 native USB Serial/JTAG, not a USB-UART bridge. No CH34x driver needed. |
-| Working compiler | Public fork [jasontally/blood](https://github.com/jasontally/blood), branch `pureblooded-target` (based on Blood v0.0.26; has the `esp32s3` target and `std.hw`/`std.target`/`std.port`/`@section`); seal its std store with `blood build --std-store DIR` and set `BLOOD_STD_STORE=DIR`. No released compiler has the target yet. |
+| Working compiler | Public fork [jasontally/blood](https://github.com/jasontally/blood), branch `pureblooded-target` (based on Blood v0.0.29; has the `esp32s3` target and `std.hw`/`std.target`/`std.port`/`@section`); seal its std store with `blood build --std-store DIR` and set `BLOOD_STD_STORE=DIR`. No released compiler has the target yet. |
 | ESP-IDF and tools | ESP-IDF v6.1.1, Espressif `esp-clang` (21.1.3_20260408 tested; discovered under `~/.espressif/tools/esp-clang/` or set `BLOOD_CC`), Xtensa GCC toolchain, and esptool. Back up the factory 16 MB flash image before flashing. |
 | Host LLVM | Homebrew LLVM 23.1.8. Its `llc` has **no Xtensa target**; the `esp32s3` target invokes Espressif `esp-clang` directly, so host LLVM is not needed for the demo build. |
 | Build tools | cmake 4.5.2, ninja 1.13.2, Python 3.15.3, git, curl. |
@@ -29,7 +29,7 @@ V1 image on V2 or the reverse.
 ## Bottom line (implemented route)
 
 **Implemented route (pure Blood, zero FFI):** the firmware is a standalone
-pure-Blood ESP32-S3 ELF built with the `esp32s3` target (Blood 0.0.26 on the
+pure-Blood ESP32-S3 ELF built with the `esp32s3` target (Blood 0.0.29 on the
 `pureblooded-target` fork) and the PureBlooded stack (PureBloodedRTOS
 kernel/port, PureBloodedPlatform `soc`/`runtime`/`drivers`/`boot`,
 PureBloodedESP32S3 live layers, and PureBloodedBSP board package). It has no

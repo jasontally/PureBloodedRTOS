@@ -55,7 +55,7 @@ application needs only one device protocol.
 ## Build and test
 
 This is a Blood workspace (`workspace.blood` lists `bsp`, `components/*`,
-and `boards/*`). From the repository root, with Blood 0.0.26 (pinned in
+and `boards/*`). From the repository root, with Blood 0.0.29 (pinned in
 `workspace.blood`):
 
 ```sh

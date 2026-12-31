@@ -163,7 +163,7 @@ the four little-endian `ota_seq` bytes.
 ## Verification
 
 Host: `blood check boot/`, `blood lint boot/`, `blood test boot/` with the
-pinned 0.0.26 compiler. Tests cover partition table parse/encode/MD5/bounds/
+pinned 0.0.29 compiler. Tests cover partition table parse/encode/MD5/bounds/
 alignment/overlap/terminator, image headers/segments/checksum/SHA-256/load/map/
 MMU entries/RAM-window bounds, OTA selection and CRC (including 17-entry slot
 guard), cache/clock startup, multi-segment loading, zero-heap-allocation

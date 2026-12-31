@@ -17,7 +17,7 @@ the package has no `ffi: Ffi {}` entry, no `std.Unsafe`, and no
 `std.ffi.ForeignBuf` slices. Fixed framebuffer, PSRAM, and DMA memory is opened
 through `runtime.Memory` and `std.mem.OwnedMemory` against a root-owned
 `std.mem.MemoryMap`; every address, size, and alignment is capability-checked.
-The firmware pins Blood **0.0.26** and builds against the public
+The firmware pins Blood **0.0.29** and builds against the public
 [jasontally/blood](https://github.com/jasontally/blood) fork branch
 `pureblooded-target`.
 
@@ -108,7 +108,7 @@ The firmware needs a Blood compiler with the `esp32s3` target and the
 `std.hw`, `std.target`, `std.port`, and `@section` primitives, plus its sealed
 std store. These are not in a released compiler yet. They are published on the
 public fork [jasontally/blood](https://github.com/jasontally/blood), branch
-`pureblooded-target` (based on Blood v0.0.26). Clone it, check out the branch,
+`pureblooded-target` (based on Blood v0.0.29). Clone it, check out the branch,
 build the compiler, and seal the store:
 
 ```sh

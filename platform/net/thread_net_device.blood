@@ -583,10 +583,22 @@ pub layer ThreadNetStore(cfg: ThreadConfig, key: [u8; 16]): ThreadNetCtrl {
 /// family, Datagram kind); TCP/listen/accept/connect/native/wait operations
 /// fail closed with ENOTSUP. recv_from never blocks (returns WouldBlock/EAGAIN
 /// when empty) even if set_nonblocking(false) is called.
+/// The ThreadNet virtual descriptor id for a borrowed socket handle, or -1 when the
+/// caller supplied a non-ThreadNet descriptor (such as a host or simulated fd).
+priv fn thread_net_fd_raw(fd: std.os.BorrowedFd) -> i32 {
+    match fd.virtual_id() {
+        .Some(id) => id.to_i32(),
+        .None => -1i32,
+    }
+}
+
 pub layer ThreadNet: std.sys.Net needs { ThreadNetCtrl } {
     fn socket(family: std.sys.IpFamily, kind: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } {
         let raw: i32 = ThreadNetCtrl.socket(family, kind)?
-        std.os.from_raw(raw)
+        match std.os.Fd.virtual(raw.to_u32()) {
+            .Some(fd) => fd,
+            .None => fail std.sys.io_of(std.os.EBADF, ""),
+        }
     }
     fn listen(_addr: std.sys.SocketAddr, _options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, "")
@@ -607,10 +619,10 @@ pub layer ThreadNet: std.sys.Net needs { ThreadNetCtrl } {
         fail std.sys.io_of(std.os.ENOTSUP, "")
     }
     fn set_nonblocking(fd: std.os.Fd, on: bool) fails { std.sys.IoError } {
-        ThreadNetCtrl.set_nonblocking(fd.borrow().raw_fd(), on)?
+        ThreadNetCtrl.set_nonblocking(thread_net_fd_raw(fd.borrow()), on)?
     }
     fn local_port(fd: std.os.Fd) -> u16 fails { std.sys.IoError } {
-        ThreadNetCtrl.local_port(fd.borrow().raw_fd())?
+        ThreadNetCtrl.local_port(thread_net_fd_raw(fd.borrow()))?
     }
     fn send(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, "")
@@ -631,24 +643,29 @@ pub layer ThreadNet: std.sys.Net needs { ThreadNetCtrl } {
         fail std.sys.io_of(std.os.ENOTSUP, "")
     }
     fn readable(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
-        ThreadNetCtrl.readable(fd.borrow().raw_fd())?
+        ThreadNetCtrl.readable(thread_net_fd_raw(fd.borrow()))?
     }
     fn shutdown_write(_fd: std.os.Fd) fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.ENOTSUP, "")
     }
     fn bind(fd: std.os.Fd, addr: std.sys.SocketAddr) fails { std.sys.IoError } {
-        ThreadNetCtrl.bind(fd.borrow().raw_fd(), addr)?
+        ThreadNetCtrl.bind(thread_net_fd_raw(fd.borrow()), addr)?
     }
     fn send_to(fd: std.os.Fd, addr: std.sys.SocketAddr, bytes: [u8]) -> u64 fails { std.sys.IoError } {
-        ThreadNetCtrl.send_to(fd.borrow().raw_fd(), addr, bytes)?
+        ThreadNetCtrl.send_to(thread_net_fd_raw(fd.borrow()), addr, bytes)?
     }
     fn recv_from(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } {
-        let (info, payload) = ThreadNetCtrl.recv_from(fd.borrow().raw_fd(), max)?
+        let (info, payload) = ThreadNetCtrl.recv_from(thread_net_fd_raw(fd.borrow()), max)?
         if payload.len() > 0u64 { into.push_bytes(payload.view_of()) }
         info
     }
     fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
-        let raw: i32 = std.os.into_raw(move fd)
+        let virtual: Option<u32> = fd.borrow().virtual_id()
+        let host_raw: i32 = std.os.into_raw(move fd)
+        let raw: i32 = match virtual {
+            .Some(id) => id.to_i32(),
+            .None => host_raw,
+        }
         ThreadNetCtrl.close(raw)?
     }
 }

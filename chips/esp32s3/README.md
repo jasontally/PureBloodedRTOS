@@ -10,7 +10,7 @@ Pure Blood, no C/assembly/FFI. This package needs a Blood compiler with the
 `esp32s3` target and `std.hw`, `std.target`, `std.port`, and `@section`
 primitives (no released compiler has them yet). They are published on the
 public fork [jasontally/blood](https://github.com/jasontally/blood), branch
-`pureblooded-target` (based on Blood v0.0.26). Clone it, check out the branch,
+`pureblooded-target` (based on Blood v0.0.29). Clone it, check out the branch,
 build the compiler, and seal its std store:
 
 ```sh
@@ -75,7 +75,7 @@ layer map.
 
 ## Build
 
-Host checks use Blood 0.0.26 (pinned in `package.blood`) with fake layers.
+Host checks use Blood 0.0.29 (pinned in `package.blood`) with fake layers.
 Device builds need the fork compiler and sealed std store described above. The
 package depends on the platform by Git URL and revision; see `package.blood` /
 `package.lock` for the current pinned platform revision.

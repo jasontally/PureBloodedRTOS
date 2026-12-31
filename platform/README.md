@@ -69,7 +69,7 @@ See [docs/stack.md](../docs/stack.md) and [Stack layers](../README.md#stack-laye
 
 ## Build
 
-Host checks use Blood 0.0.26 (the workspace pins `toolchain: "0.0.26"`):
+Host checks use Blood 0.0.29 (the workspace pins `toolchain: "0.0.29"`):
 
 ```sh
 blood check
@@ -80,7 +80,7 @@ ESP32-S3 target builds need a Blood compiler with the `esp32s3` target and
 the `std.hw`, `std.target`, `std.port`, and `@section` primitives. These are
 not in a released compiler yet. They are published on the public fork
 [jasontally/blood](https://github.com/jasontally/blood), branch
-`pureblooded-target` (based on Blood v0.0.26). Build it and seal its std store:
+`pureblooded-target` (based on Blood v0.0.29). Build it and seal its std store:
 
 ```sh
 git clone https://github.com/jasontally/blood.git

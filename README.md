@@ -73,7 +73,7 @@ BUILD FOUNDATION (separate fork: jasontally/blood)
 
 ## Build and test
 
-This is a Blood workspace (`workspace.blood`, toolchain `0.0.26`). From the repository root:
+This is a Blood workspace (`workspace.blood`, toolchain `0.0.29`). From the repository root:
 
 ```sh
 blood check

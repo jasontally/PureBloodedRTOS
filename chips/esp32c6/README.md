@@ -3,8 +3,8 @@
 # PureBloodedESP32C6
 
 ESP32-C6 live integration layers for the pure-Blood platform. Requires the
-`jasontally/blood` fork branch `riscv-port` (v0.0.26 base, `riscv32imac` /
-`riscv32imafc` targets); `package.blood` keeps the Blood `0.0.26` toolchain
+`jasontally/blood` fork branch `riscv-port` (v0.0.29 base, `riscv32imac` /
+`riscv32imafc` targets); `package.blood` keeps the Blood `0.0.29` toolchain
 compatibility pin.
 
 Current status:

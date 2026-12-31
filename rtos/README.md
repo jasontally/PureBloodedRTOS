@@ -114,7 +114,7 @@ and device images needs a Blood compiler with the `esp32s3` target and the
 `std.hw`, `std.target`, `std.port`, and `@section` primitives (not in the
 released compiler yet). They are published on the public fork
 [jasontally/blood](https://github.com/jasontally/blood), branch
-`pureblooded-target` (based on Blood v0.0.26). Build it with a bootstrap Blood
+`pureblooded-target` (based on Blood v0.0.29). Build it with a bootstrap Blood
 compiler and seal its std store:
 
 ```sh

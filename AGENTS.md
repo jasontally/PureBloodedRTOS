@@ -21,7 +21,7 @@ Do not edit files under `.blood/` or `target/`.
 
 ## Target builds
 
-- Host checks use Blood `0.0.26`.
+- Host checks use Blood `0.0.29`.
 - ESP32-S3 device builds need the fork compiler branch `pureblooded-target` (`esp32s3` target).
 - ESP32-C6 device builds need the fork compiler branch `riscv-port` (`riscv32imac` / `riscv32imafc` targets).
 - Build the fork compiler and sealed std store as described in `platform/README.md`; no released compiler has these targets/primitives yet.
