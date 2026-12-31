@@ -203,3 +203,139 @@ test "BLE CONNECT_IND and SMP pairing PDU codecs" {
     let badcode: [u8; 17] = [9u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8]
     assert parse_smp_confirm_random(badcode[0..17u64]) is .None
 }
+
+pub const LL_OP_TERMINATE_IND: u8 = 0x02u8
+pub const LL_OP_START_ENC_REQ: u8 = 0x05u8
+pub const LL_OP_START_ENC_RSP: u8 = 0x06u8
+pub const LL_OP_FEATURE_REQ: u8 = 0x08u8
+pub const LL_OP_FEATURE_RSP: u8 = 0x09u8
+pub const LL_OP_PAUSE_ENC_REQ: u8 = 0x0Au8
+pub const LL_OP_PAUSE_ENC_RSP: u8 = 0x0Bu8
+pub const LL_OP_VERSION_IND: u8 = 0x0Cu8
+pub const LL_OP_LENGTH_REQ: u8 = 0x14u8
+pub const LL_OP_LENGTH_RSP: u8 = 0x15u8
+
+@derive(Copy, Eq, Show)
+pub struct LlVersionInd {
+    pub version: u8,
+    pub company: u16,
+    pub subversion: u16,
+}
+
+@derive(Copy, Eq, Show)
+pub struct LlLength {
+    pub max_rx_octets: u16,
+    pub max_rx_time: u16,
+    pub max_tx_octets: u16,
+    pub max_tx_time: u16,
+}
+
+priv fn ll_put_le16(mut out: [u8], off: u64, v: u16) {
+    out[off] = (v & 0xFFu16).to_u8()
+    out[off + 1u64] = (v >> 8u16).to_u8()
+}
+
+priv fn ll_get_le16(data: [u8], off: u64) -> u16 {
+    data[off].to_u16() | (data[off + 1u64].to_u16() << 8u16)
+}
+
+/// Builds LL_VERSION_IND (opcode 0x0C, version, company LE16, subversion LE16).
+pub fn build_ll_version_ind(mut out: [u8], version: u8, company: u16, subversion: u16) -> Option<u64> {
+    if out.len() < 6u64 { return .None }
+    out[0u64] = LL_OP_VERSION_IND
+    out[1u64] = version
+    ll_put_le16(mut out, 2u64, company)
+    ll_put_le16(mut out, 4u64, subversion)
+    .Some(6u64)
+}
+
+pub fn parse_ll_version_ind(data: [u8]) -> Option<LlVersionInd> {
+    if data.len() < 6u64 || data[0u64] != LL_OP_VERSION_IND { return .None }
+    .Some(LlVersionInd { version: data[1u64], company: ll_get_le16(data, 2u64), subversion: ll_get_le16(data, 4u64) })
+}
+
+/// Builds LL_FEATURE_RSP (opcode 0x09 + 8 feature bytes) into out (9 bytes).
+pub fn build_ll_feature_rsp(mut out: [u8], features: [u8; 8]) -> Option<u64> {
+    if out.len() < 9u64 { return .None }
+    out[0u64] = LL_OP_FEATURE_RSP
+    let i: u64 = 0u64
+    while i < 8u64 { out[1u64 + i] = features[i]; i += 1u64 }
+    .Some(9u64)
+}
+
+pub fn parse_ll_feature_rsp(data: [u8]) -> Option<[u8; 8]> {
+    if data.len() < 9u64 || data[0u64] != LL_OP_FEATURE_RSP { return .None }
+    let out: [u8; 8] = [0u8; 8]
+    let i: u64 = 0u64
+    while i < 8u64 { out[i] = data[1u64 + i]; i += 1u64 }
+    .Some(out)
+}
+
+/// Builds LL_LENGTH_REQ/RSP: opcode + max_rx_octets/time + max_tx_octets/time (9 bytes).
+pub fn build_ll_length(mut out: [u8], opcode: u8, len: LlLength) -> Option<u64> {
+    if out.len() < 9u64 || (opcode != LL_OP_LENGTH_REQ && opcode != LL_OP_LENGTH_RSP) { return .None }
+    out[0u64] = opcode
+    ll_put_le16(mut out, 1u64, len.max_rx_octets)
+    ll_put_le16(mut out, 3u64, len.max_rx_time)
+    ll_put_le16(mut out, 5u64, len.max_tx_octets)
+    ll_put_le16(mut out, 7u64, len.max_tx_time)
+    .Some(9u64)
+}
+
+pub fn parse_ll_length(data: [u8]) -> Option<LlLength> {
+    if data.len() < 9u64 || (data[0u64] != LL_OP_LENGTH_REQ && data[0u64] != LL_OP_LENGTH_RSP) { return .None }
+    .Some(LlLength {
+        max_rx_octets: ll_get_le16(data, 1u64), max_rx_time: ll_get_le16(data, 3u64),
+        max_tx_octets: ll_get_le16(data, 5u64), max_tx_time: ll_get_le16(data, 7u64),
+    })
+}
+
+/// Builds LL_TERMINATE_IND (opcode 0x02 + error code).
+pub fn build_ll_terminate(mut out: [u8], error_code: u8) -> Option<u64> {
+    if out.len() < 2u64 { return .None }
+    out[0u64] = LL_OP_TERMINATE_IND
+    out[1u64] = error_code
+    .Some(2u64)
+}
+
+/// Single-byte LL control PDUs with no payload (START/Pause encryption requests).
+pub fn build_ll_opcode(mut out: [u8], opcode: u8) -> Option<u64> {
+    if out.len() < 1u64 { return .None }
+    if opcode != LL_OP_START_ENC_REQ && opcode != LL_OP_START_ENC_RSP && opcode != LL_OP_PAUSE_ENC_REQ && opcode != LL_OP_PAUSE_ENC_RSP {
+        return .None
+    }
+    out[0u64] = opcode
+    .Some(1u64)
+}
+
+test "BLE LL control PDUs encode and decode little-endian fields" {
+    let v: [u8; 8] = [0u8; 8]
+    let n = build_ll_version_ind(mut v, 0x0Bu8, 0x02E5u16, 0x1234u16) ?? return
+    assert n == 6u64 && v[0u64] == 0x0Cu8 && v[1u64] == 0x0Bu8
+    assert v[2u64] == 0xE5u8 && v[3u64] == 0x02u8 && v[4u64] == 0x34u8 && v[5u64] == 0x12u8
+    let vi = parse_ll_version_ind(v[0..6u64]) ?? return
+    assert vi.version == 0x0Bu8 && vi.company == 0x02E5u16 && vi.subversion == 0x1234u16
+    assert parse_ll_version_ind(v[0..5u64]) is .None
+    let f: [u8; 8] = [0x7Fu8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let fr: [u8; 9] = [0u8; 9]
+    assert build_ll_feature_rsp(mut fr, f) == Option.Some(9u64)
+    assert fr[0u64] == 0x09u8 && fr[1u64] == 0x7Fu8
+    let fp = parse_ll_feature_rsp(fr[0..9u64]) ?? return
+    assert fp[0u64] == 0x7Fu8 && fp[7u64] == 0u8
+    let ll: [u8; 9] = [0u8; 9]
+    let lenpdu = LlLength { max_rx_octets: 251u16, max_rx_time: 2120u16, max_tx_octets: 251u16, max_tx_time: 2120u16 }
+    assert build_ll_length(mut ll, 0x14u8, lenpdu) == Option.Some(9u64)
+    assert ll[0u64] == 0x14u8 && ll[1u64] == 251u8 && ll[2u64] == 0u8
+    assert ll[3u64] == 0x48u8 && ll[4u64] == 0x08u8
+    let lp = parse_ll_length(ll[0..9u64]) ?? return
+    assert lp.max_rx_octets == 251u16 && lp.max_rx_time == 2120u16 && lp.max_tx_octets == 251u16 && lp.max_tx_time == 2120u16
+    assert parse_ll_length(ll[0..8u64]) is .None
+    let term: [u8; 2] = [0u8; 2]
+    assert build_ll_terminate(mut term, 0x13u8) == Option.Some(2u64)
+    assert term[0u64] == 0x02u8 && term[1u64] == 0x13u8
+    let one: [u8; 2] = [0u8; 2]
+    assert build_ll_opcode(mut one, 0x05u8) == Option.Some(1u64)
+    assert one[0u64] == 0x05u8
+    assert build_ll_opcode(mut one, 0x99u8) is .None
+    assert build_ll_length(mut ll, 0x99u8, lenpdu) is .None
+}
