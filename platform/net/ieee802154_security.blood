@@ -1,0 +1,222 @@
+/// Pure-Blood IEEE 802.15.4-2015 link-layer security for Thread MAC data
+/// frames: extended source/destination, PAN compression, Key ID Mode 1,
+/// security level Enc-MIC-32, 4-byte frame counter, 4-byte MIC, AES-CCM*
+/// with 13-byte nonce (source ext addr || counter BE || level 5) and MAC
+/// header AAD. Uses the shared net.aes_ccm owner. Ceiling: only Thread's
+/// extended-address Enc-MIC-32/KeyIdMode1 profile is supported.
+namespace net
+
+pub const I154_SEC_LEVEL_ENC_MIC32: u8 = 5u8
+pub const I154_SEC_KEY_ID_MODE1: u8 = 1u8 << 3u8
+pub const I154_SEC_CONTROL_MODE1_ENC_MIC32: u8 = I154_SEC_KEY_ID_MODE1 | I154_SEC_LEVEL_ENC_MIC32
+pub const I154_SEC_HEADER_LEN: u64 = 27u64
+pub const I154_SEC_AUX_LEN: u64 = 6u64
+pub const I154_SEC_MIC_LEN: u64 = 4u64
+
+@derive(Eq, Copy, Show)
+pub struct I154SecuredView {
+    pub seq: u8,
+    pub dest_pan: [u8; 2],
+    pub dest_ext: [u8; 8],
+    pub src_ext: [u8; 8],
+    pub ack_request: bool,
+    pub frame_pending: bool,
+    pub key_index: u8,
+    pub frame_counter: u32,
+    pub payload_len: u64,
+}
+
+pub fn i154_key_index(key_sequence: u32) -> u8 {
+    ((key_sequence & 0x7Fu32) + 1u32).to_u8()
+}
+
+/// 13-byte 802.15.4 CCM* nonce: source extended address in OpenThread's
+/// internal byte order (reverse of the over-the-air wire bytes), big-endian
+/// frame counter, security level.
+pub fn i154_ccm_nonce(src_ext_wire: [u8; 8], frame_counter: u32, mut out: [u8; 13]) {
+    let i: u64 = 0u64
+    while i < 8u64 { out[i] = src_ext_wire[7u64 - i]; i += 1u64 }
+    out[8u64] = ((frame_counter >> 24u32) & 0xFFu32).to_u8()
+    out[9u64] = ((frame_counter >> 16u32) & 0xFFu32).to_u8()
+    out[10u64] = ((frame_counter >> 8u32) & 0xFFu32).to_u8()
+    out[11u64] = (frame_counter & 0xFFu32).to_u8()
+    out[12u64] = I154_SEC_LEVEL_ENC_MIC32
+}
+
+priv fn i154_sec_read_le16(data: [u8], off: u64) -> u16 {
+    data[off].to_u16() | (data[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn i154_sec_put_le16(mut out: [u8], off: u64, v: u16) {
+    out[off] = (v & 0xFFu16).to_u8()
+    out[off + 1u64] = (v >> 8u16).to_u8()
+}
+
+priv fn i154_sec_read_le32(data: [u8], off: u64) -> u32 {
+    data[off].to_u32() | (data[off + 1u64].to_u32() << 8u32) |
+        (data[off + 2u64].to_u32() << 16u32) | (data[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn i154_sec_put_le32(mut out: [u8], off: u64, v: u32) {
+    out[off] = (v & 0xFFu32).to_u8()
+    out[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    out[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    out[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+/// Builds a secured Thread MAC data frame (PSDU without FCS):
+/// FCF(data,2015,security,ACK/pending,PAN-compression,ext/ext) || seq ||
+/// dest PAN LE || dest ext || src ext || aux(control 0x0D, frame counter LE,
+/// key index) || encrypted payload || MIC-32. Returns total bytes or None if
+/// unsupported/too large (>125 PSDU) or buffer short.
+pub fn i154_build_secured_data_frame(mut out: [u8], seq: u8, dest_pan: [u8; 2],
+        dest_ext: [u8; 8], src_ext: [u8; 8], ack_request: bool, frame_pending: bool,
+        key_index: u8, frame_counter: u32, key: [u8; 16], payload: [u8]) -> Option<u64> {
+    let total: u64 = I154_SEC_HEADER_LEN + payload.len() + I154_SEC_MIC_LEN
+    if total > 125u64 || out.len() < total { return .None }
+    let base_fcf: u16 = 0x0001u16 | 0x0008u16 | 0x0040u16 | (3u16 << 10u16) |
+        (2u16 << 12u16) | (3u16 << 14u16)
+    let fcf: u16 = base_fcf | (if ack_request { 0x0020u16 } else { 0u16 }) |
+        (if frame_pending { 0x0010u16 } else { 0u16 })
+    i154_sec_put_le16(mut out, 0u64, fcf)
+    out[2u64] = seq
+    out[3u64] = dest_pan[0]; out[4u64] = dest_pan[1]
+    let i: u64 = 0u64
+    while i < 8u64 {
+        out[5u64 + i] = dest_ext[i]
+        out[13u64 + i] = src_ext[i]
+        i += 1u64
+    }
+    out[21u64] = I154_SEC_CONTROL_MODE1_ENC_MIC32
+    i154_sec_put_le32(mut out, 22u64, frame_counter)
+    out[26u64] = key_index
+    let hdr: [u8; 27] = [0u8; 27]
+    i = 0u64
+    while i < 27u64 { hdr[i] = out[i]; i += 1u64 }
+    i = 0u64
+    while i < payload.len() { out[27u64 + i] = payload[i]; i += 1u64 }
+    let mic_off: u64 = 27u64 + payload.len()
+    let z: u64 = 0u64
+    while z < 4u64 { out[mic_off + z] = 0u8; z += 1u64 }
+    let nonce: [u8; 13] = [0u8; 13]
+    i154_ccm_nonce(src_ext, frame_counter, mut nonce)
+    let end: u64 = total
+    if !aes_ccm_star_seal(key, nonce, hdr[0..27u64], mut out[27u64..end]) { return .None }
+    .Some(total)
+}
+
+/// Verifies and decrypts a secured Thread MAC data frame into `payload_out`
+/// (which must hold ciphertext+MIC, i.e. payload_len + 4 bytes). Returns the
+/// parsed header view; malformed/unsupported headers and short buffers return
+/// None without touching `payload_out`; wrong key or authentication failure
+/// zeroes the ciphertext+MIC region before returning None. This function does
+/// not perform frame-counter replay checks; callers must feed key sequence,
+/// frame counter, and source ext address into net.thread_neighbor.
+pub fn i154_open_secured_frame(frame: [u8], key: [u8; 16],
+        mut payload_out: [u8]) -> Option<I154SecuredView> {
+    if frame.len() < I154_SEC_HEADER_LEN + I154_SEC_MIC_LEN { return .None }
+    let cipher_len: u64 = frame.len() - I154_SEC_HEADER_LEN
+    let fcf: u16 = i154_sec_read_le16(frame, 0u64)
+    // Data frame, 2015 version, security enabled, PAN compression, ext/ext,
+    // no sequence suppression, no IE present.
+    if (fcf & 0x0007u16) != 0x0001u16 || (fcf & 0x0008u16) == 0u16 ||
+        (fcf & 0x0040u16) == 0u16 || (fcf & 0x0100u16) != 0u16 ||
+        (fcf & 0x0200u16) != 0u16 ||
+        ((fcf >> 10u16) & 3u16) != 3u16 || ((fcf >> 14u16) & 3u16) != 3u16 ||
+        ((fcf >> 12u16) & 3u16) != 2u16 { return .None }
+    if payload_out.len() < cipher_len { return .None }
+    if frame[21u64] != I154_SEC_CONTROL_MODE1_ENC_MIC32 { return .None }
+    let fc: u32 = i154_sec_read_le32(frame, 22u64)
+    let dest_pan: [u8; 2] = [frame[3u64], frame[4u64]]
+    let dest_ext: [u8; 8] = [0u8; 8]
+    let src_ext: [u8; 8] = [0u8; 8]
+    let i: u64 = 0u64
+    while i < 8u64 {
+        dest_ext[i] = frame[5u64 + i]
+        src_ext[i] = frame[13u64 + i]
+        i += 1u64
+    }
+    let hdr: [u8; 27] = [0u8; 27]
+    i = 0u64
+    while i < 27u64 { hdr[i] = frame[i]; i += 1u64 }
+    i = 0u64
+    while i < cipher_len { payload_out[i] = frame[27u64 + i]; i += 1u64 }
+    let nonce: [u8; 13] = [0u8; 13]
+    i154_ccm_nonce(src_ext, fc, mut nonce)
+    if !aes_ccm_star_open(key, nonce, hdr[0..27u64], mut payload_out[0..cipher_len]) {
+        let z: u64 = 0u64
+        while z < cipher_len { payload_out[z] = 0u8; z += 1u64 }
+        return .None
+    }
+    .Some(I154SecuredView {
+        seq: frame[2u64], dest_pan: dest_pan, dest_ext: dest_ext, src_ext: src_ext,
+        ack_request: (fcf & 0x0020u16) != 0u16, frame_pending: (fcf & 0x0010u16) != 0u16,
+        key_index: frame[26u64], frame_counter: fc,
+        payload_len: cipher_len - I154_SEC_MIC_LEN,
+    })
+}
+
+test "802.15.4 MAC security matches Node AES-128-CCM reference and rejects tamper" {
+    let key: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let dest_pan: [u8; 2] = [0x34u8, 0x12u8]
+    let dest_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 2]
+    let src_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 1]
+    let payload: [u8; 5] = [0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8, 0xEEu8]
+    let frame: [u8; 128] = [0u8; 128]
+    let fn_len = i154_build_secured_data_frame(mut frame, 7u8, dest_pan, dest_ext,
+        src_ext, true, false, 2u8, 0x01020304u32, key, payload[0..5u64]) ?? return
+    assert fn_len == 36u64
+    let nonce: [u8; 13] = [0u8; 13]
+    i154_ccm_nonce(src_ext, 0x01020304u32, mut nonce)
+    let nonce_exp: [u8; 13] = [0x01u8, 0, 0, 0, 0, 0, 0, 0x02u8,
+        0x01u8, 0x02u8, 0x03u8, 0x04u8, 5u8]
+    let ni: u64 = 0u64
+    while ni < 13u64 { assert nonce[ni] == nonce_exp[ni]; ni += 1u64 }
+    let expect: [u8; 36] = [
+        0x69u8, 0xECu8, 0x07u8, 0x34u8, 0x12u8,
+        0x02u8, 0, 0, 0, 0, 0, 0, 0x02u8,
+        0x02u8, 0, 0, 0, 0, 0, 0, 0x01u8,
+        0x0Du8, 0x04u8, 0x03u8, 0x02u8, 0x01u8, 0x02u8,
+        0x66u8, 0x80u8, 0x51u8, 0xA2u8, 0x18u8,
+        0x20u8, 0x1Bu8, 0x36u8, 0xF9u8,
+    ]
+    let i: u64 = 0u64
+    while i < 36u64 { assert frame[i] == expect[i]; i += 1u64 }
+    assert i154_key_index(0u32) == 1u8 && i154_key_index(0x7Fu32) == 0x80u8
+    assert i154_key_index(0x80u32) == 1u8
+    let out: [u8; 64] = [0u8; 64]
+    let Some(v) = i154_open_secured_frame(frame[0..fn_len], key, mut out[0..64u64]) else { assert false; return }
+    assert v.seq == 7u8 && v.dest_pan == dest_pan && v.dest_ext == dest_ext
+    assert v.src_ext == src_ext && v.ack_request && !v.frame_pending
+    assert v.key_index == 2u8 && v.frame_counter == 0x01020304u32 && v.payload_len == 5u64
+    assert out[0u64] == 0xAAu8 && out[4u64] == 0xEEu8
+    // Tampered MIC, tampered header (auth fails), wrong key, short buffers.
+    frame[fn_len - 1u64] = frame[fn_len - 1u64] ^ 1u8
+    assert i154_open_secured_frame(frame[0..fn_len], key, mut out[0..64u64]) is .None
+    frame[fn_len - 1u64] = frame[fn_len - 1u64] ^ 1u8
+    frame[2u64] = frame[2u64] ^ 1u8
+    assert i154_open_secured_frame(frame[0..fn_len], key, mut out[0..64u64]) is .None
+    frame[2u64] = frame[2u64] ^ 1u8
+    frame[27u64] = frame[27u64] ^ 1u8
+    assert i154_open_secured_frame(frame[0..fn_len], key, mut out[0..64u64]) is .None
+    frame[27u64] = frame[27u64] ^ 1u8
+    let badkey: [u8; 16] = [0u8; 16]
+    assert i154_open_secured_frame(frame[0..fn_len], badkey, mut out[0..64u64]) is .None
+    assert i154_open_secured_frame(frame[0..fn_len], key, mut out[0..8u64]) is .None
+    assert i154_open_secured_frame(frame[0..30u64], key, mut out[0..64u64]) is .None
+    // A frame shorter than the 27-byte header must return None, not trap.
+    let tiny: [u8; 10] = [0u8; 10]
+    assert i154_open_secured_frame(tiny[0..10u64], key, mut out[0..64u64]) is .None
+    // Sequence-suppression bit must be rejected before fixed-offset parsing.
+    frame[1u64] = frame[1u64] | 0x01u8
+    assert i154_open_secured_frame(frame[0..fn_len], key, mut out[0..64u64]) is .None
+    frame[1u64] = frame[1u64] & 0xFEu8
+    // Unsupported profile: change security control byte.
+    frame[21u64] = 0x01u8
+    assert i154_open_secured_frame(frame[0..fn_len], key, mut out[0..64u64]) is .None
+    // Oversize PSDU rejected.
+    let big: [u8; 100] = [0u8; 100]
+    let bigout: [u8; 128] = [0u8; 128]
+    assert i154_build_secured_data_frame(mut bigout, 1u8, dest_pan, dest_ext,
+        src_ext, false, false, 1u8, 1u32, key, big[0..100u64]) is .None
+}
