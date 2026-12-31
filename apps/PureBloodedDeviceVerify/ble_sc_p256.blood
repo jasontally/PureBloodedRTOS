@@ -1,0 +1,423 @@
+/// Pure-Blood NIST P-256 (secp256r1) arithmetic and ECDH for Bluetooth LE
+/// Secure Connections: 256-bit field/scalar math, Jacobian point operations,
+/// public key generation, and shared-secret derivation. No vendor crypto.
+namespace purebloodeddeviceverify
+
+pub const P256_P: [u32; 8] = [0xFFFF_FFFFu32, 0xFFFF_FFFFu32, 0xFFFF_FFFFu32, 0x0000_0000u32,
+    0x0000_0000u32, 0x0000_0000u32, 0x0000_0001u32, 0xFFFF_FFFFu32]
+pub const P256_P_MINUS_2: [u32; 8] = [0xFFFF_FFFDu32, 0xFFFF_FFFFu32, 0xFFFF_FFFFu32, 0x0000_0000u32,
+    0x0000_0000u32, 0x0000_0000u32, 0x0000_0001u32, 0xFFFF_FFFFu32]
+pub const P256_N: [u32; 8] = [0xFC63_2551u32, 0xF3B9_CAC2u32, 0xA717_9E84u32, 0xBCE6_FAADu32,
+    0xFFFF_FFFFu32, 0xFFFF_FFFFu32, 0x0000_0000u32, 0xFFFF_FFFFu32]
+pub const P256_B: [u32; 8] = [0x27D2_604Bu32, 0x3BCE_3C3Eu32, 0xCC53_B0F6u32, 0x651D_06B0u32,
+    0x7698_86BCu32, 0xB3EB_BD55u32, 0xAA3A_93E7u32, 0x5AC6_35D8u32]
+pub const P256_GX: [u32; 8] = [0xD898_C296u32, 0xF4A1_3945u32, 0x2DEB_33A0u32, 0x7703_7D81u32,
+    0x63A4_40F2u32, 0xF8BC_E6E5u32, 0xE12C_4247u32, 0x6B17_D1F2u32]
+pub const P256_GY: [u32; 8] = [0x37BF_51F5u32, 0xCBB6_4068u32, 0x6B31_5ECEu32, 0x2BCE_3357u32,
+    0x7C0F_9E16u32, 0x8EE7_EB4Au32, 0xFE1A_7F9Bu32, 0x4FE3_42E2u32]
+
+pub fn p256_zero() -> [u32; 8] {
+    [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+}
+
+pub fn p256_one() -> [u32; 8] {
+    [1u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+}
+
+fn u256_cmp(a: [u32; 8], b: [u32; 8]) -> i32 {
+    let i: u64 = 8u64
+    while i > 0u64 {
+        i -= 1u64
+        if a[i] > b[i] { return 1i32 }
+        if a[i] < b[i] { return -1i32 }
+    }
+    0i32
+}
+
+fn u256_is_zero(a: [u32; 8]) -> bool {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        if a[i] != 0u32 { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn u256_add_raw(a: [u32; 8], b: [u32; 8], mut out: [u32; 8]) -> u32 {
+    let carry: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let cur: u64 = a[i].to_u64() + b[i].to_u64() + carry
+        out[i] = (cur & 0xFFFF_FFFFu64).to_u32()
+        carry = cur >> 32u64
+        i += 1u64
+    }
+    carry.to_u32()
+}
+
+fn u256_sub_raw(a: [u32; 8], b: [u32; 8], mut out: [u32; 8]) -> u32 {
+    let borrow: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let av: u64 = a[i].to_u64()
+        let bv: u64 = b[i].to_u64() + borrow
+        if av >= bv {
+            out[i] = (av - bv).to_u32()
+            borrow = 0u64
+        } else {
+            out[i] = (av + 0x1_0000_0000u64 - bv).to_u32()
+            borrow = 1u64
+        }
+        i += 1u64
+    }
+    borrow.to_u32()
+}
+
+fn fe_add(a: [u32; 8], b: [u32; 8]) -> [u32; 8] {
+    let out: [u32; 8] = p256_zero()
+    let carry: u32 = u256_add_raw(a, b, mut out)
+    if carry != 0u32 || u256_cmp(out, P256_P) >= 0i32 {
+        let red: [u32; 8] = p256_zero()
+        let _ = u256_sub_raw(out, P256_P, mut red)
+        return red
+    }
+    out
+}
+
+fn fe_sub(a: [u32; 8], b: [u32; 8]) -> [u32; 8] {
+    let out: [u32; 8] = p256_zero()
+    let borrow: u32 = u256_sub_raw(a, b, mut out)
+    if borrow != 0u32 {
+        let red: [u32; 8] = p256_zero()
+        let _ = u256_add_raw(out, P256_P, mut red)
+        return red
+    }
+    out
+}
+
+fn reduce512(t: [u32; 16]) -> [u32; 8] {
+    let rem: [u32; 8] = p256_zero()
+    let i: u64 = 512u64
+    while i > 0u64 {
+        i -= 1u64
+        let wi: u64 = i / 32u64
+        let sh: u32 = (i % 32u64).to_u32()
+        let carry: u32 = (t[wi] >> sh) & 1u32
+        let k: u64 = 0u64
+        while k < 8u64 {
+            let next: u32 = (rem[k] >> 31u32) & 1u32
+            rem[k] = (rem[k] << 1u32) | carry
+            carry = next
+            k += 1u64
+        }
+        if carry != 0u32 || u256_cmp(rem, P256_P) >= 0i32 {
+            let red: [u32; 8] = p256_zero()
+            let _ = u256_sub_raw(rem, P256_P, mut red)
+            let q: u64 = 0u64
+            while q < 8u64 { rem[q] = red[q]; q += 1u64 }
+        }
+    }
+    rem
+}
+
+fn fe_mul(a: [u32; 8], b: [u32; 8]) -> [u32; 8] {
+    let t: [u32; 16] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let carry: u64 = 0u64
+        let j: u64 = 0u64
+        while j < 8u64 {
+            let cur: u64 = t[i + j].to_u64() + a[i].to_u64() * b[j].to_u64() + carry
+            t[i + j] = (cur & 0xFFFF_FFFFu64).to_u32()
+            carry = cur >> 32u64
+            j += 1u64
+        }
+        t[i + 8u64] = carry.to_u32()
+        i += 1u64
+    }
+    reduce512(t)
+}
+
+fn fe_sqr(a: [u32; 8]) -> [u32; 8] {
+    fe_mul(a, a)
+}
+
+fn fe_small(a: [u32; 8], n: u32) -> [u32; 8] {
+    let acc: [u32; 8] = p256_zero()
+    let i: u32 = 0u32
+    while i < n {
+        acc = fe_add(acc, a)
+        i += 1u32
+    }
+    acc
+}
+
+fn fe_inv(a: [u32; 8]) -> [u32; 8] {
+    let result: [u32; 8] = p256_one()
+    let base: [u32; 8] = a
+    let i: u64 = 0u64
+    while i < 256u64 {
+        let wi: u64 = i / 32u64
+        let sh: u32 = (i % 32u64).to_u32()
+        if ((P256_P_MINUS_2[wi] >> sh) & 1u32) != 0u32 {
+            result = fe_mul(result, base)
+        }
+        base = fe_sqr(base)
+        i += 1u64
+    }
+    result
+}
+
+@derive(Eq)
+pub struct P256Point {
+    pub x: [u32; 8],
+    pub y: [u32; 8],
+    pub z: [u32; 8],
+}
+
+pub fn p256_infinity() -> P256Point {
+    P256Point { x: p256_zero(), y: p256_zero(), z: p256_zero() }
+}
+
+pub fn p256_point_affine(x: [u32; 8], y: [u32; 8]) -> P256Point {
+    P256Point { x: x, y: y, z: p256_one() }
+}
+
+fn point_double(p: P256Point) -> P256Point {
+    if u256_is_zero(p.z) || u256_is_zero(p.y) { return p256_infinity() }
+    let xx: [u32; 8] = fe_sqr(p.x)
+    let yy: [u32; 8] = fe_sqr(p.y)
+    let yyyy: [u32; 8] = fe_sqr(yy)
+    let zz: [u32; 8] = fe_sqr(p.z)
+    let zzzz: [u32; 8] = fe_sqr(zz)
+    let x_plus_yy: [u32; 8] = fe_add(p.x, yy)
+    let sum_sq: [u32; 8] = fe_sqr(x_plus_yy)
+    let s0: [u32; 8] = fe_sub(sum_sq, xx)
+    let s: [u32; 8] = fe_small(fe_sub(s0, yyyy), 2u32)
+    let m: [u32; 8] = fe_small(fe_sub(xx, zzzz), 3u32)
+    let m2: [u32; 8] = fe_sqr(m)
+    let two_s: [u32; 8] = fe_small(s, 2u32)
+    let x3: [u32; 8] = fe_sub(m2, two_s)
+    let s_minus_x3: [u32; 8] = fe_sub(s, x3)
+    let eight_yyyy: [u32; 8] = fe_small(yyyy, 8u32)
+    let y3: [u32; 8] = fe_sub(fe_mul(m, s_minus_x3), eight_yyyy)
+    let yz: [u32; 8] = fe_mul(p.y, p.z)
+    let z3: [u32; 8] = fe_small(yz, 2u32)
+    P256Point { x: x3, y: y3, z: z3 }
+}
+
+fn point_add(p: P256Point, q: P256Point) -> P256Point {
+    if u256_is_zero(p.z) { return q }
+    if u256_is_zero(q.z) { return p }
+    let z1z1: [u32; 8] = fe_sqr(p.z)
+    let z2z2: [u32; 8] = fe_sqr(q.z)
+    let u1: [u32; 8] = fe_mul(p.x, z2z2)
+    let u2: [u32; 8] = fe_mul(q.x, z1z1)
+    let s1: [u32; 8] = fe_mul(fe_mul(p.y, q.z), z2z2)
+    let s2: [u32; 8] = fe_mul(fe_mul(q.y, p.z), z1z1)
+    let h: [u32; 8] = fe_sub(u2, u1)
+    let r: [u32; 8] = fe_sub(s2, s1)
+    if u256_is_zero(h) {
+        if u256_is_zero(r) { return point_double(p) }
+        return p256_infinity()
+    }
+    let hh: [u32; 8] = fe_sqr(h)
+    let hhh: [u32; 8] = fe_mul(h, hh)
+    let v: [u32; 8] = fe_mul(u1, hh)
+    let r2: [u32; 8] = fe_sqr(r)
+    let two_v: [u32; 8] = fe_small(v, 2u32)
+    let x3: [u32; 8] = fe_sub(fe_sub(r2, hhh), two_v)
+    let v_minus_x3: [u32; 8] = fe_sub(v, x3)
+    let s1_hhh: [u32; 8] = fe_mul(s1, hhh)
+    let y3: [u32; 8] = fe_sub(fe_mul(r, v_minus_x3), s1_hhh)
+    let z3: [u32; 8] = fe_mul(fe_mul(p.z, q.z), h)
+    P256Point { x: x3, y: y3, z: z3 }
+}
+
+@derive(Eq, Copy)
+pub struct P256Affine {
+    pub x: [u32; 8],
+    pub y: [u32; 8],
+}
+
+/// Ceiling: this P-256 implementation is not side-channel hardened. The scalar
+/// bit branch in this loop, field add/sub/reduce comparisons, and inversion
+/// branch on secret-derived data, so timing can leak private key material.
+/// Upgrade path: Montgomery field arithmetic plus constant-time conditional
+/// select and a uniform double-and-add ladder (or the chip's crypto hardware)
+/// before exposing long-term P-256 keys to an untrusted local observer.
+fn scalar_mul(k: [u32; 8], px: [u32; 8], py: [u32; 8]) -> P256Affine {
+    let r: P256Point = p256_infinity()
+    let q: P256Point = p256_point_affine(px, py)
+    let i: u64 = 256u64
+    while i > 0u64 {
+        i -= 1u64
+        r = point_double(r)
+        let wi: u64 = i / 32u64
+        let sh: u32 = (i % 32u64).to_u32()
+        if ((k[wi] >> sh) & 1u32) != 0u32 {
+            r = point_add(r, q)
+        }
+    }
+    if u256_is_zero(r.z) { return P256Affine { x: p256_zero(), y: p256_zero() } }
+    let zi: [u32; 8] = fe_inv(r.z)
+    let z2: [u32; 8] = fe_sqr(zi)
+    let z3: [u32; 8] = fe_mul(z2, zi)
+    P256Affine { x: fe_mul(r.x, z2), y: fe_mul(r.y, z3) }
+}
+
+pub fn p256_from_le(b: [u8; 32]) -> [u32; 8] {
+    let v: [u32; 8] = p256_zero()
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let o: u64 = i * 4u64
+        v[i] = b[o].to_u32() | (b[o + 1u64].to_u32() << 8u32) |
+            (b[o + 2u64].to_u32() << 16u32) | (b[o + 3u64].to_u32() << 24u32)
+        i += 1u64
+    }
+    v
+}
+
+pub fn p256_to_le(v: [u32; 8], mut out: [u8; 32]) {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let o: u64 = i * 4u64
+        out[o] = (v[i] & 0xFFu32).to_u8()
+        out[o + 1u64] = ((v[i] >> 8u32) & 0xFFu32).to_u8()
+        out[o + 2u64] = ((v[i] >> 16u32) & 0xFFu32).to_u8()
+        out[o + 3u64] = ((v[i] >> 24u32) & 0xFFu32).to_u8()
+        i += 1u64
+    }
+}
+
+/// Bit-serial scalar reduction modulo the P-256 group order n.
+pub fn p256_scalar_reduce(v: [u32; 8]) -> [u32; 8] {
+    let rem: [u32; 8] = p256_zero()
+    let i: u64 = 256u64
+    while i > 0u64 {
+        i -= 1u64
+        let wi: u64 = i / 32u64
+        let sh: u32 = (i % 32u64).to_u32()
+        let carry: u32 = (v[wi] >> sh) & 1u32
+        let k: u64 = 0u64
+        while k < 8u64 {
+            let next: u32 = (rem[k] >> 31u32) & 1u32
+            rem[k] = (rem[k] << 1u32) | carry
+            carry = next
+            k += 1u64
+        }
+        if u256_cmp(rem, P256_N) >= 0i32 {
+            let red: [u32; 8] = p256_zero()
+            let _ = u256_sub_raw(rem, P256_N, mut red)
+            let q: u64 = 0u64
+            while q < 8u64 { rem[q] = red[q]; q += 1u64 }
+        }
+    }
+    rem
+}
+
+fn p256_on_curve(x: [u32; 8], y: [u32; 8]) -> bool {
+    if u256_cmp(x, P256_P) >= 0i32 || u256_cmp(y, P256_P) >= 0i32 { return false }
+    // y^2 == x^3 - 3x + b mod p
+    let y2: [u32; 8] = fe_sqr(y)
+    let x2: [u32; 8] = fe_sqr(x)
+    let x3: [u32; 8] = fe_mul(x2, x)
+    let three_x: [u32; 8] = fe_small(x, 3u32)
+    let rhs: [u32; 8] = fe_add(fe_sub(x3, three_x), P256_B)
+    let diff: [u32; 8] = fe_sub(y2, rhs)
+    u256_is_zero(diff)
+}
+
+@derive(Eq, Copy)
+pub struct P256Public {
+    pub x: [u8; 32],
+    pub y: [u8; 32],
+}
+
+/// Derives the uncompressed public key (X, Y little-endian) from a private
+/// scalar; returns None for the zero scalar (mod n).
+pub fn p256_public_from_private(priv_le: [u8; 32]) -> Option<P256Public> {
+    let k: [u32; 8] = p256_scalar_reduce(p256_from_le(priv_le))
+    if u256_is_zero(k) { return Option<P256Public>.None }
+    let p: P256Affine = scalar_mul(k, P256_GX, P256_GY)
+    let out: P256Public = P256Public { x: [0u8; 32], y: [0u8; 32] }
+    p256_to_le(p.x, mut out.x)
+    p256_to_le(p.y, mut out.y)
+    Option<P256Public>.Some(out)
+}
+
+/// ECDH: derives the shared secret X coordinate (little-endian 32 bytes) from
+/// the local private scalar and peer public key; rejects off-curve keys.
+pub fn p256_ecdh(priv_le: [u8; 32], peer: P256Public, mut secret: [u8; 32]) -> bool {
+    let k: [u32; 8] = p256_scalar_reduce(p256_from_le(priv_le))
+    if u256_is_zero(k) { return false }
+    let px: [u32; 8] = p256_from_le(peer.x)
+    let py: [u32; 8] = p256_from_le(peer.y)
+    if !p256_on_curve(px, py) { return false }
+    let p: P256Affine = scalar_mul(k, px, py)
+    // Infinities have X=Y=0; rejecting X=0 also rejects the ~2^-256 valid
+    // point with X=0, which is acceptable for ECDH shared-secret use.
+    if u256_is_zero(p.x) || u256_is_zero(p.y) { return false }
+    p256_to_le(p.x, mut secret)
+    true
+}
+
+test "P-256 scalar multiplication matches generator multiples 1, 2, 3" {
+    let one: [u32; 8] = [1u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let p1 = scalar_mul(one, P256_GX, P256_GY)
+    assert p1.x == P256_GX && p1.y == P256_GY
+    let two: [u32; 8] = [2u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let p2 = scalar_mul(two, P256_GX, P256_GY)
+    let e2x: [u32; 8] = [0x4766_9978u32, 0xA60B_48FCu32, 0x77F2_1B35u32, 0xC089_69E2u32,
+        0x04B5_1AC3u32, 0x8A52_3803u32, 0x8D03_4F7Eu32, 0x7CF2_7B18u32]
+    let e2y: [u32; 8] = [0x2278_73D1u32, 0x9E04_B79Du32, 0x3CE9_8229u32, 0xBA7D_ADE6u32,
+        0x9F74_30DBu32, 0x293D_9AC6u32, 0xDB8E_D040u32, 0x0777_5510u32]
+    assert p2.x == e2x && p2.y == e2y
+    let three: [u32; 8] = [3u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let p3 = scalar_mul(three, P256_GX, P256_GY)
+    let e3x: [u32; 8] = [0xC6E7_FD6Cu32, 0xFB41_661Bu32, 0xEFAD_A985u32, 0xE6C6_B721u32,
+        0x1D4B_F165u32, 0xC8F7_EF95u32, 0xA633_0A44u32, 0x5ECB_E4D1u32]
+    let e3y: [u32; 8] = [0xA27D_5032u32, 0x9A79_B127u32, 0x384F_B83Du32, 0xD82A_B036u32,
+        0x1A64_A2ECu32, 0x374B_06CEu32, 0x4998_FF7Eu32, 0x8734_640Cu32]
+    assert p3.x == e3x && p3.y == e3y
+}
+
+test "P-256 ECDH matches shared secret and rejects off-curve peer" {
+    let a: [u8; 32] = [0xEFu8, 0xCDu8, 0xABu8, 0x89u8, 0x67u8, 0x45u8, 0x23u8, 0x01u8,
+        0x98u8, 0xBAu8, 0xDCu8, 0xFEu8, 0x10u8, 0x32u8, 0x54u8, 0x76u8,
+        0x3Cu8, 0x2Du8, 0x1Eu8, 0x0Fu8, 0x78u8, 0x69u8, 0x5Au8, 0x4Bu8,
+        0xB4u8, 0xA5u8, 0x96u8, 0x87u8, 0x0Du8, 0xF0u8, 0xADu8, 0x0Bu8]
+    let b_priv: [u8; 32] = [0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8,
+        0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8,
+        0x55u8, 0x55u8, 0x55u8, 0x55u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8,
+        0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x88u8, 0x88u8, 0x88u8, 0x08u8]
+    let pub_a: P256Public = match p256_public_from_private(a) {
+        Option.Some(p) => p,
+        Option.None => P256Public { x: [0u8; 32], y: [0u8; 32] },
+    }
+    let pub_b: P256Public = match p256_public_from_private(b_priv) {
+        Option.Some(p) => p,
+        Option.None => P256Public { x: [0u8; 32], y: [0u8; 32] },
+    }
+    let ax: [u32; 8] = [0x9340_612Au32, 0xF041_36F8u32, 0x1662_55CCu32, 0x52CD_D7BDu32,
+        0xDAAF_E206u32, 0x4ED8_8F03u32, 0xA416_B77Du32, 0xAE24_3F2Au32]
+    let ay: [u32; 8] = [0xB7A4_0677u32, 0x8DDD_D400u32, 0x161E_E2D7u32, 0x633D_5212u32,
+        0x4417_2559u32, 0x6BCA_30E0u32, 0x7780_BE57u32, 0xCF3A_725Cu32]
+    assert p256_from_le(pub_a.x) == ax && p256_from_le(pub_a.y) == ay
+    let s1: [u8; 32] = [0u8; 32]
+    let s2: [u8; 32] = [0u8; 32]
+    assert p256_ecdh(a, pub_b, mut s1)
+    assert p256_ecdh(b_priv, pub_a, mut s2)
+    let i: u64 = 0u64
+    while i < 32u64 { assert s1[i] == s2[i]; i += 1u64 }
+    let sx: [u32; 8] = p256_from_le(s1)
+    let esx: [u32; 8] = [0x21B9_4991u32, 0x83C1_7721u32, 0x6C01_4729u32, 0x74FE_48E7u32,
+        0x8B63_F270u32, 0x4F0B_7E69u32, 0x0393_56A0u32, 0xD686_AAEBu32]
+    assert sx == esx
+    let bad: P256Public = P256Public { x: pub_b.x, y: [0u8; 32] }
+    let out: [u8; 32] = [0u8; 32]
+    assert !p256_ecdh(a, bad, mut out)
+    let zero_priv: [u8; 32] = [0u8; 32]
+    assert p256_public_from_private(zero_priv) is .None
+}
