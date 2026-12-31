@@ -1,0 +1,659 @@
+/// Pure-Blood Thread UDP/IPv6 device provider over net.thread_service and
+/// net.thread_loop, with a std.sys.Net layer (ThreadNet) for UDP/IPv6 clients.
+/// Local loopback delivery and remote 6LoWPAN/IPv6/UDP TX queueing are modeled;
+/// remote RX enters through thread_net_ingest_lowpan. Ceiling: UDP/IPv6 only;
+/// non-link-local remote destinations, TCP, blocking waits, multicast and OS
+/// native descriptors are unsupported and fail closed.
+namespace net
+
+pub const THREAD_NET_MAX_SOCKETS: u64 = 4u64
+pub const THREAD_NET_MAX_DATAGRAMS: u64 = 4u64
+pub const THREAD_NET_MAX_PAYLOAD: u64 = 207u64
+pub const THREAD_NET_FD_BASE: i32 = 9000i32
+
+@derive(Eq, Show)
+pub struct ThreadNetDatagram {
+    pub src_ip: Ipv6Addr,
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub len: u64,
+    pub data: [u8; 256],
+}
+
+@derive(Eq, Show)
+pub struct ThreadNetSocket {
+    pub used: bool,
+    pub raw: i32,
+    pub bound: bool,
+    pub port: u16,
+    pub nonblocking: bool,
+    pub rx_head: u64,
+    pub rx_count: u64,
+    pub datagrams: [ThreadNetDatagram; 4],
+}
+
+@derive(Eq, Show)
+pub struct ThreadNetState {
+    pub lp: ThreadLoop,
+    pub sockets: [ThreadNetSocket; 4],
+    pub next_port: u16,
+    pub tx_datagrams: u64,
+    pub rx_datagrams: u64,
+    pub loopback_datagrams: u64,
+    pub drop_datagrams: u64,
+}
+
+@derive(Eq, Copy, Show)
+pub struct ThreadNetStats {
+    pub sockets: u64,
+    pub tx_datagrams: u64,
+    pub rx_datagrams: u64,
+    pub loopback_datagrams: u64,
+    pub drop_datagrams: u64,
+    pub attempts: u32,
+    pub attached: bool,
+}
+
+pub fn thread_net_dgram_empty() -> ThreadNetDatagram {
+    ThreadNetDatagram { src_ip: ipv6_zero(), src_port: 0u16, dst_port: 0u16,
+        len: 0u64, data: [0u8; 256] }
+}
+
+pub fn thread_net_socket_empty(raw: i32) -> ThreadNetSocket {
+    ThreadNetSocket { used: false, raw: raw, bound: false, port: 0u16,
+        nonblocking: true, rx_head: 0u64, rx_count: 0u64,
+        datagrams: [thread_net_dgram_empty(), thread_net_dgram_empty(),
+            thread_net_dgram_empty(), thread_net_dgram_empty()] }
+}
+
+pub fn thread_net_state_new(move cfg: ThreadConfig, key: [u8; 16]) -> ThreadNetState {
+    let mode: u8 = MLE_MODE_RX_ON_WHEN_IDLE | MLE_MODE_FULL_NETWORK_DATA
+    let svc = thread_service_new(cfg, key, 1u32, mode, 120u32)
+    let lp = thread_loop_new(move svc, 0u32, 5000u32)
+    ThreadNetState {
+        lp: lp,
+        sockets: [thread_net_socket_empty(THREAD_NET_FD_BASE),
+            thread_net_socket_empty(THREAD_NET_FD_BASE + 1i32),
+            thread_net_socket_empty(THREAD_NET_FD_BASE + 2i32),
+            thread_net_socket_empty(THREAD_NET_FD_BASE + 3i32)],
+        next_port: 49152u16, tx_datagrams: 0u64, rx_datagrams: 0u64,
+        loopback_datagrams: 0u64, drop_datagrams: 0u64,
+    }
+}
+
+priv fn thread_net_err(code: i32) -> std.sys.IoError {
+    std.sys.io_of(code, "")
+}
+
+priv fn thread_net_find(st: ThreadNetState, raw: i32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < THREAD_NET_MAX_SOCKETS {
+        if st.sockets[i].used && st.sockets[i].raw == raw { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn thread_net_port_in_use(st: ThreadNetState, port: u16, skip: u64) -> bool {
+    let i: u64 = 0u64
+    while i < THREAD_NET_MAX_SOCKETS {
+        if i != skip && st.sockets[i].used && st.sockets[i].bound &&
+            st.sockets[i].port == port { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn thread_net_alloc_port(mut st: ThreadNetState, skip: u64) -> Option<u16> {
+    let tried: u32 = 0u32
+    let p: u16 = st.next_port
+    while tried < 16_384u32 {
+        let cand: u16 = if p >= 65535u16 { 49152u16 } else { p.wrapping_add(1u16) }
+        st.next_port = cand
+        if !thread_net_port_in_use(st, p, skip) {
+            return .Some(p)
+        }
+        p = st.next_port
+        tried += 1u32
+    }
+    .None
+}
+
+priv fn thread_net_bind_index(mut st: ThreadNetState, idx: u64, port: u16) -> u16 {
+    let chosen: u16 = port
+    if chosen == 0u16 {
+        match thread_net_alloc_port(mut st, idx) {
+            Option.Some(p) => { chosen = p },
+            Option.None => { return 0u16 },
+        }
+    }
+    st.sockets[idx].bound = true
+    st.sockets[idx].port = chosen
+    chosen
+}
+
+priv fn thread_net_enqueue_index(mut st: ThreadNetState, idx: u64, src_ip: Ipv6Addr,
+        src_port: u16, dst_port: u16, payload: [u8]) -> bool {
+    if !st.sockets[idx].used || !st.sockets[idx].bound { return false }
+    if st.sockets[idx].rx_count >= THREAD_NET_MAX_DATAGRAMS ||
+        payload.len() > 256u64 { return false }
+    let slot: u64 = (st.sockets[idx].rx_head + st.sockets[idx].rx_count) % THREAD_NET_MAX_DATAGRAMS
+    let d: [u8; 256] = [0u8; 256]
+    let i: u64 = 0u64
+    while i < payload.len() { d[i] = payload[i]; i += 1u64 }
+    st.sockets[idx].datagrams[slot] = ThreadNetDatagram {
+        src_ip: src_ip, src_port: src_port, dst_port: dst_port,
+        len: payload.len(), data: d,
+    }
+    st.sockets[idx].rx_count = st.sockets[idx].rx_count + 1u64
+    true
+}
+
+priv fn thread_net_deliver_ports(mut st: ThreadNetState, src_ip: Ipv6Addr,
+        src_port: u16, dst_port: u16, payload: [u8]) -> u64 {
+    let delivered: u64 = 0u64
+    let i: u64 = 0u64
+    while i < THREAD_NET_MAX_SOCKETS {
+        if st.sockets[i].used && st.sockets[i].bound &&
+            st.sockets[i].port == dst_port {
+            if thread_net_enqueue_index(mut st, i, src_ip, src_port, dst_port, payload) {
+                delivered = delivered + 1u64
+            }
+        }
+        i += 1u64
+    }
+    delivered
+}
+
+/// Enqueues one UDP datagram into every bound socket with local port
+/// `dst_port` on this node. Returns the number of sockets that accepted it.
+pub fn thread_net_deliver_local(mut st: ThreadNetState, src_ip: Ipv6Addr,
+        src_port: u16, dst_port: u16, payload: [u8]) -> u64 {
+    let delivered = thread_net_deliver_ports(mut st, src_ip, src_port, dst_port, payload)
+    if delivered == 0u64 {
+        st.drop_datagrams = st.drop_datagrams + 1u64
+    } else {
+        st.loopback_datagrams = st.loopback_datagrams + delivered
+    }
+    delivered
+}
+
+/// Builds a 6LoWPAN-carried IPv6/UDP datagram for a link-local destination
+/// using this node's link-local source address. Returns None if the payload
+/// exceeds THREAD_NET_MAX_PAYLOAD, destination is not link-local, or build
+/// limits are exceeded.
+pub fn thread_net_build_lowpan(st: ThreadNetState, dst: Ipv6Addr, src_port: u16,
+        dst_port: u16, payload: [u8], mut out: [u8]) -> Option<u64> {
+    if payload.len() > THREAD_NET_MAX_PAYLOAD { return .None }
+    if dst.b[0u64] != 0xFEu8 || dst.b[1u64] != 0x80u8 { return .None }
+    let src: Ipv6Addr = thread_link_local(st.lp.service.runtime.state.config.ext_addr)
+    let udp: [u8; 256] = [0u8; 256]
+    let un = build_udp_ipv6(src, dst, src_port, dst_port, payload,
+        mut udp[0..256u64]) ?? return .None
+    let ip: [u8; 256] = [0u8; 256]
+    let ipn = build_ipv6(src, dst, IPV6_NEXT_UDP, 64u8, udp[0..un],
+        mut ip[0..256u64]) ?? return .None
+    if out.len() < ipn + 1u64 { return .None }
+    out[0u64] = LOWPAN_DISPATCH_IPV6
+    let i: u64 = 0u64
+    while i < ipn { out[1u64 + i] = ip[i]; i += 1u64 }
+    .Some(ipn + 1u64)
+}
+
+/// Extended address of a link-local peer from its IID (toggles U/L bit).
+priv fn thread_net_link_local_ext(ip: Ipv6Addr) -> [u8; 8] {
+    let ext: [u8; 8] = [0u8; 8]
+    let i: u64 = 0u64
+    while i < 8u64 { ext[i] = ip.b[8u64 + i]; i += 1u64 }
+    ext[0] = ext[0] ^ 0x02u8
+    ext
+}
+
+/// Opens an unbound UDP/IPv6 socket slot; returns its synthetic raw FD.
+pub fn thread_net_socket_op(mut st: ThreadNetState, family: std.sys.IpFamily,
+        kind: std.sys.SockKind) -> Result<i32, std.sys.IoError> {
+    if !(family is .V6) || !(kind is .Datagram) {
+        return .Err(thread_net_err(std.os.ENOTSUP))
+    }
+    let i: u64 = 0u64
+    while i < THREAD_NET_MAX_SOCKETS {
+        if !st.sockets[i].used {
+            st.sockets[i].used = true
+            st.sockets[i].bound = false
+            st.sockets[i].port = 0u16
+            st.sockets[i].nonblocking = true
+            st.sockets[i].rx_head = 0u64
+            st.sockets[i].rx_count = 0u64
+            let okv: Result<i32, std.sys.IoError> = .Ok(st.sockets[i].raw)
+            return okv
+        }
+        i += 1u64
+    }
+    .Err(thread_net_err(std.os.EMFILE))
+}
+
+pub fn thread_net_bind_op(mut st: ThreadNetState, raw: i32,
+        addr: std.sys.SocketAddr) -> Result<(), std.sys.IoError> {
+    let Some(idx) = thread_net_find(st, raw) else { return .Err(thread_net_err(std.os.EBADF)) }
+    if st.sockets[idx].bound { return .Err(thread_net_err(std.os.EINVAL)) }
+    match addr {
+        std.sys.SocketAddr.V6 { ip: _ip, port, scope_id: _scope } => {
+            if port != 0u16 && thread_net_port_in_use(st, port, idx) {
+                return .Err(thread_net_err(std.os.EADDRINUSE))
+            }
+            let chosen = thread_net_bind_index(mut st, idx, port)
+            if chosen == 0u16 { return .Err(thread_net_err(std.os.EADDRINUSE)) }
+            .Ok(())
+        },
+        _ => .Err(thread_net_err(std.os.ENOTSUP)),
+    }
+}
+
+pub fn thread_net_local_port_op(st: ThreadNetState, raw: i32) -> Result<u16, std.sys.IoError> {
+    let Some(idx) = thread_net_find(st, raw) else { return .Err(thread_net_err(std.os.EBADF)) }
+    if !st.sockets[idx].bound { return .Err(thread_net_err(std.os.EINVAL)) }
+    .Ok(st.sockets[idx].port)
+}
+
+pub fn thread_net_set_nonblocking_op(mut st: ThreadNetState, raw: i32,
+        on: bool) -> Result<(), std.sys.IoError> {
+    let Some(idx) = thread_net_find(st, raw) else { return .Err(thread_net_err(std.os.EBADF)) }
+    st.sockets[idx].nonblocking = on
+    .Ok(())
+}
+
+pub fn thread_net_is_nonblocking_op(st: ThreadNetState, raw: i32) -> bool {
+    match thread_net_find(st, raw) {
+        Option.Some(idx) => st.sockets[idx].nonblocking,
+        Option.None => true,
+    }
+}
+
+pub fn thread_net_readable_op(st: ThreadNetState, raw: i32) -> Result<u64, std.sys.IoError> {
+    let Some(idx) = thread_net_find(st, raw) else { return .Err(thread_net_err(std.os.EBADF)) }
+    if st.sockets[idx].rx_count == 0u64 { return .Ok(0u64) }
+    let head: u64 = st.sockets[idx].rx_head
+    .Ok(st.sockets[idx].datagrams[head].len)
+}
+
+pub fn thread_net_send_to_op(mut st: ThreadNetState, raw: i32,
+        addr: std.sys.SocketAddr, bytes: [u8]) -> Result<u64, std.sys.IoError> {
+    let Some(idx) = thread_net_find(st, raw) else { return .Err(thread_net_err(std.os.EBADF)) }
+    if bytes.len() > THREAD_NET_MAX_PAYLOAD {
+        return .Err(thread_net_err(std.os.EMSGSIZE))
+    }
+    let dst_ip: Ipv6Addr = ipv6_zero()
+    let dst_port: u16 = 0u16
+    match addr {
+        std.sys.SocketAddr.V6 { ip, port, scope_id: _scope } => {
+            if port == 0u16 { return .Err(thread_net_err(std.os.EINVAL)) }
+            dst_port = port
+            dst_ip = ipv6_from_bytes(std.sys.Ipv6Addr.octets(ip))
+        },
+        _ => return .Err(thread_net_err(std.os.ENOTSUP)),
+    }
+    if !st.sockets[idx].bound {
+        let chosen = thread_net_bind_index(mut st, idx, 0u16)
+        if chosen == 0u16 { return .Err(thread_net_err(std.os.EADDRINUSE)) }
+    }
+    let src_ip: Ipv6Addr = thread_link_local(st.lp.service.runtime.state.config.ext_addr)
+    let src_port: u16 = st.sockets[idx].port
+    if dst_ip == src_ip || thread_owns_address(st.lp.service.runtime.state, dst_ip) {
+        let n = thread_net_deliver_local(mut st, src_ip, src_port, dst_port, bytes)
+        if n > 0u64 {
+            st.rx_datagrams = st.rx_datagrams + n
+        }
+        st.tx_datagrams = st.tx_datagrams + 1u64
+        return .Ok(bytes.len())
+    }
+    if dst_ip.b[0u64] != 0xFEu8 || dst_ip.b[1u64] != 0x80u8 {
+        return .Err(thread_net_err(std.os.ENOTSUP))
+    }
+    let low: [u8; 256] = [0u8; 256]
+    let Some(ln) = thread_net_build_lowpan(st, dst_ip, src_port, dst_port, bytes,
+        mut low[0..256u64]) else { return .Err(thread_net_err(std.os.EMSGSIZE)) }
+    let dst_ext: [u8; 8] = thread_net_link_local_ext(dst_ip)
+    if !thread_service_queue_lowpan(mut st.lp.service, dst_ip, dst_ext, low[0..ln]) {
+        return .Err(thread_net_err(std.os.EAGAIN))
+    }
+    st.tx_datagrams = st.tx_datagrams + 1u64
+    .Ok(bytes.len())
+}
+
+pub fn thread_net_recv_from_op(mut st: ThreadNetState, raw: i32, max_len: u64,
+        ) -> Result<(std.sys.DatagramInfo, Vec<u8>), std.sys.IoError> {
+    let Some(idx) = thread_net_find(st, raw) else { return .Err(thread_net_err(std.os.EBADF)) }
+    if st.sockets[idx].rx_count == 0u64 {
+        return .Err(thread_net_err(std.os.EAGAIN))
+    }
+    let head: u64 = st.sockets[idx].rx_head
+    let dlen: u64 = st.sockets[idx].datagrams[head].len
+    if dlen > max_len { return .Err(thread_net_err(std.os.EMSGSIZE)) }
+    let payload: Vec<u8> = Vec.with_capacity(dlen)
+    payload.push_bytes(st.sockets[idx].datagrams[head].data[0..dlen])
+    let src_ip: Ipv6Addr = st.sockets[idx].datagrams[head].src_ip
+    let src_port: u16 = st.sockets[idx].datagrams[head].src_port
+    st.sockets[idx].rx_head = (head + 1u64) % THREAD_NET_MAX_DATAGRAMS
+    st.sockets[idx].rx_count = st.sockets[idx].rx_count - 1u64
+    let addr = std.sys.SocketAddr.v6(std.sys.Ipv6Addr.from_octets(src_ip.b), src_port)
+    .Ok((std.sys.DatagramInfo { addr: addr, len: dlen }, payload))
+}
+
+pub fn thread_net_close_op(mut st: ThreadNetState, raw: i32) -> Result<(), std.sys.IoError> {
+    let Some(idx) = thread_net_find(st, raw) else { return .Err(thread_net_err(std.os.EBADF)) }
+    st.sockets[idx] = thread_net_socket_empty(st.sockets[idx].raw)
+    .Ok(())
+}
+
+/// Ingests one received 6LoWPAN IPv6/UDP datagram and enqueues it on the
+/// matching bound local port. Returns true when at least one socket accepted.
+pub fn thread_net_ingest_lowpan(mut st: ThreadNetState, lowpan: [u8]) -> bool {
+    let Some(uv) = parse_lowpan_ipv6(lowpan) else { return false }
+    let ip_slice = lowpan[uv.payload_offset..uv.payload_offset + uv.payload_len]
+    let Some(iv) = parse_ipv6(ip_slice) else { return false }
+    if iv.next_header != IPV6_NEXT_UDP { return false }
+    let udp_slice = ip_slice[iv.payload_offset..iv.payload_offset + iv.payload_len.to_u64()]
+    let Some(udp) = parse_udp_ipv6(udp_slice, iv.src, iv.dst) else { return false }
+    let payload = udp_slice[UDP_HEADER_LEN..UDP_HEADER_LEN + udp.payload_len]
+    let n = thread_net_deliver_ports(mut st, iv.src, udp.src_port, udp.dst_port, payload)
+    if n > 0u64 {
+        st.rx_datagrams = st.rx_datagrams + n
+        true
+    } else {
+        st.drop_datagrams = st.drop_datagrams + 1u64
+        false
+    }
+}
+
+pub fn thread_net_stats(st: ThreadNetState) -> ThreadNetStats {
+    let live: u64 = 0u64
+    let i: u64 = 0u64
+    while i < THREAD_NET_MAX_SOCKETS {
+        if st.sockets[i].used { live = live + 1u64 }
+        i += 1u64
+    }
+    ThreadNetStats {
+        sockets: live, tx_datagrams: st.tx_datagrams, rx_datagrams: st.rx_datagrams,
+        loopback_datagrams: st.loopback_datagrams, drop_datagrams: st.drop_datagrams,
+        attempts: st.lp.attempts,
+        attached: st.lp.service.runtime.attach_state is .Attached,
+    }
+}
+
+test "Thread UDP provider sockets, loopback, remote lowpan TX and RX ingest" {
+    let ds = thread_dataset_empty()
+    ds.channel = 15u16; ds.has_channel = true
+    ds.pan_id = 0x1234u16; ds.has_pan_id = true
+    ds.has_ext_pan_id = true; ds.has_network_name = true; ds.network_name_len = 1u8
+    ds.has_network_key = true; ds.has_mesh_local_prefix = true
+    ds.mesh_local_prefix = [0xFD, 0, 0x0D, 0xB8, 0, 0, 0, 0]
+    ds.has_security_policy = true; ds.has_active_timestamp = true
+    let dev_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 1]
+    let Some(cfg) = thread_config_from_dataset(ds, dev_ext) else { assert false; return }
+    let key: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let st0 = thread_net_state_new(cfg, key)
+    let r1 = thread_net_socket_op(mut st0, .V6, .Datagram)
+    let fd1: i32 = match r1 { .Ok(v) => v, .Err(_) => { assert false; return } }
+    let r2 = thread_net_socket_op(mut st0, .V6, .Datagram)
+    let fd2: i32 = match r2 { .Ok(v) => v, .Err(_) => { assert false; return } }
+    assert fd1 == THREAD_NET_FD_BASE && fd2 == THREAD_NET_FD_BASE + 1i32
+    assert thread_net_socket_op(mut st0, .V4, .Datagram) is .Err
+    assert thread_net_socket_op(mut st0, .V6, .Stream) is .Err
+    let own_ip = thread_link_local(dev_ext)
+    let own_std_ip = std.sys.Ipv6Addr.from_octets(own_ip.b)
+    let addr_std = std.sys.SocketAddr.v6(own_std_ip, 7777u16)
+    match thread_net_bind_op(mut st0, fd2, addr_std) { .Ok(_) => (), .Err(_) => { assert false; return } }
+    match thread_net_local_port_op(st0, fd2) { .Ok(p) => assert p == 7777u16, .Err(_) => { assert false; return } }
+    let msg: [u8; 5] = ['h', 'e', 'l', 'l', 'o']
+    match thread_net_send_to_op(mut st0, fd1, addr_std, msg[0..5u64]) { .Ok(n) => assert n == 5u64, .Err(_) => { assert false; return } }
+    match thread_net_readable_op(st0, fd2) { .Ok(n) => assert n == 5u64, .Err(_) => { assert false; return } }
+    let rrx = thread_net_recv_from_op(mut st0, fd2, 16u64)
+    match rrx {
+        .Ok((info, payload)) => {
+            assert info.len == 5u64 && payload.len() == 5u64
+            let k: u64 = 0u64
+            while k < 5u64 { assert payload[k] == msg[k]; k += 1u64 }
+            match info.addr { std.sys.SocketAddr.V6 { port, .. } => assert port != 0u16, _ => assert false }
+        },
+        .Err(_) => { assert false; return },
+    }
+    assert thread_net_recv_from_op(mut st0, fd2, 16u64) is .Err
+    // Remote peer datagram (peer ext ...02 -> link-local) queued into ThreadService TX.
+    let peer_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 2]
+    let peer_ip = thread_link_local(peer_ext)
+    let peer_std = std.sys.SocketAddr.v6(std.sys.Ipv6Addr.from_octets(peer_ip.b), 4242u16)
+    match thread_net_send_to_op(mut st0, fd1, peer_std, msg[0..5u64]) { .Ok(n) => assert n == 5u64, .Err(_) => { assert false; return } }
+    assert st0.lp.service.tx_active
+    let txframe: [u8; 256] = [0u8; 256]
+    let Some(txn) = thread_loop_next_tx(mut st0.lp, mut txframe[0..256u64]) else { assert false; return }
+    assert txn > 0u64 && txn <= 125u64
+    let opened: [u8; 256] = [0u8; 256]
+    let Some(pv) = i154_open_secured_frame(txframe[0..txn], key, mut opened[0..256u64]) else { assert false; return }
+    let Some(luv) = parse_lowpan_ipv6(opened[0..pv.payload_len]) else { assert false; return }
+    let lip = opened[luv.payload_offset..luv.payload_offset + luv.payload_len]
+    let Some(liv) = parse_ipv6(lip) else { assert false; return }
+    let ludp = lip[liv.payload_offset..liv.payload_offset + liv.payload_len.to_u64()]
+    let Some(lud) = parse_udp_ipv6(ludp, liv.src, liv.dst) else { assert false; return }
+    let p1r = thread_net_local_port_op(st0, fd1)
+    let p1: u16 = match p1r { .Ok(v) => v, .Err(_) => { assert false; return } }
+    assert lud.src_port == p1 && lud.dst_port == 4242u16 && lud.payload_len == 5u64
+    let lpay = ludp[UDP_HEADER_LEN..UDP_HEADER_LEN + lud.payload_len]
+    assert lpay == msg[0..5u64]
+    // Ingest a remote peer UDP datagram to our bound port 7777 (checksum built
+    // with the peer link-local source).
+    let low: [u8; 256] = [0u8; 256]
+    let udp: [u8; 256] = [0u8; 256]
+    let Some(un) = build_udp_ipv6(peer_ip, own_ip, 4242u16, 7777u16, msg[0..5u64],
+        mut udp[0..256u64]) else { assert false; return }
+    let ip: [u8; 256] = [0u8; 256]
+    let Some(ipn) = build_ipv6(peer_ip, own_ip, IPV6_NEXT_UDP, 64u8, udp[0..un],
+        mut ip[0..256u64]) else { assert false; return }
+    low[0u64] = LOWPAN_DISPATCH_IPV6
+    let i: u64 = 0u64
+    while i < ipn { low[1u64 + i] = ip[i]; i += 1u64 }
+    assert thread_net_ingest_lowpan(mut st0, low[0..ipn + 1u64])
+    match thread_net_recv_from_op(mut st0, fd2, 16u64) {
+        .Ok((info, payload)) => {
+            assert info.len == 5u64 && payload.len() == 5u64
+            let k: u64 = 0u64
+            while k < 5u64 { assert payload[k] == msg[k]; k += 1u64 }
+        },
+        .Err(_) => { assert false; return },
+    }
+    match thread_net_close_op(mut st0, fd1) { .Ok(_) => (), .Err(_) => { assert false; return } }
+    match thread_net_close_op(mut st0, fd2) { .Ok(_) => (), .Err(_) => { assert false; return } }
+    let stats = thread_net_stats(st0)
+    assert stats.sockets == 0u64 && stats.tx_datagrams == 2u64 && stats.rx_datagrams == 2u64
+    assert stats.loopback_datagrams == 1u64
+}
+
+/// Stateful control service for ThreadNet over a mutex-protected provider state.
+pub shareable service ThreadNetCtrl {
+    fn socket(family: std.sys.IpFamily, kind: std.sys.SockKind) -> i32 fails { std.sys.IoError };
+    fn bind(raw: i32, addr: std.sys.SocketAddr) fails { std.sys.IoError };
+    fn local_port(raw: i32) -> u16 fails { std.sys.IoError };
+    fn set_nonblocking(raw: i32, on: bool) fails { std.sys.IoError };
+    fn is_nonblocking(raw: i32) -> bool;
+    fn send_to(raw: i32, addr: std.sys.SocketAddr, bytes: [u8]) -> u64 fails { std.sys.IoError };
+    fn recv_from(raw: i32, max_len: u64) -> (std.sys.DatagramInfo, Vec<u8>) fails { std.sys.IoError };
+    fn readable(raw: i32) -> u64 fails { std.sys.IoError };
+    fn close(raw: i32) fails { std.sys.IoError };
+    fn ingest_lowpan(lowpan: Vec<u8>) -> bool;
+    fn stats() -> ThreadNetStats;
+}
+
+priv fn thread_net_unwrap<T: ?Discard>(move r: Result<T, std.sys.IoError>) -> T fails { std.sys.IoError } {
+    match move r { .Ok(v) => v, .Err(e) => fail e }
+}
+
+priv fn thread_net_store_state(cfg: ThreadConfig, key: [u8; 16],
+        ) -> std.sync.Shared<std.sync.Mutex<ThreadNetState>> {
+    std.sync.Shared.new_mutex<ThreadNetState>(thread_net_state_new(cfg, key))
+}
+
+/// Per-provide state store for [[ThreadNetCtrl]].
+pub layer ThreadNetStore(cfg: ThreadConfig, key: [u8; 16]): ThreadNetCtrl {
+    let state: std.sync.Shared<std.sync.Mutex<ThreadNetState>> = thread_net_store_state(cfg, key);
+
+    fn socket(family: std.sys.IpFamily, kind: std.sys.SockKind) -> i32 fails { std.sys.IoError } {
+        thread_net_unwrap<i32>(std.sync.Shared.with_mutex<ThreadNetState, Result<i32, std.sys.IoError>>(state, |mut st: ThreadNetState| -> Result<i32, std.sys.IoError> {
+            thread_net_socket_op(mut st, family, kind)
+        }))?
+    }
+    fn bind(raw: i32, addr: std.sys.SocketAddr) fails { std.sys.IoError } {
+        thread_net_unwrap<()>(std.sync.Shared.with_mutex<ThreadNetState, Result<(), std.sys.IoError>>(state, |mut st: ThreadNetState| -> Result<(), std.sys.IoError> {
+            thread_net_bind_op(mut st, raw, addr)
+        }))?
+    }
+    fn local_port(raw: i32) -> u16 fails { std.sys.IoError } {
+        thread_net_unwrap<u16>(std.sync.Shared.with_mutex<ThreadNetState, Result<u16, std.sys.IoError>>(state, |mut st: ThreadNetState| -> Result<u16, std.sys.IoError> {
+            thread_net_local_port_op(st, raw)
+        }))?
+    }
+    fn set_nonblocking(raw: i32, on: bool) fails { std.sys.IoError } {
+        thread_net_unwrap<()>(std.sync.Shared.with_mutex<ThreadNetState, Result<(), std.sys.IoError>>(state, |mut st: ThreadNetState| -> Result<(), std.sys.IoError> {
+            thread_net_set_nonblocking_op(mut st, raw, on)
+        }))?
+    }
+    fn is_nonblocking(raw: i32) -> bool {
+        std.sync.Shared.with_mutex<ThreadNetState, bool>(state, |mut st: ThreadNetState| -> bool {
+            thread_net_is_nonblocking_op(st, raw)
+        })
+    }
+    fn send_to(raw: i32, addr: std.sys.SocketAddr, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        thread_net_unwrap<u64>(std.sync.Shared.with_mutex<ThreadNetState, Result<u64, std.sys.IoError>>(state, |mut st: ThreadNetState| -> Result<u64, std.sys.IoError> {
+            thread_net_send_to_op(mut st, raw, addr, bytes)
+        }))?
+    }
+    fn recv_from(raw: i32, max_len: u64) -> (std.sys.DatagramInfo, Vec<u8>) fails { std.sys.IoError } {
+        thread_net_unwrap<(std.sys.DatagramInfo, Vec<u8>)>(std.sync.Shared.with_mutex<ThreadNetState, Result<(std.sys.DatagramInfo, Vec<u8>), std.sys.IoError>>(state, |mut st: ThreadNetState| -> Result<(std.sys.DatagramInfo, Vec<u8>), std.sys.IoError> {
+            thread_net_recv_from_op(mut st, raw, max_len)
+        }))?
+    }
+    fn readable(raw: i32) -> u64 fails { std.sys.IoError } {
+        thread_net_unwrap<u64>(std.sync.Shared.with_mutex<ThreadNetState, Result<u64, std.sys.IoError>>(state, |mut st: ThreadNetState| -> Result<u64, std.sys.IoError> {
+            thread_net_readable_op(st, raw)
+        }))?
+    }
+    fn close(raw: i32) fails { std.sys.IoError } {
+        thread_net_unwrap<()>(std.sync.Shared.with_mutex<ThreadNetState, Result<(), std.sys.IoError>>(state, |mut st: ThreadNetState| -> Result<(), std.sys.IoError> {
+            thread_net_close_op(mut st, raw)
+        }))?
+    }
+    fn ingest_lowpan(lowpan: Vec<u8>) -> bool {
+        std.sync.Shared.with_mutex<ThreadNetState, bool>(state, |mut st: ThreadNetState| -> bool {
+            thread_net_ingest_lowpan(mut st, lowpan.view_of())
+        })
+    }
+    fn stats() -> ThreadNetStats {
+        std.sync.Shared.with_mutex<ThreadNetState, ThreadNetStats>(state, |mut st: ThreadNetState| -> ThreadNetStats {
+            thread_net_stats(st)
+        })
+    }
+}
+
+/// std.sys.Net layer for Thread UDP/IPv6: UDP datagram sockets only (IPv6
+/// family, Datagram kind); TCP/listen/accept/connect/native/wait operations
+/// fail closed with ENOTSUP. recv_from never blocks (returns WouldBlock/EAGAIN
+/// when empty) even if set_nonblocking(false) is called.
+pub layer ThreadNet: std.sys.Net needs { ThreadNetCtrl } {
+    fn socket(family: std.sys.IpFamily, kind: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } {
+        let raw: i32 = ThreadNetCtrl.socket(family, kind)?
+        std.os.from_raw(raw)
+    }
+    fn listen(_addr: std.sys.SocketAddr, _options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn accept(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn accept_nonblocking(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn connect(_addr: std.sys.SocketAddr, _timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn connect_start(_addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn connect_finish(_fd: std.os.Fd) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn set_nonblocking(fd: std.os.Fd, on: bool) fails { std.sys.IoError } {
+        ThreadNetCtrl.set_nonblocking(fd.borrow().raw_fd(), on)?
+    }
+    fn local_port(fd: std.os.Fd) -> u16 fails { std.sys.IoError } {
+        ThreadNetCtrl.local_port(fd.borrow().raw_fd())?
+    }
+    fn send(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn send_from(_fd: std.os.Fd, _tx: std.bytes.Bytes, _from: u64) -> u64 fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn send_vectored2(_fd: std.os.Fd, _a: [u8], _b: [u8]) -> u64 fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn try_sendfile_os(_fd: std.os.Fd, _file: std.sys.NativeFileFd, _offset: u64, _len: u64) -> Option<u64> fails { std.sys.IoError } {
+        Option.None
+    }
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> {
+        Option.None
+    }
+    fn recv_upto(_fd: std.os.Fd, mut _into: std.bytes.Bytes, _max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn readable(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
+        ThreadNetCtrl.readable(fd.borrow().raw_fd())?
+    }
+    fn shutdown_write(_fd: std.os.Fd) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTSUP, "")
+    }
+    fn bind(fd: std.os.Fd, addr: std.sys.SocketAddr) fails { std.sys.IoError } {
+        ThreadNetCtrl.bind(fd.borrow().raw_fd(), addr)?
+    }
+    fn send_to(fd: std.os.Fd, addr: std.sys.SocketAddr, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        ThreadNetCtrl.send_to(fd.borrow().raw_fd(), addr, bytes)?
+    }
+    fn recv_from(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } {
+        let (info, payload) = ThreadNetCtrl.recv_from(fd.borrow().raw_fd(), max)?
+        if payload.len() > 0u64 { into.push_bytes(payload.view_of()) }
+        info
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let raw: i32 = std.os.into_raw(move fd)
+        ThreadNetCtrl.close(raw)?
+    }
+}
+
+test "ThreadNet layer serves std.sys.Net UDP/IPv6 sockets" {
+    let ds = thread_dataset_empty()
+    ds.channel = 15u16; ds.has_channel = true
+    ds.pan_id = 0x1234u16; ds.has_pan_id = true
+    ds.has_ext_pan_id = true; ds.has_network_name = true; ds.network_name_len = 1u8
+    ds.has_network_key = true; ds.has_mesh_local_prefix = true
+    ds.mesh_local_prefix = [0xFD, 0, 0x0D, 0xB8, 0, 0, 0, 0]
+    ds.has_security_policy = true; ds.has_active_timestamp = true
+    let dev_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 1]
+    let Some(cfg) = thread_config_from_dataset(ds, dev_ext) else { assert false; return }
+    let key: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    provide { ThreadNetStore(cfg, key), ThreadNet } {
+        let s1: std.os.Fd = std.sys.Net.socket(.V6, .Datagram)?
+        defer std.sys.Net.close_quiet(move s1)
+        let s2: std.os.Fd = std.sys.Net.socket(.V6, .Datagram)?
+        defer std.sys.Net.close_quiet(move s2)
+        let own = thread_link_local(dev_ext)
+        let own_std = std.sys.Ipv6Addr.from_octets(own.b)
+        std.sys.Net.bind(s2, std.sys.SocketAddr.v6(own_std, 8888u16))?
+        assert std.sys.Net.local_port(s2)? == 8888u16
+        let msg: [u8; 5] = ['w', 'o', 'r', 'l', 'd']
+        let n: u64 = std.sys.Net.send_to(s1, std.sys.SocketAddr.v6(own_std, 8888u16), msg[0..5u64])?
+        assert n == 5u64
+        assert std.sys.Net.readable(s2)? == 5u64
+        let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        let info = std.sys.Net.recv_from(s2, mut buf, 64u64)?
+        assert info.len == 5u64 && buf.len() == 5u64
+        let got: [u8] = buf.view_of()
+        assert got == msg[0..5u64]
+    }
+}

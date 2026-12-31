@@ -93,23 +93,34 @@ pub fn thread_service_wrap_mle_frame(mut svc: ThreadService, dst_ip: Ipv6Addr,
     thread_service_wrap_lowpan(mut svc, dst_ip, dst_mac_ext, low[0..ln], mut out)
 }
 
-/// Queues a 6LoWPAN-fragmented MLE datagram for transmission. Datagrams <=94
-/// bytes emit directly; larger ones use FRAG1/FRAGN with 88-byte payloads so
-/// every fragment offset stays 8-octet aligned. Returns false if a datagram is
-/// still queued or the datagram exceeds 256 bytes / build fails.
-pub fn thread_service_queue_mle(mut svc: ThreadService, dst_ip: Ipv6Addr,
-        dst_mac_ext: [u8; 8], mle: [u8]) -> bool {
+/// Queues an already-built 6LoWPAN datagram for transmission (MLE or UDP).
+/// Datagrams <=94 bytes emit directly; larger ones use FRAG1/FRAGN with
+/// 88-byte payloads so every fragment offset stays 8-octet aligned. Returns
+/// false if a datagram is still queued or the datagram is empty/exceeds 256.
+pub fn thread_service_queue_lowpan(mut svc: ThreadService, dst_ip: Ipv6Addr,
+        dst_mac_ext: [u8; 8], lowpan: [u8]) -> bool {
     if svc.tx_active { return false }
-    let Some(ln) = thread_build_mle_lowpan(svc.runtime.state.config.ext_addr, dst_ip,
-        mle, mut svc.tx_buf[0..256u64]) else { return false }
-    if ln > 256u64 { return false }
-    svc.tx_len = ln
+    if lowpan.len() == 0u64 || lowpan.len() > 256u64 { return false }
+    let i: u64 = 0u64
+    while i < lowpan.len() { svc.tx_buf[i] = lowpan[i]; i += 1u64 }
+    svc.tx_len = lowpan.len()
     svc.tx_off = 0u64
     svc.tx_tag = svc.tx_tag.wrapping_add(1u16)
     svc.tx_dst_ip = dst_ip
     svc.tx_dst_mac = dst_mac_ext
     svc.tx_active = true
     true
+}
+
+/// Queues a 6LoWPAN-fragmented MLE datagram for transmission through the
+/// generic lowpan queue (same fragmentation/256-byte rules).
+pub fn thread_service_queue_mle(mut svc: ThreadService, dst_ip: Ipv6Addr,
+        dst_mac_ext: [u8; 8], mle: [u8]) -> bool {
+    if svc.tx_active { return false }
+    let low: [u8; 256] = [0u8; 256]
+    let Some(ln) = thread_build_mle_lowpan(svc.runtime.state.config.ext_addr, dst_ip,
+        mle, mut low[0..256u64]) else { return false }
+    thread_service_queue_lowpan(mut svc, dst_ip, dst_mac_ext, low[0..ln])
 }
 
 /// Emits the next secured MAC frame for the queued MLE datagram, fragmenting
