@@ -1,0 +1,250 @@
+/// Pure-Blood Thread neighbor security state: per-neighbor key sequence,
+/// MLE frame counter (next expected), link frame counter (next expected), and
+/// link ACK frame counter. Implements the MLE and 802.15.4 link receive replay
+/// checks and key-sequence reset rules from OpenThread Mle::HandleUdpReceive
+/// and Mac::ProcessReceiveSecurity. No MIC/AES-CCM verification, key derivation,
+/// timers, radio selection, or neighbor aging are included. The Thread 1.2
+/// link ACK frame counter is always maintained for this single-radio target.
+namespace net
+
+@derive(Eq, Copy, Show)
+pub struct ThreadNeighbor {
+    pub ext_addr: [u8; 8],
+    pub rloc16: u16,
+    pub valid: bool,
+    pub key_sequence: u32,
+    pub mle_frame_counter: u32,
+    pub link_frame_counter: u32,
+    pub link_ack_frame_counter: u32,
+}
+
+@derive(Eq, Copy, Show)
+pub enum ThreadReplayResult { Accept, Duplicate, Rejected }
+
+/// Array length and table literal must stay equal to THREAD_NEIGHBOR_CAPACITY.
+pub const THREAD_NEIGHBOR_CAPACITY: u64 = 8u64
+
+@derive(Eq, Show)
+pub struct ThreadNeighborTable {
+    pub entries: [ThreadNeighbor; 8],
+    pub count: u8,
+}
+
+pub fn thread_neighbor_empty() -> ThreadNeighbor {
+    ThreadNeighbor {
+        ext_addr: [0u8; 8], rloc16: 0u16, valid: false, key_sequence: 0u32,
+        mle_frame_counter: 0u32, link_frame_counter: 0u32, link_ack_frame_counter: 0u32,
+    }
+}
+
+/// Creates a valid neighbor seeded with the next expected link/MLE counters
+/// (link ACK counter starts at zero, matching Mac::ProcessReceiveSecurity).
+pub fn thread_neighbor_new(ext_addr: [u8; 8], rloc16: u16, key_sequence: u32,
+        link_next: u32, mle_next: u32) -> ThreadNeighbor {
+    ThreadNeighbor {
+        ext_addr: ext_addr, rloc16: rloc16, valid: true, key_sequence: key_sequence,
+        mle_frame_counter: mle_next, link_frame_counter: link_next,
+        link_ack_frame_counter: 0u32,
+    }
+}
+
+/// Applies a received secured MLE message (key sequence, frame counter).
+/// Unknown/invalid neighbors are accepted without state change (OpenThread
+/// skips checks for invalid neighbors); lower key sequence or lower/equal
+/// counter is Duplicate; higher key sequence resets link counters and ACK
+/// counter and advances the MLE counter.
+pub fn thread_neighbor_mle_rx(n: ThreadNeighbor, key_sequence: u32,
+        frame_counter: u32) -> (ThreadNeighbor, ThreadReplayResult) {
+    if !n.valid { return (n, .Accept) }
+    let out = n
+    if key_sequence == out.key_sequence {
+        if frame_counter < out.mle_frame_counter { return (n, .Duplicate) }
+        out.mle_frame_counter = frame_counter.wrapping_add(1u32)
+        return (out, .Accept)
+    }
+    if key_sequence < out.key_sequence { return (n, .Duplicate) }
+    out.key_sequence = key_sequence
+    out.link_frame_counter = 0u32
+    out.link_ack_frame_counter = 0u32
+    out.mle_frame_counter = frame_counter.wrapping_add(1u32)
+    (out, .Accept)
+}
+
+/// Applies a received link-secured 802.15.4 frame (key sequence, frame counter).
+/// Key-sequence advance resets MLE counter and link counters, while the link
+/// ACK counter keeps the maximum observed next counter (OpenThread
+/// Mac::ProcessReceiveSecurity). A lower key sequence or non-one-off lower
+/// counter is Rejected; a one-off lower counter is Duplicate.
+pub fn thread_neighbor_link_rx(n: ThreadNeighbor, key_sequence: u32,
+        frame_counter: u32) -> (ThreadNeighbor, ThreadReplayResult) {
+    if !n.valid { return (n, .Accept) }
+    let out = n
+    let next: u32 = frame_counter.wrapping_add(1u32)
+    // A lower link key sequence is a security error in OpenThread; lower/equal
+    // frame counter for the same key sequence is a duplicate.
+    if key_sequence < out.key_sequence { return (n, .Rejected) }
+    if key_sequence > out.key_sequence {
+        out.key_sequence = key_sequence
+        out.mle_frame_counter = 0u32
+        out.link_frame_counter = next
+        if next > out.link_ack_frame_counter { out.link_ack_frame_counter = next }
+        return (out, .Accept)
+    }
+    if frame_counter < out.link_frame_counter {
+        // OpenThread returns Duplicate only for the one-off counter
+        // (frameCounter + 1 == stored); other lower counters are security errors.
+        if next == out.link_frame_counter { return (n, .Duplicate) }
+        return (n, .Rejected)
+    }
+    out.link_frame_counter = next
+    if next > out.link_ack_frame_counter { out.link_ack_frame_counter = next }
+    (out, .Accept)
+}
+
+pub fn thread_neighbor_table_new() -> ThreadNeighborTable {
+    let e: [ThreadNeighbor; 8] = [ThreadNeighbor {
+        ext_addr: [0u8; 8], rloc16: 0u16, valid: false, key_sequence: 0u32,
+        mle_frame_counter: 0u32, link_frame_counter: 0u32, link_ack_frame_counter: 0u32,
+    }; 8]
+    ThreadNeighborTable { entries: e, count: 0u8 }
+}
+
+pub fn thread_neighbor_table_find(t: ThreadNeighborTable, ext_addr: [u8; 8]) -> Option<ThreadNeighbor> {
+    let i: u64 = 0u64
+    while i < THREAD_NEIGHBOR_CAPACITY {
+        if t.entries[i].valid && t.entries[i].ext_addr == ext_addr { return .Some(t.entries[i]) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Adds or replaces a valid neighbor entry. A full table is unchanged.
+pub fn thread_neighbor_table_upsert(t: ThreadNeighborTable, n: ThreadNeighbor) -> ThreadNeighborTable {
+    if !n.valid { return t }
+    let out = t
+    let i: u64 = 0u64
+    while i < THREAD_NEIGHBOR_CAPACITY {
+        if out.entries[i].valid && out.entries[i].ext_addr == n.ext_addr {
+            out.entries[i] = n
+            return out
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < THREAD_NEIGHBOR_CAPACITY {
+        if !out.entries[i].valid {
+            out.entries[i] = n
+            out.count = out.count.wrapping_add(1u8)
+            return out
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn thread_neighbor_table_mle_rx(t: ThreadNeighborTable, ext_addr: [u8; 8],
+        key_sequence: u32, frame_counter: u32) -> (ThreadNeighborTable, ThreadReplayResult) {
+    let out = t
+    let i: u64 = 0u64
+    while i < THREAD_NEIGHBOR_CAPACITY {
+        if out.entries[i].valid && out.entries[i].ext_addr == ext_addr {
+            let (nn, res) = thread_neighbor_mle_rx(out.entries[i], key_sequence, frame_counter)
+            out.entries[i] = nn
+            return (out, res)
+        }
+        i += 1u64
+    }
+    (out, .Accept)
+}
+
+pub fn thread_neighbor_table_link_rx(t: ThreadNeighborTable, ext_addr: [u8; 8],
+        key_sequence: u32, frame_counter: u32) -> (ThreadNeighborTable, ThreadReplayResult) {
+    let out = t
+    let i: u64 = 0u64
+    while i < THREAD_NEIGHBOR_CAPACITY {
+        if out.entries[i].valid && out.entries[i].ext_addr == ext_addr {
+            let (nn, res) = thread_neighbor_link_rx(out.entries[i], key_sequence, frame_counter)
+            out.entries[i] = nn
+            return (out, res)
+        }
+        i += 1u64
+    }
+    (out, .Accept)
+}
+
+test "Thread neighbor MLE and link frame-counter replay and key resets" {
+    let ext: [u8; 8] = [0x02u8, 1, 2, 3, 4, 5, 6, 7]
+    let n0 = thread_neighbor_new(ext, 0x1400u16, 1u32, 10u32, 20u32)
+    assert n0.valid && n0.link_ack_frame_counter == 0u32
+    let (n1, r1) = thread_neighbor_mle_rx(n0, 1u32, 20u32)
+    assert r1 is .Accept && n1.mle_frame_counter == 21u32
+    let (_, r2) = thread_neighbor_mle_rx(n1, 1u32, 20u32)
+    assert r2 is .Duplicate
+    let (_, r3) = thread_neighbor_mle_rx(n1, 1u32, 19u32)
+    assert r3 is .Duplicate
+    let (n2, r4) = thread_neighbor_mle_rx(n1, 1u32, 22u32)
+    assert r4 is .Accept && n2.mle_frame_counter == 23u32
+    let (n3, r5) = thread_neighbor_mle_rx(n2, 2u32, 1u32)
+    assert r5 is .Accept && n3.key_sequence == 2u32 && n3.link_frame_counter == 0u32
+    assert n3.mle_frame_counter == 2u32 && n3.link_ack_frame_counter == 0u32
+    let (_, r6) = thread_neighbor_mle_rx(n3, 1u32, 99u32)
+    assert r6 is .Duplicate
+    let (l1, lr1) = thread_neighbor_link_rx(n0, 1u32, 10u32)
+    assert lr1 is .Accept && l1.link_frame_counter == 11u32 && l1.link_ack_frame_counter == 11u32
+    let (_, lr2) = thread_neighbor_link_rx(l1, 1u32, 10u32)
+    assert lr2 is .Duplicate
+    let (_, lr3) = thread_neighbor_link_rx(l1, 0u32, 50u32)
+    assert lr3 is .Rejected
+    let (l2, lr4) = thread_neighbor_link_rx(l1, 2u32, 3u32)
+    assert lr4 is .Accept && l2.key_sequence == 2u32 && l2.mle_frame_counter == 0u32
+    assert l2.link_frame_counter == 4u32 && l2.link_ack_frame_counter == 11u32
+    let (l3, lr5) = thread_neighbor_link_rx(l2, 2u32, 5u32)
+    assert lr5 is .Accept && l3.link_frame_counter == 6u32 && l3.link_ack_frame_counter == 11u32
+    let (_, lr6) = thread_neighbor_link_rx(l3, 2u32, 4u32)
+    assert lr6 is .Rejected
+    // Link counter wrap follows OpenThread uint32 wrap; key rotation is the
+    // real defense before wrap.
+    let nwrap = thread_neighbor_new(ext, 0x1400u16, 1u32, 0xFFFF_FFFFu32, 0u32)
+    let (w1, wr1) = thread_neighbor_link_rx(nwrap, 1u32, 0xFFFF_FFFFu32)
+    assert wr1 is .Accept && w1.link_frame_counter == 0u32
+    let (w2, wr2) = thread_neighbor_link_rx(w1, 1u32, 0u32)
+    assert wr2 is .Accept && w2.link_frame_counter == 1u32
+    let empty = thread_neighbor_empty()
+    let (_, er) = thread_neighbor_link_rx(empty, 0u32, 0u32)
+    assert er is .Accept
+}
+
+test "Thread neighbor table upsert, lookup, and replay isolation" {
+    let e1: [u8; 8] = [0x02u8, 1, 0, 0, 0, 0, 0, 1]
+    let e2: [u8; 8] = [0x02u8, 1, 0, 0, 0, 0, 0, 2]
+    let t0 = thread_neighbor_table_new()
+    assert t0.count == 0u8 && thread_neighbor_table_find(t0, e1) is .None
+    let n1 = thread_neighbor_new(e1, 0x1400u16, 1u32, 5u32, 7u32)
+    let n2 = thread_neighbor_new(e2, 0x1000u16, 1u32, 1u32, 1u32)
+    let t1 = thread_neighbor_table_upsert(t0, n1)
+    let t2 = thread_neighbor_table_upsert(t1, n2)
+    assert t2.count == 2u8
+    let (t3, r1) = thread_neighbor_table_mle_rx(t2, e1, 1u32, 7u32)
+    assert r1 is .Accept
+    let Some(f1) = thread_neighbor_table_find(t3, e1) else { assert false; return }
+    assert f1.mle_frame_counter == 8u32
+    let (t4, r2) = thread_neighbor_table_mle_rx(t3, e1, 1u32, 7u32)
+    assert r2 is .Duplicate && thread_neighbor_table_find(t4, e1) == .Some(f1)
+    let Some(f2) = thread_neighbor_table_find(t4, e2) else { assert false; return }
+    assert f2.mle_frame_counter == 1u32
+    let (t5, r3) = thread_neighbor_table_link_rx(t4, e2, 1u32, 1u32)
+    assert r3 is .Accept
+    let Some(f2b) = thread_neighbor_table_find(t5, e2) else { assert false; return }
+    assert f2b.link_frame_counter == 2u32 && f2b.mle_frame_counter == 1u32
+    let unknown: [u8; 8] = [0x02u8, 9, 9, 9, 9, 9, 9, 9]
+    let (t6, r4) = thread_neighbor_table_link_rx(t5, unknown, 1u32, 1u32)
+    assert r4 is .Accept && t6.count == 2u8
+    let n1b = thread_neighbor_new(e1, 0x1401u16, 2u32, 9u32, 9u32)
+    let t7 = thread_neighbor_table_upsert(t6, n1b)
+    assert t7.count == 2u8
+    let Some(f1b) = thread_neighbor_table_find(t7, e1) else { assert false; return }
+    assert f1b.rloc16 == 0x1401u16 && f1b.key_sequence == 2u32
+    let nempty = thread_neighbor_empty()
+    let t8 = thread_neighbor_table_upsert(t7, nempty)
+    assert t8.count == 2u8
+}
