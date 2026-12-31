@@ -189,26 +189,39 @@ pub fn thread_service_build_child_id_request(mut svc: ThreadService,
     thread_service_next_tx_frame(mut svc, mut out)
 }
 
+/// Completed received lowpan datagram metadata. `is_mle` means the lowpan
+/// datagram parsed as an MLE UDP message (ports 19788, hop limit 255) and
+/// should be dispatched through thread_service_process_mle.
+@derive(Eq, Copy, Show)
+pub struct ThreadRxInfo {
+    pub src_ext: [u8; 8],
+    pub link_next: u32,
+    pub len: u64,
+    pub is_mle: bool,
+}
+
 /// Receives one secured 802.15.4 MAC frame: authenticates/decrypts MAC,
-/// enforces link replay for known neighbors, reassembles 6LoWPAN fragments
-/// (in-order FRAG1/FRAGN up to 256 bytes), dispatches completed MLE Parent
-/// Response or Child ID Response through the runtime, and updates MLE/link
-/// neighbor state. Returns true only when a complete MLE message was accepted;
-/// fragment frames return false until the final fragment completes.
-pub fn thread_service_rx_frame(mut svc: ThreadService, frame: [u8],
-        mut plain_out: [u8]) -> bool {
+/// enforces key index and destination, enforces link replay for known
+/// neighbors, reassembles 6LoWPAN fragments (in-order FRAG1/FRAGN up to 256
+/// bytes), and copies the complete lowpan datagram into `lowpan_out`. Returns
+/// None for invalid, replayed, incomplete, or oversized frames. Neighbor link
+/// counters advance before MLE MIC/replay checks (OpenThread link-layer order);
+/// callers dispatch MLE with thread_service_process_mle and non-MLE datagrams
+/// to a UDP/socket layer.
+pub fn thread_service_rx_lowpan(mut svc: ThreadService, frame: [u8],
+        mut lowpan_out: [u8]) -> Option<ThreadRxInfo> {
     let low: [u8; 140] = [0u8; 140]
-    let Some(v) = i154_open_secured_frame(frame, svc.runtime.key, mut low[0..140u64]) else { return false }
-    if v.key_index != i154_key_index(svc.runtime.key_sequence) { return false }
+    let Some(v) = i154_open_secured_frame(frame, svc.runtime.key, mut low[0..140u64]) else { return .None }
+    if v.key_index != i154_key_index(svc.runtime.key_sequence) { return .None }
     let src_ext: [u8; 8] = thread_service_ext_wire(v.src_ext)
     let dst_ext: [u8; 8] = thread_service_ext_wire(v.dest_ext)
-    if dst_ext != svc.runtime.state.config.ext_addr { return false }
+    if dst_ext != svc.runtime.state.config.ext_addr { return .None }
     let (nt, res) = thread_neighbor_table_link_rx(svc.neighbors, src_ext,
         svc.runtime.key_sequence, v.frame_counter)
-    if res is .Duplicate || res is .Rejected { return false }
+    if res is .Duplicate || res is .Rejected { return .None }
     svc.neighbors = nt
     let payload = low[0..v.payload_len]
-    if v.payload_len == 0u64 { return false }
+    if v.payload_len == 0u64 { return .None }
     let data: [u8; 256] = [0u8; 256]
     let data_len: u64 = 0u64
     let complete: bool = false
@@ -218,8 +231,8 @@ pub fn thread_service_rx_frame(mut svc: ThreadService, frame: [u8],
         data_len = v.payload_len
         complete = true
     } else {
-        let Some(fv) = parse_fragment(payload) else { return false }
-        if fv.datagram_size > 256u16 { return false }
+        let Some(fv) = parse_fragment(payload) else { return .None }
+        if fv.datagram_size > 256u16 { return .None }
         if fv.first {
             svc.rx_active = true
             svc.rx_tag = fv.datagram_tag
@@ -228,10 +241,10 @@ pub fn thread_service_rx_frame(mut svc: ThreadService, frame: [u8],
         } else {
             if !svc.rx_active || fv.datagram_tag != svc.rx_tag ||
                 fv.datagram_size != svc.rx_expected ||
-                fv.offset_bytes.to_u64() != svc.rx_len { return false }
+                fv.offset_bytes.to_u64() != svc.rx_len { return .None }
         }
         let start: u64 = svc.rx_len
-        if start + fv.payload_len > fv.datagram_size.to_u64() { return false }
+        if start + fv.payload_len > fv.datagram_size.to_u64() { return .None }
         let i: u64 = 0u64
         while i < fv.payload_len {
             svc.rx_buf[start + i] = payload[fv.payload_offset + i]
@@ -246,9 +259,35 @@ pub fn thread_service_rx_frame(mut svc: ThreadService, frame: [u8],
             complete = true
         }
     }
-    if !complete { return false }
-    thread_service_process_lowpan(mut svc, data[0..data_len], src_ext,
-        v.frame_counter.wrapping_add(1u32), mut plain_out)
+    if !complete { return .None }
+    if lowpan_out.len() < data_len { return .None }
+    let c: u64 = 0u64
+    while c < data_len { lowpan_out[c] = data[c]; c += 1u64 }
+    let probe: [u8; 128] = [0u8; 128]
+    let is_mle: bool = thread_parse_mle_udp(data[0..data_len], mut probe[0..128u64]) is .Some
+    .Some(ThreadRxInfo { src_ext: src_ext,
+        link_next: v.frame_counter.wrapping_add(1u32), len: data_len, is_mle: is_mle })
+}
+
+/// Dispatches a completed lowpan datagram that `thread_service_rx_lowpan`
+/// marked as MLE through the runtime handler (Parent/Child ID response).
+pub fn thread_service_process_mle(mut svc: ThreadService, info: ThreadRxInfo,
+        lowpan: [u8], mut plain_out: [u8]) -> bool {
+    if !info.is_mle || lowpan.len() != info.len { return false }
+    thread_service_process_lowpan(mut svc, lowpan, info.src_ext, info.link_next, mut plain_out)
+}
+
+/// Receives one secured 802.15.4 MAC frame and processes a completed MLE
+/// Parent Response or Child ID Response. Non-MLE UDP datagrams are consumed
+/// (MAC/link/reassembly state updated) but return false; radio loops that also
+/// serve UDP should call thread_service_rx_lowpan and route non-MLE lowpan to
+/// the ThreadNet provider instead.
+pub fn thread_service_rx_frame(mut svc: ThreadService, frame: [u8],
+        mut plain_out: [u8]) -> bool {
+    let low: [u8; 256] = [0u8; 256]
+    let Some(info) = thread_service_rx_lowpan(mut svc, frame, mut low[0..256u64]) else { return false }
+    if !info.is_mle { return false }
+    thread_service_process_mle(mut svc, info, low[0..info.len], mut plain_out)
 }
 
 priv fn thread_service_process_lowpan(mut svc: ThreadService, lowpan_payload: [u8],

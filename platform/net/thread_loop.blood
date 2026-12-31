@@ -115,6 +115,13 @@ pub fn thread_loop_rx(mut lp: ThreadLoop, frame: [u8], mut plain: [u8]) -> bool 
     let in_parent = lp.service.runtime.attach_state is .ParentRequest
     let ok = thread_service_rx_frame(mut lp.service, frame, mut plain)
     if !ok { return false }
+    thread_loop_note_rx_accepted(mut lp, in_parent)
+    true
+}
+
+/// Applies loop timer/Child-ID bookkeeping after an MLE frame was accepted.
+/// `in_parent` must be the attach state before processing the frame.
+pub fn thread_loop_note_rx_accepted(mut lp: ThreadLoop, in_parent: bool) {
     lp.rx_accepted = lp.rx_accepted.wrapping_add(1u32)
     if in_parent && lp.service.runtime.attach_state is .ChildIdRequest {
         lp.elapsed_ms = 0u32
@@ -123,7 +130,6 @@ pub fn thread_loop_rx(mut lp: ThreadLoop, frame: [u8], mut plain: [u8]) -> bool 
         lp.elapsed_ms = 0u32
         lp.child_id_sent = false
     }
-    true
 }
 
 pub fn thread_loop_detach(mut lp: ThreadLoop) -> ThreadLoop {

@@ -158,10 +158,77 @@ pub fn thread_loop_smoke() -> bool {
     lp2.elapsed_ms == 0u32 && lp2.service.runtime.attach_state is .Idle
 }
 
+/// Exercises the ThreadNet UDP/IPv6 provider through pure state ops: creates
+/// two IPv6 UDP sockets, binds port 7777, sends a local loopback datagram,
+/// receives/checks it, then queues a remote link-local datagram into the
+/// secured ThreadService TX queue and checks one frame is emitted. This is a
+/// pure ThreadNetState/provider check only; it does not touch the C6 radio or
+/// a peer.
+pub fn thread_net_smoke() -> bool {
+    let ds = net.thread_dataset_empty()
+    ds.channel = 15u16; ds.has_channel = true
+    ds.pan_id = 0x1234u16; ds.has_pan_id = true
+    ds.has_ext_pan_id = true; ds.has_network_name = true; ds.network_name_len = 1u8
+    ds.has_network_key = true; ds.has_mesh_local_prefix = true
+    ds.mesh_local_prefix = [0xFD, 0, 0x0D, 0xB8, 0, 0, 0, 0]
+    ds.has_security_policy = true; ds.has_active_timestamp = true
+    let dev_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 1]
+    let peer_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 2]
+    let Some(cfg) = net.thread_config_from_dataset(ds, dev_ext) else { return false }
+    let key: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let st = net.thread_net_state_new(cfg, key)
+    let r1 = net.thread_net_socket_op(mut st, .V6, .Datagram)
+    let s1: i32 = match r1 { .Ok(v) => v, .Err(_) => { return false } }
+    let r2 = net.thread_net_socket_op(mut st, .V6, .Datagram)
+    let s2: i32 = match r2 { .Ok(v) => v, .Err(_) => { return false } }
+    let own = net.thread_link_local(dev_ext)
+    let own_std = std.sys.Ipv6Addr.from_octets(own.b)
+    match net.thread_net_bind_op(mut st, s2, std.sys.SocketAddr.v6(own_std, 7777u16)) {
+        .Ok(_) => (), .Err(_) => { return false },
+    }
+    let msg: [u8; 5] = ['h', 'e', 'l', 'l', 'o']
+    match net.thread_net_send_to_op(mut st, s1, std.sys.SocketAddr.v6(own_std, 7777u16), msg[0..5u64]) {
+        .Ok(n) => { if n != 5u64 { return false } },
+        .Err(_) => { return false },
+    }
+    match net.thread_net_recv_from_op(mut st, s2, 16u64) {
+        .Ok((info, payload)) => {
+            if info.len != 5u64 || payload.len() != 5u64 { return false }
+            let k: u64 = 0u64
+            while k < 5u64 {
+                if payload[k] != msg[k] { return false }
+                k += 1u64
+            }
+        },
+        .Err(_) => { return false },
+    }
+    let peer = net.thread_link_local(peer_ext)
+    let peer_std = std.sys.Ipv6Addr.from_octets(peer.b)
+    match net.thread_net_send_to_op(mut st, s1, std.sys.SocketAddr.v6(peer_std, 4242u16), msg[0..5u64]) {
+        .Ok(n) => { if n != 5u64 { return false } },
+        .Err(_) => { return false },
+    }
+    if !st.lp.service.tx_active { return false }
+    let frame: [u8; 256] = [0u8; 256]
+    let Some(fn_len) = net.thread_loop_next_tx(mut st.lp, mut frame[0..256u64]) else { return false }
+    if fn_len == 0u64 || fn_len > 125u64 { return false }
+    if st.lp.service.tx_active { return false }
+    let c1 = net.thread_net_close_op(mut st, s1)
+    match c1 { .Ok(_) => (), .Err(_) => { return false } }
+    let c2 = net.thread_net_close_op(mut st, s2)
+    match c2 { .Ok(_) => (), .Err(_) => { return false } }
+    let stats = net.thread_net_stats(st)
+    stats.sockets == 0u64 && stats.tx_datagrams == 2u64 && stats.rx_datagrams == 1u64
+}
+
 test "DeviceVerify Thread secure attach and replay self-test" {
     assert thread_attach_self_test()
 }
 
 test "DeviceVerify Thread loop timer retry smoke" {
     assert thread_loop_smoke()
+}
+
+test "DeviceVerify ThreadNet UDP/IPv6 provider smoke" {
+    assert thread_net_smoke()
 }

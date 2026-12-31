@@ -365,6 +365,26 @@ pub fn thread_net_ingest_lowpan(mut st: ThreadNetState, lowpan: [u8]) -> bool {
     }
 }
 
+/// Feeds one received secured IEEE 802.15.4 MAC frame through ThreadService
+/// reassembly: MLE UDP messages go to the attach runtime (updating ThreadLoop
+/// timers via `thread_loop_note_rx_accepted`), and non-MLE UDP datagrams are
+/// ingested into matching bound ThreadNet sockets. Returns true only when the
+/// frame completed and was accepted as MLE or delivered to a local UDP socket.
+pub fn thread_net_pump_frame(mut st: ThreadNetState, frame: [u8],
+        mut plain: [u8]) -> bool {
+    let low: [u8; 256] = [0u8; 256]
+    let in_parent = st.lp.service.runtime.attach_state is .ParentRequest
+    let Some(info) = thread_service_rx_lowpan(mut st.lp.service, frame,
+        mut low[0..256u64]) else { return false }
+    if info.is_mle {
+        let ok = thread_service_process_mle(mut st.lp.service, info,
+            low[0..info.len], mut plain)
+        if ok { thread_loop_note_rx_accepted(mut st.lp, in_parent) }
+        return ok
+    }
+    thread_net_ingest_lowpan(mut st, low[0..info.len])
+}
+
 pub fn thread_net_stats(st: ThreadNetState) -> ThreadNetStats {
     let live: u64 = 0u64
     let i: u64 = 0u64
@@ -451,7 +471,14 @@ test "Thread UDP provider sockets, loopback, remote lowpan TX and RX ingest" {
     low[0u64] = LOWPAN_DISPATCH_IPV6
     let i: u64 = 0u64
     while i < ipn { low[1u64 + i] = ip[i]; i += 1u64 }
-    assert thread_net_ingest_lowpan(mut st0, low[0..ipn + 1u64])
+    let dev_wire: [u8; 8] = [0x01u8, 0, 0, 0, 0, 0, 0, 0x02u8]
+    let peer_wire: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 0x02u8]
+    let sframe: [u8; 256] = [0u8; 256]
+    let Some(sfn) = i154_build_secured_data_frame(mut sframe, 9u8, [0x34u8, 0x12u8],
+        dev_wire, peer_wire, true, false, i154_key_index(1u32), 20u32,
+        key, low[0..ipn + 1u64]) else { assert false; return }
+    let uplain: [u8; 256] = [0u8; 256]
+    assert thread_net_pump_frame(mut st0, sframe[0..sfn], mut uplain[0..256u64])
     match thread_net_recv_from_op(mut st0, fd2, 16u64) {
         .Ok((info, payload)) => {
             assert info.len == 5u64 && payload.len() == 5u64

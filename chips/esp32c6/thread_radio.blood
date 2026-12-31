@@ -38,35 +38,40 @@ pub struct C6ThreadRunStats {
     pub timeouts: u64,
     pub attempts: u32,
     pub attached: bool,
+    pub udp_tx: u64,
+    pub udp_rx: u64,
 }
 
 /// Runs the net.thread secure attach loop over the C6 802.15.4 radio for
 /// `duration_ms`: initializes the radio, starts Parent Request attach, sends
 /// secured/fragmented MAC frames via c6_zb_tx, polls RX into
-/// thread_loop_rx, advances the 1 s attach timer every 10 ms, and retries
+/// thread_net_pump_frame (MLE to attach runtime, UDP to ThreadNetState),
+/// advances the 1 s attach timer every 10 ms, and retries
 /// after timeout. Without a peer this proves calibrated PHY + secure MAC TX/RX
-/// polling; attach completes only when a real Parent Response is received.
+/// polling; completed MLE messages go through the attach runtime and non-MLE
+/// UDP datagrams are ingested into ThreadNetState (udp_tx/udp_rx stats). Attach
+/// completes only when a real Parent Response is received.
 /// Caller must have run full PHY calibration first and should treat this as an
 /// idle-bench operation (it retunes the radio to 802.15.4). `duration_ms` is
 /// clamped to 60 s; at most 8 TX drains run per 10 ms tick, so queued fragments
-/// can span ticks.
+/// can span ticks. `udp_tx` counts UDP datagrams queued through ThreadNetState
+/// by other code sharing the state; this probe itself sends only MLE attach frames.
 pub fn c6_thread_attach_probe(cfg: net.ThreadConfig, key: [u8; 16],
         duration_ms: u64, max_polls: u64) -> C6ThreadRunStats needs { soc.Mmio } {
     let stats = C6ThreadRunStats {
         frames_tx: 0u64, tx_ok: 0u64, rx_frames: 0u64, rx_accepted: 0u64,
-        timeouts: 0u64, attempts: 0u32, attached: false,
+        timeouts: 0u64, attempts: 0u32, attached: false, udp_tx: 0u64, udp_rx: 0u64,
     }
     if !c6_thread_radio_init(cfg) { return stats }
-    let mode: u8 = net.MLE_MODE_RX_ON_WHEN_IDLE | net.MLE_MODE_FULL_NETWORK_DATA
-    let svc = net.thread_service_new(cfg, key, 1u32, mode, 120u32)
-    let lp = net.thread_loop_new(move svc, 0u32, 1000u32)
+    let st = net.thread_net_state_new(cfg, key)
+    st.lp.timeout_ms = 1000u32
     let frame: [u8; 256] = [0u8; 256]
-    let Some(fn1) = net.thread_loop_start(mut lp, mut frame[0..256u64]) else { return stats }
+    let Some(fn1) = net.thread_loop_start(mut st.lp, mut frame[0..256u64]) else { return stats }
     if fn1 > 0u64 && fn1 <= C6_ZB_MAX_PSDU {
         stats.frames_tx = 1u64
         if c6_zb_tx(frame[0..fn1], max_polls) { stats.tx_ok = 1u64 }
     }
-    stats.attempts = lp.attempts
+    stats.attempts = st.lp.attempts
     let _ = c6_zb_rx_start()
     let t0 = c6_systimer_now_ticks()
     let last = t0
@@ -84,7 +89,7 @@ pub fn c6_thread_attach_probe(cfg: net.ThreadConfig, key: [u8; 16],
             Option.Some(rx) => {
                 if rx.len > 0u64 && rx.len <= 125u64 {
                     stats.rx_frames = stats.rx_frames.wrapping_add(1u64)
-                    if net.thread_loop_rx(mut lp, rxbuf[0..rx.len], mut plain[0..256u64]) {
+                    if net.thread_net_pump_frame(mut st, rxbuf[0..rx.len], mut plain[0..256u64]) {
                         stats.rx_accepted = stats.rx_accepted.wrapping_add(1u64)
                     }
                 }
@@ -96,8 +101,8 @@ pub fn c6_thread_attach_probe(cfg: net.ThreadConfig, key: [u8; 16],
         if (now2 - last) >= ticks_per_ms * 10u64 {
             let dt: u32 = ((now2 - last) / ticks_per_ms).to_u32()
             last = now2
-            if net.thread_loop_advance(mut lp, dt) {
-                stats.timeouts = lp.timeouts.to_u64()
+            if net.thread_loop_advance(mut st.lp, dt) {
+                stats.timeouts = st.lp.timeouts.to_u64()
             }
             let sending: bool = true
             let drained: u32 = 0u32
@@ -105,7 +110,7 @@ pub fn c6_thread_attach_probe(cfg: net.ThreadConfig, key: [u8; 16],
             // the next tick, so a pathological helper cannot hang the probe.
             while sending && drained < 8u32 {
                 let tx: [u8; 256] = [0u8; 256]
-                match net.thread_loop_next_tx(mut lp, mut tx[0..256u64]) {
+                match net.thread_loop_next_tx(mut st.lp, mut tx[0..256u64]) {
                     Option.Some(tn) => {
                         if tn > 0u64 && tn <= C6_ZB_MAX_PSDU {
                             stats.frames_tx = stats.frames_tx.wrapping_add(1u64)
@@ -119,13 +124,15 @@ pub fn c6_thread_attach_probe(cfg: net.ThreadConfig, key: [u8; 16],
                     Option.None => { sending = false },
                 }
             }
-            stats.attempts = lp.attempts
-            stats.attached = lp.service.runtime.attach_state is .Attached
+            stats.attempts = st.lp.attempts
+            stats.attached = st.lp.service.runtime.attach_state is .Attached
             if stats.attached { break }
         }
     }
-    stats.timeouts = lp.timeouts.to_u64()
-    stats.attempts = lp.attempts
-    stats.attached = lp.service.runtime.attach_state is .Attached
+    stats.timeouts = st.lp.timeouts.to_u64()
+    stats.attempts = st.lp.attempts
+    stats.attached = st.lp.service.runtime.attach_state is .Attached
+    stats.udp_tx = st.tx_datagrams
+    stats.udp_rx = st.rx_datagrams
     stats
 }
