@@ -1,0 +1,522 @@
+/// Pure-Blood ATT/GATT server database and PDU handler for DeviceVerify:
+/// Attribute Protocol (Core Vol 3 Part F) opcodes for MTU exchange, Find
+/// Information/By Type, Read By Group Type, Read/Read Blob, Write Request and
+/// Write Command, over a small in-memory GATT attribute table.
+namespace purebloodeddeviceverify
+
+pub const ATT_MTU_DEFAULT: u16 = 23u16
+pub const ATT_MTU_MAX: u16 = 247u16
+
+pub const ATT_OP_ERROR: u8 = 0x01u8
+pub const ATT_OP_MTU_REQ: u8 = 0x02u8
+pub const ATT_OP_MTU_RSP: u8 = 0x03u8
+pub const ATT_OP_FIND_INFO_REQ: u8 = 0x04u8
+pub const ATT_OP_FIND_INFO_RSP: u8 = 0x05u8
+pub const ATT_OP_FIND_BY_TYPE_REQ: u8 = 0x06u8
+pub const ATT_OP_FIND_BY_TYPE_RSP: u8 = 0x07u8
+pub const ATT_OP_READ_BY_TYPE_REQ: u8 = 0x08u8
+pub const ATT_OP_READ_BY_TYPE_RSP: u8 = 0x09u8
+pub const ATT_OP_READ_REQ: u8 = 0x0Au8
+pub const ATT_OP_READ_RSP: u8 = 0x0Bu8
+pub const ATT_OP_READ_BLOB_REQ: u8 = 0x0Cu8
+pub const ATT_OP_READ_BLOB_RSP: u8 = 0x0Du8
+pub const ATT_OP_READ_BY_GROUP_REQ: u8 = 0x10u8
+pub const ATT_OP_READ_BY_GROUP_RSP: u8 = 0x11u8
+pub const ATT_OP_WRITE_REQ: u8 = 0x12u8
+pub const ATT_OP_WRITE_RSP: u8 = 0x13u8
+pub const ATT_OP_WRITE_CMD: u8 = 0x52u8
+pub const ATT_OP_NOTIFY: u8 = 0x1Bu8
+pub const ATT_OP_INDICATE: u8 = 0x1Du8
+
+pub const ATT_ERR_INVALID_HANDLE: u8 = 0x01u8
+pub const ATT_ERR_READ_NOT_PERMITTED: u8 = 0x02u8
+pub const ATT_ERR_WRITE_NOT_PERMITTED: u8 = 0x03u8
+pub const ATT_ERR_INVALID_PDU: u8 = 0x04u8
+pub const ATT_ERR_REQUEST_NOT_SUPPORTED: u8 = 0x06u8
+pub const ATT_ERR_INVALID_OFFSET: u8 = 0x07u8
+pub const ATT_ERR_ATTRIBUTE_NOT_FOUND: u8 = 0x0Au8
+pub const ATT_ERR_ATTRIBUTE_NOT_LONG: u8 = 0x0Bu8
+pub const ATT_ERR_INVALID_ATTRIBUTE_LEN: u8 = 0x0Du8
+pub const ATT_ERR_UNSUPPORTED_GROUP_TYPE: u8 = 0x10u8
+
+pub const GATT_PERM_READ: u8 = 1u8
+pub const GATT_PERM_WRITE: u8 = 2u8
+
+/// Characteristic Declaration properties byte bits (Core Vol 3 Part G 3.3.1.1).
+pub const GATT_PROP_BROADCAST: u8 = 0x01u8
+pub const GATT_PROP_READ: u8 = 0x02u8
+pub const GATT_PROP_WRITE_NO_RESP: u8 = 0x04u8
+pub const GATT_PROP_WRITE: u8 = 0x08u8
+pub const GATT_PROP_NOTIFY: u8 = 0x10u8
+pub const GATT_PROP_INDICATE: u8 = 0x20u8
+
+pub const GATT_UUID_PRIMARY_SERVICE: u16 = 0x2800u16
+pub const GATT_UUID_CHARACTERISTIC: u16 = 0x2803u16
+pub const GATT_UUID_CCCD: u16 = 0x2902u16
+pub const GATT_UUID_GAP_SERVICE: u16 = 0x1800u16
+pub const GATT_UUID_GATT_SERVICE: u16 = 0x1801u16
+pub const GATT_UUID_DEVINFO_SERVICE: u16 = 0x180Au16
+pub const GATT_UUID_DEVICE_NAME: u16 = 0x2A00u16
+pub const GATT_UUID_APPEARANCE: u16 = 0x2A01u16
+pub const GATT_UUID_MANUFACTURER: u16 = 0x2A29u16
+pub const GATT_UUID_MODEL: u16 = 0x2A24u16
+pub const GATT_UUID_FIRMWARE: u16 = 0x2A26u16
+pub const GATT_UUID_VERIFY_SERVICE: u16 = 0xAA00u16
+pub const GATT_UUID_VERIFY_VALUE: u16 = 0xAA01u16
+pub const GATT_UUID_VERIFY_STATUS: u16 = 0xAA02u16
+
+pub const GATT_MAX_ATTRS: u64 = 24u64
+pub const GATT_MAX_VALUE: u64 = 24u64
+
+@derive(Eq, Copy)
+pub struct GattAttr {
+    pub handle: u16,
+    pub uuid: u16,
+    pub perm: u8,
+    pub value_len: u8,
+    pub value: [u8; 24],
+}
+
+@derive(Eq)
+pub struct GattDb {
+    pub attrs: [GattAttr; 24],
+    pub count: u32,
+    pub mtu: u16,
+}
+
+pub fn gatt_attr_zero() -> GattAttr {
+    GattAttr { handle: 0u16, uuid: 0u16, perm: 0u8, value_len: 0u8, value: [0u8; 24] }
+}
+
+pub fn gatt_db_empty() -> GattDb {
+    let a: [GattAttr; 24] = [
+        gatt_attr_zero(), gatt_attr_zero(), gatt_attr_zero(), gatt_attr_zero(),
+        gatt_attr_zero(), gatt_attr_zero(), gatt_attr_zero(), gatt_attr_zero(),
+        gatt_attr_zero(), gatt_attr_zero(), gatt_attr_zero(), gatt_attr_zero(),
+        gatt_attr_zero(), gatt_attr_zero(), gatt_attr_zero(), gatt_attr_zero(),
+        gatt_attr_zero(), gatt_attr_zero(), gatt_attr_zero(), gatt_attr_zero(),
+        gatt_attr_zero(), gatt_attr_zero(), gatt_attr_zero(), gatt_attr_zero(),
+    ]
+    GattDb { attrs: a, count: 0u32, mtu: ATT_MTU_DEFAULT }
+}
+
+pub fn gatt_db_add_attr(mut db: GattDb, uuid: u16, perm: u8, value: [u8]) -> Option<u16> {
+    if db.count >= GATT_MAX_ATTRS.to_u32() || value.len() > GATT_MAX_VALUE { return Option<u16>.None }
+    let idx: u64 = db.count.to_u64()
+    let h: u16 = (db.count + 1u32).to_u16()
+    db.attrs[idx].handle = h
+    db.attrs[idx].uuid = uuid
+    db.attrs[idx].perm = perm
+    db.attrs[idx].value_len = value.len().to_u8()
+    let i: u64 = 0u64
+    while i < value.len() {
+        db.attrs[idx].value[i] = value[i]
+        i += 1u64
+    }
+    db.count += 1u32
+    Option<u16>.Some(h)
+}
+
+pub fn gatt_u16_le(b: [u8; 24], n: u64) -> u16 {
+    if n + 2u64 > 24u64 { return 0u16 }
+    (b[n].to_u32() | (b[n + 1u64].to_u32() << 8u32)).to_u16()
+}
+
+pub fn gatt_write_u16_le(mut dst: [u8], off: u64, v: u16) -> bool {
+    if off + 2u64 > dst.len() { return false }
+    dst[off] = (v.to_u32() & 0xFFu32).to_u8()
+    dst[off + 1u64] = ((v.to_u32() >> 8u32) & 0xFFu32).to_u8()
+    true
+}
+
+pub fn gatt_add_service(mut db: GattDb, svc_uuid: u16) -> u16 {
+    let svc_val: [u8; 2] = [(svc_uuid.to_u32() & 0xFFu32).to_u8(), ((svc_uuid.to_u32() >> 8u32) & 0xFFu32).to_u8()]
+    match gatt_db_add_attr(mut db, GATT_UUID_PRIMARY_SERVICE, GATT_PERM_READ, svc_val[0..2u64]) {
+        Option.Some(h) => h,
+        Option.None => 0u16,
+    }
+}
+
+/// Adds a characteristic declaration and its value attribute (plus a CCCD
+/// when props has NOTIFY) to the current service.
+pub fn gatt_add_characteristic(mut db: GattDb, char_uuid: u16, props: u8, perm: u8, value: [u8]) -> u16 {
+    let decl_handle: u16 = (db.count + 1u32).to_u16()
+    let value_handle: u16 = decl_handle + 1u16
+    let decl_val: [u8; 5] = [
+        props,
+        (value_handle.to_u32() & 0xFFu32).to_u8(),
+        ((value_handle.to_u32() >> 8u32) & 0xFFu32).to_u8(),
+        (char_uuid.to_u32() & 0xFFu32).to_u8(),
+        ((char_uuid.to_u32() >> 8u32) & 0xFFu32).to_u8(),
+    ]
+    let _ = gatt_db_add_attr(mut db, GATT_UUID_CHARACTERISTIC, GATT_PERM_READ, decl_val[0..5u64])
+    let _ = gatt_db_add_attr(mut db, char_uuid, perm, value)
+    if (props & GATT_PROP_NOTIFY) != 0u8 {
+        let cccd: [u8; 2] = [0u8; 2]
+        let _ = gatt_db_add_attr(mut db, GATT_UUID_CCCD, GATT_PERM_READ | GATT_PERM_WRITE, cccd[0..2u64])
+    }
+    value_handle
+}
+
+pub fn gatt_db_default() -> GattDb {
+    let db = gatt_db_empty()
+    let name: [u8; 9] = ['C', '6', ' ', 'V', 'e', 'r', 'i', 'f', 'y']
+    let app: [u8; 2] = [0x00u8, 0x00u8]
+    let _ = gatt_add_service(mut db, GATT_UUID_GAP_SERVICE)
+    let _ = gatt_add_characteristic(mut db, GATT_UUID_DEVICE_NAME, GATT_PROP_READ, GATT_PERM_READ, name[0..9u64])
+    let _ = gatt_add_characteristic(mut db, GATT_UUID_APPEARANCE, GATT_PROP_READ, GATT_PERM_READ, app[0..2u64])
+    let mfg: [u8; 9] = ['P', 'u', 'r', 'e', 'B', 'l', 'o', 'o', 'd']
+    let model: [u8; 8] = ['D', 'V', '-', 'C', '6', '-', '0', '1']
+    let fw: [u8; 5] = ['0', '.', '1', '.', '0']
+    let _ = gatt_add_service(mut db, GATT_UUID_DEVINFO_SERVICE)
+    let _ = gatt_add_characteristic(mut db, GATT_UUID_MANUFACTURER, GATT_PROP_READ, GATT_PERM_READ, mfg[0..9u64])
+    let _ = gatt_add_characteristic(mut db, GATT_UUID_MODEL, GATT_PROP_READ, GATT_PERM_READ, model[0..8u64])
+    let _ = gatt_add_characteristic(mut db, GATT_UUID_FIRMWARE, GATT_PROP_READ, GATT_PERM_READ, fw[0..5u64])
+    let val: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    let st: [u8; 1] = [0u8]
+    let _ = gatt_add_service(mut db, GATT_UUID_VERIFY_SERVICE)
+    let _ = gatt_add_characteristic(mut db, GATT_UUID_VERIFY_VALUE, GATT_PROP_READ | GATT_PROP_WRITE | GATT_PROP_NOTIFY, GATT_PERM_READ | GATT_PERM_WRITE, val[0..4u64])
+    let _ = gatt_add_characteristic(mut db, GATT_UUID_VERIFY_STATUS, GATT_PROP_READ | GATT_PROP_NOTIFY, GATT_PERM_READ, st[0..1u64])
+    db
+}
+
+pub fn gatt_find(db: GattDb, handle: u16) -> i32 {
+    let i: u64 = 0u64
+    while i < db.count.to_u64() {
+        if db.attrs[i].handle == handle { return i.to_i32() }
+        i += 1u64
+    }
+    -1i32
+}
+
+pub fn att_error(req_op: u8, handle: u16, code: u8, mut rsp: [u8]) -> u64 {
+    if rsp.len() < 5u64 { return 0u64 }
+    rsp[0u64] = ATT_OP_ERROR
+    rsp[1u64] = req_op
+    rsp[2u64] = (handle.to_u32() & 0xFFu32).to_u8()
+    rsp[3u64] = ((handle.to_u32() >> 8u32) & 0xFFu32).to_u8()
+    rsp[4u64] = code
+    5u64
+}
+
+/// Dispatches one ATT request PDU from `req[0..req_len]` into `rsp`, mutating
+/// the database for writes/MTU. `rsp` should be at least 5 bytes for error
+/// responses; successful payload length is bounded by `rsp.len()`. Returns
+/// response length (0 for commands or an unusably short response buffer).
+pub fn att_handle(mut db: GattDb, req: [u8], req_len: u64, mut rsp: [u8]) -> u64 {
+    if req_len < 1u64 || req_len > req.len() || rsp.len() < 2u64 { return 0u64 }
+    let op: u8 = req[0u64]
+    if op == ATT_OP_MTU_REQ {
+        if req_len < 3u64 { return att_error(op, 0u16, ATT_ERR_INVALID_PDU, mut rsp) }
+        let client: u16 = (req[1u64].to_u32() | (req[2u64].to_u32() << 8u32)).to_u16()
+        if rsp.len() < 3u64 { return 0u64 }
+        let m: u16 = if client < ATT_MTU_MAX { client } else { ATT_MTU_MAX }
+        db.mtu = if m < ATT_MTU_DEFAULT { ATT_MTU_DEFAULT } else { m }
+        rsp[0u64] = ATT_OP_MTU_RSP
+        rsp[1u64] = (ATT_MTU_MAX.to_u32() & 0xFFu32).to_u8()
+        rsp[2u64] = ((ATT_MTU_MAX.to_u32() >> 8u32) & 0xFFu32).to_u8()
+        return 3u64
+    }
+    if op == ATT_OP_FIND_INFO_REQ {
+        if req_len < 5u64 { return att_error(op, 0u16, ATT_ERR_INVALID_PDU, mut rsp) }
+        let start: u16 = (req[1u64].to_u32() | (req[2u64].to_u32() << 8u32)).to_u16()
+        let end: u16 = (req[3u64].to_u32() | (req[4u64].to_u32() << 8u32)).to_u16()
+        if start == 0u16 || start > end { return att_error(op, start, ATT_ERR_INVALID_HANDLE, mut rsp) }
+        rsp[0u64] = ATT_OP_FIND_INFO_RSP
+        rsp[1u64] = 1u8
+        let out_len: u64 = 2u64
+        let cap: u64 = if db.mtu.to_u64() > 0u64 { db.mtu.to_u64() } else { 23u64 }
+        let i: u64 = 0u64
+        while i < db.count.to_u64() {
+            let h = db.attrs[i].handle
+            if h >= start && h <= end && (out_len + 4u64) <= cap && (out_len + 4u64) <= rsp.len() {
+                let _ = gatt_write_u16_le(mut rsp, out_len, h)
+                let _ = gatt_write_u16_le(mut rsp, out_len + 2u64, db.attrs[i].uuid)
+                out_len += 4u64
+            }
+            i += 1u64
+        }
+        if out_len == 2u64 { return att_error(op, start, ATT_ERR_ATTRIBUTE_NOT_FOUND, mut rsp) }
+        return out_len
+    }
+    if op == ATT_OP_READ_BY_GROUP_REQ {
+        if req_len != 7u64 { return att_error(op, 0u16, ATT_ERR_INVALID_PDU, mut rsp) }
+        let start: u16 = (req[1u64].to_u32() | (req[2u64].to_u32() << 8u32)).to_u16()
+        let end: u16 = (req[3u64].to_u32() | (req[4u64].to_u32() << 8u32)).to_u16()
+        let grp: u16 = (req[5u64].to_u32() | (req[6u64].to_u32() << 8u32)).to_u16()
+        if grp != GATT_UUID_PRIMARY_SERVICE { return att_error(op, start, ATT_ERR_UNSUPPORTED_GROUP_TYPE, mut rsp) }
+        if start == 0u16 || start > end { return att_error(op, start, ATT_ERR_INVALID_HANDLE, mut rsp) }
+        rsp[0u64] = ATT_OP_READ_BY_GROUP_RSP
+        rsp[1u64] = 6u8
+        let out_len: u64 = 2u64
+        let cap: u64 = if db.mtu.to_u64() > 0u64 { db.mtu.to_u64() } else { 23u64 }
+        let i: u64 = 0u64
+        while i < db.count.to_u64() {
+            let a = db.attrs[i]
+            if a.uuid == GATT_UUID_PRIMARY_SERVICE && a.handle >= start && a.handle <= end &&
+                out_len + 6u64 <= cap && out_len + 6u64 <= rsp.len() {
+                // Find group end: next primary service handle - 1, or end.
+                let group_end: u16 = end
+                let j: u64 = i + 1u64
+                while j < db.count.to_u64() {
+                    if db.attrs[j].uuid == GATT_UUID_PRIMARY_SERVICE {
+                        group_end = db.attrs[j].handle - 1u16
+                        break
+                    }
+                    j += 1u64
+                }
+                if group_end > end { group_end = end }
+                let _ = gatt_write_u16_le(mut rsp, out_len, a.handle)
+                let _ = gatt_write_u16_le(mut rsp, out_len + 2u64, group_end)
+                let _ = gatt_write_u16_le(mut rsp, out_len + 4u64, (a.value[0u64].to_u32() | (a.value[1u64].to_u32() << 8u32)).to_u16())
+                out_len += 6u64
+            }
+            i += 1u64
+        }
+        if out_len == 2u64 { return att_error(op, start, ATT_ERR_ATTRIBUTE_NOT_FOUND, mut rsp) }
+        return out_len
+    }
+    if op == ATT_OP_READ_BY_TYPE_REQ {
+        if req_len != 7u64 { return att_error(op, 0u16, ATT_ERR_INVALID_PDU, mut rsp) }
+        let start: u16 = (req[1u64].to_u32() | (req[2u64].to_u32() << 8u32)).to_u16()
+        let end: u16 = (req[3u64].to_u32() | (req[4u64].to_u32() << 8u32)).to_u16()
+        let typ: u16 = (req[5u64].to_u32() | (req[6u64].to_u32() << 8u32)).to_u16()
+        if start == 0u16 || start > end { return att_error(op, start, ATT_ERR_INVALID_HANDLE, mut rsp) }
+        let i: u64 = 0u64
+        let out_len: u64 = 0u64
+        let item_len: u64 = 0u64
+        let cap: u64 = if db.mtu.to_u64() > 0u64 { db.mtu.to_u64() } else { 23u64 }
+        while i < db.count.to_u64() {
+            let a = db.attrs[i]
+            if a.handle >= start && a.handle <= end && a.uuid == typ {
+                if (a.perm & GATT_PERM_READ) == 0u8 {
+                    return att_error(op, a.handle, ATT_ERR_READ_NOT_PERMITTED, mut rsp)
+                }
+                let pair: u64 = 2u64 + a.value_len.to_u64()
+                if pair > 255u64 { return att_error(op, a.handle, ATT_ERR_INVALID_ATTRIBUTE_LEN, mut rsp) }
+                if out_len == 0u64 {
+                    if 2u64 + pair > cap || 2u64 + pair > rsp.len() {
+                        return att_error(op, a.handle, ATT_ERR_INVALID_ATTRIBUTE_LEN, mut rsp)
+                    }
+                    item_len = pair
+                    rsp[0u64] = ATT_OP_READ_BY_TYPE_RSP
+                    rsp[1u64] = item_len.to_u8()
+                    out_len = 2u64
+                }
+                if pair == item_len && out_len + pair <= cap && out_len + pair <= rsp.len() {
+                    let _ = gatt_write_u16_le(mut rsp, out_len, a.handle)
+                    let k: u64 = 0u64
+                    while k < a.value_len.to_u64() {
+                        rsp[out_len + 2u64 + k] = a.value[k]
+                        k += 1u64
+                    }
+                    out_len += pair
+                }
+            }
+            i += 1u64
+        }
+        if out_len == 0u64 { return att_error(op, start, ATT_ERR_ATTRIBUTE_NOT_FOUND, mut rsp) }
+        return out_len
+    }
+    if op == ATT_OP_READ_REQ || op == ATT_OP_READ_BLOB_REQ {
+        if (op == ATT_OP_READ_REQ && req_len < 3u64) || (op == ATT_OP_READ_BLOB_REQ && req_len < 5u64) {
+            return att_error(op, 0u16, ATT_ERR_INVALID_PDU, mut rsp)
+        }
+        let h: u16 = (req[1u64].to_u32() | (req[2u64].to_u32() << 8u32)).to_u16()
+        let off: u64 = if op == ATT_OP_READ_BLOB_REQ { req[3u64].to_u64() | (req[4u64].to_u64() << 8u64) } else { 0u64 }
+        let idx = gatt_find(db, h)
+        if idx < 0i32 { return att_error(op, h, ATT_ERR_INVALID_HANDLE, mut rsp) }
+        let a = db.attrs[idx.to_u64()]
+        if (a.perm & GATT_PERM_READ) == 0u8 { return att_error(op, h, ATT_ERR_READ_NOT_PERMITTED, mut rsp) }
+        if off > a.value_len.to_u64() { return att_error(op, h, ATT_ERR_INVALID_OFFSET, mut rsp) }
+        let avail: u64 = a.value_len.to_u64() - off
+        if rsp.len() < 1u64 { return 0u64 }
+        let mtu_cap: u64 = if db.mtu.to_u64() > 0u64 { db.mtu.to_u64() - 1u64 } else { 22u64 }
+        let buf_cap: u64 = rsp.len() - 1u64
+        let cap: u64 = if mtu_cap < buf_cap { mtu_cap } else { buf_cap }
+        let take: u64 = if avail < cap { avail } else { cap }
+        rsp[0u64] = if op == ATT_OP_READ_BLOB_REQ { ATT_OP_READ_BLOB_RSP } else { ATT_OP_READ_RSP }
+        let k: u64 = 0u64
+        while k < take {
+            rsp[1u64 + k] = a.value[off + k]
+            k += 1u64
+        }
+        return 1u64 + take
+    }
+    if op == ATT_OP_WRITE_REQ || op == ATT_OP_WRITE_CMD {
+        let is_cmd: bool = op == ATT_OP_WRITE_CMD
+        if req_len < 3u64 {
+            if is_cmd { return 0u64 }
+            return att_error(op, 0u16, ATT_ERR_INVALID_PDU, mut rsp)
+        }
+        let h: u16 = (req[1u64].to_u32() | (req[2u64].to_u32() << 8u32)).to_u16()
+        let idx = gatt_find(db, h)
+        if idx < 0i32 {
+            if is_cmd { return 0u64 }
+            return att_error(op, h, ATT_ERR_INVALID_HANDLE, mut rsp)
+        }
+        let ii: u64 = idx.to_u64()
+        if (db.attrs[ii].perm & GATT_PERM_WRITE) == 0u8 {
+            if is_cmd { return 0u64 }
+            return att_error(op, h, ATT_ERR_WRITE_NOT_PERMITTED, mut rsp)
+        }
+        let vlen: u64 = req_len - 3u64
+        if vlen > GATT_MAX_VALUE {
+            if is_cmd { return 0u64 }
+            return att_error(op, h, ATT_ERR_INVALID_ATTRIBUTE_LEN, mut rsp)
+        }
+        let k: u64 = 0u64
+        while k < vlen {
+            db.attrs[ii].value[k] = req[3u64 + k]
+            k += 1u64
+        }
+        db.attrs[ii].value_len = vlen.to_u8()
+        if is_cmd { return 0u64 }
+        if rsp.len() < 1u64 { return 0u64 }
+        rsp[0u64] = ATT_OP_WRITE_RSP
+        return 1u64
+    }
+    if (op & 0x40u8) != 0u8 { return 0u64 }
+    att_error(op, 0u16, ATT_ERR_REQUEST_NOT_SUPPORTED, mut rsp)
+}
+
+test "GATT default database and ATT read/MTU/find flows" {
+    let db = gatt_db_default()
+    assert db.count == 19u32
+    assert gatt_find(db, 1u16) == 0i32
+    let req_rd: [u8; 3] = [ATT_OP_READ_REQ, 3u8, 0u8]
+    let rsp: [u8; 32] = [0u8; 32]
+    let rn = att_handle(mut db, req_rd[0..3u64], 3u64, mut rsp)
+    assert rn == 10u64 && rsp[0u64] == ATT_OP_READ_RSP && rsp[1u64] == 'C' && rsp[2u64] == '6'
+    let mtu_req: [u8; 3] = [ATT_OP_MTU_REQ, 0x40u8, 0x00u8]
+    let mr: [u8; 32] = [0u8; 32]
+    let mn = att_handle(mut db, mtu_req[0..3u64], 3u64, mut mr)
+    assert mn == 3u64 && mr[0u64] == ATT_OP_MTU_RSP && mr[1u64] == 0xF7u8 && mr[2u64] == 0x00u8 && db.mtu == 64u16
+    let fi_req: [u8; 5] = [ATT_OP_FIND_INFO_REQ, 1u8, 0u8, 4u8, 0u8]
+    let fr: [u8; 64] = [0u8; 64]
+    let fin = att_handle(mut db, fi_req[0..5u64], 5u64, mut fr)
+    assert fin == 2u64 + 4u64 * 4u64 && fr[0u64] == ATT_OP_FIND_INFO_RSP && fr[1u64] == 1u8
+    // MTU response buffer too short must not trap or answer.
+    let short: [u8; 2] = [0u8; 2]
+    assert att_handle(mut db, mtu_req[0..3u64], 3u64, mut short) == 0u64
+}
+
+test "GATT ATT write/read, blob, groups, types and errors" {
+    let db = gatt_db_default()
+    let i: u64 = 0u64
+    let target: u16 = 0u16
+    let mut_target = target
+    while i < db.count.to_u64() {
+        if db.attrs[i].uuid == GATT_UUID_VERIFY_VALUE { mut_target = db.attrs[i].handle }
+        i += 1u64
+    }
+    assert mut_target != 0u16
+    let wr: [u8; 7] = [ATT_OP_WRITE_REQ, mut_target.to_u8(), (mut_target.to_u32() >> 8u32).to_u8(), 1u8, 2u8, 3u8, 4u8]
+    let rsp: [u8; 32] = [0u8; 32]
+    let wn = att_handle(mut db, wr[0..7u64], 7u64, mut rsp)
+    assert wn == 1u64 && rsp[0u64] == ATT_OP_WRITE_RSP
+    let rd: [u8; 3] = [ATT_OP_READ_REQ, mut_target.to_u8(), (mut_target.to_u32() >> 8u32).to_u8()]
+    let r2: [u8; 32] = [0u8; 32]
+    let rn = att_handle(mut db, rd[0..3u64], 3u64, mut r2)
+    assert rn == 5u64 && r2[1u64] == 1u8 && r2[4u64] == 4u8
+    let rb: [u8; 5] = [ATT_OP_READ_BLOB_REQ, mut_target.to_u8(), (mut_target.to_u32() >> 8u32).to_u8(), 2u8, 0u8]
+    let r3: [u8; 32] = [0u8; 32]
+    let bn = att_handle(mut db, rb[0..5u64], 5u64, mut r3)
+    assert bn == 3u64 && r3[1u64] == 3u8 && r3[2u64] == 4u8
+    // Out-of-range blob offset.
+    let rbo: [u8; 5] = [ATT_OP_READ_BLOB_REQ, mut_target.to_u8(), (mut_target.to_u32() >> 8u32).to_u8(), 9u8, 0u8]
+    let r4: [u8; 32] = [0u8; 32]
+    let bon = att_handle(mut db, rbo[0..5u64], 5u64, mut r4)
+    assert bon == 5u64 && r4[0u64] == ATT_OP_ERROR && r4[4u64] == ATT_ERR_INVALID_OFFSET
+    // Write to read-only device name handle 3 must be refused.
+    let badw: [u8; 5] = [ATT_OP_WRITE_REQ, 3u8, 0u8, 9u8, 9u8]
+    let r5: [u8; 32] = [0u8; 32]
+    let ewn = att_handle(mut db, badw[0..5u64], 5u64, mut r5)
+    assert ewn == 5u64 && r5[0u64] == ATT_OP_ERROR && r5[4u64] == ATT_ERR_WRITE_NOT_PERMITTED
+    // Write Command must never answer, including error paths.
+    let wcmd_bad: [u8; 5] = [ATT_OP_WRITE_CMD, 3u8, 0u8, 9u8, 9u8]
+    assert att_handle(mut db, wcmd_bad[0..5u64], 5u64, mut r5) == 0u64
+    let wcmd_ok: [u8; 7] = [ATT_OP_WRITE_CMD, mut_target.to_u8(), (mut_target.to_u32() >> 8u32).to_u8(), 7u8, 8u8, 9u8, 10u8]
+    assert att_handle(mut db, wcmd_ok[0..7u64], 7u64, mut r5) == 0u64
+    // Unknown opcode.
+    let unk: [u8; 1] = [0x99u8]
+    let eun = att_handle(mut db, unk[0..1u64], 1u64, mut r5)
+    assert eun == 5u64 && r5[4u64] == ATT_ERR_REQUEST_NOT_SUPPORTED
+    // Read By Group Type returns primary services, and rejects unsupported type.
+    let grp: [u8; 7] = [ATT_OP_READ_BY_GROUP_REQ, 1u8, 0u8, 0xFFu8, 0xFFu8, 0x00u8, 0x28u8]
+    let rg: [u8; 64] = [0u8; 64]
+    let gn = att_handle(mut db, grp[0..7u64], 7u64, mut rg)
+    assert gn >= 2u64 + 6u64 && rg[0u64] == ATT_OP_READ_BY_GROUP_RSP && rg[1u64] == 6u8 && rg[6u64] == 0x00u8 && rg[7u64] == 0x18u8
+    let grp_bad: [u8; 7] = [ATT_OP_READ_BY_GROUP_REQ, 1u8, 0u8, 0xFFu8, 0xFFu8, 0x01u8, 0x28u8]
+    let gb_n = att_handle(mut db, grp_bad[0..7u64], 7u64, mut rg)
+    assert gb_n == 5u64 && rg[4u64] == ATT_ERR_UNSUPPORTED_GROUP_TYPE
+    // Read By Type finds 16-bit service UUIDs (readable).
+    let typ: [u8; 7] = [ATT_OP_READ_BY_TYPE_REQ, 1u8, 0u8, 0xFFu8, 0xFFu8, 0x00u8, 0x28u8]
+    let rt: [u8; 64] = [0u8; 64]
+    let tn = att_handle(mut db, typ[0..7u64], 7u64, mut rt)
+    assert tn > 2u64 && rt[0u64] == ATT_OP_READ_BY_TYPE_RSP && rt[1u64] == 4u8
+    // Read response buffer shorter than MTU must clamp instead of overflow.
+    let shortrsp: [u8; 3] = [0u8; 3]
+    let sn = att_handle(mut db, rd[0..3u64], 3u64, mut shortrsp)
+    assert sn == 3u64 && shortrsp[0u64] == ATT_OP_READ_RSP && shortrsp[1u64] == 7u8 && shortrsp[2u64] == 8u8
+}
+
+test "GATT Read By Type refuses non-readable attribute" {
+    let db = gatt_db_empty()
+    let _ = gatt_add_service(mut db, GATT_UUID_VERIFY_SERVICE)
+    let secret: [u8; 2] = [0xABu8, 0xCDu8]
+    let _ = gatt_add_characteristic(mut db, 0xBB01u16, GATT_PERM_WRITE, GATT_PERM_WRITE, secret[0..2u64])
+    let req: [u8; 7] = [ATT_OP_READ_BY_TYPE_REQ, 1u8, 0u8, 0xFFu8, 0xFFu8, 0x01u8, 0xBBu8]
+    let rsp: [u8; 32] = [0u8; 32]
+    let n = att_handle(mut db, req[0..7u64], 7u64, mut rsp)
+    assert n == 5u64 && rsp[0u64] == ATT_OP_ERROR && rsp[4u64] == ATT_ERR_READ_NOT_PERMITTED
+}
+
+
+test "GATT ATT rejects 128-bit Read By Type and too-small response capacity" {
+    let db = gatt_db_default()
+    // 128-bit UUID Read By Type request (21 bytes) must be refused, not parsed as 16-bit.
+    let req128: [u8; 21] = [ATT_OP_READ_BY_TYPE_REQ, 1u8, 0u8, 0xFFu8, 0xFFu8,
+        0x00u8, 0x28u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let rsp: [u8; 32] = [0u8; 32]
+    let n = att_handle(mut db, req128[0..21u64], 21u64, mut rsp)
+    assert n == 5u64 && rsp[0u64] == ATT_OP_ERROR && rsp[4u64] == ATT_ERR_INVALID_PDU
+    // Valid Read By Type service UUID request whose first item (6 bytes) does not fit a 5-byte response.
+    let req: [u8; 7] = [ATT_OP_READ_BY_TYPE_REQ, 1u8, 0u8, 0xFFu8, 0xFFu8, 0x00u8, 0x28u8]
+    let tiny: [u8; 5] = [0u8; 5]
+    let tn = att_handle(mut db, req[0..7u64], 7u64, mut tiny)
+    assert tn == 5u64 && tiny[0u64] == ATT_OP_ERROR && tiny[4u64] == ATT_ERR_INVALID_ATTRIBUTE_LEN
+    // Unknown command opcode (bit 6 set) is silently ignored.
+    let cmd: [u8; 1] = [0x53u8]
+    assert att_handle(mut db, cmd[0..1u64], 1u64, mut tiny) == 0u64
+}
+
+
+test "GATT characteristic declaration uses spec property bits and CCCD only for Notify" {
+    let db = gatt_db_default()
+    let i: u64 = 0u64
+    let decl_idx: i32 = -1i32
+    while i < db.count.to_u64() {
+        if db.attrs[i].uuid == GATT_UUID_CHARACTERISTIC && db.attrs[i].value_len == 5u8 &&
+            db.attrs[i].value[3u64] == 0x00u8 && db.attrs[i].value[4u64] == 0x2Au8 { decl_idx = i.to_i32() }
+        i += 1u64
+    }
+    assert decl_idx >= 0i32
+    assert db.attrs[decl_idx.to_u64()].value[0u64] == GATT_PROP_READ
+    // Verify value char (AA01) has NOTIFY property and a CCCD; status too.
+    let notify_seen: bool = false
+    let notify_count: u32 = 0u32
+    let cccd_count: u32 = 0u32
+    let j: u64 = 0u64
+    while j < db.count.to_u64() {
+        if db.attrs[j].uuid == GATT_UUID_CHARACTERISTIC {
+            if db.attrs[j].value[0u64] == (GATT_PROP_READ | GATT_PROP_WRITE | GATT_PROP_NOTIFY) { notify_seen = true }
+            if (db.attrs[j].value[0u64] & GATT_PROP_NOTIFY) != 0u8 { notify_count += 1u32 }
+        }
+        if db.attrs[j].uuid == GATT_UUID_CCCD { cccd_count += 1u32 }
+        j += 1u64
+    }
+    assert notify_seen && notify_count == 2u32 && cccd_count == notify_count
+    // A Read/Write/Notify declaration must not advertise Broadcast (bit 0).
+    assert (GATT_PROP_READ & GATT_PROP_BROADCAST) == 0u8 && GATT_PROP_READ == 0x02u8 && GATT_PROP_NOTIFY == 0x10u8
+}
