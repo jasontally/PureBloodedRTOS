@@ -134,3 +134,145 @@ pub struct WifiScanResult {
     pub frames: u32,
     pub channels: u32,
 }
+
+pub const WIFI_STA_MAC: [u8; 6] = [0xC6u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x06u8]
+
+/// Builds an open-system authentication request (seq 1, status 0) to `bssid`.
+pub fn wifi_build_auth_req(bssid: [u8; 6], mut out: [u8]) -> u64 {
+    if out.len() < 30u64 { return 0u64 }
+    let i: u64 = 0u64
+    while i < 30u64 { out[i] = 0u8; i += 1u64 }
+    out[0u64] = 0xB0u8
+    let a: u64 = 0u64
+    while a < 6u64 {
+        out[4u64 + a] = bssid[a]
+        out[10u64 + a] = WIFI_STA_MAC[a]
+        out[16u64 + a] = bssid[a]
+        a += 1u64
+    }
+    out[26u64] = 1u8
+    30u64
+}
+
+/// Builds an open-system association request (ESS capability, listen interval
+/// 10, SSID IE, 6 supported rates) to `bssid`.
+pub fn wifi_build_assoc_req(bssid: [u8; 6], ssid: [u8], mut out: [u8]) -> u64 {
+    if ssid.len() > 32u64 { return 0u64 }
+    let total: u64 = 36u64 + ssid.len()
+    if out.len() < total { return 0u64 }
+    let i: u64 = 0u64
+    while i < total { out[i] = 0u8; i += 1u64 }
+    out[0u64] = 0x00u8
+    let a: u64 = 0u64
+    while a < 6u64 {
+        out[4u64 + a] = bssid[a]
+        out[10u64 + a] = WIFI_STA_MAC[a]
+        out[16u64 + a] = bssid[a]
+        a += 1u64
+    }
+    out[24u64] = 0x01u8
+    out[25u64] = 0x00u8
+    out[26u64] = 0x0Au8
+    out[27u64] = 0x00u8
+    out[28u64] = 0x00u8
+    out[29u64] = ssid.len().to_u8()
+    let k: u64 = 0u64
+    while k < ssid.len() { out[30u64 + k] = ssid[k]; k += 1u64 }
+    let r: u64 = 30u64 + ssid.len()
+    out[r] = 0x01u8
+    out[r + 1u64] = 0x04u8
+    out[r + 2u64] = 0x82u8
+    out[r + 3u64] = 0x84u8
+    out[r + 4u64] = 0x8Bu8
+    out[r + 5u64] = 0x96u8
+    total
+}
+
+/// Parses an open-system authentication response directed to WIFI_STA_MAC
+/// from `bssid`. Returns the status code, or None for other frames.
+pub fn wifi_parse_auth_resp(frame: [u8], len: u64, bssid: [u8; 6]) -> Option<u16> {
+    if len < 30u64 || frame.len() < 30u64 || (frame[0u64] & 0xFCu8) != 0xB0u8 { return .None }
+    let a: u64 = 0u64
+    while a < 6u64 {
+        if frame[4u64 + a] != WIFI_STA_MAC[a] || frame[10u64 + a] != bssid[a] { return .None }
+        a += 1u64
+    }
+    if frame[24u64] != 0u8 || frame[25u64] != 0u8 || frame[26u64] != 2u8 || frame[27u64] != 0u8 { return .None }
+    .Some((frame[28u64].to_u32() | (frame[29u64].to_u32() << 8u32)).to_u16())
+}
+
+/// Parses an association response directed to WIFI_STA_MAC from `bssid`.
+/// Returns the status code, or None for other frames.
+pub fn wifi_parse_assoc_resp(frame: [u8], len: u64, bssid: [u8; 6]) -> Option<u16> {
+    if len < 30u64 || frame.len() < 30u64 || (frame[0u64] & 0xFCu8) != 0x10u8 { return .None }
+    let a: u64 = 0u64
+    while a < 6u64 {
+        if frame[4u64 + a] != WIFI_STA_MAC[a] || frame[10u64 + a] != bssid[a] { return .None }
+        a += 1u64
+    }
+    .Some((frame[26u64].to_u32() | (frame[27u64].to_u32() << 8u32)).to_u16())
+}
+
+test "Wi-Fi open auth and association request builders and response parsers" {
+    let bssid: [u8; 6] = [0x84u8, 0xC7u8, 0xBBu8, 0x60u8, 0x2Au8, 0x39u8]
+    let auth: [u8; 64] = [0u8; 64]
+    assert wifi_build_auth_req(bssid, mut auth[0..64u64]) == 30u64
+    assert auth[0u64] == 0xB0u8 && auth[10u64] == 0xC6u8 && auth[15u64] == 0x06u8
+    assert auth[16u64] == 0x84u8 && auth[26u64] == 1u8
+    let ssid: [u8; 3] = ['a', 'a', 'a']
+    let assoc: [u8; 96] = [0u8; 96]
+    assert wifi_build_assoc_req(bssid, ssid[0..3u64], mut assoc[0..96u64]) == 39u64
+    assert assoc[0u64] == 0u8 && assoc[24u64] == 0x01u8 && assoc[28u64] == 0u8 && assoc[29u64] == 3u8
+    assert assoc[30u64] == 'a' && assoc[33u64] == 0x01u8 && assoc[38u64] == 0x96u8
+    let resp: [u8; 64] = [0u8; 64]
+    resp[0u64] = 0xB0u8
+    let a: u64 = 0u64
+    while a < 6u64 {
+        resp[4u64 + a] = WIFI_STA_MAC[a]
+        resp[10u64 + a] = bssid[a]
+        a += 1u64
+    }
+    resp[26u64] = 2u8
+    assert wifi_parse_auth_resp(resp[0..30u64], 30u64, bssid) == .Some(0u16)
+    resp[28u64] = 17u8
+    assert wifi_parse_auth_resp(resp[0..30u64], 30u64, bssid) == .Some(17u16)
+    let ar: [u8; 64] = [0u8; 64]
+    ar[0u64] = 0x10u8
+    let b: u64 = 0u64
+    while b < 6u64 {
+        ar[4u64 + b] = WIFI_STA_MAC[b]
+        ar[10u64 + b] = bssid[b]
+        b += 1u64
+    }
+    assert wifi_parse_assoc_resp(ar[0..30u64], 30u64, bssid) == .Some(0u16)
+    ar[26u64] = 1u8
+    assert wifi_parse_assoc_resp(ar[0..30u64], 30u64, bssid) == .Some(1u16)
+}
+
+pub fn wifi_ssid_eq(a: [u8; 32], b: [u8], n: u32) -> bool {
+    if n > 32u32 || n.to_u64() > b.len() { return false }
+    let i: u64 = 0u64
+    while i < n.to_u64() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+@derive(Eq, Copy, Show)
+pub struct WifiConnectResult {
+    pub connected: bool,
+    pub stage: u32,
+    pub bssid: [u8; 6],
+    pub channel: u32,
+    pub auth_ok: bool,
+    pub assoc_ok: bool,
+    pub tx_ok: bool,
+}
+
+pub fn wifi_connect_empty() -> WifiConnectResult {
+    WifiConnectResult {
+        connected: false, stage: 0u32, bssid: [0u8; 6], channel: 0u32,
+        auth_ok: false, assoc_ok: false, tx_ok: false,
+    }
+}

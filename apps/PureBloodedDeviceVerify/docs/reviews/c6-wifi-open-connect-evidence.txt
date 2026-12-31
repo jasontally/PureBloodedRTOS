@@ -1,0 +1,18 @@
+C6 pure-Blood Wi-Fi TX and open-system auth/association hardware evidence
+Image: /tmp/deviceverify.bin (SHA256 ffc2a72553cbeaf545fa4e0000819c00f8be5014bbd977f159823734ec9f6558)
+flashed at 0x100000 on /dev/cu.usbmodem3101.
+60 s reboot gate: port remained present.
+Boot capture: bytes=2020, no panic/WDT/backtrace; silent=1 mp3_pcm=1 lp_core=1
+phy_init=1 status=1 flags=26269352 cal0=89 cal1=1 ble_mac_tx=1 ble_ll=1.
+Host UART touch shim: P 95 211 opened WIFI SETUP; P 95 222 x3 selected SSID
+'aaa'; P 184 346 triggered CONNECT.
+C6 log:
+  wifi connect ok=1 backend=c6-open stage=9 auth=1 assoc=1 tx=1 ch=1 bssid=132:199:187:96:42:57 ssid=aaa ssid_len=3 pass_len=0 tries=1
+  ack tap x=184 y=346 us=271278 draw_us=154297
+Temporary ESP32-S3 ESP-IDF open softAP test peer (SSID aaa, channel 1, BSSID
+84:c7:bb:60:2a:39; test equipment only, not a repo deliverable) logged:
+  SNIFF len=34 fc0=b0 rssi=-26 data=b000000084c7bb602a39c6000000000684c7bb602a3900000000010000000000
+  SNIFF len=43 fc0=00 rssi=-27 data=0000000084c7bb602a39c6000000000684c7bb602a39000001000a0000036161
+  wifi:station: c6:00:00:00:00:06 join, AID=1, b, 20
+The TX frame is produced by pure-Blood MAC slot 0 writes and PHY/MAC init;
+no vendor RF/controller blob is linked. WPA2-PSK/CCMP and DHCP/netif remain open.

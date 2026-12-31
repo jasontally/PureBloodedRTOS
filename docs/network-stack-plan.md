@@ -213,9 +213,9 @@ receive offload, and any vendor-specific frame aggregation.
   `std.sys.Random.Live` are host OS only.
 - No device `std.sys.Random` provider exists yet (needed for TLS and protocol
   randomization); milestone 2 owns the device layer and C6 TRNG binding.
-- C6 Wi-Fi MAC receive ring + pure-Blood PHY channel switch are ported and
-  over-air scan is hardware-proven (DeviceVerify SCAN finds real APs). TX,
-  authentication/association, WPA2-PSK, and the `net.wifi` service remain open.
+- C6 Wi-Fi MAC receive ring, TX slot 0, and pure-Blood PHY channel switch are
+  ported; DeviceVerify scan and open-system auth/association are hardware-proven
+  over air. WPA2-PSK/CCMP, DHCP/netif integration, and `net.wifi` remain open.
 - BLE MAC event path with full PHY bring-up
   and over-air advertising is verified. IPv4/UDP loopback core exists; IPv6,
   ICMPv6/NDP, TCP/netif/`std.sys.Net`, 6LoWPAN, Thread, and the C6 IEEE

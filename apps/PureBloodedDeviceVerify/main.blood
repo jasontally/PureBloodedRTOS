@@ -69,11 +69,12 @@ priv fn full_phy_init() -> Option<esp32c6.RegisterPhyResult> needs { soc.Mmio } 
 
 
 /// Scans 2.4 GHz channels 1..13 with the pure-Blood C6 Wi-Fi MAC receive ring
-/// and PHY channel switch. Returns the first beacon/probe response seen and
-/// prints the result summary for host UART evidence.
-priv fn wifi_scan_c6(phy: esp32c6.PhyParam) -> WifiScanResult needs { soc.Mmio } {
+/// and PHY channel switch. When `match_name` is set, returns only a BSS whose
+/// SSID matches `want`; otherwise returns the first named BSS seen.
+priv fn wifi_scan_c6_match(phy: esp32c6.PhyParam, want: [u8], want_len: u32, match_name: bool) -> WifiScanResult needs { soc.Mmio } {
     let res = WifiScanResult { found: false, bss: wifi_bss_empty(), frames: 0u32, channels: 0u32 }
     esp32c6.c6_phy_wifi_enable_set(true)
+    if !esp32c6.c6_wifi_mac_init() { return res }
     let ch: u32 = 1u32
     while ch <= 13u32 && !res.found {
         let inp = esp32c6.c6_phy_chan_input(phy, ch)
@@ -90,7 +91,9 @@ priv fn wifi_scan_c6(phy: esp32c6.PhyParam) -> WifiScanResult needs { soc.Mmio }
                 if flen > 0u64 {
                     res.frames += 1u32
                     let b = wifi_parse_bss(frame[0..flen], flen)
-                    if b.found {
+                    let matched: bool = b.found && (!match_name ||
+                        (b.ssid_len == want_len && wifi_ssid_eq(b.ssid, want, want_len)))
+                    if matched {
                         res.found = true
                         res.bss = b
                         break
@@ -101,6 +104,96 @@ priv fn wifi_scan_c6(phy: esp32c6.PhyParam) -> WifiScanResult needs { soc.Mmio }
         }
         ch += 1u32
     }
+    res
+}
+
+priv fn wifi_scan_c6(phy: esp32c6.PhyParam) -> WifiScanResult needs { soc.Mmio } {
+    let none: [u8; 1] = [0u8; 1]
+    wifi_scan_c6_match(phy, none[0..0u64], 0u32, false)
+}
+
+/// Waits for an authentication (kind=1) or association (kind=2) response from
+/// `bssid` within `timeout_ticks` of 16 MHz systimer time.
+priv fn wifi_wait_resp(kind: u32, bssid: [u8; 6], timeout_ticks: u64) -> Option<u16> needs { soc.Mmio } {
+    let frame: [u8; 1024] = [0u8; 1024]
+    let start = esp32c6.c6_systimer_now_ticks()
+    while (esp32c6.c6_systimer_now_ticks() - start) < timeout_ticks {
+        let flen = esp32c6.c6_wifi_rx_poll(mut frame[0..1024u64])
+        if flen > 0u64 {
+            let parsed: Option<u16> = if kind == 1u32 {
+                wifi_parse_auth_resp(frame[0..flen], flen, bssid)
+            } else {
+                wifi_parse_assoc_resp(frame[0..flen], flen, bssid)
+            }
+            match parsed {
+                Option.Some(v) => { return Option.Some(v) },
+                Option.None => (),
+            }
+        }
+    }
+    Option<u16>.None
+}
+
+/// Open-system Wi-Fi connect (C6 pure-Blood TX + RX): find the named open BSS,
+/// authenticate, associate, and return the result. WPA2-PSK/privacy is not yet
+/// implemented and fails cleanly at stage 3.
+priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass_len: u32) -> WifiConnectResult needs { soc.Mmio } {
+    let res = wifi_connect_empty()
+    // stage 10: unsupported credentials (empty SSID or non-empty passphrase);
+    // scan_match below enables the PHY and runs MAC init once.
+    if ssid_len == 0u32 || pass_len != 0u32 { res.stage = 10u32; return res }
+    let scan = wifi_scan_c6_match(phy, ssid, ssid_len, true)
+    if !scan.found { res.stage = 1u32; return res }
+    res.stage = 2u32
+    res.channel = scan.bss.channel
+    res.bssid = scan.bss.bssid
+    if scan.bss.privacy { res.stage = 3u32; return res }
+    let inp = esp32c6.c6_phy_chan_input(phy, scan.bss.channel)
+    if !esp32c6.c6_rom_chip_v7_set_chan(inp, ble_delay_us, 100_000u64) { res.stage = 4u32; return res }
+    esp32c6.c6_wifi_rx_start()
+    let auth: [u8; 64] = [0u8; 64]
+    let alen = wifi_build_auth_req(scan.bss.bssid, mut auth[0..64u64])
+    let auth_ok: bool = false
+    let tries: u32 = 0u32
+    while tries < 3u32 && !auth_ok {
+        let sent = esp32c6.c6_wifi_tx(auth[0..alen])
+        res.tx_ok = sent
+        if sent {
+            match wifi_wait_resp(1u32, scan.bss.bssid, 300u64 * 1000u64 * 16u64) {
+                Option.Some(st) => {
+                    if st == 0u16 { auth_ok = true }
+                    else { res.stage = 5u32; esp32c6.c6_wifi_rx_stop(); return res }
+                },
+                Option.None => (),
+            }
+        }
+        tries += 1u32
+    }
+    res.auth_ok = auth_ok
+    if !auth_ok { res.stage = 6u32; esp32c6.c6_wifi_rx_stop(); return res }
+    res.stage = 7u32
+    let assoc: [u8; 96] = [0u8; 96]
+    let nlen = wifi_build_assoc_req(scan.bss.bssid, ssid, mut assoc[0..96u64])
+    if nlen == 0u64 { res.stage = 7u32; esp32c6.c6_wifi_rx_stop(); return res }
+    let assoc_ok: bool = false
+    let atries: u32 = 0u32
+    while atries < 3u32 && !assoc_ok {
+        let sent = esp32c6.c6_wifi_tx(assoc[0..nlen])
+        res.tx_ok = sent
+        if sent {
+            match wifi_wait_resp(2u32, scan.bss.bssid, 400u64 * 1000u64 * 16u64) {
+                Option.Some(st) => {
+                    if st == 0u16 { assoc_ok = true }
+                    else { res.stage = 8u32; esp32c6.c6_wifi_rx_stop(); return res }
+                },
+                Option.None => (),
+            }
+        }
+        atries += 1u32
+    }
+    res.assoc_ok = assoc_ok
+    esp32c6.c6_wifi_rx_stop()
+    if assoc_ok { res.connected = true; res.stage = 9u32 }
     res
 }
 
@@ -810,8 +903,26 @@ priv fn dispatch(s: State, l: VerifyLayout, phy: esp32c6.PhyParam) -> State need
             put("\r\n")
         }
         .WifiConnect => {
-            out = apply_wifi_connect(out, false)
-            put("wifi connect ok=0 backend=missing ssid_len="); put_u64(out.wifi_ssid_len.to_u64())
+            let cr = wifi_connect_c6(phy, out.wifi_ssid[0..out.wifi_ssid_len.to_u64()], out.wifi_ssid_len, out.wifi_pass_len)
+            out = apply_wifi_connect(out, cr.connected)
+            put("wifi connect ok="); put(if cr.connected { "1" } else { "0" })
+            put(" backend="); put(if cr.connected { "c6-open" } else if out.wifi_pass_len != 0u32 { "c6-wpa2-missing" } else { "c6-open-fail" })
+            put(" stage="); put_u64(cr.stage.to_u64())
+            put(" auth="); put(if cr.auth_ok { "1" } else { "0" })
+            put(" assoc="); put(if cr.assoc_ok { "1" } else { "0" })
+            put(" tx="); put(if cr.tx_ok { "1" } else { "0" })
+            put(" ch="); put_u64(cr.channel.to_u64())
+            put(" bssid=")
+            let bi: u64 = 0u64
+            while bi < 6u64 {
+                put_u64(cr.bssid[bi].to_u64())
+                if bi + 1u64 < 6u64 { put(":") }
+                bi += 1u64
+            }
+            put(" ssid=")
+            let si: u64 = 0u64
+            while si < out.wifi_ssid_len.to_u64() { put_ascii(out.wifi_ssid[si..si+1u64], 1u64); si += 1u64 }
+            put(" ssid_len="); put_u64(out.wifi_ssid_len.to_u64())
             put(" pass_len="); put_u64(out.wifi_pass_len.to_u64())
             put(" tries="); put_u64(out.wifi_attempts.to_u64())
             put("\r\n")

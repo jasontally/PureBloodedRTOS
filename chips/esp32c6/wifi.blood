@@ -111,3 +111,251 @@ pub fn c6_wifi_rx_poll(mut out: [u8]) -> u64 needs { soc.Mmio } {
     }
     0u64
 }
+
+// Transmit slot 0 (E264): descriptor word0 = 0xC0000000 | (8 + air_len) << 14
+// | 0x58, buffer = [air_len (len+4 FCS), 0, frame], TX_LIST=+0xD6C,
+// TX_LEN=+0x1488, INT_RAW/INT_CLEAR=+0xC44/+0xC4C bit7 TX_DONE.
+pub const C6_WIFI_TX_LIST_REG: u64 = C6_WIFI_MAC_BASE + 0xD6Cu64
+pub const C6_WIFI_TX_LEN_REG: u64 = C6_WIFI_MAC_BASE + 0x1488u64
+pub const C6_WIFI_INT_RAW_REG: u64 = C6_WIFI_MAC_BASE + 0xC44u64
+pub const C6_WIFI_INT_CLEAR_REG: u64 = C6_WIFI_MAC_BASE + 0xC4Cu64
+pub const C6_WIFI_TX_DONE_BIT: u32 = 1u32 << 7u32
+pub const C6_WIFI_TX_DESC_BASE: u64 = C6_WIFI_DMA_BASE + 0x3000u64
+pub const C6_WIFI_TX_BUF_BASE: u64 = C6_WIFI_DMA_BASE + 0x3100u64
+pub const C6_WIFI_TX_MAX_FRAME: u64 = 1500u64
+pub const C6_WIFI_TX_DESC_FLAGS: u32 = 0xC000_0000u32
+pub const C6_WIFI_TX_DESC_0X58: u32 = 0x58u32
+
+test "Wi-Fi transmit descriptor word and DMA bounds match E264" {
+    assert c6_wifi_tx_desc_word0(42u32) == 0xC000_0000u32 | (50u32 << 14u32) | 0x58u32
+    assert C6_WIFI_TX_DESC_BASE + 12u64 <= C6_WIFI_DMA_BASE + C6_WIFI_DMA_BYTES
+    assert C6_WIFI_TX_BUF_BASE + 8u64 + C6_WIFI_TX_MAX_FRAME <= C6_WIFI_DMA_BASE + C6_WIFI_DMA_BYTES
+}
+
+/// Descriptor word0 for a frame whose on-air length with FCS is `air_len`.
+pub fn c6_wifi_tx_desc_word0(air_len: u32) -> u32 {
+    C6_WIFI_TX_DESC_FLAGS | ((8u32 + air_len) << 14u32) | C6_WIFI_TX_DESC_0X58
+}
+
+/// Writes a frame to the fixed TX buffer after the 4-byte air length and a
+/// zero word, installs the slot-0 descriptor, clears TX_DONE, triggers
+/// TX_LIST bits 31/30, and waits up to ~20 ms for INT_RAW bit 7.
+pub fn c6_wifi_tx(frame: [u8]) -> bool needs { soc.Mmio } {
+    if frame.len() == 0u64 || frame.len() > C6_WIFI_TX_MAX_FRAME { return false }
+    let air: u32 = (frame.len().to_u32()) + 4u32
+    soc.reg_write32(C6_WIFI_TX_BUF_BASE, air)
+    soc.reg_write32(C6_WIFI_TX_BUF_BASE + 4u64, 0u32)
+    let k: u64 = 0u64
+    while k < frame.len() {
+        let b0: u32 = frame[k].to_u32()
+        let b1: u32 = if k + 1u64 < frame.len() { frame[k + 1u64].to_u32() } else { 0u32 }
+        let b2: u32 = if k + 2u64 < frame.len() { frame[k + 2u64].to_u32() } else { 0u32 }
+        let b3: u32 = if k + 3u64 < frame.len() { frame[k + 3u64].to_u32() } else { 0u32 }
+        soc.reg_write32(C6_WIFI_TX_BUF_BASE + 8u64 + k, b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32))
+        k += 4u64
+    }
+    soc.reg_write32(C6_WIFI_TX_DESC_BASE, c6_wifi_tx_desc_word0(air))
+    soc.reg_write32(C6_WIFI_TX_DESC_BASE + 4u64, C6_WIFI_TX_BUF_BASE.to_u32())
+    soc.reg_write32(C6_WIFI_TX_DESC_BASE + 8u64, 0u32)
+    soc.reg_fence()
+    soc.reg_write32(C6_WIFI_INT_CLEAR_REG, C6_WIFI_TX_DONE_BIT)
+    let low: u32 = (C6_WIFI_TX_DESC_BASE & 0x000F_FFFFu64).to_u32()
+    soc.reg_write32(C6_WIFI_TX_LIST_REG, low)
+    soc.reg_write32(C6_WIFI_TX_LEN_REG, air)
+    soc.reg_write32(C6_WIFI_TX_LIST_REG, low | 0xC000_0000u32)
+    soc.reg_fence()
+    let start = c6_systimer_now_ticks()
+    let timeout: u64 = 20u64 * 1000u64 * 16u64
+    while (c6_systimer_now_ticks() - start) < timeout {
+        if (soc.reg_read32(C6_WIFI_INT_RAW_REG) & C6_WIFI_TX_DONE_BIT) != 0u32 {
+            return true
+        }
+    }
+    false
+}
+
+/// Minimal pure-Blood MAC bring-up from the measured ordering in librftest
+/// `mac_init` (registers at base 0x600A4000): waits for 0x4DDC bit0 after
+/// setting bit1, clears 0xD8..0xE4 low 3 bits, 0x4C8C bits 1/4/31, 0x4C24 bit31,
+/// writes 0x405C/0x4060/0x4C40/0x4D68, clears 0x407C bits 31:28 and sets its
+/// bit16 and low byte 12, and sets 0x4C8C bit23. Vendor RX A-MPDU buffer
+/// allocation is omitted because this driver uses its own receive ring at
+/// 0x4084.
+pub fn c6_wifi_mac_init() -> bool needs { soc.Mmio } {
+    let ctl: u32 = soc.reg_read32(0x600A_4DDCu64)
+    soc.reg_write32(0x600A_4DDCu64, ctl | 2u32)
+    let polls: u32 = 0u32
+    let ready: bool = false
+    while polls < 100_000u32 && !ready {
+        if (soc.reg_read32(0x600A_4DDCu64) & 1u32) != 0u32 { ready = true }
+        polls += 1u32
+    }
+    if !ready { return false }
+    let r40d8: u32 = soc.reg_read32(0x600A_40D8u64)
+    soc.reg_write32(0x600A_40D8u64, r40d8 & ~7u32)
+    let r40dc: u32 = soc.reg_read32(0x600A_40DCu64)
+    soc.reg_write32(0x600A_40DCu64, r40dc & ~7u32)
+    let r40e0: u32 = soc.reg_read32(0x600A_40E0u64)
+    soc.reg_write32(0x600A_40E0u64, r40e0 & ~7u32)
+    let r40e4: u32 = soc.reg_read32(0x600A_40E4u64)
+    soc.reg_write32(0x600A_40E4u64, r40e4 & ~7u32)
+    let r4c8c: u32 = soc.reg_read32(0x600A_4C8Cu64)
+    soc.reg_write32(0x600A_4C8Cu64, r4c8c & ~(1u32 << 1u32) & ~(1u32 << 4u32) & 0x7FFF_FFFFu32)
+    let r407c: u32 = soc.reg_read32(0x600A_407Cu64)
+    soc.reg_write32(0x600A_407Cu64, r407c | (1u32 << 16u32))
+    let r407c2: u32 = soc.reg_read32(0x600A_407Cu64)
+    soc.reg_write32(0x600A_407Cu64, (r407c2 & 0x0FFF_FF00u32) | 0x0Cu32)
+    soc.reg_write32(0x600A_4C40u64, 31u32)
+    soc.reg_write32(0x600A_405Cu64, 0x0706_0504u32)
+    soc.reg_write32(0x600A_4060u64, 0x0000_0908u32)
+    soc.reg_write32(0x600A_4D68u64, 0x4013_0000u32)
+    let r4c24: u32 = soc.reg_read32(0x600A_4C24u64)
+    soc.reg_write32(0x600A_4C24u64, r4c24 & 0x7FFF_FFFFu32)
+    let r4c8c2: u32 = soc.reg_read32(0x600A_4C8Cu64)
+    soc.reg_write32(0x600A_4C8Cu64, r4c8c2 | (1u32 << 23u32))
+    let r407c3: u32 = soc.reg_read32(0x600A_407Cu64)
+    soc.reg_write32(0x600A_407Cu64, (r407c3 | (1u32 << 16u32)) & 0x0FFF_FFFFu32)
+    soc.reg_fence()
+    true
+}
+
+
+@derive(Copy)
+priv struct WifiTxMockState {
+    ctl4ddc: u32,
+    int_raw: u32,
+    tx_list: u32,
+    tx_len: u32,
+    desc0: u32,
+    desc1: u32,
+    buf0: u32,
+    buf1: u32,
+    bufword0: u32,
+    r407c: u32,
+    r4c8c: u32,
+    wr64c40: u32,
+    wr405c: u32,
+    wr4060: u32,
+    wr4d68: u32,
+    writes: u32,
+}
+
+priv service WifiTxMock {
+    fn reset()
+    fn get(kind: u32) -> u32
+}
+
+priv layer WifiTxMockMmio: soc.Mmio, WifiTxMock {
+    let state: std.sync.Shared<std.sync.Mutex<WifiTxMockState>> =
+        std.sync.Shared.new_mutex<WifiTxMockState>(WifiTxMockState {
+            ctl4ddc: 0u32, int_raw: 0u32, tx_list: 0u32, tx_len: 0u32,
+            desc0: 0u32, desc1: 0u32, buf0: 0u32, buf1: 0u32, bufword0: 0u32,
+            r407c: 0xF000_00A5u32, r4c8c: 0xFFFF_FFFFu32,
+            wr64c40: 0u32, wr405c: 0u32, wr4060: 0u32, wr4d68: 0u32, writes: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<WifiTxMockState, u32>(state, |mut s: WifiTxMockState| -> u32 {
+            if addr == 0x600A_4DDCu64 { return s.ctl4ddc }
+            if addr == C6_WIFI_INT_RAW_REG { return s.int_raw }
+            if addr == C6_WIFI_TX_LIST_REG { return s.tx_list }
+            if addr == C6_WIFI_TX_LEN_REG { return s.tx_len }
+            if addr == C6_WIFI_TX_DESC_BASE { return s.desc0 }
+            if addr == C6_WIFI_TX_DESC_BASE + 4u64 { return s.desc1 }
+            if addr == C6_WIFI_TX_BUF_BASE { return s.buf0 }
+            if addr == C6_WIFI_TX_BUF_BASE + 4u64 { return s.buf1 }
+            if addr == C6_WIFI_TX_BUF_BASE + 8u64 { return s.bufword0 }
+            if addr == 0x600A_407Cu64 { return s.r407c }
+            if addr == 0x600A_4C8Cu64 { return s.r4c8c }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<WifiTxMockState, ()>(state, |mut s: WifiTxMockState| {
+            if addr == 0x600A_4DDCu64 { s.ctl4ddc = value | 1u32 }
+            if addr == C6_WIFI_TX_LIST_REG {
+                s.tx_list = value
+                if (value & 0xC000_0000u32) == 0xC000_0000u32 { s.int_raw |= C6_WIFI_TX_DONE_BIT }
+            }
+            if addr == C6_WIFI_TX_LEN_REG { s.tx_len = value }
+            if addr == C6_WIFI_TX_DESC_BASE { s.desc0 = value }
+            if addr == C6_WIFI_TX_DESC_BASE + 4u64 { s.desc1 = value }
+            if addr == C6_WIFI_TX_BUF_BASE { s.buf0 = value }
+            if addr == C6_WIFI_TX_BUF_BASE + 4u64 { s.buf1 = value }
+            if addr == C6_WIFI_TX_BUF_BASE + 8u64 { s.bufword0 = value }
+            if addr == C6_WIFI_INT_CLEAR_REG { s.int_raw = s.int_raw & ~value }
+            if addr == 0x600A_407Cu64 { s.r407c = value }
+            if addr == 0x600A_4C8Cu64 { s.r4c8c = value }
+            if addr == 0x600A_4C40u64 { s.wr64c40 = value }
+            if addr == 0x600A_405Cu64 { s.wr405c = value }
+            if addr == 0x600A_4060u64 { s.wr4060 = value }
+            if addr == 0x600A_4D68u64 { s.wr4d68 = value }
+            s.writes += 1u32
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<WifiTxMockState, ()>(state, |mut s: WifiTxMockState| {
+            s.ctl4ddc = 0u32; s.int_raw = 0u32; s.tx_list = 0u32; s.tx_len = 0u32
+            s.desc0 = 0u32; s.desc1 = 0u32; s.buf0 = 0u32; s.buf1 = 0u32; s.bufword0 = 0u32
+            s.r407c = 0xF000_00A5u32; s.r4c8c = 0xFFFF_FFFFu32
+            s.wr64c40 = 0u32; s.wr405c = 0u32; s.wr4060 = 0u32; s.wr4d68 = 0u32; s.writes = 0u32
+        })
+    }
+    fn get(kind: u32) -> u32 {
+        std.sync.Shared.with_mutex<WifiTxMockState, u32>(state, |mut s: WifiTxMockState| -> u32 {
+            if kind == 0u32 { return s.tx_list }
+            if kind == 1u32 { return s.tx_len }
+            if kind == 2u32 { return s.desc0 }
+            if kind == 3u32 { return s.desc1 }
+            if kind == 4u32 { return s.buf0 }
+            if kind == 5u32 { return s.buf1 }
+            if kind == 6u32 { return s.bufword0 }
+            if kind == 7u32 { return s.r407c }
+            if kind == 8u32 { return s.r4c8c }
+            if kind == 9u32 { return s.wr64c40 }
+            if kind == 10u32 { return s.wr405c }
+            if kind == 11u32 { return s.wr4060 }
+            if kind == 12u32 { return s.wr4d68 }
+            if kind == 13u32 { return s.ctl4ddc }
+            s.writes
+        })
+    }
+}
+
+test "C6 Wi-Fi TX writes slot-0 descriptor, length and payload and sees TX_DONE" {
+    provide { WifiTxMockMmio } {
+        WifiTxMock.reset()
+        let f: [u8; 30] = [0u8; 30]
+        f[0u64] = 0xB0u8
+        f[1u64] = 0x12u8
+        f[2u64] = 0x34u8
+        f[3u64] = 0x56u8
+        assert c6_wifi_tx(f[0..30u64])
+        assert WifiTxMock.get(1u32) == 34u32
+        assert WifiTxMock.get(0u32) == 0xC005_5000u32
+        assert WifiTxMock.get(2u32) == c6_wifi_tx_desc_word0(34u32)
+        assert WifiTxMock.get(3u32) == C6_WIFI_TX_BUF_BASE.to_u32()
+        assert WifiTxMock.get(4u32) == 34u32 && WifiTxMock.get(5u32) == 0u32
+        assert WifiTxMock.get(6u32) == 0x5634_12B0u32
+        let bad: [u8; 1] = [0u8; 1]
+        assert !c6_wifi_tx(bad[0..0u64])
+    }
+}
+
+test "C6 Wi-Fi MAC init waits for ready and applies the measured register masks" {
+    provide { WifiTxMockMmio } {
+        WifiTxMock.reset()
+        assert c6_wifi_mac_init()
+        assert (WifiTxMock.get(13u32) & 1u32) != 0u32
+        assert WifiTxMock.get(9u32) == 31u32
+        assert WifiTxMock.get(10u32) == 0x0706_0504u32
+        assert WifiTxMock.get(11u32) == 0x0000_0908u32
+        assert WifiTxMock.get(12u32) == 0x4013_0000u32
+        assert (WifiTxMock.get(7u32) & 0xF000_0000u32) == 0u32
+        assert (WifiTxMock.get(7u32) & 0x0001_0000u32) != 0u32
+        assert (WifiTxMock.get(7u32) & 0xFFu32) == 12u32
+        assert (WifiTxMock.get(8u32) & (1u32 << 23u32)) != 0u32
+        assert (WifiTxMock.get(8u32) & ((1u32 << 1u32) | (1u32 << 4u32) | (1u32 << 31u32))) == 0u32
+        assert WifiTxMock.get(14u32) > 0u32
+    }
+}
