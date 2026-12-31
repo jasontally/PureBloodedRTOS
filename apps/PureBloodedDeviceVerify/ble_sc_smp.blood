@@ -1,0 +1,426 @@
+/// Pure-Blood BLE LE Secure Connections SMP responder (Just Works) built from
+/// ble_sc_crypto (f4/f5/f6) and ble_sc_p256 (ECDH): pairing request/response,
+/// public key exchange, confirm/random verification, key derivation and DHKey
+/// check. The BLE connection loop wiring remains pending.
+namespace purebloodeddeviceverify
+
+pub const SMP_SC_PAIR_REQ: u8 = 0x01u8
+pub const SMP_SC_PAIR_RSP: u8 = 0x02u8
+pub const SMP_SC_CONFIRM: u8 = 0x03u8
+pub const SMP_SC_RANDOM: u8 = 0x04u8
+pub const SMP_SC_FAILED: u8 = 0x05u8
+pub const SMP_SC_PUBLIC_KEY: u8 = 0x0Cu8
+pub const SMP_SC_DHKEY_CHECK: u8 = 0x0Du8
+
+pub const SMP_SC_AUTH_SC: u8 = 0x08u8
+pub const SMP_SC_AUTH_BOND_MASK: u8 = 0x03u8
+pub const SMP_SC_IO_NO_INPUT_OUTPUT: u8 = 0x03u8
+
+pub const SMP_SC_ERR_CONFIRM_MISMATCH: u8 = 0x04u8
+pub const SMP_SC_ERR_DHKEY_CHECK_FAILED: u8 = 0x0Bu8
+pub const SMP_SC_ERR_UNSPECIFIED: u8 = 0x08u8
+pub const SMP_SC_ERR_AUTH_REQ: u8 = 0x03u8
+
+@derive(Eq, Copy, Show)
+pub enum ScSmpState { Idle, WaitPublicKey, WaitConfirm, WaitRandom, WaitDhKeyCheck, Complete, Failed }
+
+@derive(Eq)
+pub struct ScSmp {
+    pub state: ScSmpState,
+    pub io_cap: u8,
+    pub oob: u8,
+    pub auth_req: u8,
+    pub max_key: u8,
+    pub init_dist: u8,
+    pub resp_dist: u8,
+    pub priv_key: [u8; 32],
+    pub pub_key: P256Public,
+    pub peer_io_cap: u8,
+    pub peer_oob: u8,
+    pub peer_auth_req: u8,
+    pub resp_auth_req: u8,
+    pub peer_pub: P256Public,
+    pub local_nonce: [u8; 16],
+    pub peer_nonce: [u8; 16],
+    pub peer_confirm: [u8; 16],
+    pub local_confirm: [u8; 16],
+    pub dhkey: [u8; 32],
+    pub mackey: [u8; 16],
+    pub ltk: [u8; 16],
+    pub our_addr: [u8; 6],
+    pub peer_addr: [u8; 6],
+    pub our_addr_type: u8,
+    pub peer_addr_type: u8,
+    pub err: u8,
+}
+
+pub fn sc_smp_zero_pub() -> P256Public {
+    P256Public { x: [0u8; 32], y: [0u8; 32] }
+}
+
+/// Creates a responder context (Just Works; MITM/Passkey/Numeric Comparison
+/// are not implemented). The state fails closed on invalid private keys.
+pub fn sc_smp_responder(io_cap: u8, oob: u8, auth_req: u8, max_key: u8, init_dist: u8, resp_dist: u8,
+        priv_key: [u8; 32], nonce: [u8; 16], our_addr: [u8; 6], our_type: u8,
+        peer_addr: [u8; 6], peer_type: u8) -> ScSmp {
+    let s = ScSmp {
+        state: .Idle, io_cap: io_cap, oob: oob, auth_req: auth_req, max_key: max_key,
+        init_dist: init_dist, resp_dist: resp_dist, priv_key: priv_key,
+        pub_key: sc_smp_zero_pub(), peer_io_cap: 0u8, peer_oob: 0u8, peer_auth_req: 0u8,
+        resp_auth_req: 0u8, peer_pub: sc_smp_zero_pub(),
+        local_nonce: nonce, peer_nonce: [0u8; 16], peer_confirm: [0u8; 16],
+        local_confirm: [0u8; 16], dhkey: [0u8; 32], mackey: [0u8; 16], ltk: [0u8; 16],
+        our_addr: our_addr, peer_addr: peer_addr, our_addr_type: our_type, peer_addr_type: peer_type,
+        err: 0u8,
+    }
+    if (auth_req & SMP_SC_AUTH_SC) == 0u8 || max_key < 7u8 || max_key > 16u8 {
+        s.state = .Failed
+        s.err = SMP_SC_ERR_AUTH_REQ
+        return s
+    }
+    match p256_public_from_private(priv_key) {
+        Option.Some(p) => { s.pub_key = p },
+        Option.None => { s.state = .Failed; s.err = SMP_SC_ERR_UNSPECIFIED },
+    }
+    s
+}
+
+fn sc_smp_fail(mut s: ScSmp, code: u8) -> u64 {
+    s.state = .Failed
+    s.err = code
+    0u64
+}
+
+/// Processes one SMP PDU (without L2CAP header). Writes the responder's next
+/// PDU into `out` and returns its length (0 on failure/ignore). The caller
+/// sends the returned bytes over L2CAP CID 0x0006.
+pub fn sc_smp_rx(mut s: ScSmp, pdu: [u8], len: u64, mut out: [u8]) -> u64 {
+    if len < 1u64 || len > pdu.len() || out.len() < 65u64 { return 0u64 }
+    let code: u8 = pdu[0u64]
+    if code == SMP_SC_FAILED {
+        s.state = .Failed
+        s.err = if len >= 2u64 { pdu[1u64] } else { SMP_SC_ERR_UNSPECIFIED }
+        return 0u64
+    }
+    if s.state is .Failed || s.state is .Complete { return 0u64 }
+    if s.state is .Idle {
+        if code != SMP_SC_PAIR_REQ || len < 7u64 { return sc_smp_fail(mut s, SMP_SC_ERR_UNSPECIFIED) }
+        let peer_auth: u8 = pdu[3u64]
+        if (peer_auth & SMP_SC_AUTH_SC) == 0u8 { return sc_smp_fail(mut s, SMP_SC_ERR_AUTH_REQ) }
+        if pdu[4u64] < 7u8 || pdu[4u64] > 16u8 { return sc_smp_fail(mut s, SMP_SC_ERR_UNSPECIFIED) }
+        s.peer_io_cap = pdu[1u64]
+        s.peer_oob = pdu[2u64]
+        s.peer_auth_req = peer_auth
+        s.max_key = if pdu[4u64] < s.max_key { pdu[4u64] } else { s.max_key }
+        // Just Works: clear MITM/Keypress bits; bonding is the intersection of
+        // both sides' bonding bits, and SC is always set.
+        let resp_auth: u8 = (s.auth_req & peer_auth & SMP_SC_AUTH_BOND_MASK) | SMP_SC_AUTH_SC
+        s.resp_auth_req = resp_auth
+        out[0u64] = SMP_SC_PAIR_RSP
+        out[1u64] = s.io_cap
+        out[2u64] = s.oob
+        out[3u64] = resp_auth
+        out[4u64] = s.max_key
+        out[5u64] = s.init_dist
+        out[6u64] = s.resp_dist
+        s.state = .WaitPublicKey
+        return 7u64
+    }
+    if s.state is .WaitPublicKey {
+        if code != SMP_SC_PUBLIC_KEY || len != 65u64 { return sc_smp_fail(mut s, SMP_SC_ERR_UNSPECIFIED) }
+        let px: [u8; 32] = [0u8; 32]
+        let py: [u8; 32] = [0u8; 32]
+        let i: u64 = 0u64
+        while i < 32u64 {
+            px[i] = pdu[1u64 + i]
+            py[i] = pdu[33u64 + i]
+            i += 1u64
+        }
+        let peer = P256Public { x: px, y: py }
+        // Reject peer public key equal to our own (Core spec check).
+        let same_x: bool = true
+        let same_y: bool = true
+        let kx: u64 = 0u64
+        while kx < 32u64 {
+            if px[kx] != s.pub_key.x[kx] { same_x = false }
+            if py[kx] != s.pub_key.y[kx] { same_y = false }
+            kx += 1u64
+        }
+        if same_x && same_y { return sc_smp_fail(mut s, SMP_SC_ERR_AUTH_REQ) }
+        if !p256_ecdh(s.priv_key, peer, mut s.dhkey) { return sc_smp_fail(mut s, SMP_SC_ERR_UNSPECIFIED) }
+        s.peer_pub = peer
+        out[0u64] = SMP_SC_PUBLIC_KEY
+        let j: u64 = 0u64
+        while j < 32u64 {
+            out[1u64 + j] = s.pub_key.x[j]
+            out[33u64 + j] = s.pub_key.y[j]
+            j += 1u64
+        }
+        s.state = .WaitConfirm
+        return 65u64
+    }
+    if s.state is .WaitConfirm {
+        if code != SMP_SC_CONFIRM || len != 17u64 { return sc_smp_fail(mut s, SMP_SC_ERR_UNSPECIFIED) }
+        let i: u64 = 0u64
+        while i < 16u64 { s.peer_confirm[i] = pdu[1u64 + i]; i += 1u64 }
+        let c = ble_sc_f4(s.pub_key.x, s.peer_pub.x, s.local_nonce, 0u8)
+        let j: u64 = 0u64
+        while j < 16u64 { s.local_confirm[j] = c[j]; j += 1u64 }
+        out[0u64] = SMP_SC_CONFIRM
+        let k: u64 = 0u64
+        while k < 16u64 { out[1u64 + k] = s.local_confirm[k]; k += 1u64 }
+        s.state = .WaitRandom
+        return 17u64
+    }
+    if s.state is .WaitRandom {
+        if code != SMP_SC_RANDOM || len != 17u64 { return sc_smp_fail(mut s, SMP_SC_ERR_UNSPECIFIED) }
+        let i: u64 = 0u64
+        while i < 16u64 { s.peer_nonce[i] = pdu[1u64 + i]; i += 1u64 }
+        let expect = ble_sc_f4(s.peer_pub.x, s.pub_key.x, s.peer_nonce, 0u8)
+        let diff: u8 = 0u8
+        let j: u64 = 0u64
+        while j < 16u64 { diff = diff | (expect[j] ^ s.peer_confirm[j]); j += 1u64 }
+        if diff != 0u8 { return sc_smp_fail(mut s, SMP_SC_ERR_CONFIRM_MISMATCH) }
+        let f5 = ble_sc_f5(s.dhkey, s.peer_nonce, s.local_nonce, s.peer_addr_type, s.peer_addr,
+            s.our_addr_type, s.our_addr)
+        let k: u64 = 0u64
+        while k < 16u64 { s.mackey[k] = f5.mackey[k]; s.ltk[k] = f5.ltk[k]; k += 1u64 }
+        let cut: u64 = s.max_key.to_u64()
+        let cz: u64 = 0u64
+        while cz < 16u64 {
+            if cz >= cut { s.ltk[cz] = 0u8 }
+            cz += 1u64
+        }
+        out[0u64] = SMP_SC_RANDOM
+        let q: u64 = 0u64
+        while q < 16u64 { out[1u64 + q] = s.local_nonce[q]; q += 1u64 }
+        s.state = .WaitDhKeyCheck
+        return 17u64
+    }
+    if s.state is .WaitDhKeyCheck {
+        if code != SMP_SC_DHKEY_CHECK || len != 17u64 { return sc_smp_fail(mut s, SMP_SC_ERR_UNSPECIFIED) }
+        let peer_iocap: [u8; 3] = [s.peer_io_cap, s.peer_oob, s.peer_auth_req]
+        let peer_check = ble_sc_f6(s.mackey, s.peer_nonce, s.local_nonce, [0u8; 16],
+            peer_iocap, s.peer_addr_type, s.peer_addr, s.our_addr_type, s.our_addr)
+        let diff: u8 = 0u8
+        let i: u64 = 0u64
+        while i < 16u64 { diff = diff | (peer_check[i] ^ pdu[1u64 + i]); i += 1u64 }
+        if diff != 0u8 { return sc_smp_fail(mut s, SMP_SC_ERR_DHKEY_CHECK_FAILED) }
+        let own_iocap: [u8; 3] = [s.io_cap, s.oob, s.resp_auth_req]
+        let own_check = ble_sc_f6(s.mackey, s.local_nonce, s.peer_nonce, [0u8; 16],
+            own_iocap, s.our_addr_type, s.our_addr, s.peer_addr_type, s.peer_addr)
+        out[0u64] = SMP_SC_DHKEY_CHECK
+        let j: u64 = 0u64
+        while j < 16u64 { out[1u64 + j] = own_check[j]; j += 1u64 }
+        s.state = .Complete
+        return 17u64
+    }
+    0u64
+}
+
+test "LE SC SMP responder Just Works public key, confirm, random and DHKey check" {
+    let priv_a: [u8; 32] = [0xEFu8, 0xCDu8, 0xABu8, 0x89u8, 0x67u8, 0x45u8, 0x23u8, 0x01u8,
+        0x98u8, 0xBAu8, 0xDCu8, 0xFEu8, 0x10u8, 0x32u8, 0x54u8, 0x76u8,
+        0x3Cu8, 0x2Du8, 0x1Eu8, 0x0Fu8, 0x78u8, 0x69u8, 0x5Au8, 0x4Bu8,
+        0xB4u8, 0xA5u8, 0x96u8, 0x87u8, 0x0Du8, 0xF0u8, 0xADu8, 0x0Bu8]
+    let priv_b: [u8; 32] = [0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8,
+        0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8,
+        0x55u8, 0x55u8, 0x55u8, 0x55u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8,
+        0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x88u8, 0x88u8, 0x88u8, 0x08u8]
+    let na: [u8; 16] = [0xAAu8, 0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8,
+        0x08u8, 0x09u8, 0x0Au8, 0x0Bu8, 0x0Cu8, 0x0Du8, 0x0Eu8, 0x0Fu8]
+    let nb: [u8; 16] = [0xBBu8, 0x11u8, 0x12u8, 0x13u8, 0x14u8, 0x15u8, 0x16u8, 0x17u8,
+        0x18u8, 0x19u8, 0x1Au8, 0x1Bu8, 0x1Cu8, 0x1Du8, 0x1Eu8, 0x1Fu8]
+    let addr_a: [u8; 6] = [0xC1u8, 0xCFu8, 0x2Du8, 0x70u8, 0x13u8, 0xA7u8]
+    let addr_b: [u8; 6] = [0xCEu8, 0xBFu8, 0x37u8, 0x37u8, 0x12u8, 0x56u8]
+    let pub_a: P256Public = match p256_public_from_private(priv_a) {
+        Option.Some(p) => p,
+        Option.None => P256Public { x: [0u8; 32], y: [0u8; 32] },
+    }
+    let s = sc_smp_responder(3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8, priv_b, nb, addr_b, 0u8, addr_a, 0u8)
+    let out: [u8; 80] = [0u8; 80]
+    // Pairing Request: Just Works + SC, no bonding.
+    let req: [u8; 7] = [SMP_SC_PAIR_REQ, 3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8]
+    let n1 = sc_smp_rx(mut s, req[0..7u64], 7u64, mut out)
+    assert n1 == 7u64 && out[0u64] == SMP_SC_PAIR_RSP && out[3u64] == 0x08u8 && s.state is .WaitPublicKey
+    // Initiator public key -> responder public key.
+    let pk: [u8; 65] = [0u8; 65]
+    pk[0u64] = SMP_SC_PUBLIC_KEY
+    let pi: u64 = 0u64
+    while pi < 32u64 {
+        pk[1u64 + pi] = pub_a.x[pi]
+        pk[33u64 + pi] = pub_a.y[pi]
+        pi += 1u64
+    }
+    let n2 = sc_smp_rx(mut s, pk[0..65u64], 65u64, mut out)
+    assert n2 == 65u64 && out[0u64] == SMP_SC_PUBLIC_KEY && s.state is .WaitConfirm
+    let pi2: u64 = 0u64
+    while pi2 < 32u64 {
+        assert out[1u64 + pi2] == s.pub_key.x[pi2] && out[33u64 + pi2] == s.pub_key.y[pi2]
+        pi2 += 1u64
+    }
+    // Confirm exchange.
+    let ca = ble_sc_f4(pub_a.x, s.pub_key.x, na, 0u8)
+    let cf: [u8; 17] = [0u8; 17]
+    cf[0u64] = SMP_SC_CONFIRM
+    let ci: u64 = 0u64
+    while ci < 16u64 { cf[1u64 + ci] = ca[ci]; ci += 1u64 }
+    let n3 = sc_smp_rx(mut s, cf[0..17u64], 17u64, mut out)
+    let cb = ble_sc_f4(s.pub_key.x, pub_a.x, nb, 0u8)
+    assert n3 == 17u64 && out[0u64] == SMP_SC_CONFIRM && s.state is .WaitRandom
+    let cj: u64 = 0u64
+    while cj < 16u64 { assert out[1u64 + cj] == cb[cj]; cj += 1u64 }
+    // Random exchange and LTK/MacKey derivation.
+    let rnd: [u8; 17] = [0u8; 17]
+    rnd[0u64] = SMP_SC_RANDOM
+    let ri: u64 = 0u64
+    while ri < 16u64 { rnd[1u64 + ri] = na[ri]; ri += 1u64 }
+    let n4 = sc_smp_rx(mut s, rnd[0..17u64], 17u64, mut out)
+    assert n4 == 17u64 && out[0u64] == SMP_SC_RANDOM && s.state is .WaitDhKeyCheck
+    let rj: u64 = 0u64
+    while rj < 16u64 { assert out[1u64 + rj] == nb[rj]; rj += 1u64 }
+    let dh: [u8; 32] = [0u8; 32]
+    assert p256_ecdh(priv_a, s.pub_key, mut dh)
+    let f5 = ble_sc_f5(dh, na, nb, 0u8, addr_a, 0u8, addr_b)
+    let k0: u64 = 0u64
+    while k0 < 16u64 { assert s.mackey[k0] == f5.mackey[k0] && s.ltk[k0] == f5.ltk[k0]; k0 += 1u64 }
+    // Initiator DHKey check -> responder verifies and returns its own check.
+    let io_a: [u8; 3] = [3u8, 0u8, 0x08u8]
+    let ea = ble_sc_f6(f5.mackey, na, nb, [0u8; 16], io_a, 0u8, addr_a, 0u8, addr_b)
+    let dc: [u8; 17] = [0u8; 17]
+    dc[0u64] = SMP_SC_DHKEY_CHECK
+    let di: u64 = 0u64
+    while di < 16u64 { dc[1u64 + di] = ea[di]; di += 1u64 }
+    let n5 = sc_smp_rx(mut s, dc[0..17u64], 17u64, mut out)
+    assert n5 == 17u64 && out[0u64] == SMP_SC_DHKEY_CHECK && s.state is .Complete
+    let eb = ble_sc_f6(f5.mackey, nb, na, [0u8; 16], io_a, 0u8, addr_b, 0u8, addr_a)
+    let dj: u64 = 0u64
+    while dj < 16u64 { assert out[1u64 + dj] == eb[dj]; dj += 1u64 }
+}
+
+test "LE SC SMP responder rejects request without Secure Connections bit" {
+    let priv_b: [u8; 32] = [0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8,
+        0x99u8, 0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8, 0xEEu8, 0xFFu8, 0x01u8,
+        0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8,
+        0x99u8, 0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8, 0xEEu8, 0xFFu8, 0x01u8]
+    let nb: [u8; 16] = [0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8,
+        0x09u8, 0x0Au8, 0x0Bu8, 0x0Cu8, 0x0Du8, 0x0Eu8, 0x0Fu8, 0x10u8]
+    let addr_a: [u8; 6] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8]
+    let addr_b: [u8; 6] = [7u8, 8u8, 9u8, 10u8, 11u8, 12u8]
+    let s = sc_smp_responder(3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8, priv_b, nb, addr_b, 0u8, addr_a, 0u8)
+    let out: [u8; 80] = [0u8; 80]
+    let req: [u8; 7] = [SMP_SC_PAIR_REQ, 3u8, 0u8, 0x00u8, 16u8, 0u8, 0u8]
+    assert sc_smp_rx(mut s, req[0..7u64], 7u64, mut out) == 0u64
+    assert s.state is .Failed && s.err == SMP_SC_ERR_AUTH_REQ
+}
+
+priv fn sc_test_priv_b() -> [u8; 32] {
+    [0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8,
+     0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8,
+     0x55u8, 0x55u8, 0x55u8, 0x55u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8,
+     0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x88u8, 0x88u8, 0x88u8, 0x08u8]
+}
+
+priv fn sc_test_pub_a_x() -> [u8; 32] {
+    [0x2Au8, 0x61u8, 0x40u8, 0x93u8, 0xF8u8, 0x36u8, 0x41u8, 0xF0u8,
+     0xCCu8, 0x55u8, 0x62u8, 0x16u8, 0xBDu8, 0xD7u8, 0xCDu8, 0x52u8,
+     0x06u8, 0xE2u8, 0xAFu8, 0xDAu8, 0x03u8, 0x8Fu8, 0xD8u8, 0x4Eu8,
+     0x7Du8, 0xB7u8, 0x16u8, 0xA4u8, 0x2Au8, 0x3Fu8, 0x24u8, 0xAEu8]
+}
+
+priv fn sc_test_pub_a_y() -> [u8; 32] {
+    [0x77u8, 0x06u8, 0xA4u8, 0xB7u8, 0x00u8, 0xD4u8, 0xDDu8, 0x8Du8,
+     0xD7u8, 0xE2u8, 0x1Eu8, 0x16u8, 0x12u8, 0x52u8, 0x3Du8, 0x63u8,
+     0x59u8, 0x25u8, 0x17u8, 0x44u8, 0xE0u8, 0x30u8, 0xCAu8, 0x6Bu8,
+     0x57u8, 0xBEu8, 0x80u8, 0x77u8, 0x5Cu8, 0x72u8, 0x3Au8, 0xCFu8]
+}
+
+test "LE SC SMP rejects zero key, out-of-order, self/off-curve key and peer Failed" {
+    let zero_key: [u8; 32] = [0u8; 32]
+    let nonce: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8]
+    let addr_a: [u8; 6] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8]
+    let addr_b: [u8; 6] = [7u8, 8u8, 9u8, 10u8, 11u8, 12u8]
+    let out: [u8; 80] = [0u8; 80]
+    // Zero private scalar fails closed in responder construction.
+    let z = sc_smp_responder(3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8, zero_key, nonce, addr_b, 0u8, addr_a, 0u8)
+    assert z.state is .Failed && z.err == SMP_SC_ERR_UNSPECIFIED
+    // Out-of-order Confirm before Pairing Request fails closed.
+    let s1 = sc_smp_responder(3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8, sc_test_priv_b(), nonce, addr_b, 0u8, addr_a, 0u8)
+    let bad_confirm: [u8; 17] = [SMP_SC_CONFIRM, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert sc_smp_rx(mut s1, bad_confirm[0..17u64], 17u64, mut out) == 0u64
+    assert s1.state is .Failed && s1.err == SMP_SC_ERR_UNSPECIFIED
+    // Peer Pairing Failed preserves the peer error code.
+    let s2 = sc_smp_responder(3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8, sc_test_priv_b(), nonce, addr_b, 0u8, addr_a, 0u8)
+    let failed: [u8; 2] = [SMP_SC_FAILED, 0x05u8]
+    assert sc_smp_rx(mut s2, failed[0..2u64], 2u64, mut out) == 0u64 && s2.state is .Failed && s2.err == 0x05u8
+    // Peer public key equal to our own is rejected.
+    let s3 = sc_smp_responder(3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8, sc_test_priv_b(), nonce, addr_b, 0u8, addr_a, 0u8)
+    let req: [u8; 7] = [SMP_SC_PAIR_REQ, 3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8]
+    assert sc_smp_rx(mut s3, req[0..7u64], 7u64, mut out) == 7u64
+    let self_pk: [u8; 65] = [0u8; 65]
+    self_pk[0u64] = SMP_SC_PUBLIC_KEY
+    let i: u64 = 0u64
+    while i < 32u64 {
+        self_pk[1u64 + i] = s3.pub_key.x[i]
+        self_pk[33u64 + i] = s3.pub_key.y[i]
+        i += 1u64
+    }
+    assert sc_smp_rx(mut s3, self_pk[0..65u64], 65u64, mut out) == 0u64
+    assert s3.state is .Failed && s3.err == SMP_SC_ERR_AUTH_REQ
+    // Off-curve peer public key (all zeros) is rejected by p256_ecdh.
+    let s4 = sc_smp_responder(3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8, sc_test_priv_b(), nonce, addr_b, 0u8, addr_a, 0u8)
+    assert sc_smp_rx(mut s4, req[0..7u64], 7u64, mut out) == 7u64
+    let bad_pk: [u8; 65] = [0u8; 65]
+    bad_pk[0u64] = SMP_SC_PUBLIC_KEY
+    assert sc_smp_rx(mut s4, bad_pk[0..65u64], 65u64, mut out) == 0u64
+    assert s4.state is .Failed && s4.err == SMP_SC_ERR_UNSPECIFIED
+}
+
+test "LE SC SMP rejects random confirm mismatch and bad DHKey check" {
+    let na: [u8; 16] = [0xAAu8, 0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8,
+        0x08u8, 0x09u8, 0x0Au8, 0x0Bu8, 0x0Cu8, 0x0Du8, 0x0Eu8, 0x0Fu8]
+    let nb: [u8; 16] = [0xBBu8, 0x11u8, 0x12u8, 0x13u8, 0x14u8, 0x15u8, 0x16u8, 0x17u8,
+        0x18u8, 0x19u8, 0x1Au8, 0x1Bu8, 0x1Cu8, 0x1Du8, 0x1Eu8, 0x1Fu8]
+    let addr_a: [u8; 6] = [0xC1u8, 0xCFu8, 0x2Du8, 0x70u8, 0x13u8, 0xA7u8]
+    let addr_b: [u8; 6] = [0xCEu8, 0xBFu8, 0x37u8, 0x37u8, 0x12u8, 0x56u8]
+    let req: [u8; 7] = [SMP_SC_PAIR_REQ, 3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8]
+    let pk: [u8; 65] = [0u8; 65]
+    pk[0u64] = SMP_SC_PUBLIC_KEY
+    let ax: [u8; 32] = sc_test_pub_a_x()
+    let ay: [u8; 32] = sc_test_pub_a_y()
+    let i: u64 = 0u64
+    while i < 32u64 {
+        pk[1u64 + i] = ax[i]
+        pk[33u64 + i] = ay[i]
+        i += 1u64
+    }
+    let out: [u8; 80] = [0u8; 80]
+    // Confirm/random mismatch path.
+    let s1 = sc_smp_responder(3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8, sc_test_priv_b(), nb, addr_b, 0u8, addr_a, 0u8)
+    assert sc_smp_rx(mut s1, req[0..7u64], 7u64, mut out) == 7u64
+    assert sc_smp_rx(mut s1, pk[0..65u64], 65u64, mut out) == 65u64
+    let bad_confirm: [u8; 17] = [SMP_SC_CONFIRM, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8]
+    assert sc_smp_rx(mut s1, bad_confirm[0..17u64], 17u64, mut out) == 17u64
+    let rnd: [u8; 17] = [0u8; 17]
+    rnd[0u64] = SMP_SC_RANDOM
+    let j: u64 = 0u64
+    while j < 16u64 { rnd[1u64 + j] = na[j]; j += 1u64 }
+    assert sc_smp_rx(mut s1, rnd[0..17u64], 17u64, mut out) == 0u64
+    assert s1.state is .Failed && s1.err == SMP_SC_ERR_CONFIRM_MISMATCH
+    // Correct confirm/random then bad DHKey check path.
+    let s2 = sc_smp_responder(3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8, sc_test_priv_b(), nb, addr_b, 0u8, addr_a, 0u8)
+    assert sc_smp_rx(mut s2, req[0..7u64], 7u64, mut out) == 7u64
+    assert sc_smp_rx(mut s2, pk[0..65u64], 65u64, mut out) == 65u64
+    let pub_a = P256Public { x: ax, y: ay }
+    let ca = ble_sc_f4(pub_a.x, s2.pub_key.x, na, 0u8)
+    let cf: [u8; 17] = [0u8; 17]
+    cf[0u64] = SMP_SC_CONFIRM
+    let k: u64 = 0u64
+    while k < 16u64 { cf[1u64 + k] = ca[k]; k += 1u64 }
+    assert sc_smp_rx(mut s2, cf[0..17u64], 17u64, mut out) == 17u64
+    assert sc_smp_rx(mut s2, rnd[0..17u64], 17u64, mut out) == 17u64
+    let bad_dc: [u8; 17] = [0u8; 17]
+    bad_dc[0u64] = SMP_SC_DHKEY_CHECK
+    assert sc_smp_rx(mut s2, bad_dc[0..17u64], 17u64, mut out) == 0u64
+    assert s2.state is .Failed && s2.err == SMP_SC_ERR_DHKEY_CHECK_FAILED
+}
