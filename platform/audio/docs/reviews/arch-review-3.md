@@ -27,4 +27,7 @@ sum abs 79.6-79.7M. Validation: check ok, lint0, root 411 passed; target image
 unchanged 7f08ccef503ba50aa91c7d7a7109ae472fe839e277cb2c1cf529d671a81ea3d5
 (decoder not yet wired into DeviceVerify playback; stripped from image).
 Ceiling: host-tested mono sweep + synthetic stereo side-info parser test;
-stereo full PCM not exercised on a stereo asset yet.
+stereo full PCM not exercised on a stereo asset yet. Final image including the
+decoder module sha256 239b33cdfed27d0a2fba50da220fff077b67df2af5084500ed53fdfb0c63cb5f
+was flashed; 60 s gate passed; boot capture bytes=2494 shows all prior checks
+(see apps/PureBloodedDeviceVerify/docs/reviews/c6-mp3-pcm-build-evidence.txt).
