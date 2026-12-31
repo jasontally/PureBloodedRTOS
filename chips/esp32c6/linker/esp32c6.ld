@@ -1,7 +1,8 @@
 /* ESP32-C6 application linker layout for the stock ESP-IDF bootloader at 0x10000.
    Flash segment 0 starts at 0x42000020 with the 256-byte esp_app_desc_t (the
-   bootloader requires it at the first app segment); code sits at the next 64 KiB
-   MMU page (+0x20) so the bootloader sees rom_index == 2. SRAM segments are loaded
+   bootloader requires it at the first app segment); code starts at the next 64 KiB
+   MMU page after rodata (+0x20), which can be page 1 or later as rodata grows.
+   SRAM segments are loaded
    by the bootloader; the Blood startup copies .data/.tdata only when LMA != VMA.
    Ceiling: app descriptor fields are generic placeholders until the compiler can
    place a Blood global in @section(".flash.appdesc"); patch fields in the image
@@ -44,7 +45,7 @@ SECTIONS {
   } > flash
 
   .flash.text : ALIGN(4) SUBALIGN(16) {
-    ASSERT(ADDR(.flash.text) == 0x42010020, "code must start on the next 64 KiB MMU page")
+    ASSERT((ADDR(.flash.text) & 0xFFFF) == 0x20, "code must start on a 64 KiB MMU page")
     KEEP(*(.text.init))
     *(.text .text.*)
     *(.literal .literal.*)
