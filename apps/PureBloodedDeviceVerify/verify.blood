@@ -144,7 +144,7 @@ pub const REG_POINTS: u32 = 5u32
 pub const REG_TOL: u32 = 40u32
 pub const REG_COOLDOWN_FRAMES: u32 = 50u32
 pub const TITLE: str = "DEVICE VERIFY"
-pub const CHARSET: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
+pub const CHARSET: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_. "
 pub const MAX_CRED: u32 = 24u32
 pub const BLE_CODE: u32 = 482913u32
 
@@ -671,6 +671,7 @@ test "compact wifi input and ble pairing state transitions" {
     let l = layout_for(368u32, 448u32)
     let s = open_wifi(initial())
     assert s.screen is .Wifi && s.wifi_char == 0u32
+    assert CHARSET.len() == 66u64 && CHARSET.byte(65u64) == ' '
     let p_next = tile_center(l.btn_next)
     s = step(s, .Down { x: p_next.x, y: p_next.y }, l)
     s = step(s, .Up { x: p_next.x, y: p_next.y }, l)
