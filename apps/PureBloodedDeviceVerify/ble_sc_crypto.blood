@@ -1,0 +1,215 @@
+/// Pure-Blood Bluetooth LE Secure Connections crypto primitives:
+/// AES-CMAC (RFC 4493) and Core Vol 3 Part H functions f4 (confirm),
+/// f5 (MacKey/LTK), f6 (check) and g2 (numeric comparison passkey).
+/// Inputs/outputs follow NimBLE's little-endian wire byte order.
+namespace purebloodeddeviceverify
+
+priv fn sc_reverse(src: [u8], mut dst: [u8], off: u64, len: u64) -> bool {
+    if off + len > dst.len() || len > src.len() { return false }
+    let i: u64 = 0u64
+    while i < len {
+        dst[off + i] = src[len - 1u64 - i]
+        i += 1u64
+    }
+    true
+}
+
+priv fn sc_reverse16(src: [u8; 16]) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    let i: u64 = 0u64
+    while i < 16u64 { out[i] = src[15u64 - i]; i += 1u64 }
+    out
+}
+
+priv fn cmac_dbl(b: [u8; 16]) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    let carry: u8 = 0u8
+    let i: u64 = 16u64
+    while i > 0u64 {
+        i -= 1u64
+        let x: u8 = b[i]
+        out[i] = (((x.to_u32() << 1u32) | carry.to_u32()) & 0xFFu32).to_u8()
+        carry = if (x & 0x80u8) != 0u8 { 1u8 } else { 0u8 }
+    }
+    if carry != 0u8 { out[15u64] = out[15u64] ^ 0x87u8 }
+    out
+}
+
+/// AES-CMAC (RFC 4493, NIST SP 800-38B) over `msg` with 128-bit key.
+pub fn aes_cmac(key: [u8; 16], msg: [u8]) -> [u8; 16] {
+    let zero: [u8; 16] = [0u8; 16]
+    let l: [u8; 16] = aes128_encrypt(key, zero)
+    let k1: [u8; 16] = cmac_dbl(l)
+    let k2: [u8; 16] = cmac_dbl(k1)
+    let len: u64 = msg.len()
+    let n: u64 = if len == 0u64 { 1u64 } else { (len + 15u64) / 16u64 }
+    let complete: bool = len > 0u64 && (len % 16u64) == 0u64
+    let state: [u8; 16] = [0u8; 16]
+    let bi: u64 = 0u64
+    while bi < n {
+        let block: [u8; 16] = [0u8; 16]
+        let start: u64 = bi * 16u64
+        let take: u64 = if start >= len { 0u64 } else {
+            let r: u64 = len - start
+            if r > 16u64 { 16u64 } else { r }
+        }
+        let j: u64 = 0u64
+        while j < take { block[j] = msg[start + j]; j += 1u64 }
+        if bi + 1u64 == n {
+            if complete {
+                let k: u64 = 0u64
+                while k < 16u64 { block[k] = block[k] ^ k1[k]; k += 1u64 }
+            } else {
+                block[take] = 0x80u8
+                let k: u64 = 0u64
+                while k < 16u64 { block[k] = block[k] ^ k2[k]; k += 1u64 }
+            }
+        }
+        let x: [u8; 16] = [0u8; 16]
+        let q: u64 = 0u64
+        while q < 16u64 { x[q] = state[q] ^ block[q]; q += 1u64 }
+        let e: [u8; 16] = aes128_encrypt(key, x)
+        let w: u64 = 0u64
+        while w < 16u64 { state[w] = e[w]; w += 1u64 }
+        bi += 1u64
+    }
+    state
+}
+
+/// f4(U, V, X, Z): LE Secure Connections confirm value.
+pub fn ble_sc_f4(u: [u8; 32], v: [u8; 32], x: [u8; 16], z: u8) -> [u8; 16] {
+    let m: [u8; 65] = [0u8; 65]
+    let _ = sc_reverse(u[0..32u64], mut m, 0u64, 32u64)
+    let _ = sc_reverse(v[0..32u64], mut m, 32u64, 32u64)
+    m[64u64] = z
+    let key: [u8; 16] = sc_reverse16(x)
+    let out: [u8; 16] = aes_cmac(key, m[0..65u64])
+    sc_reverse16(out)
+}
+
+@derive(Eq, Copy)
+pub struct BleScF5 {
+    pub mackey: [u8; 16],
+    pub ltk: [u8; 16],
+}
+
+/// f5(W, N1, N2, A1, A2): MacKey and LTK derivation.
+pub fn ble_sc_f5(w: [u8; 32], n1: [u8; 16], n2: [u8; 16], a1t: u8, a1: [u8; 6], a2t: u8, a2: [u8; 6]) -> BleScF5 {
+    let salt: [u8; 16] = [0x6Cu8, 0x88u8, 0x83u8, 0x91u8, 0xAAu8, 0xF5u8, 0xA5u8, 0x38u8,
+        0x60u8, 0x37u8, 0x0Bu8, 0xDBu8, 0x5Au8, 0x60u8, 0x83u8, 0xBEu8]
+    let ws: [u8; 32] = [0u8; 32]
+    let _ = sc_reverse(w[0..32u64], mut ws, 0u64, 32u64)
+    let t: [u8; 16] = aes_cmac(salt, ws[0..32u64])
+    let m: [u8; 53] = [0u8; 53]
+    m[1u64] = 0x62u8
+    m[2u64] = 0x74u8
+    m[3u64] = 0x6Cu8
+    m[4u64] = 0x65u8
+    let _ = sc_reverse(n1[0..16u64], mut m, 5u64, 16u64)
+    let _ = sc_reverse(n2[0..16u64], mut m, 21u64, 16u64)
+    m[37u64] = a1t
+    let _ = sc_reverse(a1[0..6u64], mut m, 38u64, 6u64)
+    m[44u64] = a2t
+    let _ = sc_reverse(a2[0..6u64], mut m, 45u64, 6u64)
+    m[51u64] = 0x01u8
+    m[52u64] = 0x00u8
+    let mk: [u8; 16] = aes_cmac(t, m[0..53u64])
+    let mackey: [u8; 16] = sc_reverse16(mk)
+    m[0u64] = 0x01u8
+    let lt: [u8; 16] = aes_cmac(t, m[0..53u64])
+    let ltk: [u8; 16] = sc_reverse16(lt)
+    BleScF5 { mackey: mackey, ltk: ltk }
+}
+
+/// f6(W, N1, N2, R, IOcap, A1, A2): Secure Connections check value.
+pub fn ble_sc_f6(w: [u8; 16], n1: [u8; 16], n2: [u8; 16], r: [u8; 16], iocap: [u8; 3], a1t: u8, a1: [u8; 6], a2t: u8, a2: [u8; 6]) -> [u8; 16] {
+    let m: [u8; 65] = [0u8; 65]
+    let _ = sc_reverse(n1[0..16u64], mut m, 0u64, 16u64)
+    let _ = sc_reverse(n2[0..16u64], mut m, 16u64, 16u64)
+    let _ = sc_reverse(r[0..16u64], mut m, 32u64, 16u64)
+    let _ = sc_reverse(iocap[0..3u64], mut m, 48u64, 3u64)
+    m[51u64] = a1t
+    let _ = sc_reverse(a1[0..6u64], mut m, 52u64, 6u64)
+    m[58u64] = a2t
+    let _ = sc_reverse(a2[0..6u64], mut m, 59u64, 6u64)
+    let key: [u8; 16] = sc_reverse16(w)
+    let out: [u8; 16] = aes_cmac(key, m[0..65u64])
+    sc_reverse16(out)
+}
+
+/// g2(U, V, X, Y): 6-digit numeric comparison passkey.
+pub fn ble_sc_g2(u: [u8; 32], v: [u8; 32], x: [u8; 16], y: [u8; 16]) -> u32 {
+    let m: [u8; 80] = [0u8; 80]
+    let _ = sc_reverse(u[0..32u64], mut m, 0u64, 32u64)
+    let _ = sc_reverse(v[0..32u64], mut m, 32u64, 32u64)
+    let _ = sc_reverse(y[0..16u64], mut m, 64u64, 16u64)
+    let key: [u8; 16] = sc_reverse16(x)
+    let out: [u8; 16] = aes_cmac(key, m[0..80u64])
+    let v32: u32 = (out[12u64].to_u32() << 24u32) | (out[13u64].to_u32() << 16u32) |
+        (out[14u64].to_u32() << 8u32) | out[15u64].to_u32()
+    v32 % 1_000_000u32
+}
+
+test "AES-CMAC RFC 4493 vectors" {
+    let k: [u8; 16] = [0x2Bu8, 0x7Eu8, 0x15u8, 0x16u8, 0x28u8, 0xAEu8, 0xD2u8, 0xA6u8,
+        0xABu8, 0xF7u8, 0x15u8, 0x88u8, 0x09u8, 0xCFu8, 0x4Fu8, 0x3Cu8]
+    let empty: [u8; 1] = [0u8; 1]
+    let c0 = aes_cmac(k, empty[0..0u64])
+    let e0: [u8; 16] = [0xBBu8, 0x1Du8, 0x69u8, 0x29u8, 0xE9u8, 0x59u8, 0x37u8, 0x28u8,
+        0x7Fu8, 0xA3u8, 0x7Du8, 0x12u8, 0x9Bu8, 0x75u8, 0x67u8, 0x46u8]
+    let i: u64 = 0u64
+    while i < 16u64 { assert c0[i] == e0[i]; i += 1u64 }
+    let m16: [u8; 16] = [0x6Bu8, 0xC1u8, 0xBEu8, 0xE2u8, 0x2Eu8, 0x40u8, 0x9Fu8, 0x96u8,
+        0xE9u8, 0x3Du8, 0x7Eu8, 0x11u8, 0x73u8, 0x93u8, 0x17u8, 0x2Au8]
+    let c1 = aes_cmac(k, m16[0..16u64])
+    let e1: [u8; 16] = [0x07u8, 0x0Au8, 0x16u8, 0xB4u8, 0x6Bu8, 0x4Du8, 0x41u8, 0x44u8,
+        0xF7u8, 0x9Bu8, 0xDDu8, 0x9Du8, 0xD0u8, 0x4Au8, 0x28u8, 0x7Cu8]
+    let j: u64 = 0u64
+    while j < 16u64 { assert c1[j] == e1[j]; j += 1u64 }
+}
+
+test "BLE Secure Connections f4, f5, f6 and g2 vectors" {
+    let u: [u8; 32] = [0xE6u8, 0x9Du8, 0x35u8, 0x0Eu8, 0x48u8, 0x01u8, 0x03u8, 0xCCu8,
+        0xDBu8, 0xFDu8, 0xF4u8, 0xACu8, 0x11u8, 0x91u8, 0xF4u8, 0xEFu8,
+        0xB9u8, 0xA5u8, 0xF9u8, 0xE9u8, 0xA7u8, 0x83u8, 0x2Cu8, 0x5Eu8,
+        0x2Cu8, 0xBEu8, 0x97u8, 0xF2u8, 0xD2u8, 0x03u8, 0xB0u8, 0x20u8]
+    let v: [u8; 32] = [0xFDu8, 0xC5u8, 0x7Fu8, 0xF4u8, 0x49u8, 0xDDu8, 0x4Fu8, 0x6Bu8,
+        0xFBu8, 0x7Cu8, 0x9Du8, 0xF1u8, 0xC2u8, 0x9Au8, 0xCBu8, 0x59u8,
+        0x2Au8, 0xE7u8, 0xD4u8, 0xEEu8, 0xFBu8, 0xFCu8, 0x0Au8, 0x90u8,
+        0x9Au8, 0xBBu8, 0xF6u8, 0x32u8, 0x3Du8, 0x8Bu8, 0x18u8, 0x55u8]
+    let x: [u8; 16] = [0xABu8, 0xAEu8, 0x2Bu8, 0x71u8, 0xECu8, 0xB2u8, 0xFFu8, 0xFFu8,
+        0x3Eu8, 0x73u8, 0x77u8, 0xD1u8, 0x54u8, 0x84u8, 0xCBu8, 0xD5u8]
+    let y: [u8; 16] = [0xCFu8, 0xC4u8, 0x3Du8, 0xFFu8, 0xF7u8, 0x83u8, 0x65u8, 0x21u8,
+        0x6Eu8, 0x5Fu8, 0xA7u8, 0x25u8, 0xCCu8, 0xE7u8, 0xE8u8, 0xA6u8]
+    let f4 = ble_sc_f4(u, v, x, 0u8)
+    let e4: [u8; 16] = [0x2Du8, 0x87u8, 0x74u8, 0xA9u8, 0xBEu8, 0xA1u8, 0xEDu8, 0xF1u8,
+        0x1Cu8, 0xBDu8, 0xA9u8, 0x07u8, 0xF1u8, 0x16u8, 0xC9u8, 0xF2u8]
+    let i: u64 = 0u64
+    while i < 16u64 { assert f4[i] == e4[i]; i += 1u64 }
+    assert ble_sc_g2(u, v, x, y) == 938554u32
+    let w: [u8; 32] = [0x98u8, 0xA6u8, 0xBFu8, 0x73u8, 0xF3u8, 0x34u8, 0x8Du8, 0x86u8,
+        0xF1u8, 0x66u8, 0xF8u8, 0xB4u8, 0x13u8, 0x6Bu8, 0x79u8, 0x99u8,
+        0x9Bu8, 0x7Du8, 0x39u8, 0x0Au8, 0xA6u8, 0x10u8, 0x10u8, 0x34u8,
+        0x05u8, 0xADu8, 0xC8u8, 0x57u8, 0xA3u8, 0x34u8, 0x02u8, 0xECu8]
+    let n1: [u8; 16] = [0xABu8, 0xAEu8, 0x2Bu8, 0x71u8, 0xECu8, 0xB2u8, 0xFFu8, 0xFFu8,
+        0x3Eu8, 0x73u8, 0x77u8, 0xD1u8, 0x54u8, 0x84u8, 0xCBu8, 0xD5u8]
+    let n2: [u8; 16] = [0xCFu8, 0xC4u8, 0x3Du8, 0xFFu8, 0xF7u8, 0x83u8, 0x65u8, 0x21u8,
+        0x6Eu8, 0x5Fu8, 0xA7u8, 0x25u8, 0xCCu8, 0xE7u8, 0xE8u8, 0xA6u8]
+    let a1: [u8; 6] = [0xCEu8, 0xBFu8, 0x37u8, 0x37u8, 0x12u8, 0x56u8]
+    let a2: [u8; 6] = [0xC1u8, 0xCFu8, 0x2Du8, 0x70u8, 0x13u8, 0xA7u8]
+    let f5 = ble_sc_f5(w, n1, n2, 0u8, a1, 0u8, a2)
+    let emk: [u8; 16] = [0x20u8, 0x6Eu8, 0x63u8, 0xCEu8, 0x20u8, 0x6Au8, 0x3Fu8, 0xFDu8,
+        0x02u8, 0x4Au8, 0x08u8, 0xA1u8, 0x76u8, 0xF1u8, 0x65u8, 0x29u8]
+    let el: [u8; 16] = [0x38u8, 0x0Au8, 0x75u8, 0x94u8, 0xB5u8, 0x22u8, 0x05u8, 0x98u8,
+        0x23u8, 0xCDu8, 0xD7u8, 0x69u8, 0x11u8, 0x79u8, 0x86u8, 0x69u8]
+    let q: u64 = 0u64
+    while q < 16u64 { assert f5.mackey[q] == emk[q] && f5.ltk[q] == el[q]; q += 1u64 }
+    let r: [u8; 16] = [0xC8u8, 0x0Fu8, 0x2Du8, 0x0Cu8, 0xD2u8, 0x42u8, 0xDAu8, 0x08u8,
+        0x54u8, 0xBBu8, 0x53u8, 0xB4u8, 0x3Bu8, 0x34u8, 0xA3u8, 0x12u8]
+    let io: [u8; 3] = [0x02u8, 0x01u8, 0x01u8]
+    let f6 = ble_sc_f6(emk, n1, n2, r, io, 0u8, a1, 0u8, a2)
+    let e6: [u8; 16] = [0x61u8, 0x8Fu8, 0x95u8, 0xDAu8, 0x09u8, 0x0Bu8, 0x6Cu8, 0xD2u8,
+        0xC5u8, 0xE8u8, 0xD0u8, 0x9Cu8, 0x98u8, 0x73u8, 0xC4u8, 0xE3u8]
+    let z: u64 = 0u64
+    while z < 16u64 { assert f6[z] == e6[z]; z += 1u64 }
+}
