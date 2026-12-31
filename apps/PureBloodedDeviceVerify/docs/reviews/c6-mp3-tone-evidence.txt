@@ -1,0 +1,20 @@
+DeviceVerify pure-Blood MP3 PCM boot self-test and TONE playback evidence
+Image: /tmp/deviceverify.bin at 0x100000 on /dev/cu.usbmodem3101
+SHA256: bc391f562eb5998eed667be5e691d60ef30f78e9d5bf969c3ea4c16fd41ee047
+60 s reboot gate: port remained present
+Boot capture (bytes=2448, panic/WDT/backtrace absent):
+silent=1 flac_sweep=1
+loopback=1 netlink=1 ipv6=1 lowpan=1 tcp=1 dhcp=1 slaac=1 dhcp6=1 mp3=1
+mp3_pcm=1 len=46080 us=4470673
+lp_core=1 phy_init=1 status=1 flags=26269352 cal0=89 cal1=1
+bt_bb_init=1 bb2008=234881024 bb2018=370157578
+ble_mac_tx=1 ble_ll=1
+UART tap TONE tile (x=271 y=95):
+tone runs=2 ok=1 silent_restored=1
+ack tap x=271 y=95 us=5747016 draw_us=153871
+Mac microphone capture during TONE (ffmpeg avfoundation :1, 8 s 48 kHz mono):
+loud sweep window ~3.0-3.4 s; Goertzel peaks at 100 Hz (6.98e6) and 250 Hz
+(1.61e5), confirming audible sweep output from the decoded MP3 path.
+Note: verify stack raised to 64 KiB (16384 words); lower 16 KiB stack hung
+inside decoder. Boot decoder runs 4.47 s on C6 soft-float, so TONE tap takes
+~5.7 s including decode + playback + UI draw.

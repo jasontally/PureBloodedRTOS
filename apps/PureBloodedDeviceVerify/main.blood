@@ -310,35 +310,28 @@ priv fn capture_and_measure(mut samples: [i16]) -> MicMetrics needs { drivers.I2
     }
 }
 
-/// Tone test: decodes the embedded 100 Hz..16 kHz 48 kHz FLAC sweep companion with
-/// the first-party pure-Blood `flac` package and plays the PCM at volume 50
-/// with the amplifier on. Waits for NS4150B startup before playback and always
-/// restores mute + volume 0 + amplifier off before returning.
+/// Tone test: decodes the embedded 100 Hz..16 kHz 48 kHz MP3 sweep with the
+/// pure-Blood MPEG-1 Layer III decoder and plays the PCM at volume 50 with
+/// the amplifier on. Decode happens while muted; waits for NS4150B startup
+/// before playback and always restores mute + volume 0 + amplifier off.
 priv fn run_tone() -> (bool, bool) needs { bsp.Audio, drivers.I2c, drivers.I2s, runtime.Time } {
     let samples: [i16; 1020] = [0i16; 1020]
-    let unmuted = set_mute(false)
-    let volume = set_volume(50u32)
-    let amp_ok = if unmuted && volume { amp(true) } else { false }
-    let ok: bool = amp_ok
-    if amp_ok {
-        let decoded = try { Option<flac.Audio>.Some(flac.decode(sweep_flac(), 150_000u64)?) } catch {
-            flac.Error.Truncated | flac.Error.Malformed | flac.Error.ChecksumMismatch | flac.Error.Unsupported | flac.Error.OutputTooLarge | flac.Error.InvalidInput => Option<flac.Audio>.None,
-        }
-        match decoded {
-            Option.Some(au) => {
+    let ok: bool = false
+    match audio.decode_mp3_to_pcm(sweep_mp3()) {
+        Option.Some(pcm) => {
+            let unmuted = set_mute(false)
+            let volume = set_volume(50u32)
+            let amp_ok = if unmuted && volume { amp(true) } else { false }
+            ok = amp_ok
+            if amp_ok {
                 runtime.delay_ms(150u64)
-                let total_frames = au.pcm_le.len() / 2u64
+                let total_frames = pcm.len()
                 let pos: u64 = 0u64
                 while pos < total_frames && ok {
                     let n = if total_frames - pos > 510u64 { 510u64 } else { total_frames - pos }
                     let f: u64 = 0u64
                     while f < n {
-                        let idx = (pos + f) * 2u64
-                        let lo = au.pcm_le[idx].to_i32()
-                        let hi = au.pcm_le[idx + 1u64].to_i32()
-                        let raw = (hi << 8i32) | lo
-                        let signed = if raw >= 32768i32 { raw - 65536i32 } else { raw }
-                        let v = signed.to_i16()
+                        let v: i16 = pcm[pos + f]
                         samples[f * 2u64] = v
                         samples[f * 2u64 + 1u64] = v
                         f += 1u64
@@ -347,8 +340,8 @@ priv fn run_tone() -> (bool, bool) needs { bsp.Audio, drivers.I2c, drivers.I2s, 
                     pos += n
                 }
             }
-            Option.None => { ok = false }
         }
+        Option.None => { ok = false }
     }
     let amp_off = amp(false)
     let volume_zero = set_volume(0u32)
@@ -714,7 +707,7 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
 pub fn main() -> u8 {
     let cfg = purebloodedrtos.Config { number_of_cores: 1u32, enable_timers: false }
     purebloodedrtos.init(cfg)
-    let verify = purebloodedrtos.spawn("verify", 4096u32, 2u32, 0u32, 0i32, verify_task)
+    let verify = purebloodedrtos.spawn("verify", 16384u32, 2u32, 0u32, 0i32, verify_task)
     if verify == 0u32 { return 1u8 }
     purebloodedrtos.start(1000u32)
     0u8
@@ -797,6 +790,14 @@ priv fn verify_task(_arg: u32) {
             Option.None => false,
         }
         put("mp3="); put(if mp3_ok { "1" } else { "0" }); put("\r\n")
+        let pcm_l0 = runtime.now_ns()
+        let mp3_pcm_ok: bool = match audio.decode_mp3_to_pcm(sweep_mp3()) {
+            Option.Some(p) => p.len() == 46080u64 && p[1650u64] == 1i16 && p[40000u64] > -3044i16 && p[40000u64] < -3036i16,
+            Option.None => false,
+        }
+        let pcm_us: u64 = (runtime.now_ns() - pcm_l0) / 1000u64
+        put("mp3_pcm="); put(if mp3_pcm_ok { "1" } else { "0" })
+        put(" len="); put_u64(46080u64); put(" us="); put_u64(pcm_us); put("\r\n")
         // Canonical owners: esp32c6.C6_PHY_BT_FILTER_REG (0x600A0900) and
         // esp32c6.C6_PHY_RFRX_SAT_CTRL_REG (0x600A705C) in rf.blood.
         let rf_bt = soc.reg_read32(0x600A_0900u64)
