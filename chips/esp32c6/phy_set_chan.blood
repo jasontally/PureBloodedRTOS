@@ -19,6 +19,51 @@ pub struct ChanSetInput {
     pub misc: ChanMiscInput,
 }
 
+/// Builds the channel-switch input from an explicit PHY parameter image for
+/// `chan` (1..14). This mirrors the block that bb_init uses after calibration.
+pub fn c6_phy_chan_input(st: PhyParam, chan: u32) -> ChanSetInput {
+    let roots: [u16; 14] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+    let i: u64 = 0u64
+    while i < 14u64 { roots[i] = c6_phy_param_get16(st, 0x172u64 + i * 2u64); i += 1u64 }
+    ChanSetInput {
+        chan_or_freq: chan,
+        arg1: 0u8,
+        param_20: c6_phy_param_get16(st, 0x20u64).to_i16(),
+        param_51: c6_phy_param_get8(st, 0x51u64),
+        param_26: c6_phy_param_get8(st, 0x26u64),
+        param_28: c6_phy_param_get8(st, 0x28u64),
+        param_29: c6_phy_param_get8(st, 0x29u64),
+        pp_e8: c6_phy_param_get8(st, 0xE8u64),
+        pp_e9: c6_phy_param_get8(st, 0xE9u64),
+        pp_ea: c6_phy_param_get8(st, 0xEAu64),
+        pp_24: c6_phy_param_get8(st, 0x24u64).to_i8(),
+        pp_6: c6_phy_param_get8(st, 0x06u64),
+        misc: ChanMiscInput {
+            channel: chan,
+            param_121: c6_phy_param_get8(st, 0x121u64),
+            param_11f: 0i8,
+            param_11c: chan.to_u16(),
+            param_2: c6_phy_param_get8(st, 0x02u64),
+            pp_6: c6_phy_param_get8(st, 0x06u64),
+            pp_7: c6_phy_param_get8(st, 0x07u64),
+            param_8: c6_phy_param_get8(st, 0x08u64),
+            param_f7: c6_phy_param_get8(st, 0xF7u64).to_i8(),
+            param_123: c6_phy_param_get8(st, 0x123u64),
+            param_d4: c6_phy_param_get16(st, 0xD4u64),
+            param_d0: c6_phy_param_get16(st, 0xD0u64),
+            phy_18e: c6_phy_param_get16(st, 0x18Eu64),
+            phy_190: c6_phy_param_get16(st, 0x190u64),
+            phy_192: c6_phy_param_get16(st, 0x192u64),
+            phy_194: c6_phy_param_get16(st, 0x194u64),
+            param_16e: c6_phy_param_get16(st, 0x16Eu64),
+            param_170: c6_phy_param_get16(st, 0x170u64),
+            cal: [c6_phy_param_get8(st, 0xF1u64).to_i8(), c6_phy_param_get8(st, 0xF2u64).to_i8(), c6_phy_param_get8(st, 0xF3u64).to_i8()],
+            txcap6: [c6_phy_param_get8(st, 0xDCu64), c6_phy_param_get8(st, 0xDDu64), c6_phy_param_get8(st, 0xDEu64), c6_phy_param_get8(st, 0xDFu64), c6_phy_param_get8(st, 0xE0u64), c6_phy_param_get8(st, 0xE1u64)],
+            root_words: roots,
+        },
+    }
+}
+
 /// `chip_v7_set_chan(chan_or_freq, arg1)` from phy_rfpll.o: enter/exit
 /// critical are no-ops. If chan_or_freq > 2000, chan = mhz2ieee(chan_or_freq)
 /// else chan = chan_or_freq. Stores phy_param+0x11F=arg1, +0x11E=(arg1!=0),

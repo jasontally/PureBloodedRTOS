@@ -1,0 +1,14 @@
+C6 pure-Blood Wi-Fi MAC receive ring and PHY passive scan hardware evidence
+Image: /tmp/deviceverify.bin (SHA256 bf919a1c4ae0c79abea477eddc02042f7c0518676f8f542f5e76f216e9f786f1)
+flashed at 0x100000 on /dev/cu.usbmodem3101.
+60 s reboot gate: port remained present.
+Boot capture: bytes=2009, no panic/WDT/backtrace; silent=1 mp3_pcm=1 lp_core=1
+phy_init=1 status=1 flags=26269352 cal0=89 cal1=1 ble_mac_tx=1 ble_ll=1.
+Host UART touch shim: P 95 211 opened WIFI SETUP; P 272 284 triggered SCAN.
+Passive receive-only scan log (real over-air beacons/probe responses received
+by C6 MAC ring; no probe transmitted):
+  wifi scan mode=passive ok=1 backend=c6-mac-rx frames=2 channels=1 ssid_len=6 ssid=ATT357 ch=1 priv=1 scans=1
+Earlier image (4ab6a340...) same path also found NETGEAR92 and DogHouse731.
+No vendor RF/controller blob is linked; PHY bring-up, channel switch, and MAC
+RX descriptor ring are pure Blood. WiFi CONNECT (TX/auth/assoc/WPA2 and net.wifi)
+is still backend=missing.

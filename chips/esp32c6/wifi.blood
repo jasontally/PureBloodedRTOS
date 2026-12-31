@@ -1,0 +1,113 @@
+/// Pure-Blood ESP32-C6 Wi-Fi MAC receive/transmit path from the measured
+/// register facts in esp-open-radio docs/measured-behaviour.md E264 and
+/// open-phy-register-map.md section 6.5. Uses the pure-Blood PHY bring-up and
+/// channel switch; no vendor RF library is linked or called.
+namespace esp32c6
+
+pub const C6_WIFI_MAC_BASE: u64 = 0x600A_4000u64
+pub const C6_WIFI_RX_BASE_REG: u64 = C6_WIFI_MAC_BASE + 0x084u64
+pub const C6_WIFI_RX_CTRL_REG: u64 = C6_WIFI_MAC_BASE + 0x080u64
+
+/// Reserved 16 KiB SRAM window (chips/esp32c6/linker/esp32c6.ld) for the
+/// Wi-Fi receive descriptors and frame buffers.
+pub const C6_WIFI_DMA_BASE: u64 = 0x4085_2000u64
+pub const C6_WIFI_DMA_BYTES: u64 = 0x4000u64
+
+pub const C6_WIFI_RX_HEAD: u64 = 104u64
+pub const C6_WIFI_RX_BUF_BYTES: u64 = 1024u64
+pub const C6_WIFI_RX_DESC_BYTES: u64 = 12u64
+pub const C6_WIFI_RX_DESC_COUNT: u64 = 8u64
+pub const C6_WIFI_RX_DESC_BASE: u64 = C6_WIFI_DMA_BASE
+pub const C6_WIFI_RX_BUF_BASE: u64 = C6_WIFI_DMA_BASE + C6_WIFI_RX_DESC_COUNT * C6_WIFI_RX_DESC_BYTES
+pub const C6_WIFI_RX_EMPTY: u32 = 0x8000_0000u32 | 1024u32
+pub const C6_WIFI_RX_OWNED_MASK: u32 = 0xC000_0000u32
+pub const C6_WIFI_RX_STORED_SHIFT: u32 = 14u32
+pub const C6_WIFI_RX_STORED_MASK: u32 = 0x3FFFu32
+
+test "Wi-Fi receive DMA window layout stays inside its reservation" {
+    assert C6_WIFI_RX_DESC_COUNT * C6_WIFI_RX_DESC_BYTES == 96u64
+    assert C6_WIFI_RX_BUF_BASE + C6_WIFI_RX_DESC_COUNT * C6_WIFI_RX_BUF_BYTES <= C6_WIFI_DMA_BASE + C6_WIFI_DMA_BYTES
+}
+
+pub fn c6_wifi_rx_desc_addr(index: u32) -> u64 {
+    C6_WIFI_RX_DESC_BASE + index.to_u64() * C6_WIFI_RX_DESC_BYTES
+}
+
+pub fn c6_wifi_rx_buf_addr(index: u32) -> u64 {
+    C6_WIFI_RX_BUF_BASE + index.to_u64() * C6_WIFI_RX_BUF_BYTES
+}
+
+/// Installs one empty descriptor: word0 = EMPTY (owned by MAC), word1 =
+/// buffer address, word2 = next descriptor address.
+pub fn c6_wifi_rx_desc_init(index: u32) needs { soc.Mmio } {
+    let addr: u64 = c6_wifi_rx_desc_addr(index)
+    let next: u64 = c6_wifi_rx_desc_addr((index + 1u32) % C6_WIFI_RX_DESC_COUNT.to_u32())
+    soc.reg_write32(addr, C6_WIFI_RX_EMPTY)
+    soc.reg_write32(addr + 4u64, c6_wifi_rx_buf_addr(index).to_u32())
+    soc.reg_write32(addr + 8u64, next.to_u32())
+}
+
+/// Loads the receive ring and starts the MAC: RX_BASE=+0x084 then
+/// RX_CTRL=+0x080 = 0x80000001 (E264: bit 31 must be set).
+pub fn c6_wifi_rx_start() needs { soc.Mmio } {
+    let i: u32 = 0u32
+    while i < C6_WIFI_RX_DESC_COUNT.to_u32() {
+        c6_wifi_rx_desc_init(i)
+        i += 1u32
+    }
+    soc.reg_fence()
+    soc.reg_write32(C6_WIFI_RX_BASE_REG, C6_WIFI_RX_DESC_BASE.to_u32())
+    soc.reg_write32(C6_WIFI_RX_CTRL_REG, 0x8000_0001u32)
+    soc.reg_fence()
+}
+
+pub fn c6_wifi_rx_stop() needs { soc.Mmio } {
+    soc.reg_write32(C6_WIFI_RX_CTRL_REG, 0u32)
+    soc.reg_fence()
+}
+
+/// Returns the stored byte length word, 0 if no descriptor is complete.
+pub fn c6_wifi_rx_stored(word0: u32) -> u32 {
+    if (word0 & C6_WIFI_RX_OWNED_MASK) != C6_WIFI_RX_OWNED_MASK { return 0u32 }
+    (word0 >> C6_WIFI_RX_STORED_SHIFT) & C6_WIFI_RX_STORED_MASK
+}
+
+/// Reads one completed frame from the ring into `out` (without FCS) and
+/// returns its length, or 0 when none is ready. The completed descriptor holds
+/// 0xC0000400, stored length in bits 27:14, the buffer has the frame starting
+/// at byte 104 and bytes 96..97 hold the on-air length with FCS in bits 11:0.
+pub fn c6_wifi_rx_poll(mut out: [u8]) -> u64 needs { soc.Mmio } {
+    let i: u32 = 0u32
+    while i < C6_WIFI_RX_DESC_COUNT.to_u32() {
+        let daddr: u64 = c6_wifi_rx_desc_addr(i)
+        let w0: u32 = soc.reg_read32(daddr)
+        let stored: u32 = c6_wifi_rx_stored(w0)
+        if stored != 0u32 {
+            soc.reg_fence()
+            let baddr: u64 = c6_wifi_rx_buf_addr(i)
+            let lw: u32 = soc.reg_read32(baddr + 96u64)
+            let air_len: u64 = (lw & 0xFFFu32).to_u64()
+            let flen: u64 = if air_len > 4u64 { air_len - 4u64 } else { 0u64 }
+            // Measured E264 / openwifi radio_rx bound: stored length covers
+            // the 104-byte header plus payload without FCS (rounded up to 4).
+            let fits: bool = flen > 0u64 && flen <= out.len() &&
+                C6_WIFI_RX_HEAD + flen <= stored.to_u64() &&
+                stored.to_u64() <= C6_WIFI_RX_BUF_BYTES
+            if fits {
+                let k: u64 = 0u64
+                while k < flen {
+                    let addr: u64 = baddr + C6_WIFI_RX_HEAD + (k & ~3u64)
+                    let word: u32 = soc.reg_read32(addr)
+                    let shift: u32 = ((k & 3u64).to_u32()) * 8u32
+                    out[k] = ((word >> shift) & 0xFFu32).to_u8()
+                    k += 1u64
+                }
+            }
+            soc.reg_write32(daddr, C6_WIFI_RX_EMPTY)
+            soc.reg_fence()
+            if fits { return flen }
+        }
+        i += 1u32
+    }
+    0u64
+}

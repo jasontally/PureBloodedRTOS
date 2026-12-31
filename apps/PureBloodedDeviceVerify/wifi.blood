@@ -55,3 +55,82 @@ test "Wi-Fi probe request channel 6 frame and FCS match reference bytes" {
     let bad: [u8; 43] = [0u8; 43]
     assert wifi_probe_request(0u32, mut bad[0..43u64]) == 0u32
 }
+
+@derive(Eq, Copy, Show)
+pub struct WifiBss {
+    pub found: bool,
+    pub ssid_len: u32,
+    pub ssid: [u8; 32],
+    pub channel: u32,
+    pub privacy: bool,
+    pub bssid: [u8; 6],
+}
+
+pub fn wifi_bss_empty() -> WifiBss {
+    WifiBss {
+        found: false,
+        ssid_len: 0u32,
+        ssid: [0u8; 32],
+        channel: 0u32,
+        privacy: false,
+        bssid: [0u8; 6],
+    }
+}
+
+/// Parses a beacon (0x80) or probe response (0x50) management frame without
+/// FCS: reads SSID, DS channel, privacy capability bit, and BSSID.
+pub fn wifi_parse_bss(frame: [u8], len: u64) -> WifiBss {
+    let out: WifiBss = wifi_bss_empty()
+    if len < 36u64 { return out }
+    let ft: u8 = frame[0u64] & 0xFCu8
+    if ft != 0x80u8 && ft != 0x50u8 { return out }
+    out.privacy = (frame[34u64] & 0x10u8) != 0u8
+    let bi: u64 = 0u64
+    while bi < 6u64 { out.bssid[bi] = frame[16u64 + bi]; bi += 1u64 }
+    let p: u64 = 36u64
+    let saw_ssid: bool = false
+    while p + 2u64 <= len {
+        let typ: u8 = frame[p]
+        let elen: u64 = frame[p + 1u64].to_u64()
+        if p + 2u64 + elen > len { break }
+        if typ == 0u8 && !saw_ssid {
+            let sl: u64 = if elen > 32u64 { 32u64 } else { elen }
+            let k: u64 = 0u64
+            while k < sl { out.ssid[k] = frame[p + 2u64 + k]; k += 1u64 }
+            out.ssid_len = sl.to_u32()
+            saw_ssid = true
+            // Skip hidden SSIDs (zero-length) so scans keep looking for a named network.
+            out.found = sl > 0u64
+        } else if typ == 3u8 && elen == 1u64 {
+            out.channel = frame[p + 2u64].to_u64().to_u32()
+        }
+        p += 2u64 + elen
+    }
+    out
+}
+
+test "Wi-Fi beacon parser extracts SSID channel privacy and BSSID" {
+    let f: [u8; 53] = [
+        0x80u8, 0x00u8, 0x00u8, 0x00u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+        0x02u8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8, 0x99u8,
+        0xAAu8, 0xBBu8, 0x10u8, 0x00u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0x64u8, 0x00u8, 0x11u8, 0x04u8,
+        0x00u8, 0x0Au8, 'B', 'L', 'O', 'O', 'D', '-', 'C', '6', 'T', 'E',
+        0x03u8, 0x01u8, 0x06u8, 0x00u8, 0x00u8,
+    ]
+    let b = wifi_parse_bss(f[0..53u64], 53u64)
+    assert b.found && b.ssid_len == 10u32 && b.channel == 6u32 && b.privacy
+    assert b.ssid[0u64] == 'B' && b.ssid[9u64] == 'E'
+    assert b.bssid[0u64] == 0x66u8 && b.bssid[5u64] == 0xBBu8
+    let empty = wifi_parse_bss(f[0..20u64], 20u64)
+    assert !empty.found
+}
+
+@derive(Eq, Copy, Show)
+pub struct WifiScanResult {
+    pub found: bool,
+    pub bss: WifiBss,
+    pub frames: u32,
+    pub channels: u32,
+}

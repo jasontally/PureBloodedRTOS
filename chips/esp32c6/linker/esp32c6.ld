@@ -95,14 +95,16 @@ SECTIONS {
 
   . = ALIGN(16);
   __stack_top = ORIGIN(sram) + LENGTH(sram);
-  /* Reserve the top 64 KiB for the stack. Below it: 16 KiB fixed audio DMA
-     window at 0x4085_A000 (C6_AUDIO_DMA_BASE) and 16 KiB display DMA window at
-     0x4085_6000 (C6_DISPLAY_DMA_BASE in gdma.blood). */
+  /* Reserve the top 112 KiB: 64 KiB stack plus three 16 KiB fixed DMA
+     windows below it: audio at 0x4085_A000 (C6_AUDIO_DMA_BASE), display at
+     0x4085_6000 (C6_DISPLAY_DMA_BASE in gdma.blood), and Wi-Fi MAC receive
+     ring at 0x4085_2000 (C6_WIFI_DMA_BASE in wifi.blood). */
   __blood_heap_start = .;
-  __blood_heap_end = __stack_top - 96K;
+  __blood_heap_end = __stack_top - 96K - 16K;
   ASSERT(__bss_end <= __blood_heap_end, "sram overflow")
-  ASSERT(__blood_heap_end == 0x40856000, "display DMA base moved; update C6_DISPLAY_DMA_BASE")
-  ASSERT(__blood_heap_end + 16K == 0x4085A000, "audio DMA base moved; update C6_AUDIO_DMA_BASE")
+  ASSERT(__blood_heap_end == 0x40852000, "Wi-Fi DMA base moved; update C6_WIFI_DMA_BASE")
+  ASSERT(__blood_heap_end + 16K == 0x40856000, "display DMA base moved; update C6_DISPLAY_DMA_BASE")
+  ASSERT(__blood_heap_end + 32K == 0x4085A000, "audio DMA base moved; update C6_AUDIO_DMA_BASE")
 
   /DISCARD/ : {
     *(.eh_frame .eh_frame.*)

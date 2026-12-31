@@ -45,7 +45,7 @@ priv fn ble_delay_us(us: u32) {
 /// matching the BLE static-random address until efuse MAC read is ported; the
 /// checksum is only valid for this boot's local buffer. xtal 40 MHz matches the
 /// C6 board's XTAL clock source.
-priv fn full_phy_init() -> bool needs { soc.Mmio } {
+priv fn full_phy_init() -> Option<esp32c6.RegisterPhyResult> needs { soc.Mmio } {
     let _ = esp32c6.c6_systimer_init()
     let cal: [u8; 440] = [0u8; 440]
     let mac8: [u8; 8] = [0xC6u8, 0u8, 0u8, 0u8, 0u8, 0x06u8, 0u8, 0u8]
@@ -58,13 +58,50 @@ priv fn full_phy_init() -> bool needs { soc.Mmio } {
             put(" cal0="); put_u64(res.cal_data[0u64].to_u64())
             put(" cal1="); put_u64(res.cal_data[1u64].to_u64())
             put("\r\n")
-            true
+            .Some(res)
         }
         .None => {
             put("phy_init=0\r\n")
-            false
+            .None
         }
     }
+}
+
+
+/// Scans 2.4 GHz channels 1..13 with the pure-Blood C6 Wi-Fi MAC receive ring
+/// and PHY channel switch. Returns the first beacon/probe response seen and
+/// prints the result summary for host UART evidence.
+priv fn wifi_scan_c6(phy: esp32c6.PhyParam) -> WifiScanResult needs { soc.Mmio } {
+    let res = WifiScanResult { found: false, bss: wifi_bss_empty(), frames: 0u32, channels: 0u32 }
+    esp32c6.c6_phy_wifi_enable_set(true)
+    let ch: u32 = 1u32
+    while ch <= 13u32 && !res.found {
+        let inp = esp32c6.c6_phy_chan_input(phy, ch)
+        let chan_ok = esp32c6.c6_rom_chip_v7_set_chan(inp, ble_delay_us, 100_000u64)
+        res.channels += 1u32
+        if chan_ok {
+            esp32c6.c6_wifi_rx_start()
+            let frame: [u8; 1024] = [0u8; 1024]
+            let start = esp32c6.c6_systimer_now_ticks()
+            let dwell: u64 = 180u64 * 1000u64 * 16u64
+            let keep: bool = true
+            while keep && (esp32c6.c6_systimer_now_ticks() - start) < dwell {
+                let flen = esp32c6.c6_wifi_rx_poll(mut frame[0..1024u64])
+                if flen > 0u64 {
+                    res.frames += 1u32
+                    let b = wifi_parse_bss(frame[0..flen], flen)
+                    if b.found {
+                        res.found = true
+                        res.bss = b
+                        break
+                    }
+                }
+            }
+            esp32c6.c6_wifi_rx_stop()
+        }
+        ch += 1u32
+    }
+    res
 }
 
 priv fn ble_radio_prepare() -> bool needs { soc.Mmio } {
@@ -683,7 +720,7 @@ priv fn put_i32(v: i32) needs { soc.Mmio } {
     }
 }
 
-priv fn dispatch(s: State, l: VerifyLayout) -> State needs { bsp.Audio, bsp.Motion, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio, std.sys.Random } {
+priv fn dispatch(s: State, l: VerifyLayout, phy: esp32c6.PhyParam) -> State needs { bsp.Audio, bsp.Motion, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio, std.sys.Random } {
     let action: Action = s.pending
     let out: State = clear_action(s)
     match action {
@@ -756,12 +793,20 @@ priv fn dispatch(s: State, l: VerifyLayout) -> State needs { bsp.Audio, bsp.Moti
             put("\r\n")
         }
         .WifiScan => {
-            out = apply_wifi_scan(out, false)
-            let pkt: [u8; 43] = [0u8; 43]
-            let crc = wifi_probe_request(6u32, mut pkt[0..43u64])
-            put("wifi scan pdu=1 len="); put_u64(WIFI_PROBE_PACKET_LEN)
-            put(" ch=6 crc="); put_u64(crc.to_u64())
-            put(" ok=0 backend=missing scans="); put_u64(out.wifi_scans.to_u64())
+            // Passive receive-only scan: no probe request is transmitted yet.
+            let ws = wifi_scan_c6(phy)
+            out = apply_wifi_scan(out, ws.found)
+            put("wifi scan mode=passive ok="); put(if ws.found { "1" } else { "0" })
+            put(" backend="); put(if ws.found { "c6-mac-rx" } else { "c6-mac-no-bss" })
+            put(" frames="); put_u64(ws.frames.to_u64())
+            put(" channels="); put_u64(ws.channels.to_u64())
+            put(" ssid_len="); put_u64(ws.bss.ssid_len.to_u64())
+            put(" ssid=")
+            let si: u64 = 0u64
+            while si < ws.bss.ssid_len.to_u64() { put_ascii(ws.bss.ssid[si..si+1u64], 1u64); si += 1u64 }
+            put(" ch="); put_u64(ws.bss.channel.to_u64())
+            put(" priv="); put(if ws.bss.privacy { "1" } else { "0" })
+            put(" scans="); put_u64(out.wifi_scans.to_u64())
             put("\r\n")
         }
         .WifiConnect => {
@@ -922,7 +967,7 @@ priv fn screen_code(s: Screen) -> u64 {
 /// real touch, redraws if needed, and prints an ack with latency in microseconds
 /// from the first command byte to ack (`us`) and the display draw portion
 /// (`draw_us`).
-priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: VerifyLayout) -> State needs { bsp.Audio, bsp.Motion, bsp.Display, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio, std.sys.Random } {
+priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: VerifyLayout, phy: esp32c6.PhyParam) -> State needs { bsp.Audio, bsp.Motion, bsp.Display, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio, std.sys.Random } {
     let cmd = parse_uart_command(line, len)
     let st: State = s
     let t0: u64 = if rx_t0 == 0u64 { runtime.now_ns() } else { rx_t0 }
@@ -966,12 +1011,12 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
             InputEvent.Up { x: cmd.x, y: cmd.y }
         }
         out = step(out, input, l)
-        out = dispatch(out, l)
+        out = dispatch(out, l, phy)
     } else {
         out = step(out, InputEvent.Down { x: cmd.x, y: cmd.y }, l)
-        out = dispatch(out, l)
+        out = dispatch(out, l, phy)
         out = step(out, InputEvent.Up { x: cmd.x, y: cmd.y }, l)
-        out = dispatch(out, l)
+        out = dispatch(out, l, phy)
     }
     let draw_us: u64 = 0u64
     if out.dirty {
@@ -1041,10 +1086,10 @@ priv fn verify_task(_arg: u32) {
         let tp = tile_center(l.touch)
         st = step(st, .Down { x: mp.x, y: mp.y }, l)
         st = step(st, .Up { x: mp.x, y: mp.y }, l)
-        st = dispatch(st, l)
+        st = dispatch(st, l, esp32c6.phy_param_default())
         st = step(st, .Down { x: tp.x, y: tp.y }, l)
         st = step(st, .Up { x: tp.x, y: tp.y }, l)
-        st = dispatch(st, l)
+        st = dispatch(st, l, esp32c6.phy_param_default())
         let _ = safe_draw(l, st)
         put("sim_mic peak="); put_u64(st.mic_peak.to_u64())
         put(" nonzero="); put_u64(st.mic_nonzero.to_u64())
@@ -1111,7 +1156,14 @@ priv fn verify_task(_arg: u32) {
         // baseband v2 init; readbacks prove the PHY/BB writes are no longer
         // masked.
         esp32c6.c6_modem_phy_enable()
-        let _phy_ok = full_phy_init()
+        let phy_init = full_phy_init()
+        let phy_state = match phy_init {
+            Option.Some(res) => res.state,
+            Option.None => {
+                put("phy_fallback=1\r\n")
+                esp32c6.phy_param_default()
+            },
+        }
         esp32c6.c6_bt_bb_v2_init()
         let bb2008 = soc.reg_read32(0x600A_2008u64)
         let bb2018 = soc.reg_read32(0x600A_2018u64)
@@ -1149,7 +1201,7 @@ priv fn verify_task(_arg: u32) {
                         bsp.TouchPhase.Up => InputEvent.Up { x: ev.point.x, y: ev.point.y }
                     }
                     st = step(st, input, l)
-                    st = dispatch(st, l)
+                    st = dispatch(st, l, phy_state)
                 }
                 Option.None => ()
             }
@@ -1163,7 +1215,7 @@ priv fn verify_task(_arg: u32) {
                             if discarding {
                                 discarding = false
                             } else if line_len > 0u64 {
-                                st = handle_uart_command(line[0..line_len], line_len, rx_t0, st, l)
+                                st = handle_uart_command(line[0..line_len], line_len, rx_t0, st, l, phy_state)
                             }
                             line_len = 0u64
                             rx_t0 = 0u64

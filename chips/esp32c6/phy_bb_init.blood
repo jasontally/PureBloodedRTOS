@@ -257,44 +257,7 @@ pub fn c6_phy_bb_init(move st_in: PhyParam, delay_us: fn(u32) -> (), max_polls: 
     // Vendor phy_reg_init takes no arguments and reads phy_param+0x120/+0x121
     // itself (phy_init.o .iram1: lbu 288/289 of phy_param); pass current state.
     let _ = c6_phy_reg_init(c6_phy_param_get8(st, 0x121u64), c6_phy_param_get8(st, 0x120u64))
-    let roots = bb_get14u16(st, 0x172u64)
-    let chan_inp = ChanSetInput {
-        chan_or_freq: 11u32,
-        arg1: 0u8,
-        param_20: c6_phy_param_get16(st, 0x20u64).to_i16(),
-        param_51: c6_phy_param_get8(st, 0x51u64),
-        param_26: c6_phy_param_get8(st, 0x26u64),
-        param_28: c6_phy_param_get8(st, 0x28u64),
-        param_29: c6_phy_param_get8(st, 0x29u64),
-        pp_e8: c6_phy_param_get8(st, 0xE8u64),
-        pp_e9: c6_phy_param_get8(st, 0xE9u64),
-        pp_ea: c6_phy_param_get8(st, 0xEAu64),
-        pp_24: c6_phy_param_get8(st, 0x24u64).to_i8(),
-        pp_6: c6_phy_param_get8(st, 0x06u64),
-        misc: ChanMiscInput {
-            channel: 11u32,
-            param_121: c6_phy_param_get8(st, 0x121u64),
-            param_11f: 0i8,
-            param_11c: 11u16,
-            param_2: c6_phy_param_get8(st, 0x02u64),
-            pp_6: c6_phy_param_get8(st, 0x06u64),
-            pp_7: c6_phy_param_get8(st, 0x07u64),
-            param_8: c6_phy_param_get8(st, 0x08u64),
-            param_f7: c6_phy_param_get8(st, 0xF7u64).to_i8(),
-            param_123: c6_phy_param_get8(st, 0x123u64),
-            param_d4: c6_phy_param_get16(st, 0xD4u64),
-            param_d0: c6_phy_param_get16(st, 0xD0u64),
-            phy_18e: c6_phy_param_get16(st, 0x18Eu64),
-            phy_190: c6_phy_param_get16(st, 0x190u64),
-            phy_192: c6_phy_param_get16(st, 0x192u64),
-            phy_194: c6_phy_param_get16(st, 0x194u64),
-            param_16e: c6_phy_param_get16(st, 0x16Eu64),
-            param_170: c6_phy_param_get16(st, 0x170u64),
-            cal: [c6_phy_param_get8(st, 0xF1u64).to_i8(), c6_phy_param_get8(st, 0xF2u64).to_i8(), c6_phy_param_get8(st, 0xF3u64).to_i8()],
-            txcap6: bb_get6(st, 0xDCu64),
-            root_words: roots,
-        },
-    }
+    let chan_inp = c6_phy_chan_input(st, 11u32)
     if !c6_rom_chip_v7_set_chan(chan_inp, delay_us, max_polls) { return .None }
     c6_phy_param_set16(mut st, 0x11Cu64, 11u16)
     c6_phy_param_set8(mut st, 0x11Eu64, 0u8)
