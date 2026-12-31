@@ -41,7 +41,7 @@ priv fn ble_delay_us(us: u32) {
 
 /// Full libphy PHY bring-up: zero calibration data with mode 1 falls through
 /// to the full calibration + backup path on first boot. mac8 is a placeholder
-/// matching the BLE public address until efuse MAC read is ported; the
+/// matching the BLE static-random address until efuse MAC read is ported; the
 /// checksum is only valid for this boot's local buffer. xtal 40 MHz matches the
 /// C6 board's XTAL clock source.
 priv fn full_phy_init() -> bool needs { soc.Mmio } {
@@ -72,8 +72,7 @@ priv fn ble_radio_prepare() -> bool needs { soc.Mmio } {
     esp32c6.c6_bt_modem_clock_enable()
     esp32c6.c6_bt_reset_baseband()
     esp32c6.c6_bt_reset_mac()
-    esp32c6.c6_btbb_enable_four_writes()
-    if !esp32c6.c6_rfpll_set_freq(0xF962u32, 1u32, 0i32, 1u32, ble_delay_us, 100u64) { return false }
+    esp32c6.c6_bt_bb_v2_init()
     esp32c6.c6_ble_radio_init(BLE_TX_BUF_ADDR, BLE_RX_BUF_ADDR, 0x0Du32)
 }
 
@@ -181,7 +180,7 @@ priv fn ble_try_connectable() -> bool needs { soc.Mmio } {
         access_addr: 0u32, crc_init: [0u8; 3], win_size: 0u8, win_offset: 0u16,
         interval: 0u16, latency: 0u16, timeout: 0u16, chmap: [0u8; 5], hop: 0u8, sca: 0u8,
     }
-    while events < 200u32 && !found {
+    while events < 1200u32 && !found {
         let ch: u32 = 37u32
         while ch < 40u32 && !found {
             let r = esp32c6.c6_ble_adv_listen(ch, BLE_TX_BUF_ADDR, BLE_RX_BUF_ADDR, 200_000u64, 20_000u64)
