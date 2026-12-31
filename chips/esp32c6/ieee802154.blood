@@ -1,0 +1,412 @@
+/// Pure-Blood ESP32-C6 IEEE 802.15.4 radio/MAC driver. Uses the on-chip
+/// 802.15.4 MAC registers (base 0x600A3000, IDF C6 soc/ieee802154_reg.h and
+/// soc/ieee802154_struct.h) and the pure-Blood PHY/BT baseband bring-up.
+/// Polling event loop; no interrupts, no vendor binary. The caller must run
+/// full PHY calibration first (as for BLE) and then call c6_zb_radio_init.
+namespace esp32c6
+
+pub const C6_ZB_BASE: u64 = 0x600A_3000u64
+pub const C6_ZB_CMD_REG: u64 = C6_ZB_BASE + 0x00u64
+pub const C6_ZB_CONF_REG: u64 = C6_ZB_BASE + 0x04u64
+pub const C6_ZB_SHORT_ADDR_REG: u64 = C6_ZB_BASE + 0x08u64
+pub const C6_ZB_PAN_ID_REG: u64 = C6_ZB_BASE + 0x0Cu64
+pub const C6_ZB_EXT_ADDR0_REG: u64 = C6_ZB_BASE + 0x10u64
+pub const C6_ZB_EXT_ADDR1_REG: u64 = C6_ZB_BASE + 0x14u64
+pub const C6_ZB_CHANNEL_REG: u64 = C6_ZB_BASE + 0x48u64
+pub const C6_ZB_TX_POWER_REG: u64 = C6_ZB_BASE + 0x4Cu64
+pub const C6_ZB_ED_DURATION_REG: u64 = C6_ZB_BASE + 0x50u64
+pub const C6_ZB_ED_CFG_REG: u64 = C6_ZB_BASE + 0x54u64
+pub const C6_ZB_ACK_TIMEOUT_REG: u64 = C6_ZB_BASE + 0x5Cu64
+pub const C6_ZB_EVENT_EN_REG: u64 = C6_ZB_BASE + 0x60u64
+pub const C6_ZB_EVENT_STATUS_REG: u64 = C6_ZB_BASE + 0x64u64
+pub const C6_ZB_RX_ABORT_EN_REG: u64 = C6_ZB_BASE + 0x68u64
+pub const C6_ZB_PTI_REG: u64 = C6_ZB_BASE + 0x70u64
+pub const C6_ZB_TX_ABORT_EN_REG: u64 = C6_ZB_BASE + 0x78u64
+pub const C6_ZB_RX_STATUS_REG: u64 = C6_ZB_BASE + 0x80u64
+pub const C6_ZB_TX_STATUS_REG: u64 = C6_ZB_BASE + 0x84u64
+pub const C6_ZB_RX_LENGTH_REG: u64 = C6_ZB_BASE + 0xA4u64
+pub const C6_ZB_DMA_TX_ADDR_REG: u64 = C6_ZB_BASE + 0xD0u64
+pub const C6_ZB_DMA_RX_ADDR_REG: u64 = C6_ZB_BASE + 0xE0u64
+pub const C6_ZB_DMA_RX_CFG_REG: u64 = C6_ZB_BASE + 0xE4u64
+pub const C6_ZB_DMA_TX_CFG_REG: u64 = C6_ZB_BASE + 0xD4u64
+
+/// Fixed internal-SRAM windows inside the reserved Wi-Fi DMA area, above the
+/// Wi-Fi TX descriptor/buffer (+0x3000..~+0x3700) and below the 16 KiB end.
+pub const C6_ZB_DMA_BASE: u64 = C6_WIFI_DMA_BASE + 0x3800u64
+pub const C6_ZB_DMA_BYTES: u64 = 0x800u64
+pub const C6_ZB_TX_BUF: u64 = C6_ZB_DMA_BASE
+pub const C6_ZB_RX_BUF: u64 = C6_ZB_DMA_BASE + 0x100u64
+pub const C6_ZB_TX_BUF_BYTES: u64 = 0x100u64
+pub const C6_ZB_RX_BUF_BYTES: u64 = 0x100u64
+/// IEEE 802.15.4 PSDU limit excluding the 2-byte FCS (PHR max 127).
+pub const C6_ZB_MAX_PSDU: u64 = 125u64
+
+pub const C6_ZB_CMD_TX_START: u32 = 0x41u32
+pub const C6_ZB_CMD_RX_START: u32 = 0x42u32
+pub const C6_ZB_CMD_CCA_TX_START: u32 = 0x43u32
+pub const C6_ZB_CMD_ED_START: u32 = 0x44u32
+pub const C6_ZB_CMD_STOP: u32 = 0x45u32
+
+pub const C6_ZB_EVENT_TX_DONE: u32 = 1u32 << 0u32
+pub const C6_ZB_EVENT_RX_DONE: u32 = 1u32 << 1u32
+pub const C6_ZB_EVENT_ACK_TX_DONE: u32 = 1u32 << 2u32
+pub const C6_ZB_EVENT_ACK_RX_DONE: u32 = 1u32 << 3u32
+pub const C6_ZB_EVENT_RX_ABORT: u32 = 1u32 << 4u32
+pub const C6_ZB_EVENT_TX_ABORT: u32 = 1u32 << 5u32
+pub const C6_ZB_EVENT_ED_DONE: u32 = 1u32 << 6u32
+pub const C6_ZB_EVENT_TX_SFD_DONE: u32 = 1u32 << 11u32
+pub const C6_ZB_EVENT_RX_SFD_DONE: u32 = 1u32 << 12u32
+pub const C6_ZB_EVENT_ALL: u32 = 0x1FFFu32
+
+/// CFG bits from IDF C6 ieee802154_struct.h conf.
+pub const C6_ZB_CONF_AUTO_ACK_TX: u32 = 1u32 << 0u32
+pub const C6_ZB_CONF_AUTO_ENHACK: u32 = 1u32 << 1u32
+pub const C6_ZB_CONF_AUTO_ACK_RX: u32 = 1u32 << 3u32
+pub const C6_ZB_CONF_COORDINATOR: u32 = 1u32 << 6u32
+pub const C6_ZB_CONF_PROMISCUOUS: u32 = 1u32 << 7u32
+pub const C6_ZB_CONF_VERSION_FILTER_DIS: u32 = 1u32 << 11u32
+/// Coexistence arbitration delay field bits 23:16. Hardware rejects ED/TX
+/// with RX_ABORT_BY_ED_COEX_REJECT / TX_ABORT_BY_TX_COEX_BREAK when zero;
+/// 8 matches IDF coex setup and was measured on C6.
+pub const C6_ZB_CONF_COEX_ARB_DELAY_SHIFT: u32 = 16u32
+pub const C6_ZB_COEX_ARB_DELAY: u32 = 8u32
+pub const C6_ZB_CONF_FILTER_ENHANCE_DIS: u32 = 1u32 << 14u32
+pub const C6_ZB_CONF_MULTIPAN0: u32 = 1u32 << 28u32
+/// ED_CFG sample mode = average (bit13) and CCA mode 1 (bits15:14 = 01).
+pub const C6_ZB_ED_SAMPLE_AVG: u32 = 1u32 << 13u32
+pub const C6_ZB_CCA_MODE_1: u32 = 1u32 << 14u32
+/// FCF ACK-request bit (bit 5) in the first PSDU byte.
+pub const C6_ZB_FCF_ACK_REQUEST: u8 = 0x20u8
+/// COEX_PTI value with software/external coexistence disabled (PTI=3,
+/// HW_ACK_PTI=3, IDF ieee802154_ll_disable_coex); conf coex_arb_delay=8 is
+/// still required for the MAC arbiter to grant ED/TX on C6.
+pub const C6_ZB_PTI_DISABLED: u32 = 0x33u32
+/// ED_CFG bits 7:0: signed 8-bit CCA energy-detect threshold in dBm. The IDF
+/// Kconfig default -75 dBm encodes as two's-complement byte 0xB5.
+pub const C6_ZB_ED_CCA_THRESHOLD: u32 = 0xB5u32
+
+@derive(Eq, Copy, Show)
+pub struct C6ZbRx {
+    pub len: u64,
+    pub rssi: i8,
+    pub lqi: u8,
+}
+
+test "802.15.4 channel map, PHR lengths and DMA placement" {
+    assert c6_zb_channel_to_freq(11u8) == .Some(3u8)
+    assert c6_zb_channel_to_freq(15u8) == .Some(23u8)
+    assert c6_zb_channel_to_freq(26u8) == .Some(78u8)
+    assert c6_zb_channel_to_freq(10u8) is .None
+    assert c6_zb_channel_to_freq(27u8) is .None
+    assert c6_zb_tx_phr(0u64) == 0u8 && c6_zb_tx_phr(5u64) == 7u8
+    assert c6_zb_tx_phr(125u64) == 127u8 && c6_zb_tx_phr(126u64) == 0u8
+    assert c6_zb_rx_psdu_len(0u8) == 0u64 && c6_zb_rx_psdu_len(2u8) == 0u64
+    assert c6_zb_rx_psdu_len(5u8) == 3u64 && c6_zb_rx_psdu_len(127u8) == 125u64
+    assert c6_zb_conf_bits(true) == 0x1008_008Bu32
+    assert c6_zb_conf_bits(false) == 0x1008_000Bu32
+    assert c6_zb_frame_requires_ack([0x21u8, 0u8, 0u8])
+    assert !c6_zb_frame_requires_ack([0x01u8, 0u8, 0u8])
+    assert !c6_zb_frame_requires_ack([0u8])
+    assert C6_ZB_TX_BUF + C6_ZB_TX_BUF_BYTES <= C6_ZB_RX_BUF
+    assert C6_ZB_RX_BUF + C6_ZB_RX_BUF_BYTES <= C6_ZB_DMA_BASE + C6_ZB_DMA_BYTES
+    assert C6_ZB_RX_BUF + C6_ZB_RX_BUF_BYTES <= C6_WIFI_DMA_BASE + C6_WIFI_DMA_BYTES
+    assert C6_ZB_TX_BUF >= C6_WIFI_TX_BUF_BASE + 8u64 + C6_WIFI_TX_MAX_FRAME
+}
+
+@derive(Eq, Copy, Show)
+pub enum C6ZbTxAction { Continue, Done, Failed }
+
+/// Pure TX event-machine step: TX_ABORT fails; TX_DONE completes broadcast
+/// frames, or with ACK-request waits for ACK_RX_DONE (RX_ABORT fails).
+pub fn c6_zb_tx_poll_action(ev: u32, ack_req: bool, tx_done: bool) -> C6ZbTxAction {
+    if (ev & C6_ZB_EVENT_TX_ABORT) != 0u32 { return .Failed }
+    if (ev & C6_ZB_EVENT_TX_DONE) != 0u32 && !ack_req { return .Done }
+    let sent: bool = tx_done || (ev & C6_ZB_EVENT_TX_DONE) != 0u32
+    if sent {
+        if (ev & C6_ZB_EVENT_ACK_RX_DONE) != 0u32 { return .Done }
+        if (ev & C6_ZB_EVENT_RX_ABORT) != 0u32 { return .Failed }
+    }
+    .Continue
+}
+
+/// Signed raw ED RSSI byte from ED_CFG bits 23:16 (zero compensation).
+pub fn c6_zb_ed_rssi(cfg: u32) -> i8 {
+    ((cfg >> 16u32) & 0xFFu32).to_u8().to_i8()
+}
+
+/// Packs [PHR][PSDU][2 zero FCS bytes] into the 32 little-endian DMA words
+/// expected by the 802.15.4 MAC TX engine.
+pub fn c6_zb_pack_tx_words(psdu: [u8], mut words: [u32]) -> bool {
+    if words.len() < 32u64 { return false }
+    let phr: u8 = c6_zb_tx_phr(psdu.len())
+    if phr == 0u8 { return false }
+    let buf: [u8; 128] = [0u8; 128]
+    buf[0u64] = phr
+    let i: u64 = 0u64
+    while i < psdu.len() {
+        buf[1u64 + i] = psdu[i]
+        i += 1u64
+    }
+    let w: u64 = 0u64
+    while w < 32u64 {
+        let o: u64 = w * 4u64
+        words[w] = buf[o].to_u32() | (buf[o + 1u64].to_u32() << 8u32) |
+            (buf[o + 2u64].to_u32() << 16u32) | (buf[o + 3u64].to_u32() << 24u32)
+        w += 1u64
+    }
+    true
+}
+
+/// Parses the 32 RX DMA words: byte 0 = PSDU length including FCS, PSDU
+/// bytes without FCS, then RSSI and LQI in the FCS slots. Malformed/short
+/// frames or a frame larger than `out` return None.
+pub fn c6_zb_parse_rx_words(words: [u32], mut out: [u8]) -> Option<C6ZbRx> {
+    if words.len() < 32u64 { return .None }
+    let buf: [u8; 128] = [0u8; 128]
+    let w: u64 = 0u64
+    while w < 32u64 {
+        let word: u32 = words[w]
+        let o: u64 = w * 4u64
+        buf[o] = (word & 0xFFu32).to_u8()
+        buf[o + 1u64] = ((word >> 8u32) & 0xFFu32).to_u8()
+        buf[o + 2u64] = ((word >> 16u32) & 0xFFu32).to_u8()
+        buf[o + 3u64] = ((word >> 24u32) & 0xFFu32).to_u8()
+        w += 1u64
+    }
+    let raw: u8 = buf[0u64] & 0x7Fu8
+    let plen: u64 = c6_zb_rx_psdu_len(raw)
+    if plen == 0u64 || plen > out.len() { return .None }
+    let i: u64 = 0u64
+    while i < plen {
+        out[i] = buf[1u64 + i]
+        i += 1u64
+    }
+    .Some(C6ZbRx {
+        len: plen,
+        rssi: buf[plen + 1u64].to_i8(),
+        lqi: buf[plen + 2u64],
+    })
+}
+
+test "802.15.4 TX word packing, RX parse, TX events and ED RSSI" {
+    let psdu: [u8; 3] = [0x21u8, 0x00u8, 0xAAu8]
+    let words: [u32; 32] = [0u32; 32]
+    assert c6_zb_pack_tx_words(psdu[0..3u64], mut words[0..32u64])
+    assert words[0u64] == 0xAA00_2105u32
+    assert words[1u64] == 0u32
+    let short_words: [u32; 4] = [0u32; 4]
+    assert !c6_zb_pack_tx_words(psdu[0..3u64], mut short_words[0..4u64])
+    let long: [u8; 126] = [0u8; 126]
+    assert !c6_zb_pack_tx_words(long[0..126u64], mut words[0..32u64])
+    let rxw: [u32; 32] = [0u32; 32]
+    rxw[0u64] = 0xAA00_0105u32
+    rxw[1u64] = 0x0000_E09Cu32
+    let out: [u8; 8] = [0u8; 8]
+    let rx = c6_zb_parse_rx_words(rxw[0..32u64], mut out[0..8u64]) ?? return
+    assert rx.len == 3u64 && rx.rssi == (-100i8) && rx.lqi == 0xE0u8
+    assert out[0u64] == 0x01u8 && out[1u64] == 0x00u8 && out[2u64] == 0xAAu8
+    let small: [u8; 2] = [0u8; 2]
+    assert c6_zb_parse_rx_words(rxw[0..32u64], mut small[0..2u64]) is .None
+    let bad: [u32; 32] = [0u32; 32]
+    bad[0u64] = 2u32
+    let out2: [u8; 8] = [0u8; 8]
+    assert c6_zb_parse_rx_words(bad[0..32u64], mut out2[0..8u64]) is .None
+    assert c6_zb_parse_rx_words(bad[0..31u64], mut out2[0..8u64]) is .None
+    assert c6_zb_tx_poll_action(C6_ZB_EVENT_TX_DONE, false, false) is .Done
+    assert c6_zb_tx_poll_action(C6_ZB_EVENT_TX_DONE, true, false) is .Continue
+    assert c6_zb_tx_poll_action(C6_ZB_EVENT_ACK_RX_DONE, true, true) is .Done
+    assert c6_zb_tx_poll_action(C6_ZB_EVENT_TX_DONE | C6_ZB_EVENT_ACK_RX_DONE, true, false) is .Done
+    assert c6_zb_tx_poll_action(C6_ZB_EVENT_RX_ABORT, true, true) is .Failed
+    assert c6_zb_tx_poll_action(C6_ZB_EVENT_TX_ABORT, false, false) is .Failed
+    assert c6_zb_tx_poll_action(0u32, false, false) is .Continue
+    assert c6_zb_ed_rssi(0x0098_0000u32) == (-104i8)
+    assert c6_zb_ed_rssi(0x0001_0000u32) == 1i8
+    assert C6_ZB_ED_CCA_THRESHOLD == 0xB5u32
+}
+
+/// Maps a 2.4 GHz IEEE 802.15.4 channel (11..26) to the MAC CHANNEL register
+/// frequency field: (channel - 11) * 5 + 3.
+pub fn c6_zb_channel_to_freq(channel: u8) -> Option<u8> {
+    if channel < 11u8 || channel > 26u8 { return .None }
+    .Some(((channel.to_u32() - 11u32) * 5u32 + 3u32).to_u8())
+}
+
+/// PHR byte written before the PSDU: PSDU length plus 2-byte FCS, max 127.
+pub fn c6_zb_tx_phr(psdu_len: u64) -> u8 {
+    if psdu_len == 0u64 || psdu_len > C6_ZB_MAX_PSDU { return 0u8 }
+    (psdu_len + 2u64).to_u8()
+}
+
+/// PSDU length (without FCS) from the first RX buffer byte, which holds the
+/// PSDU length including FCS (max 127).
+pub fn c6_zb_rx_psdu_len(raw_len: u8) -> u64 {
+    let n: u64 = (raw_len & 0x7Fu8).to_u64()
+    if n <= 2u64 { return 0u64 }
+    n - 2u64
+}
+
+/// Fixed MAC CONF value: hardware auto-ACK/enhanced-ACK, coexistence
+/// arbitration delay 8, multipan interface 0, and optional promiscuous mode.
+pub fn c6_zb_conf_bits(promiscuous: bool) -> u32 {
+    C6_ZB_CONF_AUTO_ACK_TX | C6_ZB_CONF_AUTO_ENHACK | C6_ZB_CONF_AUTO_ACK_RX |
+        (C6_ZB_COEX_ARB_DELAY << C6_ZB_CONF_COEX_ARB_DELAY_SHIFT) | C6_ZB_CONF_MULTIPAN0 |
+        (if promiscuous { C6_ZB_CONF_PROMISCUOUS } else { 0u32 })
+}
+
+pub fn c6_zb_frame_requires_ack(psdu: [u8]) -> bool {
+    psdu.len() > 0u64 && (psdu[0] & C6_ZB_FCF_ACK_REQUEST) != 0u8
+}
+
+priv fn c6_zb_read_word(addr: u64) -> u32 needs { soc.Mmio } {
+    soc.reg_read32(addr)
+}
+
+/// Writes [PHR][PSDU][2 zero FCS placeholders] into the fixed TX window.
+pub fn c6_zb_write_tx_buffer(psdu: [u8]) -> bool needs { soc.Mmio } {
+    let words: [u32; 32] = [0u32; 32]
+    if !c6_zb_pack_tx_words(psdu, mut words[0..32u64]) { return false }
+    let w: u64 = 0u64
+    while w < 32u64 {
+        soc.reg_write32(C6_ZB_TX_BUF + w * 4u64, words[w])
+        w += 1u64
+    }
+    true
+}
+
+/// Copies one completed RX frame from the fixed RX window into `out` (PSDU
+/// without FCS), returning its length plus raw RSSI/LQI appended by the MAC.
+/// RSSI compensation is zero on C6 (IDF IEEE802154_RSSI_COMPENSATION_VALUE=0).
+pub fn c6_zb_read_rx_frame(mut out: [u8]) -> Option<C6ZbRx> needs { soc.Mmio } {
+    let words: [u32; 32] = [0u32; 32]
+    let w: u64 = 0u64
+    while w < 32u64 {
+        words[w] = soc.reg_read32(C6_ZB_RX_BUF + w * 4u64)
+        w += 1u64
+    }
+    c6_zb_parse_rx_words(words[0..32u64], mut out)
+}
+
+/// Full polling driver bring-up: modem/PHY clocks, 802.15.4 MAC clock and
+/// reset, BT baseband v2 init (802.15.4 TX-on delays), multipan interface 0
+/// address/PAN, channel, TX power index (0..31), promiscuous filter control,
+/// and hardware auto-ACK. Requires full PHY calibration before this call.
+pub fn c6_zb_radio_init(pan_id: u16, short_addr: u16, ext_addr: [u8; 8], channel: u8,
+        tx_power_index: u8, promiscuous: bool) -> bool needs { soc.Mmio } {
+    let .Some(freq) = c6_zb_channel_to_freq(channel) else { return false }
+    if tx_power_index > 31u8 { return false }
+    c6_modem_phy_enable()
+    c6_phy_wifi_enable_set(true)
+    c6_zb_modem_clock_enable()
+    c6_zb_mac_reset()
+    c6_bt_bb_v2_init()
+    soc.reg_write32(C6_ZB_CMD_REG, C6_ZB_CMD_STOP)
+    soc.reg_write32(C6_ZB_EVENT_EN_REG, C6_ZB_EVENT_ALL)
+    soc.reg_write32(C6_ZB_RX_ABORT_EN_REG, 0x7FFF_FFFFu32)
+    soc.reg_write32(C6_ZB_TX_ABORT_EN_REG, 0x7FFF_FFFFu32)
+    soc.reg_write32(C6_ZB_EVENT_STATUS_REG, C6_ZB_EVENT_ALL)
+    soc.reg_write32(C6_ZB_CONF_REG, c6_zb_conf_bits(promiscuous))
+    soc.reg_write32(C6_ZB_SHORT_ADDR_REG, short_addr.to_u32())
+    soc.reg_write32(C6_ZB_PAN_ID_REG, pan_id.to_u32())
+    let ext0: u32 = ext_addr[0u64].to_u32() | (ext_addr[1u64].to_u32() << 8u32) |
+        (ext_addr[2u64].to_u32() << 16u32) | (ext_addr[3u64].to_u32() << 24u32)
+    let ext1: u32 = ext_addr[4u64].to_u32() | (ext_addr[5u64].to_u32() << 8u32) |
+        (ext_addr[6u64].to_u32() << 16u32) | (ext_addr[7u64].to_u32() << 24u32)
+    soc.reg_write32(C6_ZB_EXT_ADDR0_REG, ext0)
+    soc.reg_write32(C6_ZB_EXT_ADDR1_REG, ext1)
+    soc.reg_write32(C6_ZB_CHANNEL_REG, freq.to_u32())
+    soc.reg_write32(C6_ZB_TX_POWER_REG, tx_power_index.to_u32())
+    soc.reg_write32(C6_ZB_ED_CFG_REG, C6_ZB_ED_CCA_THRESHOLD | C6_ZB_ED_SAMPLE_AVG | C6_ZB_CCA_MODE_1)
+    soc.reg_write32(C6_ZB_PTI_REG, C6_ZB_PTI_DISABLED)
+    soc.reg_fence()
+    true
+}
+
+/// Starts one transmit. Broadcast PSDU completes on TX_DONE; a frame with
+/// FCF ACK-request waits for ACK_RX_DONE (hardware auto-ACK) within max_polls.
+/// Returns false on TX_ABORT, missing ACK, or timeout.
+pub fn c6_zb_tx(psdu: [u8], max_polls: u64) -> bool needs { soc.Mmio } {
+    if !c6_zb_write_tx_buffer(psdu) { return false }
+    soc.reg_write32(C6_ZB_CMD_REG, C6_ZB_CMD_STOP)
+    soc.reg_write32(C6_ZB_EVENT_STATUS_REG, C6_ZB_EVENT_ALL)
+    soc.reg_write32(C6_ZB_DMA_TX_ADDR_REG, C6_ZB_TX_BUF.to_u32())
+    soc.reg_write32(C6_ZB_DMA_RX_ADDR_REG, C6_ZB_RX_BUF.to_u32())
+    soc.reg_write32(C6_ZB_DMA_RX_CFG_REG, 0u32)
+    soc.reg_fence()
+    soc.reg_write32(C6_ZB_CMD_REG, C6_ZB_CMD_TX_START)
+    let ack_req: bool = c6_zb_frame_requires_ack(psdu)
+    let tx_done: bool = false
+    let polls: u64 = 0u64
+    while polls < max_polls {
+        let ev: u32 = c6_zb_read_word(C6_ZB_EVENT_STATUS_REG)
+        let action = c6_zb_tx_poll_action(ev, ack_req, tx_done)
+        if action is .Done {
+            soc.reg_write32(C6_ZB_EVENT_STATUS_REG, C6_ZB_EVENT_ALL)
+            return true
+        }
+        if action is .Failed {
+            soc.reg_write32(C6_ZB_EVENT_STATUS_REG, C6_ZB_EVENT_ALL)
+            return false
+        }
+        if !tx_done && (ev & C6_ZB_EVENT_TX_DONE) != 0u32 {
+            soc.reg_write32(C6_ZB_EVENT_STATUS_REG, C6_ZB_EVENT_TX_DONE)
+            tx_done = true
+        }
+        polls += 1u64
+    }
+    soc.reg_write32(C6_ZB_CMD_REG, C6_ZB_CMD_STOP)
+    soc.reg_write32(C6_ZB_EVENT_STATUS_REG, C6_ZB_EVENT_ALL)
+    false
+}
+
+/// Starts receive into the fixed RX window with no LQI/frequency append.
+pub fn c6_zb_rx_start() -> bool needs { soc.Mmio } {
+    soc.reg_write32(C6_ZB_CMD_REG, C6_ZB_CMD_STOP)
+    soc.reg_write32(C6_ZB_EVENT_STATUS_REG, C6_ZB_EVENT_ALL)
+    soc.reg_write32(C6_ZB_DMA_RX_ADDR_REG, C6_ZB_RX_BUF.to_u32())
+    soc.reg_write32(C6_ZB_DMA_RX_CFG_REG, 0u32)
+    soc.reg_fence()
+    soc.reg_write32(C6_ZB_CMD_REG, C6_ZB_CMD_RX_START)
+    true
+}
+
+/// Non-blocking receive poll. Returns None while idle, on abort, or for a
+/// malformed/too-small frame shorter than an FCS; in both error cases the
+/// radio is re-armed to keep receiving. A valid frame stops the radio, copies
+/// the PSDU, and returns its length plus RSSI/LQI.
+pub fn c6_zb_rx_poll(mut out: [u8]) -> Option<C6ZbRx> needs { soc.Mmio } {
+    let ev: u32 = c6_zb_read_word(C6_ZB_EVENT_STATUS_REG)
+    if (ev & C6_ZB_EVENT_RX_ABORT) != 0u32 {
+        let _ = c6_zb_rx_start()
+        return .None
+    }
+    if (ev & C6_ZB_EVENT_RX_DONE) == 0u32 { return .None }
+    soc.reg_write32(C6_ZB_EVENT_STATUS_REG, C6_ZB_EVENT_RX_DONE)
+    let frame = c6_zb_read_rx_frame(mut out)
+    if frame is .None {
+        let _ = c6_zb_rx_start()
+        return .None
+    }
+    soc.reg_write32(C6_ZB_CMD_REG, C6_ZB_CMD_STOP)
+    frame
+}
+
+/// Starts an energy-detect scan over `duration` symbols.
+pub fn c6_zb_ed_start(duration: u16) -> bool needs { soc.Mmio } {
+    if duration == 0u16 { return false }
+    soc.reg_write32(C6_ZB_CMD_REG, C6_ZB_CMD_STOP)
+    soc.reg_write32(C6_ZB_EVENT_STATUS_REG, C6_ZB_EVENT_ALL)
+    soc.reg_write32(C6_ZB_ED_DURATION_REG, duration.to_u32())
+    soc.reg_fence()
+    soc.reg_write32(C6_ZB_CMD_REG, C6_ZB_CMD_ED_START)
+    true
+}
+
+/// Non-blocking energy-detect result in raw ED RSSI units (signed 8-bit).
+pub fn c6_zb_ed_poll() -> Option<i8> needs { soc.Mmio } {
+    let ev: u32 = c6_zb_read_word(C6_ZB_EVENT_STATUS_REG)
+    if (ev & C6_ZB_EVENT_ED_DONE) == 0u32 { return .None }
+    soc.reg_write32(C6_ZB_EVENT_STATUS_REG, C6_ZB_EVENT_ED_DONE)
+    soc.reg_write32(C6_ZB_CMD_REG, C6_ZB_CMD_STOP)
+    let cfg: u32 = c6_zb_read_word(C6_ZB_ED_CFG_REG)
+    .Some(c6_zb_ed_rssi(cfg))
+}

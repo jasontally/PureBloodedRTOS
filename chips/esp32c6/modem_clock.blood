@@ -172,3 +172,46 @@ test "BLE module clock dependency bits match IDF C6 layout" {
     assert C6_MODEM_SYSCON_CLK_CONF_FORCE_ON_REG == 0x600A_9808u64
     assert C6_MODEM_SYSCON_MODEM_RST_CONF_REG == 0x600A_9810u64
 }
+
+/// IEEE 802.15.4 MAC clock dependencies in MODEM_SYSCON: clk_etm_en bit22,
+/// clk_zb_apb_en bit23, clk_zb_mac_en bit24, clk_modem_sec_apb_en bit28;
+/// CLK_CONF1 bits 17/18 are the shared BT APB and BT/IEEE802154 baseband
+/// clocks, and MODEM_LPCON CLK_CONF bit1 is the shared coexistence clock.
+/// Bit positions checked against `modem_syscon_struct.h` clk_conf /
+/// clk_conf_force_on / clk_conf1 / modem_rst_conf union fields.
+pub const C6_ZB_CLK_CONF_BITS: u32 = (1u32 << 22u32) | (1u32 << 23u32) | (1u32 << 24u32) | (1u32 << 28u32)
+pub const C6_ZB_CLK_CONF1_BITS: u32 = 3u32 << 17u32
+/// MODEM_RST_CONF bit24: rst_zbmac. C6 has no rst_zbmac_apb field and the
+/// IDF modem_syscon_ll_reset_zbmac_apb() helper is a no-op.
+pub const C6_ZB_RST_BIT: u32 = 1u32 << 24u32
+
+/// `modem_clock_module_enable(PERIPH_IEEE802154_MODULE)` register writes:
+/// enables 802.15.4 APB/MAC, shared BT/IEEE802154 baseband, ETM, coexistence,
+/// and BT APB clock dependencies plus their force-on bits.
+pub fn c6_zb_modem_clock_enable() needs { soc.Mmio } {
+    let conf: u32 = soc.reg_read32(C6_MODEM_SYSCON_CLK_CONF_REG)
+    soc.reg_write32(C6_MODEM_SYSCON_CLK_CONF_REG, conf | C6_ZB_CLK_CONF_BITS)
+    let conf_fo: u32 = soc.reg_read32(C6_MODEM_SYSCON_CLK_CONF_FORCE_ON_REG)
+    soc.reg_write32(C6_MODEM_SYSCON_CLK_CONF_FORCE_ON_REG, conf_fo | C6_ZB_CLK_CONF_BITS)
+    let conf1: u32 = soc.reg_read32(C6_MODEM_SYSCON_CLK_CONF1_REG)
+    soc.reg_write32(C6_MODEM_SYSCON_CLK_CONF1_REG, conf1 | C6_ZB_CLK_CONF1_BITS)
+    let conf1_fo: u32 = soc.reg_read32(C6_MODEM_SYSCON_CLK_CONF1_FORCE_ON_REG)
+    soc.reg_write32(C6_MODEM_SYSCON_CLK_CONF1_FORCE_ON_REG, conf1_fo | C6_ZB_CLK_CONF1_BITS)
+    soc.reg_set_bits(C6_MODEM_LPCON_CLK_CONF_REG, C6_BT_COEX_CLK_CONF_BIT)
+    soc.reg_fence()
+}
+
+/// Pulses rst_zbmac in MODEM_SYSCON_MODEM_RST_CONF (C6 has no separate APB
+/// reset bit for the 802.15.4 MAC).
+pub fn c6_zb_mac_reset() needs { soc.Mmio } {
+    let old: u32 = soc.reg_read32(C6_MODEM_SYSCON_MODEM_RST_CONF_REG)
+    soc.reg_write32(C6_MODEM_SYSCON_MODEM_RST_CONF_REG, old | C6_ZB_RST_BIT)
+    soc.reg_write32(C6_MODEM_SYSCON_MODEM_RST_CONF_REG, old & ~C6_ZB_RST_BIT)
+    soc.reg_fence()
+}
+
+test "802.15.4 module clock and reset bits match IDF C6 layout" {
+    assert C6_ZB_CLK_CONF_BITS == 0x11C0_0000u32
+    assert C6_ZB_CLK_CONF1_BITS == 0x0006_0000u32
+    assert C6_ZB_RST_BIT == 0x0100_0000u32
+}
