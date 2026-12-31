@@ -1,23 +1,28 @@
-# Architecture review 10: netif configuration and route selection state
+# Architecture review 10: Thread protocol building blocks (MLE/TLV, Network Data, Dataset, commissioning)
 
-Fresh Claude Haiku 5.5 (`opencode-go/claude-haiku-5-5#low`) reviewed new
-`platform/net/netif.blood` (164 lines): Netif struct (mac, link_up, mtu,
-ipv4/prefix/gateway/has_ipv4, ipv6/prefix/has_ipv6, rx_frames, tx_frames,
-rx_dropped, tx_dropped), link-local EUI-64 init, DHCPv4/SLAAC apply functions,
-v4 subnet/next-hop and v6 next-hop selection, MTU frame counters, test.
+Fresh Claude Haiku 5.5 (`opencode-go/claude-haiku-5-5#low`) review of
+`platform/net/thread.blood` (complete, ~441 lines): MLE command/TLV framing,
+Network Data Prefix TLV + Border Router/6LoWPAN Context sub-TLVs build/parse,
+MeshCoP Operational Dataset TLV parse/build, and commissioning state machine.
 
-Initial verdict APPROVE WITH NOTES: Medium TX drops incremented rx_dropped and
-no tx_dropped field; Low doc mismatches. Fixes: added tx_dropped field/init and
-TX drop increment, test asserts tx_dropped1/rx_dropped0; docs corrected
-(prefix 1..32, SLAAC rejects ff00::/8, v6 next-hop None for off-link/multicast/
-no address). Fresh re-review verdict APPROVE WITH NOTES, no blocker/high/medium;
-reviewer's local check failed on unrelated files because it invoked installed
-0.0.26 compiler rather than the fork used for author validation; low notes:
-mask shift conversion valid (rem1..7), plain let Copy reassignment accepted by
-fork/0.0.26.
+Final verdict: APPROVE WITH NOTES. No blocker/high/medium findings open.
 
-Verified EUI-64 for mac 02:00:00:00:00:01 -> IID 00:00:00:ff:fe:00:00:01,
-mask bits 1/24/32 no overflow, /64 prefix byte compare, counters test.
-Validation with fork toolchain: check ok, lint0, platform/net 21 passed, root
-416 passed. Target image unchanged c58401c7... (netif unused/stripped; no
-reflash).
+Resolutions:
+- High MLE command values were off: verified against OpenThread
+  mle_types.hpp and corrected (LinkReject 3, Advertisement 4, Update 5,
+  UpdateRequest 6, DataRequest 7, DataResponse 8, ParentRequest 9,
+  ParentResponse 10, ChildIdRequest 11, ChildIdResponse 12,
+  ChildUpdateRequest 13, ChildUpdateResponse 14, Announce 15,
+  DiscoveryRequest 16, DiscoveryResponse 17, LinkMetrics 18/19, LinkProbe 20);
+  pinned in tests.
+- Medium dataset parse skipped malformed known TLV lengths despite doc: known
+  types with bad length/page now fail closed (return None); test added.
+- Medium dataset build did not validate network_name_len: now requires 1..16;
+  test added.
+- Low prefix trailing bits now masked to prefix_len and tested; context_id 0
+  omission tested; zero prefix length documented.
+- Notes accepted: some length checks redundant after rejection block; security
+  policy build copy could be simpler; pure protocol/data module, C6 radio/MAC and
+  MLE security remain separate later layers.
+
+Author validation: blood check ok, blood lint 0 findings, blood test 445 passed.
