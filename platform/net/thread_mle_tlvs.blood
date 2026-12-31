@@ -1,0 +1,298 @@
+/// Pure-Blood builders and readers for Thread MLE TLVs: source address, mode,
+/// timeout, challenge/response, link/MLE frame counters, address16, leader
+/// data, network data, TLV request, scan mask, connectivity, link margin,
+/// status, version, address registration, timestamps, and supervision interval.
+namespace net
+
+pub const MLE_MODE_RX_ON_WHEN_IDLE: u8 = 1u8 << 3u8
+pub const MLE_MODE_RESERVED: u8 = 1u8 << 2u8
+pub const MLE_MODE_FULL_THREAD_DEVICE: u8 = 1u8 << 1u8
+pub const MLE_MODE_FULL_NETWORK_DATA: u8 = 1u8
+
+pub const MLE_SCAN_MASK_ROUTER: u8 = 1u8 << 7u8
+pub const MLE_SCAN_MASK_END_DEVICE: u8 = 1u8 << 6u8
+
+@derive(Eq, Copy, Show)
+pub struct MleLeaderData {
+    pub partition_id: u32,
+    pub weighting: u8,
+    pub data_version: u8,
+    pub stable_data_version: u8,
+    pub leader_router_id: u8,
+}
+
+@derive(Eq, Copy, Show)
+pub struct MleConnectivity {
+    pub flags: u8,
+    pub link_quality3: u8,
+    pub link_quality2: u8,
+    pub link_quality1: u8,
+    pub leader_cost: u8,
+    pub id_sequence: u8,
+    pub active_routers: u8,
+}
+
+/// True when the whole buffer is a well-formed sequence of MLE TLVs.
+pub fn mle_tlv_sequence_valid(data: [u8]) -> bool {
+    let off: u64 = 0u64
+    while off < data.len() {
+        let t = thread_tlv_at(data, off) ?? return false
+        off = t.value_off + t.len.to_u64()
+    }
+    true
+}
+
+pub fn mle_tlv_put_u8(mut out: [u8], off: u64, typ: u8, v: u8) -> Option<u64> {
+    let b: [u8; 1] = [v]
+    thread_tlv_put(mut out, off, typ, b[0..1u64])
+}
+
+pub fn mle_tlv_put_u16(mut out: [u8], off: u64, typ: u8, v: u16) -> Option<u64> {
+    let b: [u8; 2] = [0u8; 2]
+    write_be16(mut b, 0u64, v)
+    thread_tlv_put(mut out, off, typ, b[0..2u64])
+}
+
+pub fn mle_tlv_put_u32(mut out: [u8], off: u64, typ: u8, v: u32) -> Option<u64> {
+    let b: [u8; 4] = [0u8; 4]
+    write_be32(mut b, 0u64, v)
+    thread_tlv_put(mut out, off, typ, b[0..4u64])
+}
+
+pub fn mle_tlv_put_bytes(mut out: [u8], off: u64, typ: u8, value: [u8]) -> Option<u64> {
+    thread_tlv_put(mut out, off, typ, value)
+}
+
+/// Packs MeshCoP Timestamp wire fields: 48-bit seconds, 15-bit ticks, and
+/// authoritative bit into the big-endian 8-byte TLV value layout
+/// (seconds[6] || ticks<<1|auth as BE16).
+pub fn mle_timestamp_pack(seconds: u64, ticks: u16, authoritative: bool) -> Option<u64> {
+    if seconds > 0x0000_FFFF_FFFF_FFFFu64 || ticks > 0x7FFFu16 { return .None }
+    let low: u64 = ((ticks.to_u32() & 0x7FFFu32) << 1u32 | (if authoritative { 1u32 } else { 0u32 })).to_u64()
+    .Some((seconds << 16u64) | low)
+}
+
+pub fn mle_timestamp_seconds(ts: u64) -> u64 { ts >> 16u64 }
+pub fn mle_timestamp_ticks(ts: u64) -> u16 { (((ts & 0xFFFFu64) >> 1u64).to_u32() & 0x7FFFu32).to_u16() }
+pub fn mle_timestamp_authoritative(ts: u64) -> bool { (ts & 1u64) != 0u64 }
+
+pub fn mle_tlv_add_source_address(mut out: [u8], off: u64, rloc16: u16) -> Option<u64> {
+    mle_tlv_put_u16(mut out, off, MLE_TLV_SOURCE_ADDRESS, rloc16)
+}
+
+/// Mode TLV always sets the reserved bit, matching OpenThread DeviceMode::Set.
+pub fn mle_tlv_add_mode(mut out: [u8], off: u64, mode: u8) -> Option<u64> {
+    mle_tlv_put_u8(mut out, off, MLE_TLV_MODE, mode | MLE_MODE_RESERVED)
+}
+
+pub fn mle_tlv_add_timeout(mut out: [u8], off: u64, timeout: u32) -> Option<u64> {
+    mle_tlv_put_u32(mut out, off, MLE_TLV_TIMEOUT, timeout)
+}
+
+pub fn mle_tlv_add_challenge(mut out: [u8], off: u64, challenge: [u8; 8]) -> Option<u64> {
+    thread_tlv_put(mut out, off, MLE_TLV_CHALLENGE, challenge[0..8u64])
+}
+
+/// Response/Challenge values carry 4..8 bytes (OpenThread RxChallenge).
+pub fn mle_tlv_add_response(mut out: [u8], off: u64, response: [u8]) -> Option<u64> {
+    if response.len() < 4u64 || response.len() > 8u64 { return .None }
+    thread_tlv_put(mut out, off, MLE_TLV_RESPONSE, response)
+}
+
+pub fn mle_tlv_add_link_frame_counter(mut out: [u8], off: u64, counter: u32) -> Option<u64> {
+    mle_tlv_put_u32(mut out, off, MLE_TLV_LINK_FRAME_COUNTER, counter)
+}
+
+pub fn mle_tlv_add_mle_frame_counter(mut out: [u8], off: u64, counter: u32) -> Option<u64> {
+    mle_tlv_put_u32(mut out, off, MLE_TLV_MLE_FRAME_COUNTER, counter)
+}
+
+pub fn mle_tlv_add_address16(mut out: [u8], off: u64, rloc16: u16) -> Option<u64> {
+    mle_tlv_put_u16(mut out, off, MLE_TLV_ADDRESS16, rloc16)
+}
+
+pub fn mle_tlv_add_leader_data(mut out: [u8], off: u64, ld: MleLeaderData) -> Option<u64> {
+    let b: [u8; 8] = [0u8; 8]
+    write_be32(mut b, 0u64, ld.partition_id)
+    b[4u64] = ld.weighting
+    b[5u64] = ld.data_version
+    b[6u64] = ld.stable_data_version
+    b[7u64] = ld.leader_router_id
+    thread_tlv_put(mut out, off, MLE_TLV_LEADER_DATA, b[0..8u64])
+}
+
+pub fn mle_tlv_add_network_data(mut out: [u8], off: u64, data: [u8]) -> Option<u64> {
+    thread_tlv_put(mut out, off, MLE_TLV_NETWORK_DATA, data)
+}
+
+pub fn mle_tlv_add_tlv_request(mut out: [u8], off: u64, types: [u8]) -> Option<u64> {
+    thread_tlv_put(mut out, off, MLE_TLV_TLV_REQUEST, types)
+}
+
+pub fn mle_tlv_add_scan_mask(mut out: [u8], off: u64, mask: u8) -> Option<u64> {
+    mle_tlv_put_u8(mut out, off, MLE_TLV_SCAN_MASK, mask)
+}
+
+pub fn mle_tlv_add_connectivity(mut out: [u8], off: u64, c: MleConnectivity) -> Option<u64> {
+    let b: [u8; 7] = [c.flags, c.link_quality3, c.link_quality2, c.link_quality1,
+        c.leader_cost, c.id_sequence, c.active_routers]
+    thread_tlv_put(mut out, off, MLE_TLV_CONNECTIVITY, b[0..7u64])
+}
+
+pub fn mle_tlv_add_link_margin(mut out: [u8], off: u64, margin: u8) -> Option<u64> {
+    mle_tlv_put_u8(mut out, off, MLE_TLV_LINK_MARGIN, margin)
+}
+
+pub fn mle_tlv_add_status(mut out: [u8], off: u64, status: u8) -> Option<u64> {
+    mle_tlv_put_u8(mut out, off, MLE_TLV_STATUS, status)
+}
+
+pub fn mle_tlv_add_version(mut out: [u8], off: u64, version: u16) -> Option<u64> {
+    mle_tlv_put_u16(mut out, off, MLE_TLV_VERSION, version)
+}
+
+pub fn mle_tlv_add_address_registration(mut out: [u8], off: u64, entries: [u8]) -> Option<u64> {
+    thread_tlv_put(mut out, off, MLE_TLV_ADDRESS_REGISTRATION, entries)
+}
+
+/// `timestamp` is the packed MeshCoP layout from `mle_timestamp_pack`.
+pub fn mle_tlv_add_active_timestamp(mut out: [u8], off: u64, timestamp: u64) -> Option<u64> {
+    let b: [u8; 8] = [0u8; 8]
+    if !write_be64(mut b, 0u64, timestamp) { return .None }
+    thread_tlv_put(mut out, off, MLE_TLV_ACTIVE_TIMESTAMP, b[0..8u64])
+}
+
+/// `timestamp` is the packed MeshCoP layout from `mle_timestamp_pack`.
+pub fn mle_tlv_add_pending_timestamp(mut out: [u8], off: u64, timestamp: u64) -> Option<u64> {
+    let b: [u8; 8] = [0u8; 8]
+    if !write_be64(mut b, 0u64, timestamp) { return .None }
+    thread_tlv_put(mut out, off, MLE_TLV_PENDING_TIMESTAMP, b[0..8u64])
+}
+
+pub fn mle_tlv_add_supervision_interval(mut out: [u8], off: u64, interval: u16) -> Option<u64> {
+    mle_tlv_put_u16(mut out, off, MLE_TLV_SUPERVISION_INTERVAL, interval)
+}
+
+pub fn mle_tlv_get_u8(data: [u8], typ: u8) -> Option<u8> {
+    let t = mle_tlv_find(data, typ) ?? return .None
+    if t.len != 1u8 { return .None }
+    .Some(data[t.value_off])
+}
+
+pub fn mle_tlv_get_u16(data: [u8], typ: u8) -> Option<u16> {
+    let t = mle_tlv_find(data, typ) ?? return .None
+    if t.len != 2u8 { return .None }
+    .Some(read_be16(data, t.value_off))
+}
+
+pub fn mle_tlv_get_u32(data: [u8], typ: u8) -> Option<u32> {
+    let t = mle_tlv_find(data, typ) ?? return .None
+    if t.len != 4u8 { return .None }
+    .Some(read_be32(data, t.value_off))
+}
+
+pub fn mle_tlv_get_leader_data(data: [u8], typ: u8) -> Option<MleLeaderData> {
+    let t = mle_tlv_find(data, typ) ?? return .None
+    if t.len != 8u8 { return .None }
+    let o: u64 = t.value_off
+    .Some(MleLeaderData {
+        partition_id: read_be32(data, o),
+        weighting: data[o + 4u64], data_version: data[o + 5u64],
+        stable_data_version: data[o + 6u64], leader_router_id: data[o + 7u64],
+    })
+}
+
+pub fn mle_tlv_get_connectivity(data: [u8], typ: u8) -> Option<MleConnectivity> {
+    let t = mle_tlv_find(data, typ) ?? return .None
+    if t.len < 7u8 { return .None }
+    let o: u64 = t.value_off
+    .Some(MleConnectivity {
+        flags: data[o], link_quality3: data[o + 1u64], link_quality2: data[o + 2u64],
+        link_quality1: data[o + 3u64], leader_cost: data[o + 4u64],
+        id_sequence: data[o + 5u64], active_routers: data[o + 6u64],
+    })
+}
+
+test "MLE TLV builders and readers roundtrip" {
+    let buf: [u8; 256] = [0u8; 256]
+    let off: u64 = 0u64
+    off = mle_tlv_add_source_address(mut buf, off, 0x1234u16) ?? return
+    off = mle_tlv_add_mode(mut buf, off, 0x0Fu8) ?? return
+    off = mle_tlv_add_timeout(mut buf, off, 0x1234_5678u32) ?? return
+    let ch: [u8; 8] = [1u8, 2, 3, 4, 5, 6, 7, 8]
+    off = mle_tlv_add_challenge(mut buf, off, ch) ?? return
+    off = mle_tlv_add_response(mut buf, off, ch[0..8u64]) ?? return
+    off = mle_tlv_add_link_frame_counter(mut buf, off, 0x0102_0304u32) ?? return
+    off = mle_tlv_add_mle_frame_counter(mut buf, off, 0x0506_0708u32) ?? return
+    off = mle_tlv_add_address16(mut buf, off, 0xABCDu16) ?? return
+    let ld = MleLeaderData { partition_id: 0x1122_3344u32, weighting: 7u8,
+        data_version: 8u8, stable_data_version: 9u8, leader_router_id: 10u8 }
+    off = mle_tlv_add_leader_data(mut buf, off, ld) ?? return
+    let nd: [u8; 3] = [0xAAu8, 0xBBu8, 0xCCu8]
+    off = mle_tlv_add_network_data(mut buf, off, nd[0..3u64]) ?? return
+    let req: [u8; 2] = [MLE_TLV_ADDRESS16, MLE_TLV_NETWORK_DATA]
+    off = mle_tlv_add_tlv_request(mut buf, off, req[0..2u64]) ?? return
+    off = mle_tlv_add_scan_mask(mut buf, off, MLE_SCAN_MASK_ROUTER | MLE_SCAN_MASK_END_DEVICE) ?? return
+    let con = MleConnectivity { flags: 0xC0u8, link_quality3: 1u8, link_quality2: 2u8,
+        link_quality1: 3u8, leader_cost: 4u8, id_sequence: 5u8, active_routers: 6u8 }
+    off = mle_tlv_add_connectivity(mut buf, off, con) ?? return
+    off = mle_tlv_add_link_margin(mut buf, off, 0x55u8) ?? return
+    off = mle_tlv_add_status(mut buf, off, 1u8) ?? return
+    off = mle_tlv_add_version(mut buf, off, 3u16) ?? return
+    off = mle_tlv_add_address_registration(mut buf, off, nd[0..3u64]) ?? return
+    off = mle_tlv_add_active_timestamp(mut buf, off, 0x0102_0304_0506_0708u64) ?? return
+    off = mle_tlv_add_pending_timestamp(mut buf, off, 0x1112_1314_1516_1718u64) ?? return
+    off = mle_tlv_add_supervision_interval(mut buf, off, 0x2222u16) ?? return
+    assert mle_tlv_get_u16(buf[0..off], MLE_TLV_SOURCE_ADDRESS) == .Some(0x1234u16)
+    assert mle_tlv_get_u8(buf[0..off], MLE_TLV_MODE) == .Some(0x0Fu8)
+    assert mle_tlv_get_u32(buf[0..off], MLE_TLV_TIMEOUT) == .Some(0x1234_5678u32)
+    assert mle_tlv_get_u32(buf[0..off], MLE_TLV_LINK_FRAME_COUNTER) == .Some(0x0102_0304u32)
+    assert mle_tlv_get_u32(buf[0..off], MLE_TLV_MLE_FRAME_COUNTER) == .Some(0x0506_0708u32)
+    assert mle_tlv_get_u16(buf[0..off], MLE_TLV_ADDRESS16) == .Some(0xABCDu16)
+    assert mle_tlv_get_leader_data(buf[0..off], MLE_TLV_LEADER_DATA) == .Some(ld)
+    assert mle_tlv_get_connectivity(buf[0..off], MLE_TLV_CONNECTIVITY) == .Some(con)
+    assert mle_tlv_get_u8(buf[0..off], MLE_TLV_SCAN_MASK) == .Some(0xC0u8)
+    assert mle_tlv_get_u8(buf[0..off], MLE_TLV_LINK_MARGIN) == .Some(0x55u8)
+    assert mle_tlv_get_u16(buf[0..off], MLE_TLV_VERSION) == .Some(3u16)
+    assert mle_tlv_get_u16(buf[0..off], MLE_TLV_SUPERVISION_INTERVAL) == .Some(0x2222u16)
+    let ts = mle_tlv_find(buf[0..off], MLE_TLV_ACTIVE_TIMESTAMP) ?? return
+    assert ts.len == 8u8 && read_be64(buf[0..off], ts.value_off) == 0x0102_0304_0506_0708u64
+    // Wrong length, malformed sequence, and truncated TLV fail closed.
+    let bad: [u8; 4] = [MLE_TLV_SOURCE_ADDRESS, 1u8, 0x12u8, 0x34u8]
+    assert mle_tlv_get_u16(bad[0..4u64], MLE_TLV_SOURCE_ADDRESS) is .None
+    assert mle_tlv_get_u8(bad[0..4u64], MLE_TLV_MODE) is .None
+    assert mle_tlv_get_u16(buf[0..off - 1u64], MLE_TLV_SUPERVISION_INTERVAL) is .None
+    assert mle_tlv_sequence_valid(buf[0..off])
+    assert mle_tlv_sequence_valid(buf[0..0u64])
+    let trunc_seq: [u8; 3] = [MLE_TLV_MODE, 2u8, 0x01u8]
+    assert !mle_tlv_sequence_valid(trunc_seq[0..3u64])
+    assert !mle_tlv_sequence_valid(buf[0..off - 1u64])
+    // Connectivity with optional SED fields (len > 7) still reads the core 7.
+    let con_long: [u8; 12] = [MLE_TLV_CONNECTIVITY, 10u8, 0xC0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 0x05u8, 0x00u8, 1u8]
+    assert mle_tlv_sequence_valid(con_long[0..12u64])
+    let con2 = mle_tlv_get_connectivity(con_long[0..12u64], MLE_TLV_CONNECTIVITY) ?? return
+    assert con2.active_routers == 6u8 && con2.flags == 0xC0u8
+    let short: [u8; 32] = [0u8; 32]
+    let mout: [u8; 8] = [0u8; 8]
+    let mn = mle_tlv_add_mode(mut mout, 0u64, MLE_MODE_RX_ON_WHEN_IDLE) ?? return
+    assert mle_tlv_get_u8(mout[0..mn], MLE_TLV_MODE) == .Some(MLE_MODE_RX_ON_WHEN_IDLE | MLE_MODE_RESERVED)
+    let req2: [u8; 2] = [1u8, 2u8]
+    assert mle_tlv_add_challenge(mut short, 0u64, ch) is .Some(10u64)
+    assert mle_tlv_add_leader_data(mut short, 28u64, ld) is .None
+    assert mle_tlv_add_tlv_request(mut short, 0u64, req2[0..2u64]) is .Some(4u64)
+    let huge: [u8; 256] = [0u8; 256]
+    let out2: [u8; 300] = [0u8; 300]
+    let short_ch: [u8; 3] = [1u8, 2u8, 3u8]
+    let tpack = mle_timestamp_pack(0x1234_5678_9ABCu64, 0x7FFFu16, true) ?? return
+    assert tpack == 0x1234_5678_9ABC_FFFFu64
+    assert mle_timestamp_pack(0x0001_0000_0000_0000u64, 0u16, false) is .None
+    assert mle_timestamp_pack(1u64, 0x8000u16, false) is .None
+    assert mle_timestamp_seconds(tpack) == 0x1234_5678_9ABCu64
+    assert mle_timestamp_ticks(tpack) == 0x7FFFu16 && mle_timestamp_authoritative(tpack)
+    let tpack2 = mle_timestamp_pack(1u64, 0x1234u16, false) ?? return
+    assert mle_timestamp_ticks(tpack2) == 0x1234u16 && !mle_timestamp_authoritative(tpack2)
+    assert mle_tlv_add_response(mut out2, 0u64, short_ch[0..3u64]) is .None
+    assert mle_tlv_add_network_data(mut out2, 0u64, huge[0..256u64]) is .None
+    let putshort: [u8; 4] = [0u8; 4]
+    assert mle_tlv_put_bytes(mut putshort, 0u64, MLE_TLV_NETWORK_DATA, nd[0..3u64]) is .None
+}

@@ -1,0 +1,445 @@
+/// Pure-Blood Thread MLE attach message builders/parsers and state machine for
+/// the Parent Request -> Parent Response selection -> Child ID Request ->
+/// Child ID Response path. Pure data/state logic; UDP/TX timers and neighbor
+/// frame-counter/key state are caller-owned.
+namespace net
+
+pub const MLE_ATTACH_CHALLENGE_LEN: u64 = 8u64
+pub const MLE_ATTACH_MAX_REQUESTED_TLVS: u64 = 16u64
+/// Default RLOC16 router-id mask (top 6 bits) for child/parent validation.
+pub const MLE_ROUTER_ID_MASK: u16 = 0xFC00u16
+
+/// Attach states. OpenThread's Announce channel-switch state and timer-driven
+/// Parent-Request retries are caller-owned and outside this module.
+@derive(Eq, Copy, Show)
+pub enum MleAttachState { Idle, ParentRequest, ChildIdRequest, Attached, Failed }
+
+@derive(Eq, Copy, Show)
+pub enum MleAttachEvent { Start, ParentResponse, ParentSelected, ChildIdResponse, Timeout, Reject, Detach }
+
+/// Pure attach state transitions. Timeout/Reject from either active attach
+/// state fail closed; Detach from any state returns to Idle; Failed retries
+/// on Start. Reject has no OpenThread attach counterpart: the caller maps
+/// link-layer or attach failures to it. A Parent Response/Child ID Response
+/// arriving in a state where it is invalid returns None: callers should
+/// ignore it rather than reject the attach. Neighbor security state,
+/// UDP/timer retries, Announce, and active/pending dataset parsing are
+/// caller-owned.
+pub fn mle_attach_step(state: MleAttachState, ev: MleAttachEvent) -> Option<MleAttachState> {
+    match (state, ev) {
+        (.Idle, .Start) => .Some(.ParentRequest),
+        (.Idle, .Detach) => .Some(.Idle),
+        (.Failed, .Start) => .Some(.ParentRequest),
+        (.ParentRequest, .ParentResponse) => .Some(.ParentRequest),
+        (.ParentRequest, .ParentSelected) => .Some(.ChildIdRequest),
+        (.ChildIdRequest, .ChildIdResponse) => .Some(.Attached),
+        (.ParentRequest, .Timeout) | (.ParentRequest, .Reject) => .Some(.Failed),
+        (.ChildIdRequest, .Timeout) | (.ChildIdRequest, .Reject) => .Some(.Failed),
+        (.ParentRequest, .Detach) | (.ChildIdRequest, .Detach) |
+            (.Attached, .Detach) | (.Failed, .Detach) => .Some(.Idle),
+        _ => .None,
+    }
+}
+
+@derive(Eq, Copy, Show)
+pub struct MleParentCandidate {
+    pub ext_addr: [u8; 8],
+    pub rloc16: u16,
+    pub version: u16,
+    pub leader: MleLeaderData,
+    pub link_margin: u8,
+    pub connectivity: MleConnectivity,
+    pub link_frame_counter: u32,
+    pub mle_frame_counter: u32,
+    pub challenge: [u8; 8],
+    pub challenge_len: u8,
+}
+
+@derive(Eq, Copy, Show)
+pub struct MleChildIdRequest {
+    pub response: [u8; 8],
+    pub response_len: u8,
+    pub link_frame_counter: u32,
+    pub mle_frame_counter: u32,
+    pub mode: u8,
+    pub timeout: u32,
+    pub version: u16,
+    pub tlv_request_len: u8,
+    pub tlv_request: [u8; 16],
+}
+
+@derive(Eq, Copy, Show)
+pub struct MleChildIdResult {
+    pub parent_rloc16: u16,
+    pub child_rloc16: u16,
+    pub leader: MleLeaderData,
+}
+
+pub fn mle_router_id_match(parent_rloc16: u16, child_rloc16: u16) -> bool {
+    (parent_rloc16 & MLE_ROUTER_ID_MASK) == (child_rloc16 & MLE_ROUTER_ID_MASK)
+}
+
+/// Optional MLE Frame Counter: absent defaults to the link counter (OpenThread
+/// ReadFrameCounterTlvs), wrong length fails closed.
+priv fn mle_mle_frame_counter(data: [u8], link_counter: u32) -> Option<u32> {
+    match mle_tlv_find(data, MLE_TLV_MLE_FRAME_COUNTER) {
+        Option.None => .Some(link_counter),
+        Option.Some(t) => {
+            if t.len != 4u8 { return .None }
+            .Some(read_be32(data, t.value_off))
+        }
+    }
+}
+
+pub fn mle_parent_request_tlvs(mode: u8, challenge: [u8; 8], scan_mask: u8, version: u16,
+        mut out: [u8]) -> Option<u64> {
+    let off: u64 = 0u64
+    off = mle_tlv_add_mode(mut out, off, mode) ?? return .None
+    off = mle_tlv_add_challenge(mut out, off, challenge) ?? return .None
+    off = mle_tlv_add_scan_mask(mut out, off, scan_mask) ?? return .None
+    mle_tlv_add_version(mut out, off, version)
+}
+
+pub fn mle_parent_response_tlvs(source_addr: u16, leader: MleLeaderData,
+        link_frame_counter: u32, mle_frame_counter: u32, response: [u8; 8],
+        challenge: [u8; 8], link_margin: u8, connectivity: MleConnectivity,
+        version: u16, mut out: [u8]) -> Option<u64> {
+    let off: u64 = 0u64
+    off = mle_tlv_add_source_address(mut out, off, source_addr) ?? return .None
+    off = mle_tlv_add_leader_data(mut out, off, leader) ?? return .None
+    off = mle_tlv_add_link_frame_counter(mut out, off, link_frame_counter) ?? return .None
+    off = mle_tlv_add_mle_frame_counter(mut out, off, mle_frame_counter) ?? return .None
+    off = mle_tlv_add_response(mut out, off, response) ?? return .None
+    off = mle_tlv_add_challenge(mut out, off, challenge) ?? return .None
+    off = mle_tlv_add_link_margin(mut out, off, link_margin) ?? return .None
+    off = mle_tlv_add_connectivity(mut out, off, connectivity) ?? return .None
+    mle_tlv_add_version(mut out, off, version)
+}
+
+/// Base Child ID Request TLVs (FTD/non-sleepy subset: Response, Link/MLE
+/// frame counters, Mode, Timeout, Version, TLV Request). Non-zero supervision
+/// interval/timestamps use `mle_child_id_request_tlvs_ex`; MTD callers use
+/// `mle_child_id_request_tlvs_mtd` to add Address Registration.
+pub fn mle_child_id_request_tlvs(response: [u8], link_frame_counter: u32,
+        mle_frame_counter: u32, mode: u8, timeout: u32, version: u16,
+        requested: [u8], mut out: [u8]) -> Option<u64> {
+    let empty: [u8; 1] = [0u8; 1]
+    mle_child_id_request_tlvs_impl(response, link_frame_counter, mle_frame_counter,
+        mode, timeout, version, 0u16, 0u64, 0u64, requested, mut out, 0u8, empty[0..0u64])
+}
+
+/// Full FTD Child ID Request TLV builder: adds Supervision Interval when
+/// `supervision_interval != 0` (sleepy child) and Active/Pending Timestamp
+/// TLVs when their values are non-zero (0 means absent, matching OpenThread
+/// omitting TLVs when no dataset exists).
+pub fn mle_child_id_request_tlvs_ex(response: [u8], link_frame_counter: u32,
+        mle_frame_counter: u32, mode: u8, timeout: u32, version: u16,
+        supervision_interval: u16, active_timestamp: u64, pending_timestamp: u64,
+        requested: [u8], mut out: [u8]) -> Option<u64> {
+    let empty: [u8; 1] = [0u8; 1]
+    mle_child_id_request_tlvs_impl(response, link_frame_counter, mle_frame_counter,
+        mode, timeout, version, supervision_interval, active_timestamp,
+        pending_timestamp, requested, mut out, 0u8, empty[0..0u64])
+}
+
+/// MTD Child ID Request TLV builder: includes an Address Registration TLV
+/// with the given uncompressed entries before TLV Request. Callers MUST omit
+/// Route from `requested` for MTD (as OpenThread does); the builder does not
+/// filter the list.
+pub fn mle_child_id_request_tlvs_mtd(response: [u8], link_frame_counter: u32,
+        mle_frame_counter: u32, mode: u8, timeout: u32, version: u16,
+        supervision_interval: u16, active_timestamp: u64, pending_timestamp: u64,
+        address_registration: [u8], requested: [u8], mut out: [u8]) -> Option<u64> {
+    mle_child_id_request_tlvs_impl(response, link_frame_counter, mle_frame_counter,
+        mode, timeout, version, supervision_interval, active_timestamp,
+        pending_timestamp, requested, mut out, 1u8, address_registration)
+}
+
+priv fn mle_child_id_request_tlvs_impl(response: [u8], link_frame_counter: u32,
+        mle_frame_counter: u32, mode: u8, timeout: u32, version: u16,
+        supervision_interval: u16, active_timestamp: u64, pending_timestamp: u64,
+        requested: [u8], mut out: [u8], with_address_registration: u8,
+        address_registration: [u8]) -> Option<u64> {
+    let off: u64 = 0u64
+    off = mle_tlv_add_response(mut out, off, response) ?? return .None
+    off = mle_tlv_add_link_frame_counter(mut out, off, link_frame_counter) ?? return .None
+    off = mle_tlv_add_mle_frame_counter(mut out, off, mle_frame_counter) ?? return .None
+    off = mle_tlv_add_mode(mut out, off, mode) ?? return .None
+    off = mle_tlv_add_timeout(mut out, off, timeout) ?? return .None
+    off = mle_tlv_add_version(mut out, off, version) ?? return .None
+    if supervision_interval != 0u16 {
+        off = mle_tlv_add_supervision_interval(mut out, off, supervision_interval) ?? return .None
+    }
+    if with_address_registration != 0u8 {
+        off = mle_tlv_add_address_registration(mut out, off, address_registration) ?? return .None
+    }
+    off = mle_tlv_add_tlv_request(mut out, off, requested) ?? return .None
+    if active_timestamp != 0u64 {
+        off = mle_tlv_add_active_timestamp(mut out, off, active_timestamp) ?? return .None
+    }
+    if pending_timestamp != 0u64 {
+        off = mle_tlv_add_pending_timestamp(mut out, off, pending_timestamp) ?? return .None
+    }
+    .Some(off)
+}
+
+pub fn mle_child_id_response_tlvs(source_addr: u16, leader: MleLeaderData,
+        child_rloc16: u16, network_data: [u8], mut out: [u8]) -> Option<u64> {
+    let off: u64 = 0u64
+    off = mle_tlv_add_source_address(mut out, off, source_addr) ?? return .None
+    off = mle_tlv_add_leader_data(mut out, off, leader) ?? return .None
+    off = mle_tlv_add_address16(mut out, off, child_rloc16) ?? return .None
+    mle_tlv_add_network_data(mut out, off, network_data)
+}
+
+priv fn mle_tlv_equals_8(data: [u8], typ: u8, expected: [u8; 8]) -> bool {
+    let t = mle_tlv_find(data, typ) ?? return false
+    if t.len != 8u8 { return false }
+    let i: u64 = 0u64
+    while i < 8u64 {
+        if data[t.value_off + i] != expected[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Parses and validates a Parent Response: Source Address, Version, matching
+/// Response to our Parent Request challenge (our TxChallenge is always 8
+/// bytes), Leader Data, Link Margin, Connectivity, Link/MLE frame counters,
+/// and the parent's 4..8 byte Challenge for Child ID Request.
+pub fn mle_parse_parent_response(data: [u8], peer_ext: [u8; 8],
+        expected_challenge: [u8; 8]) -> Option<MleParentCandidate> {
+    if !mle_tlv_sequence_valid(data) { return .None }
+    let src = mle_tlv_get_u16(data, MLE_TLV_SOURCE_ADDRESS) ?? return .None
+    let ver = mle_tlv_get_u16(data, MLE_TLV_VERSION) ?? return .None
+    if !mle_tlv_equals_8(data, MLE_TLV_RESPONSE, expected_challenge) { return .None }
+    let ld = mle_tlv_get_leader_data(data, MLE_TLV_LEADER_DATA) ?? return .None
+    let margin = mle_tlv_get_u8(data, MLE_TLV_LINK_MARGIN) ?? return .None
+    let con = mle_tlv_get_connectivity(data, MLE_TLV_CONNECTIVITY) ?? return .None
+    let lfc = mle_tlv_get_u32(data, MLE_TLV_LINK_FRAME_COUNTER) ?? return .None
+    let mfc = mle_mle_frame_counter(data, lfc) ?? return .None
+    let ct = mle_tlv_find(data, MLE_TLV_CHALLENGE) ?? return .None
+    if ct.len < 4u8 || ct.len > 8u8 { return .None }
+    let ch: [u8; 8] = [0u8; 8]
+    let i: u64 = 0u64
+    while i < ct.len.to_u64() { ch[i] = data[ct.value_off + i]; i += 1u64 }
+    .Some(MleParentCandidate {
+        ext_addr: peer_ext, rloc16: src, version: ver, leader: ld,
+        link_margin: margin, connectivity: con, link_frame_counter: lfc,
+        mle_frame_counter: mfc, challenge: ch, challenge_len: ct.len,
+    })
+}
+
+/// Parses a Child ID Request (parent-side validation of the child's response,
+/// frame counters, mode, timeout, version, and requested TLVs).
+pub fn mle_parse_child_id_request(data: [u8]) -> Option<MleChildIdRequest> {
+    if !mle_tlv_sequence_valid(data) { return .None }
+    let rt = mle_tlv_find(data, MLE_TLV_RESPONSE) ?? return .None
+    if rt.len < 4u8 || rt.len > 8u8 { return .None }
+    let resp: [u8; 8] = [0u8; 8]
+    let i: u64 = 0u64
+    while i < rt.len.to_u64() { resp[i] = data[rt.value_off + i]; i += 1u64 }
+    let lfc = mle_tlv_get_u32(data, MLE_TLV_LINK_FRAME_COUNTER) ?? return .None
+    let mfc = mle_mle_frame_counter(data, lfc) ?? return .None
+    let mode = mle_tlv_get_u8(data, MLE_TLV_MODE) ?? return .None
+    let timeout = mle_tlv_get_u32(data, MLE_TLV_TIMEOUT) ?? return .None
+    let ver = mle_tlv_get_u16(data, MLE_TLV_VERSION) ?? return .None
+    let req: [u8; 16] = [0u8; 16]
+    let req_len: u64 = 0u64
+    let qt = mle_tlv_find(data, MLE_TLV_TLV_REQUEST)
+    match qt {
+        Option.Some(t) => {
+            if t.len.to_u64() > MLE_ATTACH_MAX_REQUESTED_TLVS { return .None }
+            req_len = t.len.to_u64()
+            let j: u64 = 0u64
+            while j < req_len { req[j] = data[t.value_off + j]; j += 1u64 }
+        }
+        Option.None => (),
+    }
+    .Some(MleChildIdRequest {
+        response: resp, response_len: rt.len, link_frame_counter: lfc, mle_frame_counter: mfc,
+        mode: mode, timeout: timeout, version: ver,
+        tlv_request_len: req_len.to_u8(), tlv_request: req,
+    })
+}
+
+/// Parses a Child ID Response: Source Address, Address16 with matching Router
+/// ID, Leader Data, and Network Data presence.
+pub fn mle_parse_child_id_response(data: [u8]) -> Option<MleChildIdResult> {
+    if !mle_tlv_sequence_valid(data) { return .None }
+    let src = mle_tlv_get_u16(data, MLE_TLV_SOURCE_ADDRESS) ?? return .None
+    let child = mle_tlv_get_u16(data, MLE_TLV_ADDRESS16) ?? return .None
+    if !mle_router_id_match(src, child) { return .None }
+    let ld = mle_tlv_get_leader_data(data, MLE_TLV_LEADER_DATA) ?? return .None
+    // OpenThread requires Network Data in every Child ID Response.
+    let _ = mle_tlv_find(data, MLE_TLV_NETWORK_DATA) ?? return .None
+    .Some(MleChildIdResult {
+        parent_rloc16: src, child_rloc16: child, leader: ld,
+    })
+}
+
+test "MLE attach state machine path, failures, detach and retry" {
+    let s = mle_attach_step(.Idle, .Start) ?? return
+    assert s is .ParentRequest
+    assert mle_attach_step(.Idle, .ParentSelected) is .None
+    let s2 = mle_attach_step(s, .ParentResponse) ?? return
+    assert s2 is .ParentRequest
+    let s3 = mle_attach_step(s2, .ParentSelected) ?? return
+    assert s3 is .ChildIdRequest
+    let s4 = mle_attach_step(s3, .ChildIdResponse) ?? return
+    assert s4 is .Attached
+    assert mle_attach_step(s4, .Start) is .None
+    assert mle_attach_step(.ParentRequest, .Timeout) is .Some(.Failed)
+    assert mle_attach_step(.ChildIdRequest, .Reject) is .Some(.Failed)
+    assert mle_attach_step(.Failed, .Timeout) is .None
+    assert mle_attach_step(.Failed, .Start) is .Some(.ParentRequest)
+    assert mle_attach_step(.Attached, .Detach) is .Some(.Idle)
+    assert mle_attach_step(.ChildIdRequest, .Detach) is .Some(.Idle)
+}
+
+test "MLE attach Parent Request/Response and Child ID message TLVs" {
+    let ch: [u8; 8] = [0x10u8, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17]
+    let parent_ch: [u8; 8] = [0x20u8, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27]
+    let peer_ext: [u8; 8] = [0x02u8, 1, 2, 3, 4, 5, 6, 7]
+    let buf: [u8; 256] = [0u8; 256]
+    let n = mle_parent_request_tlvs(MLE_MODE_RX_ON_WHEN_IDLE, ch,
+        MLE_SCAN_MASK_ROUTER, 3u16, mut buf[0..256u64]) ?? return
+    assert mle_tlv_get_u8(buf[0..n], MLE_TLV_MODE) == .Some(MLE_MODE_RX_ON_WHEN_IDLE | MLE_MODE_RESERVED)
+    assert mle_tlv_get_u8(buf[0..n], MLE_TLV_SCAN_MASK) == .Some(MLE_SCAN_MASK_ROUTER)
+    assert mle_tlv_get_u16(buf[0..n], MLE_TLV_VERSION) == .Some(3u16)
+    let ld = MleLeaderData { partition_id: 0x1122_3344u32, weighting: 1u8,
+        data_version: 2u8, stable_data_version: 3u8, leader_router_id: 4u8 }
+    let con = MleConnectivity { flags: 0xC0u8, link_quality3: 3u8, link_quality2: 2u8,
+        link_quality1: 1u8, leader_cost: 0u8, id_sequence: 5u8, active_routers: 1u8 }
+    let pr: [u8; 256] = [0u8; 256]
+    let pn = mle_parent_response_tlvs(0x1234u16, ld, 0x0102_0304u32, 0x0506_0708u32,
+        ch, parent_ch, 0x40u8, con, 3u16, mut pr[0..256u64]) ?? return
+    assert mle_tlv_get_u32(pr[0..pn], MLE_TLV_LINK_FRAME_COUNTER) == .Some(0x0102_0304u32)
+    assert mle_tlv_get_u32(pr[0..pn], MLE_TLV_MLE_FRAME_COUNTER) == .Some(0x0506_0708u32)
+    let cand = mle_parse_parent_response(pr[0..pn], peer_ext, ch) ?? return
+    assert cand.ext_addr == peer_ext && cand.rloc16 == 0x1234u16 && cand.version == 3u16
+    assert cand.leader == ld && cand.link_margin == 0x40u8 && cand.connectivity == con
+    assert cand.link_frame_counter == 0x0102_0304u32 && cand.mle_frame_counter == 0x0506_0708u32
+    assert cand.challenge == parent_ch && cand.challenge_len == 8u8
+    let badch: [u8; 8] = [0u8; 8]
+    assert mle_parse_parent_response(pr[0..pn], peer_ext, badch) is .None
+    assert mle_parse_parent_response(pr[0..pn - 1u64], peer_ext, ch) is .None
+    let types: [u8; 3] = [MLE_TLV_ADDRESS16, MLE_TLV_NETWORK_DATA, MLE_TLV_ROUTE]
+    let req: [u8; 256] = [0u8; 256]
+    let rn = mle_child_id_request_tlvs(parent_ch[0..8u64], 0x1111_2222u32, 0x3333_4444u32,
+        0x0Fu8, 120u32, 3u16, types[0..3u64], mut req[0..256u64]) ?? return
+    let parsed = mle_parse_child_id_request(req[0..rn]) ?? return
+    assert parsed.response == parent_ch && parsed.response_len == 8u8
+    assert parsed.link_frame_counter == 0x1111_2222u32
+    assert parsed.mle_frame_counter == 0x3333_4444u32 && parsed.mode == 0x0Fu8
+    assert parsed.timeout == 120u32 && parsed.version == 3u16 && parsed.tlv_request_len == 3u8
+    assert parsed.tlv_request[0u64] == MLE_TLV_ADDRESS16 && parsed.tlv_request[2u64] == MLE_TLV_ROUTE
+    let nd: [u8; 3] = [1u8, 2, 3]
+    let resp: [u8; 256] = [0u8; 256]
+    let rn2 = mle_child_id_response_tlvs(0x1234u16, ld, 0x1235u16, nd[0..3u64],
+        mut resp[0..256u64]) ?? return
+    let cres = mle_parse_child_id_response(resp[0..rn2]) ?? return
+    assert cres.parent_rloc16 == 0x1234u16 && cres.child_rloc16 == 0x1235u16
+    assert cres.leader == ld
+    let badresp: [u8; 256] = [0u8; 256]
+    let bn = mle_child_id_response_tlvs(0x1234u16, ld, 0x1435u16, nd[0..3u64],
+        mut badresp[0..256u64]) ?? return
+    assert mle_parse_child_id_response(badresp[0..bn]) is .None
+    let nonet: [u8; 256] = [0u8; 256]
+    let nn: u64 = 0u64
+    nn = mle_tlv_add_source_address(mut nonet, nn, 0x1234u16) ?? return
+    nn = mle_tlv_add_leader_data(mut nonet, nn, ld) ?? return
+    nn = mle_tlv_add_address16(mut nonet, nn, 0x1235u16) ?? return
+    assert mle_parse_child_id_response(nonet[0..nn]) is .None
+    assert mle_parse_child_id_request(req[0..rn - 1u64]) is .None
+    // Short parent challenge (4..8 bytes) roundtrips with its length.
+    let short_ch: [u8; 4] = [0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8]
+    // Build a Parent Response with a 4-byte parent challenge.
+    let pr3: [u8; 256] = [0u8; 256]
+    let p3: u64 = 0u64
+    p3 = mle_tlv_add_source_address(mut pr3, p3, 0x1234u16) ?? return
+    p3 = mle_tlv_add_leader_data(mut pr3, p3, ld) ?? return
+    p3 = mle_tlv_add_link_frame_counter(mut pr3, p3, 7u32) ?? return
+    p3 = mle_tlv_add_mle_frame_counter(mut pr3, p3, 8u32) ?? return
+    p3 = mle_tlv_add_response(mut pr3, p3, ch[0..8u64]) ?? return
+    p3 = mle_tlv_put_bytes(mut pr3, p3, MLE_TLV_CHALLENGE, short_ch[0..4u64]) ?? return
+    p3 = mle_tlv_add_link_margin(mut pr3, p3, 0x40u8) ?? return
+    p3 = mle_tlv_add_connectivity(mut pr3, p3, con) ?? return
+    p3 = mle_tlv_add_version(mut pr3, p3, 3u16) ?? return
+    let cand2 = mle_parse_parent_response(pr3[0..p3], peer_ext, ch) ?? return
+    assert cand2.challenge_len == 4u8 && cand2.challenge[0u64] == 0xAAu8
+    assert cand2.challenge[3u64] == 0xDDu8 && cand2.link_frame_counter == 7u32
+    let creq: [u8; 256] = [0u8; 256]
+    let crn = mle_child_id_request_tlvs(cand2.challenge[0..4u64], 7u32, 8u32,
+        0x0Fu8, 120u32, 3u16, types[0..3u64], mut creq[0..256u64]) ?? return
+    let cpar = mle_parse_child_id_request(creq[0..crn]) ?? return
+    assert cpar.response_len == 4u8 && cpar.response[0u64] == 0xAAu8
+    // Full builder adds sleepy supervision interval and timestamps.
+    let full: [u8; 300] = [0u8; 300]
+    let fnn = mle_child_id_request_tlvs_ex(parent_ch[0..8u64], 1u32, 2u32,
+        0x08u8, 60u32, 3u16, 0x1234u16, 0x0102_0304_0506_0708u64,
+        0x1112_1314_1516_1718u64, types[0..3u64], mut full[0..300u64]) ?? return
+    assert mle_tlv_get_u16(full[0..fnn], MLE_TLV_SUPERVISION_INTERVAL) == .Some(0x1234u16)
+    let at = mle_tlv_find(full[0..fnn], MLE_TLV_ACTIVE_TIMESTAMP) ?? return
+    assert read_be64(full[0..fnn], at.value_off) == 0x0102_0304_0506_0708u64
+    let pt = mle_tlv_find(full[0..fnn], MLE_TLV_PENDING_TIMESTAMP) ?? return
+    assert read_be64(full[0..fnn], pt.value_off) == 0x1112_1314_1516_1718u64
+    // Missing frame counters reject the Parent Response.
+    let nofc: [u8; 256] = [0u8; 256]
+    let nf: u64 = 0u64
+    nf = mle_tlv_add_source_address(mut nofc, nf, 0x1234u16) ?? return
+    nf = mle_tlv_add_leader_data(mut nofc, nf, ld) ?? return
+    nf = mle_tlv_add_response(mut nofc, nf, ch[0..8u64]) ?? return
+    nf = mle_tlv_add_challenge(mut nofc, nf, parent_ch) ?? return
+    nf = mle_tlv_add_link_margin(mut nofc, nf, 0x40u8) ?? return
+    nf = mle_tlv_add_connectivity(mut nofc, nf, con) ?? return
+    nf = mle_tlv_add_version(mut nofc, nf, 3u16) ?? return
+    assert mle_parse_parent_response(nofc[0..nf], peer_ext, ch) is .None
+    // MLE Frame Counter is optional and defaults to Link Frame Counter.
+    let nomle: [u8; 256] = [0u8; 256]
+    let nm: u64 = 0u64
+    nm = mle_tlv_add_source_address(mut nomle, nm, 0x1234u16) ?? return
+    nm = mle_tlv_add_leader_data(mut nomle, nm, ld) ?? return
+    nm = mle_tlv_add_link_frame_counter(mut nomle, nm, 0x55u32) ?? return
+    nm = mle_tlv_add_response(mut nomle, nm, ch[0..8u64]) ?? return
+    nm = mle_tlv_add_challenge(mut nomle, nm, parent_ch) ?? return
+    nm = mle_tlv_add_link_margin(mut nomle, nm, 0x40u8) ?? return
+    nm = mle_tlv_add_connectivity(mut nomle, nm, con) ?? return
+    nm = mle_tlv_add_version(mut nomle, nm, 3u16) ?? return
+    let cand3 = mle_parse_parent_response(nomle[0..nm], peer_ext, ch) ?? return
+    assert cand3.link_frame_counter == 0x55u32 && cand3.mle_frame_counter == 0x55u32
+    let badmle: [u8; 256] = [0u8; 256]
+    let bm: u64 = 0u64
+    bm = mle_tlv_add_source_address(mut badmle, bm, 0x1234u16) ?? return
+    bm = mle_tlv_add_leader_data(mut badmle, bm, ld) ?? return
+    bm = mle_tlv_add_link_frame_counter(mut badmle, bm, 0x55u32) ?? return
+    let badm: [u8; 2] = [0x01u8, 0x02u8]
+    bm = mle_tlv_put_bytes(mut badmle, bm, MLE_TLV_MLE_FRAME_COUNTER, badm[0..2u64]) ?? return
+    bm = mle_tlv_add_response(mut badmle, bm, ch[0..8u64]) ?? return
+    bm = mle_tlv_add_challenge(mut badmle, bm, parent_ch) ?? return
+    bm = mle_tlv_add_link_margin(mut badmle, bm, 0x40u8) ?? return
+    bm = mle_tlv_add_connectivity(mut badmle, bm, con) ?? return
+    bm = mle_tlv_add_version(mut badmle, bm, 3u16) ?? return
+    assert mle_parse_parent_response(badmle[0..bm], peer_ext, ch) is .None
+    // Child ID Request likewise defaults absent MLE counter to link counter.
+    let req_nomle: [u8; 256] = [0u8; 256]
+    let rm: u64 = 0u64
+    rm = mle_tlv_add_response(mut req_nomle, rm, parent_ch[0..8u64]) ?? return
+    rm = mle_tlv_add_link_frame_counter(mut req_nomle, rm, 0x66u32) ?? return
+    rm = mle_tlv_add_mode(mut req_nomle, rm, 0x0Fu8) ?? return
+    rm = mle_tlv_add_timeout(mut req_nomle, rm, 120u32) ?? return
+    rm = mle_tlv_add_version(mut req_nomle, rm, 3u16) ?? return
+    let rq2 = mle_parse_child_id_request(req_nomle[0..rm]) ?? return
+    assert rq2.link_frame_counter == 0x66u32 && rq2.mle_frame_counter == 0x66u32
+    // MTD Child ID Request carries Address Registration and omits Route request.
+    let reg: [u8; 17] = [0u8, 0xFD, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+    let mtd_req: [u8; 2] = [MLE_TLV_ADDRESS16, MLE_TLV_NETWORK_DATA]
+    let mtd: [u8; 300] = [0u8; 300]
+    let mn2 = mle_child_id_request_tlvs_mtd(parent_ch[0..8u64], 1u32, 2u32,
+        0x08u8, 60u32, 3u16, 0x1234u16, 0u64, 0u64, reg[0..17u64],
+        mtd_req[0..2u64], mut mtd[0..300u64]) ?? return
+    let mreq = mle_parse_child_id_request(mtd[0..mn2]) ?? return
+    assert mreq.tlv_request_len == 2u8 && mreq.tlv_request[0u64] == MLE_TLV_ADDRESS16
+    let art = mle_tlv_find(mtd[0..mn2], MLE_TLV_ADDRESS_REGISTRATION) ?? return
+    assert art.len == 17u8 && mtd[art.value_off + 16u64] == 1u8
+}
