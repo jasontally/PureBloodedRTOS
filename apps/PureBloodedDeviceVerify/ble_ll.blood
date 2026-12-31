@@ -218,6 +218,8 @@ test "BLE CONNECT_IND and SMP pairing PDU codecs" {
 }
 
 pub const LL_OP_TERMINATE_IND: u8 = 0x02u8
+pub const LL_OP_ENC_REQ: u8 = 0x03u8
+pub const LL_OP_ENC_RSP: u8 = 0x04u8
 pub const LL_OP_START_ENC_REQ: u8 = 0x05u8
 pub const LL_OP_START_ENC_RSP: u8 = 0x06u8
 pub const LL_OP_FEATURE_REQ: u8 = 0x08u8

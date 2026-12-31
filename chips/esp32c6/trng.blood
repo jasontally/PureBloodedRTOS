@@ -1,0 +1,30 @@
+/// Pure-Blood ESP32-C6 hardware RNG register access (LPPERI RNG data/clock).
+namespace esp32c6
+
+pub const C6_LPPERI_BASE: u64 = 0x600B_2800u64
+pub const C6_LPPERI_CLK_EN_REG: u64 = C6_LPPERI_BASE + 0x0u64
+pub const C6_LPPERI_RNG_DATA_REG: u64 = C6_LPPERI_BASE + 0x8u64
+pub const C6_LPPERI_RNG_CK_EN_BIT: u32 = 1u32 << 24u32
+
+pub fn c6_trng_enable() needs { soc.Mmio } {
+    let v: u32 = soc.reg_read32(C6_LPPERI_CLK_EN_REG)
+    if (v & C6_LPPERI_RNG_CK_EN_BIT) == 0u32 {
+        soc.reg_write32(C6_LPPERI_CLK_EN_REG, v | C6_LPPERI_RNG_CK_EN_BIT)
+        soc.reg_fence()
+    }
+}
+
+/// Reads the hardware RNG data register, XORing several samples with a small
+/// cycle spin between reads. Ceiling: no startup health-test suite yet; add
+/// repetition/adaptive checks before using this for long-term secrets.
+pub fn c6_trng_read32() -> u32 needs { soc.Mmio } {
+    c6_trng_enable()
+    let a: u32 = soc.reg_read32(C6_LPPERI_RNG_DATA_REG)
+    let spin: u32 = 0u32
+    while spin < 64u32 { spin += 1u32 }
+    let b: u32 = soc.reg_read32(C6_LPPERI_RNG_DATA_REG)
+    let spin2: u32 = 0u32
+    while spin2 < 64u32 { spin2 += 1u32 }
+    let c: u32 = soc.reg_read32(C6_LPPERI_RNG_DATA_REG)
+    a ^ b ^ c
+}
