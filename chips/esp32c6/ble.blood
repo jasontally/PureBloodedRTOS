@@ -634,6 +634,8 @@ pub struct BleConnEvent {
     pub heard: bool,
     pub addr_us: i64,
     pub tx_done: bool,
+    pub tx_acked: bool,
+    pub tx_new: bool,
     pub rx_llid: u8,
     pub rx_len: u8,
     pub rx_sn: u8,
@@ -649,9 +651,10 @@ pub struct BleConnEvent {
 /// the preloaded TX PDU header (LLID plus SN/NESN) after the central packet,
 /// transmit it, then stop the radio. Leaves the received PDU in `rx_addr` for
 /// the caller when `heard` is true.
-pub fn c6_ble_conn_event(chan: u32, open_us: i64, listen_us: i64, tx_addr: u64, rx_addr: u64, tx_llid: u8, sn_in: u8, nesn_in: u8, pending_in: bool) -> BleConnEvent needs { soc.Mmio } {
+pub fn c6_ble_conn_event(chan: u32, open_us: i64, listen_us: i64, tx_addr: u64, prev_addr: u64, rx_addr: u64, tx_llid: u8, sn_in: u8, nesn_in: u8, pending_in: bool) -> BleConnEvent needs { soc.Mmio } {
     let ev = BleConnEvent {
-        heard: false, addr_us: 0i64, tx_done: false, rx_llid: 0u8, rx_len: 0u8,
+        heard: false, addr_us: 0i64, tx_done: false, tx_acked: false, tx_new: false,
+        rx_llid: 0u8, rx_len: 0u8,
         rx_sn: 0u8, rx_nesn: 0u8, new_packet: false, sn: sn_in, nesn: nesn_in, pending: pending_in,
     }
     let .Some(off) = c6_ble_chan_freq_offset(chan) else { return ev }
@@ -697,14 +700,29 @@ pub fn c6_ble_conn_event(chan: u32, open_us: i64, listen_us: i64, tx_addr: u64, 
     ev.nesn = ack.nesn
     ev.pending = ack.pending
     ev.new_packet = ack.new_packet
-    let tx_h: u32 = (tx_llid & 3u8).to_u32() | (ev.nesn.to_u32() << 2u32) | (ev.sn.to_u32() << 3u32)
-    let w0: u32 = soc.reg_read32(tx_addr)
-    soc.reg_write32(tx_addr, (w0 & 0xFFFF_FF00u32) | tx_h)
+    let prev_acked: bool = pending_in && ((ev.rx_nesn & 1u8) != (sn_in & 1u8))
+    ev.tx_acked = prev_acked
+    let use_new: bool = !pending_in || prev_acked
+    let src_addr: u64 = if use_new { tx_addr } else { prev_addr }
+    ev.tx_new = use_new
+    let src_llid: u8 = if use_new { tx_llid } else { c6_ble_read_buffer_byte(prev_addr, 0u64) & 3u8 }
+    let hdr: u32 = (src_llid & 3u8).to_u32() | (ev.nesn.to_u32() << 2u32) | (ev.sn.to_u32() << 3u32)
+    let w0: u32 = soc.reg_read32(src_addr)
+    soc.reg_write32(src_addr, (w0 & 0xFFFF_FF00u32) | hdr)
+    soc.reg_write32(C6_BT_MAC_TX_BUF_LO, c6_ble_buffer_lo(src_addr))
+    if use_new {
+        let nwords: u64 = (2u64 + c6_ble_read_buffer_byte(tx_addr, 1u64).to_u64() + 3u64) / 4u64
+        let wi: u64 = 0u64
+        while wi < nwords {
+            soc.reg_write32(prev_addr + wi * 4u64, soc.reg_read32(tx_addr + wi * 4u64))
+            wi += 1u64
+        }
+    }
     soc.reg_fence()
     // Hardware 24/24 run: CRC-good to CHAIN=LAST stayed inside the 150 us answer gap.
     soc.reg_write32(C6_BT_MAC_CHAIN, C6_BT_CHAIN_LAST)
     soc.reg_write32(C6_BT_MAC_EVT_END, 0u32)
-    let txlen: i64 = c6_ble_read_buffer_byte(tx_addr, 1u64).to_i64()
+    let txlen: i64 = c6_ble_read_buffer_byte(src_addr, 1u64).to_i64()
     let tx_deadline: i64 = c6_ble_now_us() + 400i64 + 8i64 * (txlen + 9i64)
     ev.tx_done = c6_ble_wait_event_until(C6_BT_MAC_EVT_END, tx_deadline)
     c6_ble_radio_stop(0u64)

@@ -127,6 +127,19 @@ pub fn parse_smp_confirm_random(data: [u8]) -> Option<[u8; 16]> {
     .Some(out)
 }
 
+/// Builds an L2CAP SMP Pairing Response frame (CID 0x0006) for Legacy Just
+/// Works: NoInputNoOutput, no OOB/bonding/MITM/SC, key size 16, no key
+/// distribution. Returns 11 bytes into `out`.
+pub fn build_smp_pairing_rsp_l2cap(mut out: [u8]) -> Option<u64> {
+    if out.len() < 11u64 { return .None }
+    out[0u64] = 7u8; out[1u64] = 0u8
+    out[2u64] = 6u8; out[3u64] = 0u8
+    out[4u64] = SMP_CODE_PAIRING_RSP
+    out[5u64] = 3u8; out[6u64] = 0u8; out[7u64] = 0u8
+    out[8u64] = 16u8; out[9u64] = 0u8; out[10u64] = 0u8
+    .Some(11u64)
+}
+
 /// Self-test for the connection-request and SMP pairing codecs.
 pub fn ble_ll_self_test() -> bool {
     let ci: [u8; 36] = [0u8; 36]
@@ -338,4 +351,14 @@ test "BLE LL control PDUs encode and decode little-endian fields" {
     assert one[0u64] == 0x05u8
     assert build_ll_opcode(mut one, 0x99u8) is .None
     assert build_ll_length(mut ll, 0x99u8, lenpdu) is .None
+}
+
+test "SMP L2CAP Pairing Response frame is Legacy Just Works NoInputNoOutput" {
+    let out: [u8; 11] = [0u8; 11]
+    assert build_smp_pairing_rsp_l2cap(mut out) == Option.Some(11u64)
+    assert out[0u64] == 7u8 && out[1u64] == 0u8 && out[2u64] == 6u8 && out[3u64] == 0u8
+    assert out[4u64] == 2u8 && out[5u64] == 3u8 && out[7u64] == 0u8
+    assert out[8u64] == 16u8 && out[9u64] == 0u8 && out[10u64] == 0u8
+    let short: [u8; 10] = [0u8; 10]
+    assert build_smp_pairing_rsp_l2cap(mut short) is .None
 }
