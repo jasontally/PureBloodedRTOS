@@ -981,3 +981,53 @@ test "embedded MP3 sweep parses all 40 frames and side info" {
     assert s.sample_rate == 48000u32 && s.channels == 1u8 && s.bitrate_kbps == 128u16
     assert s.first_main_data_begin == 0u16
 }
+
+test "MP3 granule 0 of frame 1 dequantizes to reference spectral lines" {
+    let mp3 = sweep_mp3()
+    let start: u64 = 20u64 + 384u64
+    let frame = mp3[start..start + 384u64]
+    let hdr = audio.parse_header(frame) ?? return
+    let fi = audio.parse_full_side_info(frame, hdr) ?? return
+    assert fi.channels == 1u8 && fi.main_data_begin == 0u16
+    assert fi.g0.big_values == 44u16 && fi.g0.part2_3_length == 1152u16
+    assert fi.g0.global_gain == 134u8 && fi.g0.table_select[0] == 30u8
+    let md = frame[21u64..384u64]
+    let ist: [u8; 40] = [0u8; 40]
+    let scf: [f32; 40] = [0.0; 40]
+    let p = audio.decode_scalefactors(fi.g0, md, 0u64, md.len() * 8u64, false, mut ist, mut scf) ?? return
+    assert p == 0u64
+    let lines: [f32; 576] = [0.0; 576]
+    assert audio.decode_huffman(fi.g0, md, 0u64, fi.g0.part2_3_length.to_u64(), scf, mut lines)
+    let nz: u64 = 0u64
+    for i in 0..576u64 { if lines[i] != 0.0 { nz += 1u64 } }
+    assert nz == 274u64
+    assert lines[0] > -0.0078238 && lines[0] < -0.0078235
+    assert lines[1] > -0.0033767 && lines[1] < -0.0033765
+    assert lines[2] > 0.0020786 && lines[2] < 0.0020788
+    // Second granule starts at bit 1152 with scfsi reuse checks.
+    let p2 = audio.decode_scalefactors(fi.g1, md, 1152u64, md.len() * 8u64, false, mut ist, mut scf) ?? return
+    let lines2: [f32; 576] = [0.0; 576]
+    assert audio.decode_huffman(fi.g1, md, p2, 1152u64 + fi.g1.part2_3_length.to_u64(), scf, mut lines2)
+    let nz2: u64 = 0u64
+    for i in 0..576u64 { if lines2[i] != 0.0 { nz2 += 1u64 } }
+    assert nz2 > 0u64
+}
+
+test "MP3 sweep decodes to 46080 PCM samples matching reference minimp3 output" {
+    let pcm = audio.decode_mp3_to_pcm(sweep_mp3()) ?? return
+    assert pcm.len() == 46080u64
+    assert pcm[1650u64] == 1i16
+    assert pcm[2300u64] > 1617i16 && pcm[2300u64] < 1625i16
+    assert pcm[2304u64] > 1749i16 && pcm[2304u64] < 1757i16
+    assert pcm[2310u64] > 1939i16 && pcm[2310u64] < 1947i16
+    assert pcm[2400u64] > 2899i16 && pcm[2400u64] < 2907i16
+    assert pcm[2500u64] > -122i16 && pcm[2500u64] < -114i16
+    assert pcm[10000u64] > 2677i16 && pcm[10000u64] < 2685i16
+    assert pcm[40000u64] > -3044i16 && pcm[40000u64] < -3036i16
+    let sum: i64 = 0i64
+    for i in 0..pcm.len() {
+        let v: i16 = pcm[i]
+        sum += if v < 0i16 { -(v.to_i64()) } else { v.to_i64() }
+    }
+    assert sum > 79_600_000i64 && sum < 79_700_000i64
+}

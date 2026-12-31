@@ -1,0 +1,483 @@
+/// Pure-Blood MPEG-1 Layer III side-info, scalefactor, and Huffman/
+/// requantization stage. Produces the 576 dequantized spectral lines per
+/// granule/channel. Stereo processing, IMDCT, and synthesis to PCM follow in
+/// later stages. Algorithm and standard tables follow minimp3 (CC0) rules.
+namespace audio
+
+@derive(Copy)
+pub struct Mp3Granule {
+    pub part2_3_length: u16,
+    pub big_values: u16,
+    pub global_gain: u8,
+    pub scalefac_compress: u8,
+    pub block_type: u8,
+    pub mixed_block_flag: bool,
+    pub table_select: [u8; 3],
+    pub region_count: [u8; 3],
+    pub subblock_gain: [u8; 3],
+    pub preflag: bool,
+    pub scalefac_scale: u8,
+    pub count1_table: bool,
+    pub scfsi: u8,
+    pub n_long_sfb: u8,
+    pub n_short_sfb: u8,
+    pub sfbtab: [u8; 40],
+}
+
+pub struct Mp3FrameInfo {
+    pub main_data_begin: u16,
+    pub channels: u8,
+    pub g0: Mp3Granule,
+    pub g1: Mp3Granule,
+    pub g2: Mp3Granule,
+    pub g3: Mp3Granule,
+}
+
+pub fn empty_granule() -> Mp3Granule {
+    Mp3Granule {
+        part2_3_length: 0u16, big_values: 0u16, global_gain: 0u8,
+        scalefac_compress: 0u8, block_type: 0u8, mixed_block_flag: false,
+        table_select: [0u8; 3], region_count: [255u8, 255u8, 255u8],
+        subblock_gain: [0u8; 3], preflag: false, scalefac_scale: 0u8,
+        count1_table: false, scfsi: 0u8, n_long_sfb: 0u8, n_short_sfb: 0u8,
+        sfbtab: [0u8; 40],
+    }
+}
+
+priv fn bits_at(data: [u8], pos: u64, n: u32) -> u32 {
+    let v: u32 = 0u32
+    let i: u32 = 0u32
+    while i < n {
+        let bp: u64 = pos + i.to_u64()
+        let byte: u32 = if (bp >> 3u64) < data.len() { data[(bp >> 3u64)].to_u32() } else { 0u32 }
+        let bit: u32 = (byte >> (7u32 - ((bp & 7u64).to_u32()))) & 1u32
+        v = (v << 1u32) | bit
+        i += 1u32
+    }
+    v
+}
+
+priv fn rd(data: [u8], pos: u64, n: u32, limit: u64) -> Option<(u32, u64)> {
+    if pos + n.to_u64() > limit { return .None }
+    .Some((bits_at(data, pos, n), pos + n.to_u64()))
+}
+
+/// Row (5..7 for MPEG-1 44.1/48/32 kHz) into the scalefactor band-width table.
+pub fn sr_row(sample_rate: u32) -> u64 {
+    if sample_rate == 44100u32 { 5u64 }
+    else if sample_rate == 48000u32 { 6u64 }
+    else { 7u64 }
+}
+
+priv fn fill_sfbtab(kind: u32, row: u64, mut dst: [u8; 40]) {
+    // kind 0 long (23 wide), 1 short (40), 2 mixed (40)
+    let i: u64 = 0u64
+    while i < 40u64 {
+        if kind == 0u32 {
+            dst[i] = if i < 23u64 { SCF_LONG[row * 23u64 + i] } else { 0u8 }
+        } else if kind == 1u32 {
+            dst[i] = SCF_SHORT[row * 40u64 + i]
+        } else {
+            dst[i] = SCF_MIXED[row * 40u64 + i]
+        }
+        i += 1u64
+    }
+}
+
+/// Parses full MPEG-1 Layer III side info: main_data_begin, private/scfsi,
+/// and all granule/channel fields including scalefactor band tables.
+pub fn parse_full_side_info(data: [u8], hdr: Mp3Header) -> Option<Mp3FrameInfo> {
+    let off: u64 = if hdr.protection_absent { 4u64 } else { 6u64 }
+    if hdr.frame_len.to_u64() < off + hdr.side_info_len { return .None }
+    if data.len() < off + hdr.side_info_len { return .None }
+    let limit: u64 = (off + hdr.side_info_len) * 8u64
+    let pos: u64 = off * 8u64
+    let (mdb_v, p1) = rd(data, pos, 9u32, limit) ?? return .None
+    let main_data_begin: u16 = mdb_v.to_u16()
+    pos = p1
+    let private_bits: u32 = 5u32
+    if hdr.channels == 2u8 { private_bits = 3u32 }
+    let (_priv, p2) = rd(data, pos, private_bits, limit) ?? return .None
+    pos = p2
+    let (sc0, p3) = rd(data, pos, 4u32, limit) ?? return .None
+    pos = p3
+    let scfsi_ch: [u8; 2] = [sc0.to_u8(), 0u8]
+    if hdr.channels == 2u8 {
+        let (sc1, p4) = rd(data, pos, 4u32, limit) ?? return .None
+        pos = p4
+        scfsi_ch[1] = sc1.to_u8()
+    }
+    let row: u64 = sr_row(hdr.sample_rate)
+    let n_gr: u32 = 2u32
+    let chs: u32 = hdr.channels.to_u32()
+    let g0 = empty_granule()
+    let g1 = empty_granule()
+    let g2 = empty_granule()
+    let g3 = empty_granule()
+    let part_sum: u32 = 0u32
+    let gr: u32 = 0u32
+    while gr < n_gr {
+        let ch: u32 = 0u32
+        while ch < chs {
+            let g = empty_granule()
+            let (v, np) = rd(data, pos, 12u32, limit) ?? return .None
+            pos = np
+            g.part2_3_length = v.to_u16()
+            part_sum += v
+            let (v, np) = rd(data, pos, 9u32, limit) ?? return .None
+            pos = np
+            g.big_values = v.to_u16()
+            if g.big_values > 288u16 { return .None }
+            let (v, np) = rd(data, pos, 8u32, limit) ?? return .None
+            pos = np
+            g.global_gain = v.to_u8()
+            let (v, np) = rd(data, pos, 4u32, limit) ?? return .None
+            pos = np
+            g.scalefac_compress = v.to_u8()
+            let (sw, np) = rd(data, pos, 1u32, limit) ?? return .None
+            pos = np
+            g.n_long_sfb = 22u8
+            g.n_short_sfb = 0u8
+            let sf_kind: u32 = 0u32
+            if sw != 0u32 {
+                let (bt, np) = rd(data, pos, 2u32, limit) ?? return .None
+                pos = np
+                if bt == 0u32 { return .None }
+                g.block_type = bt.to_u8()
+                let (mx, np) = rd(data, pos, 1u32, limit) ?? return .None
+                pos = np
+                g.mixed_block_flag = mx != 0u32
+                g.region_count[0] = 7u8
+                g.region_count[1] = 255u8
+                g.region_count[2] = 255u8
+                if g.block_type == 2u8 {
+                    if !g.mixed_block_flag {
+                        g.region_count[0] = 8u8
+                        sf_kind = 1u32
+                        g.n_long_sfb = 0u8
+                        g.n_short_sfb = 39u8
+                    } else {
+                        sf_kind = 2u32
+                        g.n_long_sfb = 8u8
+                        g.n_short_sfb = 30u8
+                    }
+                }
+                let (t10, np) = rd(data, pos, 10u32, limit) ?? return .None
+                pos = np
+                let tables: u32 = t10 << 5u32
+                g.table_select[0] = ((tables >> 10u32) & 31u32).to_u8()
+                g.table_select[1] = ((tables >> 5u32) & 31u32).to_u8()
+                g.table_select[2] = (tables & 31u32).to_u8()
+                let (sb0, np) = rd(data, pos, 3u32, limit) ?? return .None
+                pos = np
+                let (sb1, np) = rd(data, pos, 3u32, limit) ?? return .None
+                pos = np
+                let (sb2, np) = rd(data, pos, 3u32, limit) ?? return .None
+                pos = np
+                g.subblock_gain[0] = sb0.to_u8()
+                g.subblock_gain[1] = sb1.to_u8()
+                g.subblock_gain[2] = sb2.to_u8()
+            } else {
+                g.block_type = 0u8
+                g.mixed_block_flag = false
+                let (t15, np) = rd(data, pos, 15u32, limit) ?? return .None
+                pos = np
+                g.table_select[0] = ((t15 >> 10u32) & 31u32).to_u8()
+                g.table_select[1] = ((t15 >> 5u32) & 31u32).to_u8()
+                g.table_select[2] = (t15 & 31u32).to_u8()
+                let (r0, np) = rd(data, pos, 4u32, limit) ?? return .None
+                pos = np
+                let (r1, np) = rd(data, pos, 3u32, limit) ?? return .None
+                pos = np
+                g.region_count[0] = r0.to_u8()
+                g.region_count[1] = r1.to_u8()
+                g.region_count[2] = 255u8
+            }
+            let (pf, np) = rd(data, pos, 1u32, limit) ?? return .None
+            pos = np
+            g.preflag = pf != 0u32
+            let (ss, np) = rd(data, pos, 1u32, limit) ?? return .None
+            pos = np
+            g.scalefac_scale = ss.to_u8()
+            let (c1, np) = rd(data, pos, 1u32, limit) ?? return .None
+            pos = np
+            g.count1_table = c1 != 0u32
+            // scfsi applies only to granule 1; granule 0 uses no reuse.
+            g.scfsi = if gr == 0u32 { 0u8 } else { scfsi_ch[ch.to_u64()] }
+            fill_sfbtab(sf_kind, row, mut g.sfbtab)
+            let idx: u32 = gr * chs + ch
+            if idx == 0u32 { g0 = g }
+            else if idx == 1u32 { g1 = g }
+            else if idx == 2u32 { g2 = g }
+            else { g3 = g }
+            ch += 1u32
+        }
+        gr += 1u32
+    }
+    // minimp3: part_23_sum + bs.pos > bs.limit + main_data_begin*8, where
+    // bs.limit is the frame after the 4-byte header. In absolute frame bits
+    // this is part_sum + pos > frame_len*8 + main_data_begin*8.
+    if part_sum.to_u64() + pos > hdr.frame_len.to_u64() * 8u64 + main_data_begin.to_u64() * 8u64 { return .None }
+    .Some(Mp3FrameInfo { main_data_begin: main_data_begin, channels: hdr.channels, g0: g0, g1: g1, g2: g2, g3: g3 })
+}
+
+priv fn ldexp_q2(y: f32, exp_q2: i32) -> f32 {
+    let out: f32 = y
+    let e: i32 = exp_q2
+    if e <= 0i32 { return out }
+    let rem: i32 = e
+    while rem > 0i32 {
+        let step: i32 = if rem > 120i32 { 120i32 } else { rem }
+        let frac: f32 = EXPFRAC[(step & 3i32).to_u64()]
+        let sh: u32 = (1u32 << 30u32) >> (step >> 2i32).to_u32()
+        out = out * frac * sh.to_f32()
+        rem -= step
+    }
+    out
+}
+
+pub fn pow43(x: i32) -> f32 {
+    if x < 129i32 { return POW43[(16i32 + x).to_u64()] }
+    let xx: i32 = x
+    let mult: f32 = 256.0
+    if xx < 1024i32 { mult = 16.0; xx = xx << 3i32 }
+    let sign: i32 = (2i32 * xx) & 64i32
+    let frac: f32 = ((xx & 63i32) - sign).to_f32() / ((xx & -64i32) + sign).to_f32()
+    let base: f32 = POW43[(16i32 + ((xx + sign) >> 6i32)).to_u64()]
+    base * (1.0 + frac * ((4.0 / 3.0) + frac * (2.0 / 9.0))) * mult
+}
+
+/// Decodes scalefactors for one granule/channel into `scf[0..n_sfb]`, updating
+/// `ist_pos` for scfsi reuse on the next granule. Returns the new bit position.
+pub fn decode_scalefactors(gr: Mp3Granule, data: [u8], pos_start: u64, limit: u64, ms_stereo: bool, mut ist_pos: [u8], mut scf: [f32]) -> Option<u64> {
+    let pos: u64 = pos_start
+    let scf_size: [u8; 4] = [0u8; 4]
+    let iscf: [u8; 40] = [0u8; 40]
+    let part_idx: u64 = if gr.n_short_sfb > 0u8 && gr.n_long_sfb > 0u8 { 1u64 }
+        else if gr.n_short_sfb > 0u8 { 2u64 } else { 0u64 }
+    let part: u8 = 0u8
+    if gr.scalefac_compress <= 15u8 {
+        part = SCFC_DECODE[gr.scalefac_compress.to_u64()]
+    } else { return .None }
+    // slen1 = part >> 2 is 0..4 (4 for scalefac_compress 14/15);
+    // slen2 = part & 3 is 0..3.
+    scf_size[0] = part >> 2u8
+    scf_size[1] = part >> 2u8
+    scf_size[2] = part & 3u8
+    scf_size[3] = part & 3u8
+    let scfsi: u32 = gr.scfsi.to_u32()
+    let start: u64 = 0u64
+    let grp: u32 = 0u32
+    while grp < 4u32 {
+        let cnt: u64 = SCF_PARTITIONS[part_idx * 28u64 + grp.to_u64()].to_u64()
+        if cnt == 0u64 { break }
+        if (scfsi & 8u32) != 0u32 {
+            let k: u64 = 0u64
+            while k < cnt {
+                if start + k < 40u64 { iscf[start + k] = ist_pos[start + k] }
+                k += 1u64
+            }
+        } else {
+            let nbits: u32 = scf_size[grp.to_u64()].to_u32()
+            if nbits == 0u32 {
+                let k: u64 = 0u64
+                while k < cnt {
+                    if start + k < 40u64 { iscf[start + k] = 0u8; ist_pos[start + k] = 0u8 }
+                    k += 1u64
+                }
+            } else {
+                let k: u64 = 0u64
+                while k < cnt {
+                    if pos + nbits.to_u64() > limit { return .None }
+                    let s: u32 = bits_at(data, pos, nbits)
+                    pos += nbits.to_u64()
+                    if start + k < 40u64 {
+                        ist_pos[start + k] = s.to_u8()
+                        iscf[start + k] = s.to_u8()
+                    }
+                    k += 1u64
+                }
+            }
+        }
+        scfsi = scfsi * 2u32
+        start += cnt
+        grp += 1u32
+    }
+    let scf_shift: u32 = 1u32 + gr.scalefac_scale.to_u32()
+    let n_long: u64 = gr.n_long_sfb.to_u64()
+    let n_short: u64 = gr.n_short_sfb.to_u64()
+    if n_short > 0u64 {
+        let sh: u32 = 3u32 - scf_shift
+        let i: u64 = 0u64
+        while i < n_short {
+            let base: u64 = n_long + i
+            if base + 2u64 < 40u64 {
+                iscf[base] = iscf[base] + (gr.subblock_gain[0].to_u32() << sh).to_u8()
+                iscf[base + 1u64] = iscf[base + 1u64] + (gr.subblock_gain[1].to_u32() << sh).to_u8()
+                iscf[base + 2u64] = iscf[base + 2u64] + (gr.subblock_gain[2].to_u32() << sh).to_u8()
+            }
+            i += 3u64
+        }
+    } else if gr.preflag {
+        let i: u64 = 0u64
+        while i < 10u64 {
+            if 11u64 + i < 40u64 { iscf[11u64 + i] = iscf[11u64 + i] + PREAMP[i] }
+            i += 1u64
+        }
+    }
+    let gain_exp: i32 = gr.global_gain.to_i32() - 4i32 - 210i32 - (if ms_stereo { 2i32 } else { 0i32 })
+    let gain: f32 = ldexp_q2(2048.0, 44i32 - gain_exp)
+    let i: u64 = 0u64
+    while i < n_long + n_short && i < 40u64 {
+        scf[i] = ldexp_q2(gain, (iscf[i].to_i32()) << (scf_shift.to_i32()))
+        i += 1u64
+    }
+    .Some(pos)
+}
+
+/// Decodes Huffman codes and requantizes one granule/channel into 576
+/// spectral lines in `dst`. Returns false on invalid codebook/table state.
+pub fn decode_huffman(gr: Mp3Granule, data: [u8], pos_start: u64, limit: u64, scf: [f32], mut dst: [f32]) -> bool {
+    let pos: u64 = pos_start
+    for i in 0..576u64 { dst[i] = 0.0 }
+    let big_left: i32 = gr.big_values.to_i32()
+    let dst_idx: u64 = 0u64
+    let sfb_idx: u64 = 0u64
+    let scf_idx: u64 = 0u64
+    let ireg: u32 = 0u32
+    while big_left > 0i32 && pos <= limit && ireg < 3u32 {
+        let tab_num: u32 = gr.table_select[ireg.to_u64()].to_u32()
+        let sfb_rem0: i32 = gr.region_count[ireg.to_u64()].to_i32()
+        ireg += 1u32
+        if tab_num > 31u32 || tab_num == 4u32 || tab_num == 14u32 { return false }
+        let base: u64 = HUFF_TABINDEX[tab_num.to_u64()].to_u64()
+        let linbits: u32 = HUFF_LINBITS[tab_num.to_u64()].to_u32()
+        let sfb_rem: i32 = sfb_rem0
+        let stop_region: bool = false
+        let first_band: bool = true
+        while !stop_region {
+            if !first_band {
+                sfb_rem -= 1i32
+                if sfb_rem < 0i32 { break }
+            }
+            first_band = false
+            if sfb_idx >= 40u64 || scf_idx >= 40u64 { return false }
+            let width: u32 = gr.sfbtab[sfb_idx].to_u32()
+            sfb_idx += 1u64
+            let np: i32 = (width / 2u32).to_i32()
+            let pairs: i32 = if big_left < np { big_left } else { np }
+            let one: f32 = scf[scf_idx]
+            scf_idx += 1u64
+            let p: i32 = 0i32
+            while p < pairs {
+                if pos > limit { stop_region = true; break }
+                let w: u32 = 5u32
+                let peek: u32 = bits_at(data, pos, w)
+                let leaf: i32 = HUFF_TABS[(base + peek.to_u64())].to_i32()
+                let guard: u32 = 0u32
+                while leaf < 0i32 && guard < 32u32 {
+                    pos += w.to_u64()
+                    w = (leaf & 7i32).to_u32()
+                    let off: i32 = (leaf >> 3i32)
+                    peek = bits_at(data, pos, w)
+                    let idx: i32 = peek.to_i32() - off
+                    if idx < 0i32 { return false }
+                    leaf = HUFF_TABS[(base + idx.to_u64())].to_i32()
+                    guard += 1u32
+                }
+                if leaf < 0i32 { return false }
+                let clen: u32 = (leaf >> 8i32).to_u32()
+                pos += clen.to_u64()
+                let l: i32 = leaf
+                let j: u32 = 0u32
+                while j < 2u32 {
+                    let lsb0: i32 = l & 15i32
+                    let sign_neg: bool = bits_at(data, pos, 1u32) != 0u32
+                    let val: f32 = 0.0
+                    let consume: u32 = 0u32
+                    if linbits != 0u32 && lsb0 == 15i32 {
+                        let extra: u32 = bits_at(data, pos, linbits)
+                        pos += linbits.to_u64()
+                        let mag: i32 = 15i32 + extra.to_i32()
+                        val = pow43(mag) * one
+                        if bits_at(data, pos, 1u32) != 0u32 { val = -val }
+                        consume = 1u32
+                    } else {
+                        let mag: i32 = if sign_neg { lsb0 } else { lsb0 + 16i32 }
+                        let v: f32 = POW43[mag.to_u64()]
+                        val = v * one
+                        consume = if lsb0 != 0i32 { 1u32 } else { 0u32 }
+                    }
+                    if dst_idx < 576u64 { dst[dst_idx] = val }
+                    dst_idx += 1u64
+                    pos += consume.to_u64()
+                    l = l >> 4i32
+                    j += 1u32
+                }
+                p += 1i32
+            }
+            if stop_region { break }
+            big_left -= np
+            if big_left <= 0i32 { break }
+        }
+    }
+    // Count1 region: quads of +/-1/0 using tab32/tab33.
+    let np_left: i32 = 1i32 - big_left
+    let one: f32 = 0.0
+    let stop: bool = false
+    while !stop {
+        let peek4: u32 = bits_at(data, pos, 4u32)
+        let leaf0: u32 = if gr.count1_table { HUFF_TAB33[peek4.to_u64()].to_u32() } else { HUFF_TAB32[peek4.to_u64()].to_u32() }
+        let leaf: u32 = leaf0
+        if (leaf & 8u32) == 0u32 {
+            let k: u32 = leaf & 3u32
+            let extra: u32 = bits_at(data, pos + 4u64, k)
+            let idx: u32 = (leaf >> 3u32) + extra
+            leaf = if gr.count1_table { HUFF_TAB33[idx.to_u64()].to_u32() } else { HUFF_TAB32[idx.to_u64()].to_u32() }
+        }
+        pos += (leaf & 7u32).to_u64()
+        if pos > limit { break }
+        let slot: u32 = 0u32
+        while slot < 4u32 {
+            if slot == 0u32 || slot == 2u32 {
+                np_left -= 1i32
+                if np_left == 0i32 {
+                    if sfb_idx >= 40u64 { stop = true; break }
+                    np_left = (gr.sfbtab[sfb_idx].to_u32() / 2u32).to_i32()
+                    sfb_idx += 1u64
+                    if np_left == 0i32 { stop = true; break }
+                    if scf_idx >= 40u64 { stop = true; break }
+                    one = scf[scf_idx]
+                    scf_idx += 1u64
+                }
+            }
+            let mask: u32 = 128u32 >> slot
+            if (leaf & mask) != 0u32 {
+                let neg: bool = bits_at(data, pos, 1u32) != 0u32
+                let val: f32 = if neg { -one } else { one }
+                if dst_idx < 576u64 { dst[dst_idx] = val }
+                pos += 1u64
+            }
+            dst_idx += 1u64
+            slot += 1u32
+        }
+    }
+    true
+}
+
+test "MPEG-1 Layer III stereo side info parses per-channel scfsi and four granule infos" {
+    let f: [u8; 384] = [0u8; 384]
+    f[0u64] = 0xFFu8; f[1u64] = 0xFBu8; f[2u64] = 0x94u8; f[3u64] = 0x00u8
+    // Stereo side info 32 bytes at offset 4: scfsi ch0=0xA (bits12..15),
+    // ch1=0x5 (bits16..19); all other fields zero.
+    f[4u64 + 1u64] = 0x0Au8
+    f[4u64 + 2u64] = 0x50u8
+    let h = parse_header(f[0..4u64]) ?? return
+    assert h.channels == 2u8 && h.side_info_len == 32u64 && h.channel_mode == 0u8
+    let fi = parse_full_side_info(f[0..384u64], h) ?? return
+    assert fi.channels == 2u8 && fi.main_data_begin == 0u16
+    assert fi.g0.scfsi == 0u8 && fi.g1.scfsi == 0u8
+    assert fi.g2.scfsi == 0x0Au8 && fi.g3.scfsi == 0x05u8
+    assert fi.g0.n_long_sfb == 22u8 && fi.g0.n_short_sfb == 0u8
+    assert fi.g0.table_select[0] == 0u8 && fi.g0.big_values == 0u16
+}

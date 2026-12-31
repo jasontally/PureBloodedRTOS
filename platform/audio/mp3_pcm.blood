@@ -1,0 +1,622 @@
+/// Pure-Blood MPEG-1 Layer III stereo processing, reorder, antialias, IMDCT,
+/// and polyphase synthesis to PCM, following the minimp3 (CC0) reference.
+/// Supports MPEG-1 Layer III mono and stereo frames, including mid/side and
+/// intensity stereo, with a 511-byte main-data reservoir across frames.
+namespace audio
+
+pub const MP3_LINES: u64 = 576u64
+pub const MP3_GRANULE_SAMPLES: u64 = 576u64
+pub const MP3_QMF_STATE: u64 = 960u64
+pub const MP3_OVERLAP: u64 = 288u64
+pub const MP3_SYN_LEN: u64 = 33u64 * 64u64
+pub const MP3_RESERVOIR_MAX: u64 = 511u64
+
+pub const PAN: [f32; 14] = [
+    0.0, 1.0, 0.21132487, 0.78867513, 0.36602540, 0.63397460, 0.5, 0.5,
+    0.63397460, 0.36602540, 0.78867513, 0.21132487, 1.0, 0.0,
+]
+
+priv fn midside(mut left: [f32], mut right: [f32], base: u64, n: u64) {
+    let i: u64 = 0u64
+    while i < n {
+        let a: f32 = left[base + i]
+        let b: f32 = right[base + i]
+        left[base + i] = a + b
+        right[base + i] = a - b
+        i += 1u64
+    }
+}
+
+/// Port of minimp3 L3_intensity_stereo/process/top_band for MPEG-1.
+pub fn intensity_stereo(mut left: [f32], mut right: [f32], mut ist_pos: [u8], sfbtab: [u8; 40], n_long: u8, n_short: u8, other_sfc: u8, ms_stereo: bool) {
+    let max_band: [i32; 3] = [-1i32, -1i32, -1i32]
+    let n_sfb: i32 = (n_long.to_u32() + n_short.to_u32()).to_i32()
+    // top band on right channel
+    let rbase: u64 = 0u64
+    let bi: i32 = 0i32
+    while bi < n_sfb {
+        let w: u64 = sfbtab[bi.to_u64()].to_u64()
+        let k: u64 = 0u64
+        while k < w {
+            if right[rbase + k] != 0.0 || right[rbase + k + 1u64] != 0.0 {
+                max_band[(bi % 3i32).to_u64()] = bi
+                break
+            }
+            k += 2u64
+        }
+        rbase += w
+        bi += 1i32
+    }
+    if n_long > 0u8 {
+        let m: i32 = if max_band[0] > max_band[1] { if max_band[0] > max_band[2] { max_band[0] } else { max_band[2] } } else { if max_band[1] > max_band[2] { max_band[1] } else { max_band[2] } }
+        max_band[0] = m; max_band[1] = m; max_band[2] = m
+    }
+    let max_blocks: i32 = if n_short > 0u8 { 3i32 } else { 1i32 }
+    let k: i32 = 0i32
+    while k < max_blocks {
+        let default_pos: u8 = 3u8
+        let itop: i32 = n_sfb - max_blocks + k
+        let prev: i32 = itop - max_blocks
+        if max_band[k.to_u64()] >= prev {
+            ist_pos[itop.to_u64()] = default_pos
+        } else if prev >= 0i32 {
+            ist_pos[itop.to_u64()] = ist_pos[prev.to_u64()]
+        }
+        k += 1i32
+    }
+    let s: f32 = if ms_stereo { 1.41421356 } else { 1.0 }
+    let base: u64 = 0u64
+    let i: i32 = 0i32
+    while i < n_sfb {
+        let w: u64 = sfbtab[i.to_u64()].to_u64()
+        if w == 0u64 { break }
+        let ipos: u64 = ist_pos[i.to_u64()].to_u64()
+        if i > max_band[(i % 3i32).to_u64()] && ipos < 7u64 {
+            let kl: f32 = PAN[2u64 * ipos] * s
+            let kr: f32 = PAN[2u64 * ipos + 1u64] * s
+            let j: u64 = 0u64
+            while j < w {
+                let lv: f32 = left[base + j]
+                left[base + j] = lv * kl
+                right[base + j] = lv * kr
+                j += 1u64
+            }
+        } else if ms_stereo {
+            midside(mut left, mut right, base, w)
+        }
+        base += w
+        i += 1i32
+    }
+    let _ = other_sfc
+}
+
+/// Port of minimp3 L3_reorder: deinterleave short-block spectral values.
+pub fn reorder(mut grbuf: [f32], mut scratch: [f32], start: u64, sfbtab: [u8; 40], sfb_off: u64) {
+    let src: u64 = start
+    let dst: u64 = 0u64
+    let si: u64 = sfb_off
+    while si < 40u64 {
+        let len: u64 = sfbtab[si].to_u64()
+        if len == 0u64 { break }
+        let i: u64 = 0u64
+        while i < len {
+            scratch[dst] = grbuf[src + i]
+            scratch[dst + 1u64] = grbuf[src + len + i]
+            scratch[dst + 2u64] = grbuf[src + 2u64 * len + i]
+            dst += 3u64
+            i += 1u64
+        }
+        si += 3u64
+        src += 3u64 * len
+    }
+    let i: u64 = 0u64
+    while i < dst {
+        grbuf[start + i] = scratch[i]
+        i += 1u64
+    }
+}
+
+/// Port of minimp3 L3_antialias.
+pub fn antialias(mut grbuf: [f32], nbands: i32) {
+    let b: i32 = 0i32
+    while b < nbands {
+        let base: u64 = b.to_u64() * 18u64
+        let i: u64 = 0u64
+        while i < 8u64 {
+            let u: f32 = grbuf[base + 18u64 + i]
+            let d: f32 = grbuf[base + 17u64 - i]
+            grbuf[base + 18u64 + i] = u * AA[i] - d * AA[8u64 + i]
+            grbuf[base + 17u64 - i] = u * AA[8u64 + i] + d * AA[i]
+            i += 1u64
+        }
+        b += 1i32
+    }
+}
+
+priv fn dct3_9(mut y: [f32]) {
+    let s0: f32 = y[0u64]
+    let s2: f32 = y[2u64]
+    let s4: f32 = y[4u64]
+    let s6: f32 = y[6u64]
+    let s8: f32 = y[8u64]
+    let t0: f32 = s0 + s6 * 0.5
+    let s00: f32 = s0 - s6
+    let t4: f32 = (s4 + s2) * 0.93969262
+    let t2: f32 = (s8 + s2) * 0.76604444
+    let s60: f32 = (s4 - s8) * 0.17364818
+    let s40: f32 = s4 + s8 - s2
+    let s20: f32 = s00 - s40 * 0.5
+    y[4u64] = s40 + s00
+    let s80: f32 = t0 - t2 + s60
+    let s01: f32 = t0 - t4 + t2
+    let s41: f32 = t0 + t4 - s60
+    let s1: f32 = y[1u64]
+    let s3: f32 = y[3u64] * 0.86602540
+    let s5: f32 = y[5u64]
+    let s7: f32 = y[7u64]
+    let u0: f32 = (s5 + s1) * 0.98480775
+    let u4: f32 = (s5 - s7) * 0.34202014
+    let u2: f32 = (s1 + s7) * 0.64278761
+    let s11: f32 = (s1 - s5 - s7) * 0.86602540
+    let s51: f32 = u0 - s3 - u2
+    let s71: f32 = u4 - s3 - u0
+    let s31: f32 = u4 + s3 - u2
+    y[0u64] = s41 - s71
+    y[1u64] = s20 + s11
+    y[2u64] = s01 - s31
+    y[3u64] = s80 + s51
+    y[5u64] = s80 - s51
+    y[6u64] = s01 + s31
+    y[7u64] = s20 - s11
+    y[8u64] = s41 + s71
+}
+
+priv fn imdct36(mut grbuf: [f32], gr_start: u64, mut overlap: [f32], ov_start: u64, window_kind: u64, nbands: i32) {
+    let band: i32 = 0i32
+    while band < nbands {
+        let j: u64 = gr_start + band.to_u64() * 18u64
+        let o: u64 = ov_start + band.to_u64() * 9u64
+        let co: [f32; 9] = [0.0; 9]
+        let si: [f32; 9] = [0.0; 9]
+        co[0u64] = -grbuf[j]
+        si[0u64] = grbuf[j + 17u64]
+        let i: u64 = 0u64
+        while i < 4u64 {
+            si[8u64 - 2u64 * i] = grbuf[j + 4u64 * i + 1u64] - grbuf[j + 4u64 * i + 2u64]
+            co[1u64 + 2u64 * i] = grbuf[j + 4u64 * i + 1u64] + grbuf[j + 4u64 * i + 2u64]
+            si[7u64 - 2u64 * i] = grbuf[j + 4u64 * i + 4u64] - grbuf[j + 4u64 * i + 3u64]
+            co[2u64 + 2u64 * i] = -(grbuf[j + 4u64 * i + 3u64] + grbuf[j + 4u64 * i + 4u64])
+            i += 1u64
+        }
+        dct3_9(mut co)
+        dct3_9(mut si)
+        si[1u64] = -si[1u64]; si[3u64] = -si[3u64]; si[5u64] = -si[5u64]; si[7u64] = -si[7u64]
+        let k: u64 = 0u64
+        while k < 9u64 {
+            let ovl: f32 = overlap[o + k]
+            let sum: f32 = co[k] * TWID9[9u64 + k] + si[k] * TWID9[k]
+            overlap[o + k] = co[k] * TWID9[k] - si[k] * TWID9[9u64 + k]
+            grbuf[j + k] = ovl * MDCT_WINDOW[window_kind * 18u64 + k] - sum * MDCT_WINDOW[window_kind * 18u64 + 9u64 + k]
+            grbuf[j + 17u64 - k] = ovl * MDCT_WINDOW[window_kind * 18u64 + 9u64 + k] + sum * MDCT_WINDOW[window_kind * 18u64 + k]
+            k += 1u64
+        }
+        band += 1i32
+    }
+}
+
+priv fn idct3(x0: f32, x1: f32, x2: f32, mut dst: [f32], off: u64) {
+    let m1: f32 = x1 * 0.86602540
+    let a1: f32 = x0 - x2 * 0.5
+    dst[off + 1u64] = x0 + x2
+    dst[off] = a1 + m1
+    dst[off + 2u64] = a1 - m1
+}
+
+priv fn imdct12(x: [f32], xoff: u64, mut dst: [f32], doff: u64, mut overlap: [f32], ooff: u64) {
+    let co: [f32; 3] = [0.0; 3]
+    let si: [f32; 3] = [0.0; 3]
+    idct3(-x[xoff], x[xoff + 6u64] + x[xoff + 3u64], x[xoff + 12u64] + x[xoff + 9u64], mut co, 0u64)
+    idct3(x[xoff + 15u64], x[xoff + 12u64] - x[xoff + 9u64], x[xoff + 6u64] - x[xoff + 3u64], mut si, 0u64)
+    si[1u64] = -si[1u64]
+    let i: u64 = 0u64
+    while i < 3u64 {
+        let ovl: f32 = overlap[ooff + i]
+        let sum: f32 = co[i] * TWID3[3u64 + i] + si[i] * TWID3[i]
+        overlap[ooff + i] = co[i] * TWID3[i] - si[i] * TWID3[3u64 + i]
+        dst[doff + i] = ovl * TWID3[2u64 - i] - sum * TWID3[5u64 - i]
+        dst[doff + 5u64 - i] = ovl * TWID3[5u64 - i] + sum * TWID3[2u64 - i]
+        i += 1u64
+    }
+}
+
+priv fn imdct12_ov(x: [f32], xoff: u64, mut a: [f32], dst_off: u64, ov_off: u64) {
+    let co: [f32; 3] = [0.0; 3]
+    let si: [f32; 3] = [0.0; 3]
+    idct3(-x[xoff], x[xoff + 6u64] + x[xoff + 3u64], x[xoff + 12u64] + x[xoff + 9u64], mut co, 0u64)
+    idct3(x[xoff + 15u64], x[xoff + 12u64] - x[xoff + 9u64], x[xoff + 6u64] - x[xoff + 3u64], mut si, 0u64)
+    si[1u64] = -si[1u64]
+    let i: u64 = 0u64
+    while i < 3u64 {
+        let ovl: f32 = a[ov_off + i]
+        let sum: f32 = co[i] * TWID3[3u64 + i] + si[i] * TWID3[i]
+        a[ov_off + i] = co[i] * TWID3[i] - si[i] * TWID3[3u64 + i]
+        a[dst_off + i] = ovl * TWID3[2u64 - i] - sum * TWID3[5u64 - i]
+        a[dst_off + 5u64 - i] = ovl * TWID3[5u64 - i] + sum * TWID3[2u64 - i]
+        i += 1u64
+    }
+}
+
+priv fn imdct_short(mut grbuf: [f32], gr_start: u64, mut overlap: [f32], ov_start: u64, nbands: i32) {
+    let band: i32 = 0i32
+    while band < nbands {
+        let j: u64 = gr_start + band.to_u64() * 18u64
+        let o: u64 = ov_start + band.to_u64() * 9u64
+        let tmp: [f32; 18] = [0.0; 18]
+        let i: u64 = 0u64
+        while i < 18u64 { tmp[i] = grbuf[j + i]; i += 1u64 }
+        i = 0u64
+        while i < 6u64 { grbuf[j + i] = overlap[o + i]; i += 1u64 }
+        imdct12(tmp, 0u64, mut grbuf, j + 6u64, mut overlap, o + 6u64)
+        imdct12(tmp, 1u64, mut grbuf, j + 12u64, mut overlap, o + 6u64)
+        imdct12_ov(tmp, 2u64, mut overlap, o, o + 6u64)
+        band += 1i32
+    }
+}
+
+priv fn imdct_gr(mut grbuf: [f32], mut overlap: [f32], block_type: u8, n_long: u64) {
+    let gstart: u64 = 0u64
+    let ostart: u64 = 0u64
+    if n_long > 0u64 {
+        imdct36(mut grbuf, 0u64, mut overlap, 0u64, 0u64, n_long.to_i32())
+        gstart = n_long * 18u64
+        ostart = n_long * 9u64
+    }
+    let rem: i32 = (32u64 - n_long).to_i32()
+    if block_type == 2u8 {
+        imdct_short(mut grbuf, gstart, mut overlap, ostart, rem)
+    } else {
+        let wk: u64 = if block_type == 3u8 { 1u64 } else { 0u64 }
+        imdct36(mut grbuf, gstart, mut overlap, ostart, wk, rem)
+    }
+}
+
+priv fn change_sign(mut grbuf: [f32]) {
+    let band: u64 = 1u64
+    while band < 32u64 {
+        let base: u64 = band * 18u64
+        let i: u64 = 1u64
+        while i < 18u64 {
+            grbuf[base + i] = -grbuf[base + i]
+            i += 2u64
+        }
+        band += 2u64
+    }
+}
+
+priv fn dct2(mut grbuf: [f32], n: u32) {
+    let k: u32 = 0u32
+    while k < n {
+        let t: [f32; 32] = [0.0; 32]
+        let i: u64 = 0u64
+        while i < 8u64 {
+            let y0: f32 = grbuf[i * 18u64 + k.to_u64()]
+            let y1: f32 = grbuf[(15u64 - i) * 18u64 + k.to_u64()]
+            let y2: f32 = grbuf[(16u64 + i) * 18u64 + k.to_u64()]
+            let y3: f32 = grbuf[(31u64 - i) * 18u64 + k.to_u64()]
+            let t0: f32 = y0 + y3
+            let t1: f32 = y1 + y2
+            let t2: f32 = (y1 - y2) * SEC[3u64 * i]
+            let t3: f32 = (y0 - y3) * SEC[3u64 * i + 1u64]
+            t[i] = t0 + t1
+            t[8u64 + i] = (t0 - t1) * SEC[3u64 * i + 2u64]
+            t[16u64 + i] = t3 + t2
+            t[24u64 + i] = (t3 - t2) * SEC[3u64 * i + 2u64]
+            i += 1u64
+        }
+        let r: u64 = 0u64
+        while r < 4u64 {
+            let bo: u64 = r * 8u64
+            let x0: f32 = t[bo]; let x1: f32 = t[bo + 1u64]; let x2: f32 = t[bo + 2u64]; let x3: f32 = t[bo + 3u64]
+            let x4: f32 = t[bo + 4u64]; let x5: f32 = t[bo + 5u64]; let x6: f32 = t[bo + 6u64]; let x7: f32 = t[bo + 7u64]
+            let xt: f32 = x0 - x7; x0 += x7
+            x7 = x1 - x6; x1 += x6
+            x6 = x2 - x5; x2 += x5
+            x5 = x3 - x4; x3 += x4
+            x4 = x0 - x3; x0 += x3
+            x3 = x1 - x2; x1 += x2
+            t[bo] = x0 + x1
+            t[bo + 4u64] = (x0 - x1) * 0.70710677
+            x5 = x5 + x6
+            x6 = (x6 + x7) * 0.70710677
+            x7 = x7 + xt
+            x3 = (x3 + x4) * 0.70710677
+            x5 = x5 - x7 * 0.198912367
+            x7 = x7 + x5 * 0.382683432
+            x5 = x5 - x7 * 0.198912367
+            x0 = xt - x6; xt = xt + x6
+            t[bo + 1u64] = (xt + x7) * 0.50979561
+            t[bo + 2u64] = (x4 + x3) * 0.54119611
+            t[bo + 3u64] = (x0 - x5) * 0.60134488
+            t[bo + 5u64] = (x0 + x5) * 0.89997619
+            t[bo + 6u64] = (x4 - x3) * 1.30656302
+            t[bo + 7u64] = (xt - x7) * 2.56291556
+            r += 1u64
+        }
+        i = 0u64
+        while i < 7u64 {
+            let base: u64 = k.to_u64() + i * 72u64
+            let t3i: f32 = t[24u64 + i]
+            let t3i1: f32 = t[24u64 + i + 1u64]
+            grbuf[base] = t[i]
+            grbuf[base + 18u64] = t[16u64 + i] + t3i + t3i1
+            grbuf[base + 36u64] = t[8u64 + i] + t[8u64 + i + 1u64]
+            grbuf[base + 54u64] = t[16u64 + i + 1u64] + t3i + t3i1
+            i += 1u64
+        }
+        let base: u64 = k.to_u64() + 7u64 * 72u64
+        grbuf[base] = t[7u64]
+        grbuf[base + 18u64] = t[16u64 + 7u64] + t[24u64 + 7u64]
+        grbuf[base + 36u64] = t[8u64 + 7u64]
+        grbuf[base + 54u64] = t[24u64 + 7u64]
+        k += 1u32
+    }
+}
+
+priv fn scale_pcm(sample: f32) -> i16 {
+    if sample >= 32766.5 { return 32767i16 }
+    if sample <= -32767.5 { return -32768i16 }
+    let s: i32 = (sample + 0.5).to_i32()
+    if s < 0i32 { s -= 1i32 }
+    s.to_i16()
+}
+
+priv fn synth_pair(syn: [f32], zbase: u64, mut pcm: [i16], out_idx: u64, stride: u64) {
+    let a: f32 = (syn[zbase + 14u64 * 64u64] - syn[zbase]) * 29.0
+    a += (syn[zbase + 64u64] + syn[zbase + 13u64 * 64u64]) * 213.0
+    a += (syn[zbase + 12u64 * 64u64] - syn[zbase + 2u64 * 64u64]) * 459.0
+    a += (syn[zbase + 3u64 * 64u64] + syn[zbase + 11u64 * 64u64]) * 2037.0
+    a += (syn[zbase + 10u64 * 64u64] - syn[zbase + 4u64 * 64u64]) * 5153.0
+    a += (syn[zbase + 5u64 * 64u64] + syn[zbase + 9u64 * 64u64]) * 6574.0
+    a += (syn[zbase + 8u64 * 64u64] - syn[zbase + 6u64 * 64u64]) * 37489.0
+    a += syn[zbase + 7u64 * 64u64] * 75038.0
+    pcm[out_idx] = scale_pcm(a)
+    let z2: u64 = zbase + 2u64
+    let b: f32 = syn[z2 + 14u64 * 64u64] * 104.0
+    b += syn[z2 + 12u64 * 64u64] * 1567.0
+    b += syn[z2 + 10u64 * 64u64] * 9727.0
+    b += syn[z2 + 8u64 * 64u64] * 64019.0
+    b += syn[z2 + 6u64 * 64u64] * -9975.0
+    b += syn[z2 + 4u64 * 64u64] * -45.0
+    b += syn[z2 + 2u64 * 64u64] * 146.0
+    b += syn[z2] * -5.0
+    pcm[out_idx + 16u64 * stride] = scale_pcm(b)
+}
+
+priv fn synth(gl: [f32], gr: [f32], goff: u64, nch: u64, mut pcm: [i16], pcm_base: u64, mut syn: [f32], syn_i: u64) {
+    let zlin: u64 = syn_i + 15u64 * 64u64
+    syn[zlin + 4u64 * 15u64] = gl[goff + 18u64 * 16u64]
+    syn[zlin + 4u64 * 15u64 + 1u64] = gr[goff + 18u64 * 16u64]
+    syn[zlin + 4u64 * 15u64 + 2u64] = gl[goff]
+    syn[zlin + 4u64 * 15u64 + 3u64] = gr[goff]
+    syn[zlin + 4u64 * 31u64] = gl[goff + 1u64 + 18u64 * 16u64]
+    syn[zlin + 4u64 * 31u64 + 1u64] = gr[goff + 1u64 + 18u64 * 16u64]
+    syn[zlin + 4u64 * 31u64 + 2u64] = gl[goff + 1u64]
+    syn[zlin + 4u64 * 31u64 + 3u64] = gr[goff + 1u64]
+    let choff: u64 = nch - 1u64
+    synth_pair(syn, syn_i + 60u64 + 1u64, mut pcm, pcm_base + choff, nch)
+    synth_pair(syn, syn_i + 60u64 + 64u64 + 1u64, mut pcm, pcm_base + choff + 32u64 * nch, nch)
+    synth_pair(syn, syn_i + 60u64, mut pcm, pcm_base, nch)
+    synth_pair(syn, syn_i + 60u64 + 64u64, mut pcm, pcm_base + 32u64 * nch, nch)
+    let i: i32 = 14i32
+    while i >= 0i32 {
+        let iu: u64 = i.to_u64()
+        syn[zlin + 4u64 * iu] = gl[goff + 18u64 * (31u64 - iu)]
+        syn[zlin + 4u64 * iu + 1u64] = gr[goff + 18u64 * (31u64 - iu)]
+        syn[zlin + 4u64 * iu + 2u64] = gl[goff + 1u64 + 18u64 * (31u64 - iu)]
+        syn[zlin + 4u64 * iu + 3u64] = gr[goff + 1u64 + 18u64 * (31u64 - iu)]
+        syn[zlin + 4u64 * (iu + 16u64)] = gl[goff + 1u64 + 18u64 * (1u64 + iu)]
+        syn[zlin + 4u64 * (iu + 16u64) + 1u64] = gr[goff + 1u64 + 18u64 * (1u64 + iu)]
+        let im: i64 = zlin.to_i64() + 4i64 * (i.to_i64() - 16i64)
+        syn[(im + 2i64).to_u64()] = gl[goff + 18u64 * (1u64 + iu)]
+        syn[(im + 3i64).to_u64()] = gr[goff + 18u64 * (1u64 + iu)]
+        let a: [f32; 4] = [0.0; 4]
+        let b: [f32; 4] = [0.0; 4]
+        let wrow: u64 = (14i32 - i).to_u64() * 16u64
+        let k: u64 = 0u64
+        while k < 8u64 {
+            let w0: f32 = WIN[wrow + 2u64 * k]
+            let w1: f32 = WIN[wrow + 2u64 * k + 1u64]
+            let vz: u64 = zlin + 4u64 * iu - k * 64u64
+            let vy: u64 = zlin + 4u64 * iu - (15u64 - k) * 64u64
+            let j: u64 = 0u64
+            while j < 4u64 {
+                let vzv: f32 = syn[vz + j]
+                let vyv: f32 = syn[vy + j]
+                if k == 0u64 {
+                    b[j] = vzv * w1 + vyv * w0
+                    a[j] = vzv * w0 - vyv * w1
+                } else if (k & 1u64) == 1u64 {
+                    b[j] = b[j] + vzv * w1 + vyv * w0
+                    a[j] = a[j] + vyv * w1 - vzv * w0
+                } else {
+                    b[j] = b[j] + vzv * w1 + vyv * w0
+                    a[j] = a[j] + vzv * w0 - vyv * w1
+                }
+                j += 1u64
+            }
+            k += 1u64
+        }
+        let base: u64 = pcm_base
+        let d: u64 = base + choff
+        let t_lo: u64 = (15i32 - i).to_u64() * nch
+        let t_hi: u64 = (17i32 + i).to_u64() * nch
+        let t_lo2: u64 = (47i32 - i).to_u64() * nch
+        let t_hi2: u64 = (49i32 + i).to_u64() * nch
+        pcm[d + t_lo] = scale_pcm(a[1u64])
+        pcm[d + t_hi] = scale_pcm(b[1u64])
+        pcm[base + t_lo] = scale_pcm(a[0u64])
+        pcm[base + t_hi] = scale_pcm(b[0u64])
+        pcm[d + t_lo2] = scale_pcm(a[3u64])
+        pcm[d + t_hi2] = scale_pcm(b[3u64])
+        pcm[base + t_lo2] = scale_pcm(a[2u64])
+        pcm[base + t_hi2] = scale_pcm(b[2u64])
+        i -= 1i32
+    }
+}
+
+/// Synthesizes one granule (18 subband time slots) for `nch` channels into
+/// interleaved PCM starting at `pcm_base`.
+pub fn synth_granule(mut qmf: [f32], mut gl: [f32], mut gr: [f32], nch: u32, mut pcm: [i16], pcm_base: u64) {
+    dct2(mut gl, 18u32)
+    if nch == 2u32 { dct2(mut gr, 18u32) }
+    let syn: [f32; 2112] = [0.0; 2112]
+    let i: u64 = 0u64
+    while i < 960u64 { syn[i] = qmf[i]; i += 1u64 }
+    i = 960u64
+    while i < 2112u64 { syn[i] = 0.0; i += 1u64 }
+    let nch64: u64 = nch.to_u64()
+    let j: u64 = 0u64
+    while j < 18u64 {
+        synth(gl, gr, j, nch64, mut pcm, pcm_base + 32u64 * nch64 * j, mut syn, j * 64u64)
+        j += 2u64
+    }
+    if nch == 1u32 {
+        let k: u64 = 0u64
+        while k < 960u64 {
+            qmf[k] = syn[18u64 * 64u64 + k]
+            k += 2u64
+        }
+    } else {
+        let k: u64 = 0u64
+        while k < 960u64 {
+            qmf[k] = syn[18u64 * 64u64 + k]
+            k += 1u64
+        }
+    }
+}
+
+priv fn finish_channel(mut grbuf: [f32], mut overlap: [f32], gr: Mp3Granule) {
+    // MPEG-1 only: HDR_GET_MY_SAMPLE_RATE is 6/7/8 (44.1/48/32 kHz), never the
+    // MPEG-2.5 value 2, so minimp3's mixed-block shift is always 0 here.
+    let n_long_bands: u64 = if gr.mixed_block_flag { 2u64 } else { 0u64 }
+    let aa_bands: i32 = if gr.n_short_sfb > 0u8 { n_long_bands.to_i32() - 1i32 } else { 31i32 }
+    if gr.n_short_sfb > 0u8 {
+        let scratch: [f32; 576] = [0.0; 576]
+        reorder(mut grbuf, mut scratch, n_long_bands * 18u64, gr.sfbtab, gr.n_long_sfb.to_u64())
+    }
+    if aa_bands > 0i32 { antialias(mut grbuf, aa_bands) }
+    imdct_gr(mut grbuf, mut overlap, gr.block_type, n_long_bands)
+    change_sign(mut grbuf)
+}
+
+/// Decodes a complete MPEG-1 Layer III stream (all frames from ID3v2 end to
+/// EOF or an ID3v1 "TAG" trailer) to interleaved signed 16-bit PCM at the
+/// stream's sample rate. A truncated trailing frame or trailing non-frame
+/// bytes are dropped (matching minimp3); returns None on an unsupported frame
+/// header inside the stream, a missing main-data reservoir reference, or an
+/// empty stream.
+pub fn decode_mp3_to_pcm(data: [u8]) -> Option<Vec<i16>> {
+    let start: u64 = id3v2_offset(data) ?? return .None
+    let out = std.Vec.with_capacity<i16>(46080u64)
+    let qmf: [f32; 960] = [0.0; 960]
+    let ov0: [f32; 288] = [0.0; 288]
+    let ov1: [f32; 288] = [0.0; 288]
+    let reserv: [u8; 511] = [0u8; 511]
+    let reserv_len: u64 = 0u64
+    let off: u64 = start
+    while off < data.len() {
+        if data.len() - off >= 128u64 && data[off] == 'T' && data[off + 1u64] == 'A' && data[off + 2u64] == 'G' {
+            break
+        }
+        let hdr = match parse_header(data[off..]) {
+            Option.Some(h) => h,
+            Option.None => break,
+        }
+        let flen: u64 = hdr.frame_len.to_u64()
+        if off + flen > data.len() { break }
+        let frame = data[off..off + flen]
+        let fi = parse_full_side_info(frame, hdr) ?? return .None
+        let hdr_off: u64 = if hdr.protection_absent { 4u64 } else { 6u64 }
+        let main_start: u64 = hdr_off + hdr.side_info_len
+        let frame_bytes: u64 = flen - main_start
+        let maindata: [u8; 2048] = [0u8; 2048]
+        let mdb: u64 = fi.main_data_begin.to_u64()
+        if reserv_len < mdb { return .None }
+        let have: u64 = mdb
+        let rs: u64 = reserv_len - mdb
+        let i: u64 = 0u64
+        while i < have { maindata[i] = reserv[rs + i]; i += 1u64 }
+        i = 0u64
+        while i < frame_bytes { maindata[have + i] = frame[main_start + i]; i += 1u64 }
+        let md_len: u64 = have + frame_bytes
+        let md_limit: u64 = md_len * 8u64
+        let ist0: [u8; 40] = [0u8; 40]
+        let ist1: [u8; 40] = [0u8; 40]
+        let scf: [f32; 40] = [0.0; 40]
+        let left: [f32; 576] = [0.0; 576]
+        let right: [f32; 576] = [0.0; 576]
+        let frame_pcm: [i16; 2304] = [0i16; 2304]
+        let nch: u32 = fi.channels.to_u32()
+        let ms: bool = hdr.channel_mode == 1u8 && (hdr.mode_ext & 2u8) != 0u8
+        let ist: bool = (hdr.mode_ext & 1u8) != 0u8
+        let bs_pos: u64 = 0u64
+        let igr: u32 = 0u32
+        while igr < 2u32 {
+            let ch: u32 = 0u32
+            while ch < nch {
+                let idx: u32 = igr * nch + ch
+                let gr = if idx == 0u32 { fi.g0 } else if idx == 1u32 { fi.g1 } else if idx == 2u32 { fi.g2 } else { fi.g3 }
+                let limit: u64 = bs_pos + gr.part2_3_length.to_u64()
+                let p = if ch == 0u32 {
+                    decode_scalefactors(gr, maindata[0..md_len], bs_pos, md_limit, ms, mut ist0, mut scf) ?? return .None
+                } else {
+                    decode_scalefactors(gr, maindata[0..md_len], bs_pos, md_limit, ms, mut ist1, mut scf) ?? return .None
+                }
+                if ch == 0u32 {
+                    if !decode_huffman(gr, maindata[0..md_len], p, limit, scf, mut left) { return .None }
+                } else {
+                    if !decode_huffman(gr, maindata[0..md_len], p, limit, scf, mut right) { return .None }
+                }
+                bs_pos = limit
+                ch += 1u32
+            }
+            if nch == 2u32 {
+                let g0i = if igr == 0u32 { fi.g0 } else { fi.g2 }
+                let g1i = if igr == 0u32 { fi.g1 } else { fi.g3 }
+                if ist {
+                    intensity_stereo(mut left, mut right, mut ist1, g0i.sfbtab, g0i.n_long_sfb, g0i.n_short_sfb, g1i.scalefac_compress, ms)
+                } else if ms {
+                    midside(mut left, mut right, 0u64, 576u64)
+                }
+            }
+            // Granule ordering: mono g0,g1; stereo g0,g1 (gr0 ch0/ch1),
+            // g2,g3 (gr1 ch0/ch1).
+            let g0p = if nch == 1u32 {
+                if igr == 0u32 { fi.g0 } else { fi.g1 }
+            } else {
+                if igr == 0u32 { fi.g0 } else { fi.g2 }
+            }
+            finish_channel(mut left, mut ov0, g0p)
+            if nch == 2u32 {
+                let g1p = if igr == 0u32 { fi.g1 } else { fi.g3 }
+                finish_channel(mut right, mut ov1, g1p)
+            }
+            synth_granule(mut qmf, mut left, mut right, nch, mut frame_pcm, igr.to_u64() * 576u64 * nch.to_u64())
+            igr += 1u32
+        }
+        let total: u64 = 1152u64 * nch.to_u64()
+        i = 0u64
+        while i < total { out.push(frame_pcm[i]); i += 1u64 }
+        let pos_bytes: u64 = (bs_pos + 7u64) / 8u64
+        if pos_bytes > md_len { return .None }
+        let remains: u64 = md_len - pos_bytes
+        let cap: u64 = if remains > 511u64 { 511u64 } else { remains }
+        let src: u64 = md_len - cap
+        i = 0u64
+        while i < cap { reserv[i] = maindata[src + i]; i += 1u64 }
+        reserv_len = cap
+        off += flen
+    }
+    if off == start { return .None }
+    .Some(out)
+}

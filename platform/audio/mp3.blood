@@ -14,6 +14,7 @@ pub struct Mp3Header {
     pub sample_rate: u32,
     pub padding: bool,
     pub channel_mode: u8,
+    pub mode_ext: u8,
     pub channels: u8,
     pub frame_len: u32,
     pub side_info_len: u64,
@@ -87,6 +88,7 @@ pub fn parse_header(data: [u8]) -> Option<Mp3Header> {
     .Some(Mp3Header {
         protection_absent: prot != 0u32, bitrate_kbps: bitrate.to_u16(),
         sample_rate: rate, padding: pad != 0u32, channel_mode: mode.to_u8(),
+        mode_ext: ((h >> 4u32) & 3u32).to_u8(),
         channels: channels, frame_len: flen,
         side_info_len: if channels == 1u8 { MP3_SIDE_INFO_MONO } else { MP3_SIDE_INFO_STEREO },
     })
