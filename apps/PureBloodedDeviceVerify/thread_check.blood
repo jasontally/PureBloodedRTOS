@@ -1,0 +1,121 @@
+/// DeviceVerify Thread self-test: exercises the pure-Blood net.thread service
+/// across secure 802.15.4 MAC frames, 6LoWPAN fragmentation/reassembly,
+/// neighbor frame-counter replay, MLE security, and attach state. Hardware C6
+/// radio setup/ED probe is separate and requires prior full-PHY calibration.
+namespace purebloodeddeviceverify
+
+/// Returns true only if a full simulated secure attach succeeds and replay
+/// rejects, then detaches cleanly.
+pub fn thread_attach_self_test() -> bool {
+    let ds = net.thread_dataset_empty()
+    ds.channel = 15u16; ds.has_channel = true
+    ds.pan_id = 0x1234u16; ds.has_pan_id = true
+    ds.has_ext_pan_id = true; ds.has_network_name = true; ds.network_name_len = 1u8
+    ds.has_network_key = true; ds.has_mesh_local_prefix = true
+    ds.mesh_local_prefix = [0xFD, 0, 0x0D, 0xB8, 0, 0, 0, 0]
+    ds.has_security_policy = true; ds.has_active_timestamp = true
+    let dev_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 1]
+    let peer_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 2]
+    let Some(cfg) = net.thread_config_from_dataset(ds, dev_ext) else { return false }
+    let key: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let mode: u8 = net.MLE_MODE_RX_ON_WHEN_IDLE | net.MLE_MODE_FULL_NETWORK_DATA
+    let svc = net.thread_service_new(cfg, key, 1u32, mode, 120u32)
+    let dev_ip = net.thread_link_local(dev_ext)
+    let peer_ip = net.thread_link_local(peer_ext)
+    let ch: [u8; 8] = [0x10u8, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17]
+    let pch: [u8; 8] = [0x20u8, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27]
+    let frame: [u8; 256] = [0u8; 256]
+    let Some(fn_len) = net.thread_service_start_attach(mut svc, ch, mut frame[0..256u64]) else { return false }
+    if fn_len == 0u64 || !(svc.runtime.attach_state is .ParentRequest) { return false }
+    // Peer Parent Response (fragmented 6LoWPAN, MAC counter 10/11, MLE 5).
+    let ld = net.MleLeaderData { partition_id: 7u32, weighting: 1u8,
+        data_version: 2u8, stable_data_version: 3u8, leader_router_id: 4u8 }
+    let con = net.MleConnectivity { flags: 0xC0u8, link_quality3: 3u8, link_quality2: 2u8,
+        link_quality1: 1u8, leader_cost: 0u8, id_sequence: 5u8, active_routers: 1u8 }
+    let ptlvs: [u8; 256] = [0u8; 256]
+    let Some(ptn) = net.mle_parent_response_tlvs(0x1400u16, ld, 10u32, 5u32, ch, pch,
+        0x40u8, con, 3u16, mut ptlvs[0..256u64]) else { return false }
+    let pmsg: [u8; 256] = [0u8; 256]
+    let Some(pmn) = net.mle_encrypt_message(net.MLE_CMD_PARENT_RESPONSE, ptlvs[0..ptn], key,
+        1u32, 5u32, peer_ext, peer_ip, dev_ip, mut pmsg[0..256u64]) else { return false }
+    let plow: [u8; 256] = [0u8; 256]
+    let Some(pln) = net.thread_build_mle_lowpan(peer_ext, dev_ip, pmsg[0..pmn],
+        mut plow[0..256u64]) else { return false }
+    if pln <= 88u64 || pln > 176u64 { return false }
+    let f1: [u8; 94] = [0u8; 94]
+    let Some(f1n) = net.build_frag1(pln.to_u16(), 0x1111u16, plow[0..88u64],
+        mut f1[0..94u64]) else { return false }
+    let f2: [u8; 94] = [0u8; 94]
+    let Some(f2n) = net.build_fragn(pln.to_u16(), 0x1111u16, 88u16,
+        plow[88u64..pln], mut f2[0..94u64]) else { return false }
+    let dev_wire: [u8; 8] = [0x01u8, 0, 0, 0, 0, 0, 0, 0x02u8]
+    let peer_wire: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 0x02u8]
+    let pf1: [u8; 256] = [0u8; 256]
+    let Some(pf1n) = net.i154_build_secured_data_frame(mut pf1, 1u8, [0x34u8, 0x12u8],
+        dev_wire, peer_wire, true, false, net.i154_key_index(1u32), 10u32,
+        key, f1[0..f1n]) else { return false }
+    let pf2: [u8; 256] = [0u8; 256]
+    let Some(pf2n) = net.i154_build_secured_data_frame(mut pf2, 2u8, [0x34u8, 0x12u8],
+        dev_wire, peer_wire, true, false, net.i154_key_index(1u32), 11u32,
+        key, f2[0..f2n]) else { return false }
+    let plain: [u8; 256] = [0u8; 256]
+    if net.thread_service_rx_frame(mut svc, pf1[0..pf1n], mut plain[0..256u64]) { return false }
+    if !net.thread_service_rx_frame(mut svc, pf2[0..pf2n], mut plain[0..256u64]) { return false }
+    if !(svc.runtime.attach_state is .ChildIdRequest) || !svc.runtime.has_candidate { return false }
+    let Some(pn) = net.thread_neighbor_table_find(svc.neighbors, peer_ext) else { return false }
+    if pn.link_frame_counter != 12u32 || pn.mle_frame_counter != 6u32 { return false }
+    if net.thread_service_rx_frame(mut svc, pf2[0..pf2n], mut plain[0..256u64]) { return false }
+    // Child ID Request fragments and TX queue drains.
+    let creq: [u8; 256] = [0u8; 256]
+    let Some(crn) = net.thread_service_build_child_id_request(mut svc,
+        mut creq[0..256u64]) else { return false }
+    if crn == 0u64 || !svc.tx_active { return false }
+    let more: [u8; 256] = [0u8; 256]
+    let Some(crn2) = net.thread_service_next_tx_frame(mut svc,
+        mut more[0..256u64]) else { return false }
+    if crn2 == 0u64 || svc.tx_active || svc.mac_frame_counter != 3u32 { return false }
+    // Peer Child ID Response (MAC 12, MLE 6) attaches.
+    let nd: [u8; 3] = [1u8, 2u8, 3u8]
+    let rtlvs: [u8; 256] = [0u8; 256]
+    let Some(rtn) = net.mle_child_id_response_tlvs(0x1400u16, ld, 0x1401u16,
+        nd[0..3u64], mut rtlvs[0..256u64]) else { return false }
+    let rmsg: [u8; 256] = [0u8; 256]
+    let Some(rmn) = net.mle_encrypt_message(net.MLE_CMD_CHILD_ID_RESPONSE,
+        rtlvs[0..rtn], key, 1u32, 6u32, peer_ext, peer_ip, dev_ip,
+        mut rmsg[0..256u64]) else { return false }
+    let rlow: [u8; 256] = [0u8; 256]
+    let Some(rln) = net.thread_build_mle_lowpan(peer_ext, dev_ip, rmsg[0..rmn],
+        mut rlow[0..256u64]) else { return false }
+    let rframe: [u8; 256] = [0u8; 256]
+    let Some(rfn) = net.i154_build_secured_data_frame(mut rframe, 4u8, [0x34u8, 0x12u8],
+        dev_wire, peer_wire, true, false, net.i154_key_index(1u32), 12u32,
+        key, rlow[0..rln]) else { return false }
+    if !net.thread_service_rx_frame(mut svc, rframe[0..rfn], mut plain[0..256u64]) { return false }
+    if !(svc.runtime.attach_state is .Attached) || !(svc.runtime.state.role is .Child) { return false }
+    if svc.runtime.state.rloc16 != 0x1401u16 || svc.runtime.state.parent_rloc16 != 0x1400u16 { return false }
+    if net.thread_service_rx_frame(mut svc, rframe[0..rfn], mut plain[0..256u64]) { return false }
+    let svc2 = net.thread_service_detach(mut svc)
+    svc2.runtime.attach_state is .Idle && svc2.neighbors.count == 0u8
+}
+
+/// Initializes the C6 802.15.4 radio for Thread config and runs an ED scan.
+/// Caller must have completed C6 full PHY calibration first (the runbook/probe
+/// app does this before calling). Any completed ED sample counts as success
+/// (presence gate only); the poll cap is a bounded wait (~timeout varies with CPU).
+pub fn thread_c6_radio_probe(cfg: net.ThreadConfig) -> bool needs { soc.Mmio } {
+    if !esp32c6.c6_thread_radio_init(cfg) { return false }
+    if !esp32c6.c6_zb_ed_start(1000u16) { return false }
+    let polls: u64 = 0u64
+    while polls < 2_000_000u64 {
+        match esp32c6.c6_zb_ed_poll() {
+            Option.Some(_) => return true,
+            Option.None => (),
+        }
+        polls += 1u64
+    }
+    false
+}
+
+test "DeviceVerify Thread secure attach and replay self-test" {
+    assert thread_attach_self_test()
+}
