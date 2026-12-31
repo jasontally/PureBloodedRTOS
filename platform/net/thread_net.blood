@@ -1,0 +1,416 @@
+/// Pure-Blood Thread interface state, address derivation, routing/context
+/// lookup, and MLE-over-UDP/IPv6/6LoWPAN/802.15.4 frame glue. This is the
+/// net.thread data/state layer; C6 radio binding, UDP socket loops, and
+/// 802.15.4 link-layer security remain separate layers.
+namespace net
+
+@derive(Eq, Copy, Show)
+pub enum ThreadRole { Detached, Child, Router, Leader }
+
+@derive(Eq, Copy, Show)
+pub struct ThreadConfig {
+    pub ext_addr: [u8; 8],
+    pub mesh_local_prefix: [u8; 8],
+    pub pan_id: u16,
+    pub channel: u8,
+    pub ext_pan_id: [u8; 8],
+    pub network_name: [u8; 16],
+    pub network_name_len: u8,
+}
+
+@derive(Eq, Show)
+pub struct ThreadState {
+    pub config: ThreadConfig,
+    pub role: ThreadRole,
+    pub rloc16: u16,
+    pub parent_rloc16: u16,
+    pub parent_ext: [u8; 8],
+    pub has_parent: bool,
+    pub leader: MleLeaderData,
+}
+
+@derive(Eq, Copy, Show)
+pub struct ThreadMleFrame {
+    pub seq: u8,
+    pub dst_ext: [u8; 8],
+    pub src_ext: [u8; 8],
+    pub mle_len: u64,
+}
+
+pub fn thread_leader_empty() -> MleLeaderData {
+    MleLeaderData { partition_id: 0u32, weighting: 0u8, data_version: 0u8,
+        stable_data_version: 0u8, leader_router_id: 0u8 }
+}
+
+/// Router ID is the top 6 bits of RLOC16; IDs above 62 are invalid (63 is
+/// OpenThread kInvalidRouterId).
+priv fn thread_router_id_valid(rloc16: u16) -> bool {
+    ((rloc16 >> 10u16) & 0x3Fu16) <= 62u16
+}
+
+/// Canonical RLOC16: valid 6-bit Router ID and reserved bit 9 clear
+/// (OpenThread child ID is the low 9 bits, kMaxChildId = 511).
+priv fn thread_rloc_canonical(rloc16: u16) -> bool {
+    thread_router_id_valid(rloc16) && (rloc16 & 0x0200u16) == 0u16
+}
+
+/// Extracts a ThreadConfig from a complete Active Operational Dataset and the
+/// device extended address. Channel must be 11..26; network name 1..16 bytes.
+pub fn thread_config_from_dataset(ds: ThreadDataset, ext_addr: [u8; 8]) -> Option<ThreadConfig> {
+    if !thread_dataset_complete(ds) || !ds.has_pan_id { return .None }
+    if ds.channel < 11u16 || ds.channel > 26u16 { return .None }
+    if ds.network_name_len == 0u8 || ds.network_name_len > 16u8 { return .None }
+    let name: [u8; 16] = [0u8; 16]
+    let i: u64 = 0u64
+    while i < ds.network_name_len.to_u64() { name[i] = ds.network_name[i]; i += 1u64 }
+    .Some(ThreadConfig {
+        ext_addr: ext_addr,
+        mesh_local_prefix: ds.mesh_local_prefix,
+        pan_id: ds.pan_id,
+        channel: ds.channel.to_u8(),
+        ext_pan_id: ds.ext_pan_id,
+        network_name: name,
+        network_name_len: ds.network_name_len,
+    })
+}
+
+pub fn thread_state_new(config: ThreadConfig) -> ThreadState {
+    ThreadState {
+        config: config, role: .Detached, rloc16: 0u16, parent_rloc16: 0u16,
+        parent_ext: [0u8; 8], has_parent: false, leader: thread_leader_empty(),
+    }
+}
+
+/// Applies a successful Child ID Response: child RLOC16 must be non-zero and
+/// share the parent's Router ID; role becomes Child with parent/leader saved.
+pub fn thread_apply_attach(state: ThreadState, parent_rloc16: u16, parent_ext: [u8; 8],
+        child_rloc16: u16, leader: MleLeaderData) -> Option<ThreadState> {
+    if parent_rloc16 == 0u16 || child_rloc16 == 0u16 { return .None }
+    if !thread_rloc_canonical(parent_rloc16) || !thread_rloc_canonical(child_rloc16) { return .None }
+    if (parent_rloc16 & 0x01FFu16) != 0u16 { return .None }
+    if (child_rloc16 & 0x01FFu16) == 0u16 { return .None }
+    if !mle_router_id_match(parent_rloc16, child_rloc16) { return .None }
+    let out = state
+    out.role = .Child
+    out.rloc16 = child_rloc16
+    out.parent_rloc16 = parent_rloc16
+    out.parent_ext = parent_ext
+    out.has_parent = true
+    out.leader = leader
+    .Some(out)
+}
+
+pub fn thread_detach(state: ThreadState) -> ThreadState {
+    let out = state
+    out.role = .Detached
+    out.rloc16 = 0u16
+    out.parent_rloc16 = 0u16
+    out.parent_ext = [0u8; 8]
+    out.has_parent = false
+    out
+}
+
+/// Promotes an attached/child interface to Router with a valid Router ID.
+pub fn thread_become_router(state: ThreadState, rloc16: u16) -> Option<ThreadState> {
+    if rloc16 == 0u16 || !thread_rloc_canonical(rloc16) || (rloc16 & 0x01FFu16) != 0u16 { return .None }
+    let out = state
+    out.role = .Router
+    out.rloc16 = rloc16
+    out.has_parent = false
+    out.parent_rloc16 = 0u16
+    .Some(out)
+}
+
+pub fn thread_become_leader(state: ThreadState, rloc16: u16, leader: MleLeaderData) -> Option<ThreadState> {
+    if rloc16 == 0u16 || !thread_rloc_canonical(rloc16) || (rloc16 & 0x01FFu16) != 0u16 { return .None }
+    let out = state
+    out.role = .Leader
+    out.rloc16 = rloc16
+    out.leader = leader
+    out.has_parent = false
+    out.parent_rloc16 = 0u16
+    .Some(out)
+}
+
+/// Thread IID from extended address: copy eight bytes and toggle U/L bit 1.
+pub fn thread_ext_iid(ext: [u8; 8]) -> [u8; 8] {
+    let out: [u8; 8] = [0u8; 8]
+    let i: u64 = 0u64
+    while i < 8u64 { out[i] = ext[i]; i += 1u64 }
+    out[0u64] = out[0u64] ^ 0x02u8
+    out
+}
+
+pub fn thread_link_local(ext: [u8; 8]) -> Ipv6Addr {
+    let b: [u8; 16] = [0u8; 16]
+    b[0u64] = 0xFEu8; b[1u64] = 0x80u8
+    let iid: [u8; 8] = thread_ext_iid(ext)
+    let i: u64 = 0u64
+    while i < 8u64 { b[8u64 + i] = iid[i]; i += 1u64 }
+    ipv6_from_bytes(b)
+}
+
+/// Mesh-local EID: /64 mesh-local prefix + ext-address IID (U/L toggled).
+pub fn thread_ml_eid(prefix: [u8; 8], ext: [u8; 8]) -> Option<Ipv6Addr> {
+    if prefix[0u64] == 0xFFu8 { return .None }
+    let b: [u8; 16] = [0u8; 16]
+    let i: u64 = 0u64
+    while i < 8u64 { b[i] = prefix[i]; i += 1u64 }
+    let iid: [u8; 8] = thread_ext_iid(ext)
+    i = 0u64
+    while i < 8u64 { b[8u64 + i] = iid[i]; i += 1u64 }
+    .Some(ipv6_from_bytes(b))
+}
+
+/// Mesh-local RLOC: /64 prefix + 0000:00ff:fe00:RLOC16 IID.
+pub fn thread_rloc_address(prefix: [u8; 8], rloc16: u16) -> Option<Ipv6Addr> {
+    if prefix[0u64] == 0xFFu8 { return .None }
+    let b: [u8; 16] = [0u8; 16]
+    let i: u64 = 0u64
+    while i < 8u64 { b[i] = prefix[i]; i += 1u64 }
+    b[8u64] = 0u8; b[9u64] = 0u8; b[10u64] = 0u8; b[11u64] = 0xFFu8
+    b[12u64] = 0xFEu8; b[13u64] = 0u8
+    b[14u64] = ((rloc16.to_u32() >> 8u32) & 0xFFu32).to_u8()
+    b[15u64] = (rloc16.to_u32() & 0xFFu32).to_u8()
+    .Some(ipv6_from_bytes(b))
+}
+
+pub fn thread_addr_has_prefix(prefix: [u8; 8], addr: Ipv6Addr) -> bool {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        if prefix[i] != addr.b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+pub fn thread_owns_address(state: ThreadState, addr: Ipv6Addr) -> bool {
+    if addr == thread_link_local(state.config.ext_addr) { return true }
+    match thread_ml_eid(state.config.mesh_local_prefix, state.config.ext_addr) {
+        Option.Some(a) => { if addr == a { return true } }
+        Option.None => (),
+    }
+    if state.rloc16 != 0u16 {
+        match thread_rloc_address(state.config.mesh_local_prefix, state.rloc16) {
+            Option.Some(a) => { if addr == a { return true } }
+            Option.None => (),
+        }
+    }
+    false
+}
+
+/// Thread next hop: detached/off-mesh returns None; multicast and on-link
+/// link-local/mesh-local destinations go direct; a Child sends off-mesh
+/// unicast to its parent RLOC. Router/Leader off-mesh routing needs the
+/// Router Table/Network Data next-hop layer and is not implemented here.
+pub fn thread_next_hop(state: ThreadState, dest: Ipv6Addr) -> Option<Ipv6Addr> {
+    if state.role is .Detached { return .None }
+    if dest.b[0u64] == 0xFFu8 { return .Some(dest) }
+    if dest.b[0u64] == 0xFEu8 && dest.b[1u64] == 0x80u8 { return .Some(dest) }
+    if thread_addr_has_prefix(state.config.mesh_local_prefix, dest) { return .Some(dest) }
+    if state.role is .Child && state.has_parent {
+        return thread_rloc_address(state.config.mesh_local_prefix, state.parent_rloc16)
+    }
+    .None
+}
+
+/// Finds the 6LoWPAN Context ID for `addr` in Thread Network Data TLVs
+/// (Prefix TLV + Context sub-TLV with compress flag not required). Returns
+/// None if no context prefix matches or context_id is zero.
+pub fn thread_context_for_address(network_data: [u8], addr: Ipv6Addr) -> Option<u8> {
+    let off: u64 = 0u64
+    while off + 2u64 <= network_data.len() {
+        let t = thread_tlv_at(network_data, off) ?? return .None
+        if (t.typ & 0x7Fu8) == THREAD_NETDATA_PREFIX {
+            match thread_parse_prefix(network_data, off) {
+                Option.Some(p) => {
+                    if p.has_context && p.context_id != 0u8 && p.prefix_len == 64u8 {
+                        let i: u64 = 0u64
+                        let more: bool = true
+                        while i < 8u64 && more {
+                            if p.prefix[i] != addr.b[i] { more = false }
+                            i += 1u64
+                        }
+                        if more { return .Some(p.context_id) }
+                    }
+                }
+                Option.None => return .None,
+            }
+        }
+        off = t.value_off + t.len.to_u64()
+    }
+    .None
+}
+
+/// Wraps an MLE UDP payload in uncompressed 6LoWPAN IPv6/UDP:
+/// [0x41][IPv6 src=link-local(ext) dst][UDP 19788->19788][MLE payload].
+pub fn thread_build_mle_lowpan(src_ext: [u8; 8], dst: Ipv6Addr, mle: [u8],
+        mut out: [u8]) -> Option<u64> {
+    let udp_len: u64 = UDP_HEADER_LEN + mle.len()
+    let total: u64 = 1u64 + IPV6_HEADER_LEN + udp_len
+    if mle.len() > 65507u64 || out.len() < total { return .None }
+    let src: Ipv6Addr = thread_link_local(src_ext)
+    out[0u64] = LOWPAN_DISPATCH_IPV6
+    if !ipv6_write_header(src, dst, IPV6_NEXT_UDP, MLE_HOP_LIMIT, udp_len.to_u16(),
+        mut out[1u64..41u64]) { return .None }
+    let u: u64 = 41u64
+    write_be16(mut out, u, MLE_UDP_PORT)
+    write_be16(mut out, u + 2u64, MLE_UDP_PORT)
+    write_be16(mut out, u + 4u64, udp_len.to_u16())
+    write_be16(mut out, u + 6u64, 0u16)
+    let i: u64 = 0u64
+    while i < mle.len() { out[u + 8u64 + i] = mle[i]; i += 1u64 }
+    let c: u16 = udp_checksum_ipv6(src, dst, out[u..u + udp_len])
+    write_be16(mut out, u + 6u64, if c == 0u16 { 0xFFFFu16 } else { c })
+    .Some(total)
+}
+
+/// Parses the 6LoWPAN IPv6/UDP MLE message, validates hop limit 255, both
+/// ports 19788, and copies the MLE payload into `payload_out`; returns length.
+pub fn thread_parse_mle_lowpan(data: [u8], mut payload_out: [u8]) -> Option<u64> {
+    let uv = parse_lowpan_ipv6(data) ?? return .None
+    let ip_slice = data[uv.payload_offset..uv.payload_offset + uv.payload_len]
+    let iv = parse_ipv6(ip_slice) ?? return .None
+    if iv.next_header != IPV6_NEXT_UDP || iv.hop_limit != MLE_HOP_LIMIT { return .None }
+    let udp_slice = ip_slice[iv.payload_offset..iv.payload_offset + iv.payload_len.to_u64()]
+    let udp = parse_udp_ipv6(udp_slice, iv.src, iv.dst) ?? return .None
+    if udp.src_port != MLE_UDP_PORT || udp.dst_port != MLE_UDP_PORT { return .None }
+    if udp.payload_len > payload_out.len() { return .None }
+    let i: u64 = 0u64
+    while i < udp.payload_len { payload_out[i] = udp_slice[UDP_HEADER_LEN + i]; i += 1u64 }
+    .Some(udp.payload_len)
+}
+
+/// Builds a complete Thread MLE 802.15.4 data frame: extended src/dst, PAN
+/// compression, ACK request, payload = 6LoWPAN IPv6/UDP MLE. Ceiling: link-layer
+/// 802.15.4 security is not applied here (MLE UDP security is inside payload).
+pub fn thread_build_mle_frame(state: ThreadState, seq: u8, dst_ext: [u8; 8],
+        mle: [u8], mut out: [u8]) -> Option<u64> {
+    let low: [u8; 1280] = [0u8; 1280]
+    let ln = thread_build_mle_lowpan(state.config.ext_addr, thread_link_local(dst_ext),
+        mle, mut low[0..1280u64]) ?? return .None
+    // 802.15.4 PSDU max is 125 bytes excluding the 2-byte FCS (PHR 127
+    // including FCS). Header here is 3 FCF/seq + 2 dest PAN + 8 dest ext +
+    // 8 src ext = 21 bytes.
+    if 21u64 + ln > 125u64 { return .None }
+    let pan_le: [u8; 2] = [(state.config.pan_id & 0xFFu16).to_u8(),
+        (state.config.pan_id >> 8u16).to_u8()]
+    build_data_frame(mut out, seq, pan_le, dst_ext, I154_ADDR_EXTENDED,
+        pan_le, state.config.ext_addr, I154_ADDR_EXTENDED, true, false, true,
+        low[0..ln])
+}
+
+/// Parses a Thread MLE 802.15.4 data frame and copies the MLE payload into
+/// `mle_out`; returns seq and extended addresses. Rejects non-data frames,
+/// non-extended addresses, or malformed 6LoWPAN/IPv6/UDP MLE payloads.
+pub fn thread_parse_mle_frame(frame: [u8], mut mle_out: [u8]) -> Option<ThreadMleFrame> {
+    let f = parse_frame(frame) ?? return .None
+    if f.frame_type != I154_FRAME_DATA || f.dest_mode != I154_ADDR_EXTENDED ||
+        f.src_mode != I154_ADDR_EXTENDED { return .None }
+    let payload = frame[f.header_len..]
+    let n = thread_parse_mle_lowpan(payload, mut mle_out) ?? return .None
+    .Some(ThreadMleFrame { seq: f.seq, dst_ext: f.dest_addr, src_ext: f.src_addr, mle_len: n })
+}
+
+test "Thread config, addresses, attach state, routes and context lookup" {
+    let ds = thread_dataset_empty()
+    ds.channel = 15u16; ds.has_channel = true
+    ds.pan_id = 0x1234u16; ds.has_pan_id = true
+    ds.has_ext_pan_id = true
+    ds.ext_pan_id[0u64] = 0x11u8; ds.ext_pan_id[7u64] = 0x88u8
+    ds.has_network_name = true; ds.network_name_len = 4u8
+    ds.network_name[0u64] = 'O'; ds.network_name[3u64] = 'T'
+    ds.has_network_key = true; ds.network_key[0u64] = 0x42u8
+    ds.has_mesh_local_prefix = true
+    ds.mesh_local_prefix = [0xFD, 0, 0x0D, 0xB8, 0, 0, 0, 0]
+    ds.has_security_policy = true; ds.security_rotation = 672u16; ds.security_flags = 0x02u8
+    ds.has_active_timestamp = true; ds.active_timestamp = 1u64
+    let ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 1]
+    let Some(cfg) = thread_config_from_dataset(ds, ext) else { assert false; return }
+    assert cfg.channel == 15u8 && cfg.pan_id == 0x1234u16 && cfg.network_name_len == 4u8
+    let st0 = thread_state_new(cfg)
+    assert st0.role is .Detached
+    let ll = thread_link_local(ext)
+    assert ll.b[0u64] == 0xFEu8 && ll.b[1u64] == 0x80u8
+    assert ll.b[8u64] == 0x00u8 && ll.b[15u64] == 1u8
+    let Some(eid) = thread_ml_eid(cfg.mesh_local_prefix, ext) else { assert false; return }
+    assert eid.b[0u64] == 0xFDu8 && eid.b[7u64] == 0u8 && eid.b[8u64] == 0x00u8
+    let Some(rloc) = thread_rloc_address(cfg.mesh_local_prefix, 0x1401u16) else { assert false; return }
+    assert rloc.b[8u64] == 0u8 && rloc.b[11u64] == 0xFFu8 && rloc.b[12u64] == 0xFEu8
+    assert rloc.b[14u64] == 0x14u8 && rloc.b[15u64] == 0x01u8
+    assert thread_owns_address(st0, ll) && thread_owns_address(st0, eid) && !thread_owns_address(st0, rloc)
+    assert thread_next_hop(st0, eid) is .None
+    let ld = MleLeaderData { partition_id: 0x1122_3344u32, weighting: 1u8,
+        data_version: 2u8, stable_data_version: 3u8, leader_router_id: 4u8 }
+    let Some(st1) = thread_apply_attach(st0, 0x1400u16, [0x02u8, 1, 2, 3, 4, 5, 6, 7],
+        0x1401u16, ld) else { assert false; return }
+    assert st1.role is .Child && st1.has_parent && st1.rloc16 == 0x1401u16
+    assert thread_owns_address(st1, rloc)
+    let Some(onmesh) = thread_ml_eid(cfg.mesh_local_prefix, [0x02u8, 0, 0, 0, 0, 0, 0, 9]) else { assert false; return }
+    assert thread_next_hop(st1, onmesh) == .Some(onmesh)
+    let offmesh = ipv6_from_bytes([0x20u8, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9])
+    let Some(hop) = thread_next_hop(st1, offmesh) else { assert false; return }
+    let Some(prloc) = thread_rloc_address(cfg.mesh_local_prefix, 0x1400u16) else { assert false; return }
+    assert hop == prloc
+    // Mismatched Router IDs, non-canonical parent child bits, bit 9, child ID 0.
+    assert thread_apply_attach(st0, 0x1400u16, ext, 0x1035u16, ld) is .None
+    assert thread_apply_attach(st0, 0x1400u16, ext, 0u16, ld) is .None
+    assert thread_apply_attach(st0, 0x1400u16, ext, 0x1601u16, ld) is .None
+    assert thread_apply_attach(st0, 0x1401u16, ext, 0x1401u16, ld) is .None
+    assert thread_apply_attach(st0, 0xFC00u16, ext, 0xFFFEu16, ld) is .None
+    let Some(st2) = thread_become_router(st1, 0x1400u16) else { assert false; return }
+    assert st2.role is .Router && !st2.has_parent && thread_next_hop(st2, offmesh) is .None
+    let Some(st3) = thread_become_leader(st2, 0x1400u16, ld) else { assert false; return }
+    assert st3.role is .Leader && st3.leader == ld
+    assert thread_become_router(st2, 0u16) is .None
+    assert thread_become_router(st2, 0x1401u16) is .None
+    assert thread_become_router(st2, 0xFC01u16) is .None
+    assert thread_become_router(st2, 0xFFFEu16) is .None
+    assert thread_become_router(st2, 0x1600u16) is .None
+    assert thread_become_leader(st2, 0xFFFEu16, ld) is .None
+    let st4 = thread_detach(st3)
+    assert st4.role is .Detached && st4.rloc16 == 0u16
+    let pfx = ThreadPrefix {
+        prefix: [0xFDu8, 0, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        prefix_len: 64u8, domain_id: 0u8,
+        has_border_router: false, border_router_rloc16: 0u16, border_router_flags: 0u16,
+        has_context: true, context_id: 3u8, context_length: 64u8, context_compress: true,
+    }
+    let nd: [u8; 32] = [0u8; 32]
+    let Some(nn) = thread_build_prefix(pfx, mut nd[0..32u64]) else { assert false; return }
+    assert thread_context_for_address(nd[0..nn], eid) == .Some(3u8)
+    assert thread_context_for_address(nd[0..nn], offmesh) is .None
+    assert thread_context_for_address(nd[0..nn - 1u64], eid) is .None
+}
+
+test "Thread MLE lowpan IPv6 UDP and 802.15.4 frame roundtrip" {
+    let ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 1]
+    let dst_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 2]
+    let cfg = ThreadConfig { ext_addr: ext,
+        mesh_local_prefix: [0xFD, 0, 0x0D, 0xB8, 0, 0, 0, 0],
+        pan_id: 0x1234u16, channel: 15u8, ext_pan_id: [0u8; 8],
+        network_name: [0u8; 16], network_name_len: 0u8 }
+    let st = thread_state_new(cfg)
+    let mle: [u8; 12] = [0xFFu8, 16u8, 0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8]
+    let dst = thread_link_local(dst_ext)
+    let lp: [u8; 128] = [0u8; 128]
+    let Some(ln) = thread_build_mle_lowpan(ext, dst, mle[0..12u64], mut lp[0..128u64]) else { assert false; return }
+    assert ln == 1u64 + 40u64 + 8u64 + 12u64
+    let out: [u8; 128] = [0u8; 128]
+    let Some(pn) = thread_parse_mle_lowpan(lp[0..ln], mut out[0..128u64]) else { assert false; return }
+    assert pn == 12u64 && out[0u64] == 0xFFu8 && out[11u64] == 6u8
+    lp[ln - 1u64] = lp[ln - 1u64] ^ 1u8
+    assert thread_parse_mle_lowpan(lp[0..ln], mut out[0..128u64]) is .None
+    let frame: [u8; 256] = [0u8; 256]
+    let Some(fn_len) = thread_build_mle_frame(st, 7u8, dst_ext, mle[0..12u64], mut frame[0..256u64]) else { assert false; return }
+    let Some(parsed) = thread_parse_mle_frame(frame[0..fn_len], mut out[0..128u64]) else { assert false; return }
+    assert parsed.seq == 7u8 && parsed.dst_ext == dst_ext && parsed.src_ext == ext
+    assert parsed.mle_len == 12u64 && out[0u64] == 0xFFu8 && out[11u64] == 6u8
+    frame[fn_len - 1u64] = frame[fn_len - 1u64] ^ 1u8
+    assert thread_parse_mle_frame(frame[0..fn_len], mut out[0..128u64]) is .None
+    // Over 125-byte PSDU is rejected even with a large output buffer.
+    let big_mle: [u8; 60] = [0u8; 60]
+    let big_out: [u8; 256] = [0u8; 256]
+    assert thread_build_mle_frame(st, 8u8, dst_ext, big_mle[0..60u64],
+        mut big_out[0..256u64]) is .None
+}

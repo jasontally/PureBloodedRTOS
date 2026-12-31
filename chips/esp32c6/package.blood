@@ -6,6 +6,7 @@ Package {
         Dep { name: "runtime" }
         Dep { name: "boot" }
         Dep { name: "drivers" }
+        Dep { name: "net" }
     ]
     caps: []
 }

@@ -1,0 +1,29 @@
+/// ESP32-C6 Thread radio adapter: binds net.thread state/frame glue to the C6
+/// 802.15.4 polling radio driver. MLE UDP security is built by net.thread_mle;
+/// the C6 driver supplies the MAC/PHY and FCS.
+namespace esp32c6
+
+/// Initializes the C6 802.15.4 radio for a Thread configuration (short address
+/// 0xFFFE until attached, extended address from config, channel/PAN, TX power
+/// 0x0F, filtering on). Caller must have run full PHY calibration first.
+pub fn c6_thread_radio_init(cfg: net.ThreadConfig) -> bool needs { soc.Mmio } {
+    c6_zb_radio_init(cfg.pan_id, 0xFFFEu16, cfg.ext_addr, cfg.channel, 0x0Fu8, false)
+}
+
+/// Builds a Thread MLE 802.15.4 data frame from `state` and transmits it via
+/// the C6 MAC. Returns false if the frame exceeds the 802.15.4 PSDU limit,
+/// construction fails, TX aborts, or an ACK times out.
+pub fn c6_thread_send_mle(state: net.ThreadState, seq: u8, dst_ext: [u8; 8],
+        mle: [u8], max_polls: u64) -> bool needs { soc.Mmio } requires C6_ZB_MAX_PSDU == 125u64 {
+    let cap: u64 = C6_ZB_MAX_PSDU
+    let frame: [u8; 125] = [0u8; 125]
+    let n = net.thread_build_mle_frame(state, seq, dst_ext, mle,
+        mut frame[0..cap]) ?? return false
+    c6_zb_tx(frame[0..n], max_polls)
+}
+
+/// Starts C6 802.15.4 receive; poll with c6_zb_rx_poll and pass the frame to
+/// net.thread_parse_mle_frame.
+pub fn c6_thread_rx_start() -> bool needs { soc.Mmio } {
+    c6_zb_rx_start()
+}
