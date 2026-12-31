@@ -196,7 +196,11 @@ pub fn mle_decrypt_message(data: [u8], key: [u8; 16], sender_ext: [u8; 8],
     let n: u64 = enc_len
     for i in 0..n { plain_out[i] = data[11u64 + i] }
     let end: u64 = plain_len + MLE_SECURITY_TAG_LEN
-    if !aes_ccm_star_open(key, nonce, aad[0..42u64], mut plain_out[0..end]) { return .None }
+    if !aes_ccm_star_open(key, nonce, aad[0..42u64], mut plain_out[0..end]) {
+        let z: u64 = 0u64
+        while z < enc_len { plain_out[z] = 0u8; z += 1u64 }
+        return .None
+    }
     .Some(MleMessageView {
         secured: true, command: plain_out[0u64], payload_off: 1u64,
         payload_len: plain_len - 1u64, key_sequence: hdr.key_sequence,

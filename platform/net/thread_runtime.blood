@@ -1,0 +1,262 @@
+/// Pure-Blood Thread MLE runtime loop: secured Parent Request/Parent Response,
+/// Child ID Request/Child ID Response over UDP/IPv6/6LoWPAN frames, updating
+/// ThreadState and MleAttachState. C6 radio TX/RX, timers, and neighbor frame
+/// counter/key rollover policies remain caller-owned.
+namespace net
+
+@derive(Eq, Show)
+pub struct ThreadMleRuntime {
+    pub state: ThreadState,
+    pub attach_state: MleAttachState,
+    pub key: [u8; 16],
+    pub key_sequence: u32,
+    pub link_frame_counter: u32,
+    pub mle_frame_counter: u32,
+    pub device_mode: u8,
+    pub timeout: u32,
+    pub challenge: [u8; 8],
+    pub candidate: MleParentCandidate,
+    pub has_candidate: bool,
+    pub parent_ext: [u8; 8],
+}
+
+@derive(Copy, Eq, Show)
+pub struct MleUdpView {
+    pub src: Ipv6Addr,
+    pub dst: Ipv6Addr,
+    pub payload_len: u64,
+}
+
+pub fn mle_parent_candidate_empty() -> MleParentCandidate {
+    MleParentCandidate {
+        ext_addr: [0u8; 8], rloc16: 0u16, version: 0u16,
+        leader: thread_leader_empty(), link_margin: 0u8,
+        connectivity: MleConnectivity { flags: 0u8, link_quality3: 0u8,
+            link_quality2: 0u8, link_quality1: 0u8, leader_cost: 0u8,
+            id_sequence: 0u8, active_routers: 0u8 },
+        link_frame_counter: 0u32, mle_frame_counter: 0u32,
+        challenge: [0u8; 8], challenge_len: 0u8,
+    }
+}
+
+pub fn thread_runtime_new(config: ThreadConfig, key: [u8; 16], key_sequence: u32,
+        device_mode: u8, timeout: u32) -> ThreadMleRuntime {
+    ThreadMleRuntime {
+        state: thread_state_new(config), attach_state: .Idle, key: key,
+        key_sequence: key_sequence, link_frame_counter: 0u32, mle_frame_counter: 0u32,
+        device_mode: device_mode, timeout: timeout, challenge: [0u8; 8],
+        candidate: mle_parent_candidate_empty(), has_candidate: false,
+        parent_ext: [0u8; 8],
+    }
+}
+
+pub fn thread_runtime_detach(rt: ThreadMleRuntime) -> ThreadMleRuntime {
+    let out = rt
+    out.state = thread_detach(rt.state)
+    out.attach_state = .Idle
+    out.has_candidate = false
+    out.parent_ext = [0u8; 8]
+    out.challenge = [0u8; 8]
+    out.candidate = mle_parent_candidate_empty()
+    out
+}
+
+/// Link-local All Routers multicast destination (ff02::2) used by Thread
+/// Parent Requests.
+pub fn thread_mle_all_routers() -> Ipv6Addr {
+    ipv6_from_bytes([0xFFu8, 0x02u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0x02u8])
+}
+
+/// Builds a secured Parent Request UDP MLE payload to link-local All Routers
+/// (ff02::2), steps Idle/Failed -> ParentRequest, and increments the MLE frame
+/// counter on success.
+pub fn thread_runtime_start_attach(mut rt: ThreadMleRuntime, challenge: [u8; 8],
+        mut out: [u8]) -> Option<u64> {
+    if !(rt.attach_state is .Idle) && !(rt.attach_state is .Failed) { return .None }
+    let tlvs: [u8; 64] = [0u8; 64]
+    let tn = mle_parent_request_tlvs(rt.device_mode, challenge,
+        MLE_SCAN_MASK_ROUTER | MLE_SCAN_MASK_END_DEVICE, 3u16, mut tlvs[0..64u64]) ?? return .None
+    let src_ip: Ipv6Addr = thread_link_local(rt.state.config.ext_addr)
+    let dst_ip: Ipv6Addr = thread_mle_all_routers()
+    let n = mle_encrypt_message(MLE_CMD_PARENT_REQUEST, tlvs[0..tn], rt.key,
+        rt.key_sequence, rt.mle_frame_counter, rt.state.config.ext_addr,
+        src_ip, dst_ip, mut out) ?? return .None
+    let Some(s1) = mle_attach_step(rt.attach_state, .Start) else { return .None }
+    rt.attach_state = s1
+    rt.challenge = challenge
+    rt.candidate = mle_parent_candidate_empty()
+    rt.has_candidate = false
+    rt.parent_ext = [0u8; 8]
+    rt.mle_frame_counter = rt.mle_frame_counter.wrapping_add(1u32)
+    .Some(n)
+}
+
+/// Parses a 6LoWPAN IPv6/UDP MLE payload, validates ports/hop limit, and
+/// copies the UDP payload into `payload_out`. Returns IPv6 endpoints.
+pub fn thread_parse_mle_udp(data: [u8], mut payload_out: [u8]) -> Option<MleUdpView> {
+    let uv = parse_lowpan_ipv6(data) ?? return .None
+    let ip_slice = data[uv.payload_offset..uv.payload_offset + uv.payload_len]
+    let iv = parse_ipv6(ip_slice) ?? return .None
+    if iv.next_header != IPV6_NEXT_UDP || iv.hop_limit != MLE_HOP_LIMIT { return .None }
+    let udp_slice = ip_slice[iv.payload_offset..iv.payload_offset + iv.payload_len.to_u64()]
+    let udp = parse_udp_ipv6(udp_slice, iv.src, iv.dst) ?? return .None
+    if udp.src_port != MLE_UDP_PORT || udp.dst_port != MLE_UDP_PORT { return .None }
+    if udp.payload_len > payload_out.len() { return .None }
+    let i: u64 = 0u64
+    while i < udp.payload_len { payload_out[i] = udp_slice[UDP_HEADER_LEN + i]; i += 1u64 }
+    .Some(MleUdpView { src: iv.src, dst: iv.dst, payload_len: udp.payload_len })
+}
+
+priv fn mle_ext_from_ip(i: Ipv6Addr) -> [u8; 8] {
+    let iid: [u8; 8] = [0u8; 8]
+    let k: u64 = 0u64
+    while k < 8u64 { iid[k] = i.b[8u64 + k]; k += 1u64 }
+    mle_ext_from_iid(iid)
+}
+
+/// Handles a secured Parent Response: decrypts/validates MIC with our MLE key,
+/// checks the response echo, stores the candidate, and steps
+/// ParentRequest -> ParentSelected -> ChildIdRequest.
+pub fn thread_runtime_handle_parent_response(mut rt: ThreadMleRuntime,
+        lowpan: [u8], mut plain_out: [u8]) -> bool {
+    if !(rt.attach_state is .ParentRequest) { return false }
+    let payload: [u8; 128] = [0u8; 128]
+    let Some(u) = thread_parse_mle_udp(lowpan, mut payload[0..128u64]) else { return false }
+    let own: Ipv6Addr = thread_link_local(rt.state.config.ext_addr)
+    if u.dst != own { return false }
+    if u.src.b[0u64] != 0xFEu8 || u.src.b[1u64] != 0x80u8 { return false }
+    let peer_ext: [u8; 8] = mle_ext_from_ip(u.src)
+    let Some(v) = mle_decrypt_message(payload[0..u.payload_len], rt.key, peer_ext,
+        u.src, u.dst, mut plain_out) else { return false }
+    if v.command != MLE_CMD_PARENT_RESPONSE { return false }
+    let tlvs = plain_out[v.payload_off..v.payload_off + v.payload_len]
+    let Some(cand) = mle_parse_parent_response(tlvs, peer_ext, rt.challenge) else { return false }
+    rt.candidate = cand
+    rt.has_candidate = true
+    rt.parent_ext = peer_ext
+    let Some(s1) = mle_attach_step(rt.attach_state, .ParentResponse) else { return false }
+    let Some(s2) = mle_attach_step(s1, .ParentSelected) else { return false }
+    rt.attach_state = s2
+    true
+}
+
+/// Builds a secured Child ID Request UDP MLE payload from the selected parent
+/// candidate: Response echo, link/MLE frame counters, mode, timeout, version,
+/// and TlvRequest {Address16, NetworkData, Route}. Increments MLE counter.
+pub fn thread_runtime_build_child_id_request(mut rt: ThreadMleRuntime,
+        mut out: [u8]) -> Option<u64> {
+    if !(rt.attach_state is .ChildIdRequest) || !rt.has_candidate { return .None }
+    let tlvs: [u8; 128] = [0u8; 128]
+    let req: [u8; 3] = [MLE_TLV_ADDRESS16, MLE_TLV_NETWORK_DATA, MLE_TLV_ROUTE]
+    let tn = mle_child_id_request_tlvs(rt.candidate.challenge[0..rt.candidate.challenge_len.to_u64()],
+        rt.link_frame_counter, rt.mle_frame_counter, rt.device_mode, rt.timeout, 3u16,
+        req[0..3u64], mut tlvs[0..128u64]) ?? return .None
+    let src_ip: Ipv6Addr = thread_link_local(rt.state.config.ext_addr)
+    let dst_ip: Ipv6Addr = thread_link_local(rt.parent_ext)
+    let n = mle_encrypt_message(MLE_CMD_CHILD_ID_REQUEST, tlvs[0..tn], rt.key,
+        rt.key_sequence, rt.mle_frame_counter, rt.state.config.ext_addr,
+        src_ip, dst_ip, mut out) ?? return .None
+    rt.mle_frame_counter = rt.mle_frame_counter.wrapping_add(1u32)
+    .Some(n)
+}
+
+/// Handles a secured Child ID Response from the selected parent, decrypts and
+/// validates it, applies attach state, and steps ChildIdRequest -> Attached.
+pub fn thread_runtime_handle_child_id_response(mut rt: ThreadMleRuntime,
+        lowpan: [u8], mut plain_out: [u8]) -> bool {
+    if !(rt.attach_state is .ChildIdRequest) || !rt.has_candidate { return false }
+    let payload: [u8; 128] = [0u8; 128]
+    let Some(u) = thread_parse_mle_udp(lowpan, mut payload[0..128u64]) else { return false }
+    let own: Ipv6Addr = thread_link_local(rt.state.config.ext_addr)
+    if u.dst != own { return false }
+    if u.src.b[0u64] != 0xFEu8 || u.src.b[1u64] != 0x80u8 { return false }
+    let peer_ext: [u8; 8] = mle_ext_from_ip(u.src)
+    if peer_ext != rt.parent_ext { return false }
+    let Some(v) = mle_decrypt_message(payload[0..u.payload_len], rt.key, peer_ext,
+        u.src, u.dst, mut plain_out) else { return false }
+    if v.command != MLE_CMD_CHILD_ID_RESPONSE { return false }
+    let tlvs = plain_out[v.payload_off..v.payload_off + v.payload_len]
+    let Some(res) = mle_parse_child_id_response(tlvs) else { return false }
+    let Some(ns) = thread_apply_attach(rt.state, res.parent_rloc16, peer_ext,
+        res.child_rloc16, res.leader) else { return false }
+    let Some(s1) = mle_attach_step(rt.attach_state, .ChildIdResponse) else { return false }
+    rt.state = ns
+    rt.attach_state = s1
+    rt.has_candidate = false
+    true
+}
+
+test "Thread MLE runtime Parent Request/Response Child ID attach roundtrip" {
+    let ds = thread_dataset_empty()
+    ds.channel = 15u16; ds.has_channel = true
+    ds.pan_id = 0x1234u16; ds.has_pan_id = true
+    ds.has_ext_pan_id = true; ds.has_network_name = true; ds.network_name_len = 1u8
+    ds.has_network_key = true; ds.has_mesh_local_prefix = true
+    ds.mesh_local_prefix = [0xFD, 0, 0x0D, 0xB8, 0, 0, 0, 0]
+    ds.has_security_policy = true; ds.has_active_timestamp = true
+    let dev_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 1]
+    let peer_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 2]
+    let Some(cfg) = thread_config_from_dataset(ds, dev_ext) else { assert false; return }
+    let key: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let mode: u8 = MLE_MODE_RX_ON_WHEN_IDLE | MLE_MODE_FULL_NETWORK_DATA
+    let rt = thread_runtime_new(cfg, key, 1u32, mode, 120u32)
+    let dev_ip = thread_link_local(dev_ext)
+    let peer_ip = thread_link_local(peer_ext)
+    let ch: [u8; 8] = [0x10u8, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17]
+    let pch: [u8; 8] = [0x20u8, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27]
+    let req: [u8; 256] = [0u8; 256]
+    let Some(rn) = thread_runtime_start_attach(mut rt, ch, mut req[0..256u64]) else { assert false; return }
+    assert rt.attach_state is .ParentRequest && rn > 16u64
+    let allr = thread_mle_all_routers()
+    assert allr.b[0u64] == 0xFFu8 && allr.b[1u64] == 0x02u8 && allr.b[15u64] == 2u8
+    assert start_attach_again(mut rt, mut req[0..256u64]) is .None
+    // Peer builds a valid Parent Response for the request challenge.
+    let ld = MleLeaderData { partition_id: 7u32, weighting: 1u8,
+        data_version: 2u8, stable_data_version: 3u8, leader_router_id: 4u8 }
+    let con = MleConnectivity { flags: 0xC0u8, link_quality3: 3u8, link_quality2: 2u8,
+        link_quality1: 1u8, leader_cost: 0u8, id_sequence: 5u8, active_routers: 1u8 }
+    let ptlvs: [u8; 256] = [0u8; 256]
+    let Some(ptn) = mle_parent_response_tlvs(0x1400u16, ld, 11u32, 12u32, ch, pch,
+        0x40u8, con, 3u16, mut ptlvs[0..256u64]) else { assert false; return }
+    let pmsg: [u8; 256] = [0u8; 256]
+    let Some(pmn) = mle_encrypt_message(MLE_CMD_PARENT_RESPONSE, ptlvs[0..ptn], key,
+        1u32, 5u32, peer_ext, peer_ip, dev_ip, mut pmsg[0..256u64]) else { assert false; return }
+    let low: [u8; 512] = [0u8; 512]
+    let Some(ln) = thread_build_mle_lowpan(peer_ext, dev_ip, pmsg[0..pmn], mut low[0..512u64]) else { assert false; return }
+    let plain: [u8; 256] = [0u8; 256]
+    assert thread_runtime_handle_parent_response(mut rt, low[0..ln], mut plain[0..256u64])
+    assert rt.attach_state is .ChildIdRequest && rt.has_candidate
+    assert rt.candidate.rloc16 == 0x1400u16 && rt.candidate.challenge == pch
+    assert rt.parent_ext == peer_ext
+    // Build Child ID Request, then peer responds with Child ID Response.
+    let cmsg: [u8; 256] = [0u8; 256]
+    let Some(cn) = thread_runtime_build_child_id_request(mut rt, mut cmsg[0..256u64]) else { assert false; return }
+    assert cn > 16u64
+    let nd: [u8; 3] = [1u8, 2u8, 3u8]
+    let rtlvs: [u8; 256] = [0u8; 256]
+    let Some(rtn) = mle_child_id_response_tlvs(0x1400u16, ld, 0x1401u16,
+        nd[0..3u64], mut rtlvs[0..256u64]) else { assert false; return }
+    let rmsg: [u8; 256] = [0u8; 256]
+    let Some(rmn) = mle_encrypt_message(MLE_CMD_CHILD_ID_RESPONSE, rtlvs[0..rtn], key,
+        1u32, 6u32, peer_ext, peer_ip, dev_ip, mut rmsg[0..256u64]) else { assert false; return }
+    let rlow: [u8; 512] = [0u8; 512]
+    let Some(rln) = thread_build_mle_lowpan(peer_ext, dev_ip, rmsg[0..rmn], mut rlow[0..512u64]) else { assert false; return }
+    // Tampered MIC is rejected before attaching.
+    rlow[rln - 1u64] = rlow[rln - 1u64] ^ 1u8
+    assert !thread_runtime_handle_child_id_response(mut rt, rlow[0..rln], mut plain[0..256u64])
+    assert rt.attach_state is .ChildIdRequest
+    rlow[rln - 1u64] = rlow[rln - 1u64] ^ 1u8
+    assert thread_runtime_handle_child_id_response(mut rt, rlow[0..rln], mut plain[0..256u64])
+    assert rt.attach_state is .Attached && rt.state.role is .Child
+    assert rt.state.rloc16 == 0x1401u16 && rt.state.parent_rloc16 == 0x1400u16
+    let Some(rloc_after) = thread_rloc_address(cfg.mesh_local_prefix, 0x1401u16) else { assert false; return }
+    assert thread_owns_address(rt.state, rloc_after)
+    let rt2 = thread_runtime_detach(rt)
+    assert rt2.attach_state is .Idle && rt2.state.role is .Detached && !rt2.has_candidate
+}
+
+priv fn start_attach_again(mut rt: ThreadMleRuntime, mut out: [u8]) -> Option<u64> {
+    let ch: [u8; 8] = [0u8; 8]
+    thread_runtime_start_attach(mut rt, ch, mut out)
+}
