@@ -1,0 +1,198 @@
+/// Pure-Blood IEEE 802.15.4-2015 MAC frame header codec for the Thread
+/// milestone (802.15.4 radio/MAC + 6LoWPAN). Builds/parses the frame control,
+/// sequence, and PAN/address fields; FCS is appended and checked by the radio
+/// and is not included here. Security and header-IE payloads are rejected as
+/// a documented ceiling until Thread security/MLE exists. A reserved 2-bit
+/// frame version value (3) is rejected.
+namespace net
+
+pub const I154_FRAME_BEACON: u8 = 0u8
+pub const I154_FRAME_DATA: u8 = 1u8
+pub const I154_FRAME_ACK: u8 = 2u8
+pub const I154_FRAME_COMMAND: u8 = 3u8
+
+pub const I154_ADDR_NONE: u8 = 0u8
+pub const I154_ADDR_SHORT: u8 = 2u8
+pub const I154_ADDR_EXTENDED: u8 = 3u8
+
+@derive(Copy, Eq, Show)
+pub struct I154Frame {
+    pub frame_type: u8,
+    pub security: bool,
+    pub frame_pending: bool,
+    pub ack_request: bool,
+    pub pan_compression: bool,
+    pub seq_suppression: bool,
+    pub ie_present: bool,
+    pub dest_mode: u8,
+    pub frame_version: u8,
+    pub src_mode: u8,
+    pub seq: u8,
+    pub dest_pan: [u8; 2],
+    pub dest_addr: [u8; 8],
+    pub src_pan: [u8; 2],
+    pub src_addr: [u8; 8],
+    pub header_len: u64,
+}
+
+priv fn le16(data: [u8], off: u64) -> u16 {
+    data[off].to_u16() | (data[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn put_le16(mut out: [u8], off: u64, v: u16) {
+    out[off] = (v & 0xFFu16).to_u8()
+    out[off + 1u64] = (v >> 8u16).to_u8()
+}
+
+/// Builds a 2015 data-frame header with optional short/extended addresses and
+/// payload bytes. `dest`/`src` are little-endian byte arrays; only the low
+/// 2 bytes (short mode) or all 8 bytes (extended mode) are emitted. PAN ID
+/// compression omits source PAN only when both address modes are non-zero.
+/// Returns total bytes written (header + payload, no FCS).
+pub fn build_data_frame(mut out: [u8], seq: u8, dest_pan: [u8; 2], dest: [u8; 8], dest_mode: u8, src_pan: [u8; 2], src: [u8; 8], src_mode: u8, ack_request: bool, frame_pending: bool, pan_compression: bool, payload: [u8]) -> Option<u64> {
+    if dest_mode != I154_ADDR_NONE && dest_mode != I154_ADDR_SHORT && dest_mode != I154_ADDR_EXTENDED { return .None }
+    if src_mode != I154_ADDR_NONE && src_mode != I154_ADDR_SHORT && src_mode != I154_ADDR_EXTENDED { return .None }
+    let dest_len: u64 = if dest_mode == I154_ADDR_SHORT { 2u64 } else if dest_mode == I154_ADDR_EXTENDED { 8u64 } else { 0u64 }
+    let src_len: u64 = if src_mode == I154_ADDR_SHORT { 2u64 } else if src_mode == I154_ADDR_EXTENDED { 8u64 } else { 0u64 }
+    let src_pan_len: u64 = if src_mode != I154_ADDR_NONE && !(pan_compression && dest_mode != I154_ADDR_NONE) { 2u64 } else { 0u64 }
+    let dest_pan_len: u64 = if dest_mode != I154_ADDR_NONE { 2u64 } else { 0u64 }
+    let hlen: u64 = 3u64 + dest_pan_len + dest_len + src_pan_len + src_len
+    let total: u64 = hlen + payload.len()
+    if out.len() < total { return .None }
+    let fcf: u16 = I154_FRAME_DATA.to_u16()
+    if frame_pending { fcf |= 1u16 << 4u16 }
+    if ack_request { fcf |= 1u16 << 5u16 }
+    if pan_compression { fcf |= 1u16 << 6u16 }
+    fcf |= (dest_mode.to_u16() << 10u16)
+    fcf |= (1u16 << 12u16)
+    fcf |= (src_mode.to_u16() << 14u16)
+    put_le16(mut out, 0u64, fcf)
+    out[2u64] = seq
+    let p: u64 = 3u64
+    if dest_pan_len == 2u64 { out[p] = dest_pan[0]; out[p + 1u64] = dest_pan[1]; p += 2u64 }
+    let i: u64 = 0u64
+    while i < dest_len { out[p + i] = dest[i]; i += 1u64 }
+    p += dest_len
+    if src_pan_len == 2u64 { out[p] = src_pan[0]; out[p + 1u64] = src_pan[1]; p += 2u64 }
+    i = 0u64
+    while i < src_len { out[p + i] = src[i]; i += 1u64 }
+    p += src_len
+    i = 0u64
+    while i < payload.len() { out[p + i] = payload[i]; i += 1u64 }
+    .Some(total)
+}
+
+/// Parses a 2015 IEEE 802.15.4 MAC header. Rejects truncated headers,
+/// reserved/invalid address modes, security-enabled or IE-present frames
+/// (documented ceiling), and reserved frame version 3.
+pub fn parse_frame(data: [u8]) -> Option<I154Frame> {
+    if data.len() < 3u64 { return .None }
+    let fcf: u16 = le16(data, 0u64)
+    let ftype: u8 = (fcf & 7u16).to_u8()
+    if ftype > 3u8 { return .None }
+    let security: bool = ((fcf >> 3u16) & 1u16) != 0u16
+    let frame_pending: bool = ((fcf >> 4u16) & 1u16) != 0u16
+    let ack_request: bool = ((fcf >> 5u16) & 1u16) != 0u16
+    let pan_compression: bool = ((fcf >> 6u16) & 1u16) != 0u16
+    let seq_suppression: bool = ((fcf >> 8u16) & 1u16) != 0u16
+    let ie_present: bool = ((fcf >> 9u16) & 1u16) != 0u16
+    let dest_mode: u8 = ((fcf >> 10u16) & 3u16).to_u8()
+    let version: u8 = ((fcf >> 12u16) & 3u16).to_u8()
+    let src_mode: u8 = ((fcf >> 14u16) & 3u16).to_u8()
+    if security || ie_present { return .None }
+    if version == 3u8 { return .None }
+    if dest_mode != I154_ADDR_NONE && dest_mode != I154_ADDR_SHORT && dest_mode != I154_ADDR_EXTENDED { return .None }
+    if src_mode != I154_ADDR_NONE && src_mode != I154_ADDR_SHORT && src_mode != I154_ADDR_EXTENDED { return .None }
+    let p: u64 = 2u64
+    let seq: u8 = 0u8
+    if !seq_suppression {
+        if p >= data.len() { return .None }
+        seq = data[p]
+        p += 1u64
+    }
+    let out = I154Frame {
+        frame_type: ftype, security: false, frame_pending: frame_pending,
+        ack_request: ack_request, pan_compression: pan_compression,
+        seq_suppression: seq_suppression, ie_present: false,
+        dest_mode: dest_mode, frame_version: version, src_mode: src_mode,
+        seq: seq, dest_pan: [0u8; 2], dest_addr: [0u8; 8],
+        src_pan: [0u8; 2], src_addr: [0u8; 8], header_len: 0u64,
+    }
+    let dest_len: u64 = if dest_mode == I154_ADDR_SHORT { 2u64 } else if dest_mode == I154_ADDR_EXTENDED { 8u64 } else { 0u64 }
+    let src_len: u64 = if src_mode == I154_ADDR_SHORT { 2u64 } else if src_mode == I154_ADDR_EXTENDED { 8u64 } else { 0u64 }
+    let has_dest_pan: bool = dest_mode != I154_ADDR_NONE
+    let has_src_pan: bool = src_mode != I154_ADDR_NONE && !(pan_compression && has_dest_pan)
+    if has_dest_pan {
+        if p + 2u64 + dest_len > data.len() { return .None }
+        out.dest_pan[0] = data[p]; out.dest_pan[1] = data[p + 1u64]; p += 2u64
+        let i: u64 = 0u64
+        while i < dest_len { out.dest_addr[i] = data[p + i]; i += 1u64 }
+        p += dest_len
+    }
+    if has_src_pan {
+        if p + 2u64 + src_len > data.len() { return .None }
+        out.src_pan[0] = data[p]; out.src_pan[1] = data[p + 1u64]; p += 2u64
+        let i: u64 = 0u64
+        while i < src_len { out.src_addr[i] = data[p + i]; i += 1u64 }
+        p += src_len
+    } else if src_mode != I154_ADDR_NONE {
+        if p + src_len > data.len() { return .None }
+        let i: u64 = 0u64
+        while i < src_len { out.src_addr[i] = data[p + i]; i += 1u64 }
+        p += src_len
+    }
+    out.header_len = p
+    .Some(out)
+}
+
+test "IEEE 802.15.4 data frame short addressing roundtrip" {
+    let out: [u8; 32] = [0u8; 32]
+    let dp: [u8; 2] = [0x34u8, 0x12u8]
+    let sp: [u8; 2] = [0x78u8, 0x56u8]
+    let da: [u8; 8] = [0x01u8, 0x02u8, 0, 0, 0, 0, 0, 0]
+    let sa: [u8; 8] = [0x11u8, 0x22u8, 0, 0, 0, 0, 0, 0]
+    let payload: [u8; 4] = [0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8]
+    let n = build_data_frame(mut out, 0x42u8, dp, da, I154_ADDR_SHORT, sp, sa, I154_ADDR_SHORT, true, false, true, payload[0..4u64]) ?? return
+    assert n == 13u64
+    assert out[0u64] == 0x61u8 && out[1u64] == 0x98u8 && out[2u64] == 0x42u8
+    assert out[3u64] == 0x34u8 && out[4u64] == 0x12u8 && out[5u64] == 0x01u8 && out[6u64] == 0x02u8
+    assert out[7u64] == 0x11u8 && out[8u64] == 0x22u8 && out[9u64] == 0xAAu8 && out[10u64] == 0xBBu8
+    let f = parse_frame(out[0..13u64]) ?? return
+    assert f.frame_type == I154_FRAME_DATA && f.ack_request && f.pan_compression
+    assert f.dest_mode == I154_ADDR_SHORT && f.src_mode == I154_ADDR_SHORT && f.frame_version == 1u8
+    assert f.seq == 0x42u8 && f.header_len == 9u64
+    assert f.dest_pan[0] == 0x34u8 && f.dest_addr[1] == 0x02u8
+    assert f.src_addr[0] == 0x11u8 && f.src_addr[1] == 0x22u8
+    assert parse_frame(out[0..2u64]) is .None
+    let sec: [u8; 3] = [0x09u8, 0x00u8, 0x01u8]
+    assert parse_frame(sec[0..3u64]) is .None
+}
+
+test "IEEE 802.15.4 extended addressing, PAN comparison, and rejects" {
+    let out: [u8; 40] = [0u8; 40]
+    let dp: [u8; 2] = [0x22u8, 0x11u8]
+    let sp: [u8; 2] = [0x44u8, 0x33u8]
+    let da: [u8; 8] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+    let sa: [u8; 8] = [9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8]
+    let pl: [u8; 2] = [0xABu8, 0xCDu8]
+    let n = build_data_frame(mut out, 0x7Fu8, dp, da, I154_ADDR_EXTENDED, sp, sa, I154_ADDR_EXTENDED, false, true, false, pl[0..2u64]) ?? return
+    assert n == 25u64
+    assert out[0u64] == 0x11u8 && out[1u64] == 0xDCu8 && out[2u64] == 0x7Fu8
+    assert out[3u64] == 0x22u8 && out[4u64] == 0x11u8 && out[5u64] == 1u8 && out[12u64] == 8u8
+    assert out[13u64] == 0x44u8 && out[14u64] == 0x33u8 && out[15u64] == 9u8 && out[22u64] == 16u8
+    assert out[23u64] == 0xABu8 && out[24u64] == 0xCDu8
+    let f = parse_frame(out[0..25u64]) ?? return
+    assert f.dest_mode == I154_ADDR_EXTENDED && f.src_mode == I154_ADDR_EXTENDED
+    assert f.pan_compression == false && f.frame_pending && !f.ack_request
+    assert f.header_len == 23u64 && f.src_pan[1] == 0x33u8 && f.src_addr[7] == 16u8
+    assert parse_frame(out[0..10u64]) is .None
+    // IE present (bit 9), reserved dest mode 1, reserved type 4, too-small out.
+    let ie: [u8; 4] = [0x01u8, 0x02u8, 0x00u8, 0x00u8]
+    assert parse_frame(ie[0..4u64]) is .None
+    let badmode: [u8; 4] = [0x01u8, 0x04u8, 0x00u8, 0x00u8]
+    assert parse_frame(badmode[0..4u64]) is .None
+    let badtype: [u8; 4] = [0x04u8, 0x00u8, 0x00u8, 0x00u8]
+    assert parse_frame(badtype[0..4u64]) is .None
+    let tiny: [u8; 2] = [0u8; 2]
+    assert build_data_frame(mut tiny, 1u8, dp, da, I154_ADDR_EXTENDED, sp, sa, I154_ADDR_EXTENDED, false, false, false, pl[0..2u64]) is .None
+}
