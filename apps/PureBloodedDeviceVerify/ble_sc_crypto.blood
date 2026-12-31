@@ -38,7 +38,7 @@ priv fn cmac_dbl(b: [u8; 16]) -> [u8; 16] {
 /// AES-CMAC (RFC 4493, NIST SP 800-38B) over `msg` with 128-bit key.
 pub fn aes_cmac(key: [u8; 16], msg: [u8]) -> [u8; 16] {
     let zero: [u8; 16] = [0u8; 16]
-    let l: [u8; 16] = aes128_encrypt(key, zero)
+    let l: [u8; 16] = net.aes128_encrypt(key, zero)
     let k1: [u8; 16] = cmac_dbl(l)
     let k2: [u8; 16] = cmac_dbl(k1)
     let len: u64 = msg.len()
@@ -68,7 +68,7 @@ pub fn aes_cmac(key: [u8; 16], msg: [u8]) -> [u8; 16] {
         let x: [u8; 16] = [0u8; 16]
         let q: u64 = 0u64
         while q < 16u64 { x[q] = state[q] ^ block[q]; q += 1u64 }
-        let e: [u8; 16] = aes128_encrypt(key, x)
+        let e: [u8; 16] = net.aes128_encrypt(key, x)
         let w: u64 = 0u64
         while w < 16u64 { state[w] = e[w]; w += 1u64 }
         bi += 1u64

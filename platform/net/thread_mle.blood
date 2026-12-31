@@ -1,0 +1,285 @@
+/// Pure-Blood Thread MLE message and security codec: AES-128-CCM* (13-byte
+/// 802.15.4 nonce, 42-byte AAD, 4-byte MIC), MLE security suite/header
+/// (key-id mode 2, encryption + MIC-32), secured/unsecured message build and
+/// decrypt, MLE TLV constants and lookup. Host-tested pure data logic; radio,
+/// UDP and neighbor/frame-counter state are separate layers.
+namespace net
+
+pub const MLE_SECURITY_SUITE_154: u8 = 0u8
+pub const MLE_SECURITY_SUITE_NO_SECURITY: u8 = 0xFFu8
+/// Security control 0x15 = KeyIdMode 2 (0x10) | Encrypt+MIC-32 (0x05).
+pub const MLE_SECURITY_CONTROL: u8 = 0x15u8
+pub const MLE_SECURITY_HEADER_LEN: u64 = 10u64
+pub const MLE_SECURITY_TAG_LEN: u64 = 4u64
+pub const MLE_SECURITY_LEVEL_ENC_MIC32: u8 = 5u8
+pub const MLE_SECURITY_AAD_LEN: u64 = 42u64
+pub const MLE_HOP_LIMIT: u8 = 255u8
+
+pub const MLE_TLV_SOURCE_ADDRESS: u8 = 0u8
+pub const MLE_TLV_MODE: u8 = 1u8
+pub const MLE_TLV_TIMEOUT: u8 = 2u8
+pub const MLE_TLV_CHALLENGE: u8 = 3u8
+pub const MLE_TLV_RESPONSE: u8 = 4u8
+pub const MLE_TLV_LINK_FRAME_COUNTER: u8 = 5u8
+pub const MLE_TLV_LINK_QUALITY: u8 = 6u8
+pub const MLE_TLV_NETWORK_PARAMETER: u8 = 7u8
+pub const MLE_TLV_MLE_FRAME_COUNTER: u8 = 8u8
+pub const MLE_TLV_ROUTE: u8 = 9u8
+pub const MLE_TLV_ADDRESS16: u8 = 10u8
+pub const MLE_TLV_LEADER_DATA: u8 = 11u8
+pub const MLE_TLV_NETWORK_DATA: u8 = 12u8
+pub const MLE_TLV_TLV_REQUEST: u8 = 13u8
+pub const MLE_TLV_SCAN_MASK: u8 = 14u8
+pub const MLE_TLV_CONNECTIVITY: u8 = 15u8
+pub const MLE_TLV_LINK_MARGIN: u8 = 16u8
+pub const MLE_TLV_STATUS: u8 = 17u8
+pub const MLE_TLV_VERSION: u8 = 18u8
+pub const MLE_TLV_ADDRESS_REGISTRATION: u8 = 19u8
+pub const MLE_TLV_CHANNEL: u8 = 20u8
+pub const MLE_TLV_PAN_ID: u8 = 21u8
+pub const MLE_TLV_ACTIVE_TIMESTAMP: u8 = 22u8
+pub const MLE_TLV_PENDING_TIMESTAMP: u8 = 23u8
+pub const MLE_TLV_ACTIVE_DATASET: u8 = 24u8
+pub const MLE_TLV_PENDING_DATASET: u8 = 25u8
+pub const MLE_TLV_DISCOVERY: u8 = 26u8
+pub const MLE_TLV_SUPERVISION_INTERVAL: u8 = 27u8
+
+@derive(Eq, Copy, Show)
+pub struct MleSecurityHeader {
+    pub control: u8,
+    pub frame_counter: u32,
+    pub key_sequence: u32,
+    pub key_index: u8,
+}
+
+@derive(Eq, Copy, Show)
+pub struct MleMessageView {
+    pub secured: bool,
+    pub command: u8,
+    pub payload_off: u64,
+    pub payload_len: u64,
+    pub key_sequence: u32,
+    pub frame_counter: u32,
+}
+
+/// MLE Key Index from a key sequence: (sequence & 0x7F) + 1 (1..128).
+pub fn mle_key_index(key_sequence: u32) -> u8 {
+    ((key_sequence & 0x7Fu32) + 1u32).to_u8()
+}
+
+/// Thread link-local IID -> 802.15.4 extended address: copy eight IID bytes
+/// and toggle bit 1 of byte 0 (OpenThread ExtAddress::SetFromIid).
+pub fn mle_ext_from_iid(iid: [u8; 8]) -> [u8; 8] {
+    let out: [u8; 8] = [0u8; 8]
+    let i: u64 = 0u64
+    while i < 8u64 { out[i] = iid[i]; i += 1u64 }
+    out[0u64] = out[0u64] ^ 0x02u8
+    out
+}
+
+/// Writes the 10-byte MLE Security Header: control 0x15, little-endian frame
+/// counter, big-endian key sequence (key source), and derived key index.
+pub fn mle_build_security_header(key_sequence: u32, frame_counter: u32, mut out: [u8]) -> bool {
+    if out.len() < MLE_SECURITY_HEADER_LEN { return false }
+    out[0u64] = MLE_SECURITY_CONTROL
+    out[1u64] = (frame_counter & 0xFFu32).to_u8()
+    out[2u64] = ((frame_counter >> 8u32) & 0xFFu32).to_u8()
+    out[3u64] = ((frame_counter >> 16u32) & 0xFFu32).to_u8()
+    out[4u64] = ((frame_counter >> 24u32) & 0xFFu32).to_u8()
+    out[5u64] = ((key_sequence >> 24u32) & 0xFFu32).to_u8()
+    out[6u64] = ((key_sequence >> 16u32) & 0xFFu32).to_u8()
+    out[7u64] = ((key_sequence >> 8u32) & 0xFFu32).to_u8()
+    out[8u64] = (key_sequence & 0xFFu32).to_u8()
+    out[9u64] = mle_key_index(key_sequence)
+    true
+}
+
+/// Parses and validates an MLE Security Header (control 0x15 and key index
+/// matching key sequence).
+pub fn mle_parse_security_header(data: [u8]) -> Option<MleSecurityHeader> {
+    if data.len() < MLE_SECURITY_HEADER_LEN { return .None }
+    if data[0u64] != MLE_SECURITY_CONTROL { return .None }
+    let fc: u32 = data[1u64].to_u32() | (data[2u64].to_u32() << 8u32) |
+        (data[3u64].to_u32() << 16u32) | (data[4u64].to_u32() << 24u32)
+    let ks: u32 = (data[5u64].to_u32() << 24u32) | (data[6u64].to_u32() << 16u32) |
+        (data[7u64].to_u32() << 8u32) | data[8u64].to_u32()
+    if data[9u64] != mle_key_index(ks) { return .None }
+    .Some(MleSecurityHeader {
+        control: data[0u64], frame_counter: fc, key_sequence: ks, key_index: data[9u64],
+    })
+}
+
+/// 13-byte MLE CCM* nonce: sender extended address, big-endian frame counter,
+/// security level 5 (encryption + MIC-32).
+pub fn mle_ccm_nonce(sender_ext: [u8; 8], frame_counter: u32, mut out: [u8; 13]) {
+    let i: u64 = 0u64
+    while i < 8u64 { out[i] = sender_ext[i]; i += 1u64 }
+    out[8u64] = ((frame_counter >> 24u32) & 0xFFu32).to_u8()
+    out[9u64] = ((frame_counter >> 16u32) & 0xFFu32).to_u8()
+    out[10u64] = ((frame_counter >> 8u32) & 0xFFu32).to_u8()
+    out[11u64] = (frame_counter & 0xFFu32).to_u8()
+    out[12u64] = MLE_SECURITY_LEVEL_ENC_MIC32
+}
+
+/// Finds the first MLE TLV of `typ` in a TLV sequence; rejects malformed TLVs.
+pub fn mle_tlv_find(data: [u8], typ: u8) -> Option<ThreadTlv> {
+    let off: u64 = 0u64
+    while off + 2u64 <= data.len() {
+        let t = thread_tlv_at(data, off) ?? return .None
+        if t.typ == typ { return .Some(t) }
+        off = t.value_off + t.len.to_u64()
+    }
+    .None
+}
+
+/// Builds an unsecured MLE message (security suite 0xFF) for commands such as
+/// Discovery Request/Response: [suite][command][tlvs].
+pub fn mle_build_unsecured(command: u8, tlvs: [u8], mut out: [u8]) -> Option<u64> {
+    let total: u64 = 2u64 + tlvs.len()
+    if out.len() < total { return .None }
+    out[0u64] = MLE_SECURITY_SUITE_NO_SECURITY
+    out[1u64] = command
+    let i: u64 = 0u64
+    while i < tlvs.len() { out[2u64 + i] = tlvs[i]; i += 1u64 }
+    .Some(total)
+}
+
+/// Parses an unsecured MLE message (suite 0xFF plus at least command).
+pub fn mle_parse_unsecured(data: [u8]) -> Option<MleMessageView> {
+    if data.len() < 2u64 || data[0u64] != MLE_SECURITY_SUITE_NO_SECURITY { return .None }
+    .Some(MleMessageView {
+        secured: false, command: data[1u64], payload_off: 2u64,
+        payload_len: data.len() - 2u64, key_sequence: 0u32, frame_counter: 0u32,
+    })
+}
+
+/// Builds and encrypts an MLE secured message:
+/// [suite 0][security header 10][encrypted command+tlvs][MIC 4].
+/// AAD is sender IPv6 || receiver IPv6 || security header (42 bytes).
+pub fn mle_encrypt_message(command: u8, tlvs: [u8], key: [u8; 16], key_sequence: u32,
+        frame_counter: u32, sender_ext: [u8; 8], sender_ip: Ipv6Addr, receiver_ip: Ipv6Addr,
+        mut out: [u8]) -> Option<u64> {
+    let plain_len: u64 = 1u64 + tlvs.len()
+    let total: u64 = 1u64 + MLE_SECURITY_HEADER_LEN + plain_len + MLE_SECURITY_TAG_LEN
+    if plain_len > 65535u64 || out.len() < total { return .None }
+    out[0u64] = MLE_SECURITY_SUITE_154
+    if !mle_build_security_header(key_sequence, frame_counter, mut out[1u64..11u64]) { return .None }
+    let aad: [u8; 42] = [0u8; 42]
+    for i in 0..16u64 { aad[i] = sender_ip.b[i]; aad[16u64 + i] = receiver_ip.b[i] }
+    for i in 0..10u64 { aad[32u64 + i] = out[1u64 + i] }
+    let nonce: [u8; 13] = [0u8; 13]
+    mle_ccm_nonce(sender_ext, frame_counter, mut nonce)
+    out[11u64] = command
+    for i in 0..tlvs.len() { out[12u64 + i] = tlvs[i] }
+    let end: u64 = total
+    if !aes_ccm_star_seal(key, nonce, aad[0..42u64], mut out[11u64..end]) { return .None }
+    .Some(total)
+}
+
+/// Verifies and decrypts an MLE secured message into `plain_out` (command +
+/// TLVs, no MIC), returning its view. Fails closed (zeroes plaintext) on bad
+/// suite/header/key/tag/length.
+pub fn mle_decrypt_message(data: [u8], key: [u8; 16], sender_ext: [u8; 8],
+        sender_ip: Ipv6Addr, receiver_ip: Ipv6Addr, mut plain_out: [u8]) -> Option<MleMessageView> {
+    if data.len() < 1u64 + MLE_SECURITY_HEADER_LEN + 1u64 + MLE_SECURITY_TAG_LEN { return .None }
+    if data[0u64] != MLE_SECURITY_SUITE_154 { return .None }
+    let hdr = mle_parse_security_header(data[1u64..11u64]) ?? return .None
+    let enc_len: u64 = data.len() - 11u64
+    let plain_len: u64 = enc_len - MLE_SECURITY_TAG_LEN
+    // plain_out receives ciphertext + MIC before in-place open.
+    if plain_len == 0u64 || plain_out.len() < enc_len { return .None }
+    let aad: [u8; 42] = [0u8; 42]
+    for i in 0..16u64 { aad[i] = sender_ip.b[i]; aad[16u64 + i] = receiver_ip.b[i] }
+    for i in 0..10u64 { aad[32u64 + i] = data[1u64 + i] }
+    let nonce: [u8; 13] = [0u8; 13]
+    mle_ccm_nonce(sender_ext, hdr.frame_counter, mut nonce)
+    let n: u64 = enc_len
+    for i in 0..n { plain_out[i] = data[11u64 + i] }
+    let end: u64 = plain_len + MLE_SECURITY_TAG_LEN
+    if !aes_ccm_star_open(key, nonce, aad[0..42u64], mut plain_out[0..end]) { return .None }
+    .Some(MleMessageView {
+        secured: true, command: plain_out[0u64], payload_off: 1u64,
+        payload_len: plain_len - 1u64, key_sequence: hdr.key_sequence,
+        frame_counter: hdr.frame_counter,
+    })
+}
+
+test "MLE AES-128, CCM* and secured message match Node AES-128-CCM vector" {
+    let key: [u8; 16] = [0x00u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8,
+        0x08u8, 0x09u8, 0x0Au8, 0x0Bu8, 0x0Cu8, 0x0Du8, 0x0Eu8, 0x0Fu8]
+    let pt: [u8; 16] = [0x00u8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8,
+        0x88u8, 0x99u8, 0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8, 0xEEu8, 0xFFu8]
+    let ct: [u8; 16] = aes128_encrypt(key, pt)
+    assert ct[0u64] == 0x69u8 && ct[1u64] == 0xC4u8 && ct[15u64] == 0x5Au8
+    assert mle_key_index(0u32) == 1u8 && mle_key_index(0x7Fu32) == 0x80u8
+    assert mle_key_index(0x80u32) == 1u8
+    let sec: [u8; 10] = [0u8; 10]
+    assert mle_build_security_header(1u32, 0x01020304u32, mut sec[0..10u64])
+    assert sec == [0x15u8, 0x04u8, 0x03u8, 0x02u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x02u8]
+    let sh = mle_parse_security_header(sec[0..10u64]) ?? return
+    assert sh.frame_counter == 0x01020304u32 && sh.key_sequence == 1u32 && sh.key_index == 2u8
+    let badsec: [u8; 10] = [0x14u8, 4u8, 3u8, 2u8, 1u8, 0u8, 0u8, 0u8, 1u8, 2u8]
+    assert mle_parse_security_header(badsec[0..10u64]) is .None
+    let badidx: [u8; 10] = [0x15u8, 4u8, 3u8, 2u8, 1u8, 0u8, 0u8, 0u8, 1u8, 3u8]
+    assert mle_parse_security_header(badidx[0..10u64]) is .None
+    let sender_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 1]
+    let sender_iid: [u8; 8] = [0x00u8, 0, 0, 0, 0, 0, 0, 1]
+    assert mle_ext_from_iid(sender_iid) == sender_ext
+    let sender_ip = ipv6_from_bytes([0xFEu8, 0x80u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+    let receiver_ip = ipv6_from_bytes([0xFEu8, 0x80u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2])
+    let tlvs: [u8; 13] = [0u8, 2u8, 0x12u8, 0x34u8, 1u8, 1u8, 0x0Fu8, 3u8, 4u8, 0xDEu8, 0xADu8, 0xBEu8, 0xEFu8]
+    let msg: [u8; 64] = [0u8; 64]
+    let n = mle_encrypt_message(9u8, tlvs[0..13u64], key, 1u32, 0x01020304u32,
+        sender_ext, sender_ip, receiver_ip, mut msg[0..64u64]) ?? return
+    assert n == 29u64
+    let expect: [u8; 29] = [0x00u8, 0x15u8, 0x04u8, 0x03u8, 0x02u8, 0x01u8, 0x00u8, 0x00u8,
+        0x00u8, 0x01u8, 0x02u8, 0x4Fu8, 0xDDu8, 0x4Eu8, 0x3Du8, 0x95u8, 0x24u8, 0xEAu8,
+        0x88u8, 0x64u8, 0xECu8, 0xAAu8, 0x36u8, 0x19u8, 0x61u8, 0x03u8, 0x79u8, 0xF7u8, 0x85u8]
+    let i: u64 = 0u64
+    while i < n { assert msg[i] == expect[i]; i += 1u64 }
+    let plain: [u8; 32] = [0u8; 32]
+    let v = mle_decrypt_message(msg[0..n], key, sender_ext, sender_ip, receiver_ip,
+        mut plain[0..32u64]) ?? return
+    assert v.secured && v.command == 9u8 && v.payload_off == 1u64 && v.payload_len == 13u64
+    assert v.key_sequence == 1u32 && v.frame_counter == 0x01020304u32
+    assert plain[0u64] == 9u8 && plain[1u64] == 0u8 && plain[13u64] == 0xEFu8
+    let short_plain: [u8; 16] = [0u8; 16]
+    assert mle_decrypt_message(msg[0..n], key, sender_ext, sender_ip, receiver_ip,
+        mut short_plain[0..16u64]) is .None
+    let badkey: [u8; 16] = [0u8; 16]
+    let out2: [u8; 32] = [0u8; 32]
+    assert mle_decrypt_message(msg[0..n], badkey, sender_ext, sender_ip, receiver_ip,
+        mut out2[0..32u64]) is .None
+    // Nonce (sender_ext) and AAD (sender/receiver IPv6) are authenticated.
+    let wrong_ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 2]
+    assert mle_decrypt_message(msg[0..n], key, wrong_ext, sender_ip, receiver_ip,
+        mut out2[0..32u64]) is .None
+    let wrong_src = ipv6_from_bytes([0xFEu8, 0x80u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9])
+    assert mle_decrypt_message(msg[0..n], key, sender_ext, wrong_src, receiver_ip,
+        mut out2[0..32u64]) is .None
+    let wrong_dst = ipv6_from_bytes([0xFEu8, 0x80u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8])
+    assert mle_decrypt_message(msg[0..n], key, sender_ext, sender_ip, wrong_dst,
+        mut out2[0..32u64]) is .None
+    let tampered: [u8; 64] = [0u8; 64]
+    for j in 0..n { tampered[j] = msg[j] }
+    tampered[n - 1u64] = tampered[n - 1u64] ^ 0x01u8
+    let out3: [u8; 32] = [0u8; 32]
+    assert mle_decrypt_message(tampered[0..n], key, sender_ext, sender_ip, receiver_ip,
+        mut out3[0..32u64]) is .None
+}
+
+test "MLE unsecured message and TLV lookup" {
+    let tlvs: [u8; 7] = [0u8, 2u8, 0x12u8, 0x34u8, 1u8, 1u8, 0x0Fu8]
+    let msg: [u8; 32] = [0u8; 32]
+    let n = mle_build_unsecured(16u8, tlvs[0..7u64], mut msg[0..32u64]) ?? return
+    assert n == 9u64 && msg[0u64] == 0xFFu8 && msg[1u64] == 16u8
+    let v = mle_parse_unsecured(msg[0..n]) ?? return
+    assert !v.secured && v.command == 16u8 && v.payload_off == 2u64 && v.payload_len == 7u64
+    let t = mle_tlv_find(msg[2u64..n], 1u8) ?? return
+    assert t.len == 1u8 && msg[2u64 + t.value_off] == 0x0Fu8
+    assert mle_tlv_find(msg[2u64..n], 3u8) is .None
+    assert mle_tlv_find(msg[2u64..n - 1u64], 1u8) is .None
+    assert mle_parse_unsecured(msg[0..1u64]) is .None
+    let secured_suite: [u8; 4] = [0u8, 1u8, 2u8, 3u8]
+    assert mle_parse_unsecured(secured_suite[0..4u64]) is .None
+}

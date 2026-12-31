@@ -1,0 +1,240 @@
+/// Pure-Blood AES-128 block cipher (FIPS-197) and AES-CCM* (13-byte nonce,
+/// L=2, 4-byte MIC, arbitrary AAD < 0xFF00). Shared owner for Thread MLE
+/// security and the BLE Link Layer CCM wrapper. Ceiling: table/S-box lookups
+/// are not constant-time; upgrade to a hardware-backed AES owner when ported.
+namespace net
+
+priv const AES_SBOX: [u8; 256] = [
+    0x63u8, 0x7Cu8, 0x77u8, 0x7Bu8, 0xF2u8, 0x6Bu8, 0x6Fu8, 0xC5u8, 0x30u8, 0x01u8, 0x67u8, 0x2Bu8, 0xFEu8, 0xD7u8, 0xABu8, 0x76u8,
+    0xCAu8, 0x82u8, 0xC9u8, 0x7Du8, 0xFAu8, 0x59u8, 0x47u8, 0xF0u8, 0xADu8, 0xD4u8, 0xA2u8, 0xAFu8, 0x9Cu8, 0xA4u8, 0x72u8, 0xC0u8,
+    0xB7u8, 0xFDu8, 0x93u8, 0x26u8, 0x36u8, 0x3Fu8, 0xF7u8, 0xCCu8, 0x34u8, 0xA5u8, 0xE5u8, 0xF1u8, 0x71u8, 0xD8u8, 0x31u8, 0x15u8,
+    0x04u8, 0xC7u8, 0x23u8, 0xC3u8, 0x18u8, 0x96u8, 0x05u8, 0x9Au8, 0x07u8, 0x12u8, 0x80u8, 0xE2u8, 0xEBu8, 0x27u8, 0xB2u8, 0x75u8,
+    0x09u8, 0x83u8, 0x2Cu8, 0x1Au8, 0x1Bu8, 0x6Eu8, 0x5Au8, 0xA0u8, 0x52u8, 0x3Bu8, 0xD6u8, 0xB3u8, 0x29u8, 0xE3u8, 0x2Fu8, 0x84u8,
+    0x53u8, 0xD1u8, 0x00u8, 0xEDu8, 0x20u8, 0xFCu8, 0xB1u8, 0x5Bu8, 0x6Au8, 0xCBu8, 0xBEu8, 0x39u8, 0x4Au8, 0x4Cu8, 0x58u8, 0xCFu8,
+    0xD0u8, 0xEFu8, 0xAAu8, 0xFBu8, 0x43u8, 0x4Du8, 0x33u8, 0x85u8, 0x45u8, 0xF9u8, 0x02u8, 0x7Fu8, 0x50u8, 0x3Cu8, 0x9Fu8, 0xA8u8,
+    0x51u8, 0xA3u8, 0x40u8, 0x8Fu8, 0x92u8, 0x9Du8, 0x38u8, 0xF5u8, 0xBCu8, 0xB6u8, 0xDAu8, 0x21u8, 0x10u8, 0xFFu8, 0xF3u8, 0xD2u8,
+    0xCDu8, 0x0Cu8, 0x13u8, 0xECu8, 0x5Fu8, 0x97u8, 0x44u8, 0x17u8, 0xC4u8, 0xA7u8, 0x7Eu8, 0x3Du8, 0x64u8, 0x5Du8, 0x19u8, 0x73u8,
+    0x60u8, 0x81u8, 0x4Fu8, 0xDCu8, 0x22u8, 0x2Au8, 0x90u8, 0x88u8, 0x46u8, 0xEEu8, 0xB8u8, 0x14u8, 0xDEu8, 0x5Eu8, 0x0Bu8, 0xDBu8,
+    0xE0u8, 0x32u8, 0x3Au8, 0x0Au8, 0x49u8, 0x06u8, 0x24u8, 0x5Cu8, 0xC2u8, 0xD3u8, 0xACu8, 0x62u8, 0x91u8, 0x95u8, 0xE4u8, 0x79u8,
+    0xE7u8, 0xC8u8, 0x37u8, 0x6Du8, 0x8Du8, 0xD5u8, 0x4Eu8, 0xA9u8, 0x6Cu8, 0x56u8, 0xF4u8, 0xEAu8, 0x65u8, 0x7Au8, 0xAEu8, 0x08u8,
+    0xBAu8, 0x78u8, 0x25u8, 0x2Eu8, 0x1Cu8, 0xA6u8, 0xB4u8, 0xC6u8, 0xE8u8, 0xDDu8, 0x74u8, 0x1Fu8, 0x4Bu8, 0xBDu8, 0x8Bu8, 0x8Au8,
+    0x70u8, 0x3Eu8, 0xB5u8, 0x66u8, 0x48u8, 0x03u8, 0xF6u8, 0x0Eu8, 0x61u8, 0x35u8, 0x57u8, 0xB9u8, 0x86u8, 0xC1u8, 0x1Du8, 0x9Eu8,
+    0xE1u8, 0xF8u8, 0x98u8, 0x11u8, 0x69u8, 0xD9u8, 0x8Eu8, 0x94u8, 0x9Bu8, 0x1Eu8, 0x87u8, 0xE9u8, 0xCEu8, 0x55u8, 0x28u8, 0xDFu8,
+    0x8Cu8, 0xA1u8, 0x89u8, 0x0Du8, 0xBFu8, 0xE6u8, 0x42u8, 0x68u8, 0x41u8, 0x99u8, 0x2Du8, 0x0Fu8, 0xB0u8, 0x54u8, 0xBBu8, 0x16u8,
+]
+
+priv fn aes_xtime(x: u8) -> u8 {
+    let v: u32 = x.to_u32() << 1u32
+    if (x & 0x80u8) != 0u8 { ((v ^ 0x1Bu32) & 0xFFu32).to_u8() } else { (v & 0xFFu32).to_u8() }
+}
+
+priv fn aes_expand_key_full(key: [u8; 16], mut rk: [u8; 176]) {
+    let i: u64 = 0u64
+    while i < 16u64 { rk[i] = key[i]; i += 1u64 }
+    let rcv: [u8; 10] = [0x01u8, 0x02u8, 0x04u8, 0x08u8, 0x10u8, 0x20u8, 0x40u8, 0x80u8, 0x1Bu8, 0x36u8]
+    let bytes: u64 = 16u64
+    let rci: u64 = 0u64
+    let word: u64 = 4u64
+    while bytes < 176u64 {
+        let t0: u8 = rk[bytes - 4u64]
+        let t1: u8 = rk[bytes - 3u64]
+        let t2: u8 = rk[bytes - 2u64]
+        let t3: u8 = rk[bytes - 1u64]
+        if (word % 4u64) == 0u64 {
+            let s0: u8 = AES_SBOX[t1.to_u64()] ^ rcv[rci]
+            let s1: u8 = AES_SBOX[t2.to_u64()]
+            let s2: u8 = AES_SBOX[t3.to_u64()]
+            let s3: u8 = AES_SBOX[t0.to_u64()]
+            rk[bytes] = rk[bytes - 16u64] ^ s0
+            rk[bytes + 1u64] = rk[bytes - 15u64] ^ s1
+            rk[bytes + 2u64] = rk[bytes - 14u64] ^ s2
+            rk[bytes + 3u64] = rk[bytes - 13u64] ^ s3
+            rci += 1u64
+        } else {
+            rk[bytes] = rk[bytes - 16u64] ^ t0
+            rk[bytes + 1u64] = rk[bytes - 15u64] ^ t1
+            rk[bytes + 2u64] = rk[bytes - 14u64] ^ t2
+            rk[bytes + 3u64] = rk[bytes - 13u64] ^ t3
+        }
+        bytes += 4u64
+        word += 1u64
+    }
+}
+
+/// AES-128 block encryption (FIPS-197).
+pub fn aes128_encrypt(key: [u8; 16], input: [u8; 16]) -> [u8; 16] {
+    let rk: [u8; 176] = [0u8; 176]
+    aes_expand_key_full(key, mut rk)
+    let s: [u8; 16] = [0u8; 16]
+    let i: u64 = 0u64
+    while i < 16u64 { s[i] = input[i] ^ rk[i]; i += 1u64 }
+    let round: u8 = 1u8
+    while round <= 10u8 {
+        let i2: u64 = 0u64
+        while i2 < 16u64 { s[i2] = AES_SBOX[s[i2].to_u64()]; i2 += 1u64 }
+        let t: [u8; 16] = [0u8; 16]
+        let i3: u64 = 0u64
+        while i3 < 16u64 { t[i3] = s[i3]; i3 += 1u64 }
+        s[1u64] = t[5u64]; s[5u64] = t[9u64]; s[9u64] = t[13u64]; s[13u64] = t[1u64]
+        s[2u64] = t[10u64]; s[6u64] = t[14u64]; s[10u64] = t[2u64]; s[14u64] = t[6u64]
+        s[3u64] = t[15u64]; s[7u64] = t[3u64]; s[11u64] = t[7u64]; s[15u64] = t[11u64]
+        if round < 10u8 {
+            let c: u64 = 0u64
+            while c < 4u64 {
+                let o: u64 = c * 4u64
+                let a0: u8 = s[o]
+                let a1: u8 = s[o + 1u64]
+                let a2: u8 = s[o + 2u64]
+                let a3: u8 = s[o + 3u64]
+                let x0: u8 = aes_xtime(a0)
+                let x1: u8 = aes_xtime(a1)
+                let x2: u8 = aes_xtime(a2)
+                let x3: u8 = aes_xtime(a3)
+                s[o] = x0 ^ (x1 ^ a1) ^ a2 ^ a3
+                s[o + 1u64] = a0 ^ x1 ^ (x2 ^ a2) ^ a3
+                s[o + 2u64] = a0 ^ a1 ^ x2 ^ (x3 ^ a3)
+                s[o + 3u64] = (x0 ^ a0) ^ a1 ^ a2 ^ x3
+                c += 1u64
+            }
+        }
+        let kbase: u64 = round.to_u64() * 16u64
+        let i4: u64 = 0u64
+        while i4 < 16u64 { s[i4] = s[i4] ^ rk[kbase + i4]; i4 += 1u64 }
+        round += 1u8
+    }
+    s
+}
+
+priv fn ccm_ctr_block(nonce: [u8; 13], count: u16) -> [u8; 16] {
+    let b: [u8; 16] = [0u8; 16]
+    b[0u64] = 0x01u8
+    let i: u64 = 0u64
+    while i < 13u64 { b[1u64 + i] = nonce[i]; i += 1u64 }
+    b[14u64] = (count >> 8u16).to_u8()
+    b[15u64] = (count & 0xFFu16).to_u8()
+    b
+}
+
+priv fn ccm_mac4(key: [u8; 16], nonce: [u8; 13], aad: [u8], plain: [u8]) -> [u8; 4] {
+    let b0: [u8; 16] = [0u8; 16]
+    let alen: u64 = aad.len()
+    // Adata flag is set only when AAD length is non-zero (0x49 vs 0x09).
+    b0[0u64] = if alen != 0u64 { 0x49u8 } else { 0x09u8 }
+    let i: u64 = 0u64
+    while i < 13u64 { b0[1u64 + i] = nonce[i]; i += 1u64 }
+    b0[14u64] = ((plain.len() >> 8u64) & 0xFFu64).to_u8()
+    b0[15u64] = (plain.len() & 0xFFu64).to_u8()
+    let x: [u8; 16] = aes128_encrypt(key, b0)
+    // RFC 3610 / NIST SP 800-38C: zero-length AAD emits no AAD blocks.
+    if alen != 0u64 {
+    let atotal: u64 = 2u64 + alen
+    let pos: u64 = 0u64
+    while pos < atotal {
+        let blk: [u8; 16] = [0u8; 16]
+        let k: u64 = 0u64
+        while k < 16u64 && pos + k < atotal {
+            let idx: u64 = pos + k
+            let v: u8 = if idx == 0u64 { ((alen >> 8u64) & 0xFFu64).to_u8() }
+                else if idx == 1u64 { (alen & 0xFFu64).to_u8() }
+                else { aad[idx - 2u64] }
+            blk[k] = v
+            k += 1u64
+        }
+        let t: [u8; 16] = [0u8; 16]
+        let m: u64 = 0u64
+        while m < 16u64 { t[m] = x[m] ^ blk[m]; m += 1u64 }
+        x = aes128_encrypt(key, t)
+        pos += 16u64
+    }
+    }
+    let off: u64 = 0u64
+    while off < plain.len() {
+        let blk: [u8; 16] = [0u8; 16]
+        let k: u64 = 0u64
+        while k < 16u64 && off + k < plain.len() { blk[k] = plain[off + k]; k += 1u64 }
+        let t: [u8; 16] = [0u8; 16]
+        let m: u64 = 0u64
+        while m < 16u64 { t[m] = x[m] ^ blk[m]; m += 1u64 }
+        x = aes128_encrypt(key, t)
+        off += 16u64
+    }
+    let mac: [u8; 4] = [0u8; 4]
+    let j: u64 = 0u64
+    while j < 4u64 { mac[j] = x[j]; j += 1u64 }
+    mac
+}
+
+/// AES-CCM* seal in place: data = plaintext || 4-byte MIC space. Requires
+/// 13-byte nonce, L=2 (plaintext <= 65535), AAD length < 0xFF00.
+pub fn aes_ccm_star_seal(key: [u8; 16], nonce: [u8; 13], aad: [u8], mut data: [u8]) -> bool {
+    if data.len() < 4u64 || aad.len() >= 0xFF00u64 { return false }
+    let n: u64 = data.len() - 4u64
+    if n > 65535u64 { return false }
+    let mac: [u8; 4] = ccm_mac4(key, nonce, aad, data[0..n])
+    let s0: [u8; 16] = aes128_encrypt(key, ccm_ctr_block(nonce, 0u16))
+    let off: u64 = 0u64
+    let ctr: u16 = 1u16
+    while off < n {
+        let ks: [u8; 16] = aes128_encrypt(key, ccm_ctr_block(nonce, ctr))
+        let k: u64 = 0u64
+        while k < 16u64 && off + k < n { data[off + k] = data[off + k] ^ ks[k]; k += 1u64 }
+        off += 16u64
+        ctr = ctr.wrapping_add(1u16)
+    }
+    let t: u64 = 0u64
+    while t < 4u64 { data[n + t] = mac[t] ^ s0[t]; t += 1u64 }
+    true
+}
+
+/// AES-CCM* open/verify in place: data = ciphertext || 4-byte MIC. On MIC
+/// failure zeroes the plaintext and returns false.
+pub fn aes_ccm_star_open(key: [u8; 16], nonce: [u8; 13], aad: [u8], mut data: [u8]) -> bool {
+    if data.len() < 4u64 || aad.len() >= 0xFF00u64 { return false }
+    let n: u64 = data.len() - 4u64
+    if n > 65535u64 { return false }
+    let off: u64 = 0u64
+    let ctr: u16 = 1u16
+    while off < n {
+        let ks: [u8; 16] = aes128_encrypt(key, ccm_ctr_block(nonce, ctr))
+        let k: u64 = 0u64
+        while k < 16u64 && off + k < n { data[off + k] = data[off + k] ^ ks[k]; k += 1u64 }
+        off += 16u64
+        ctr = ctr.wrapping_add(1u16)
+    }
+    let mac: [u8; 4] = ccm_mac4(key, nonce, aad, data[0..n])
+    let s0: [u8; 16] = aes128_encrypt(key, ccm_ctr_block(nonce, 0u16))
+    let diff: u8 = (mac[0u64] ^ s0[0u64] ^ data[n]) | (mac[1u64] ^ s0[1u64] ^ data[n + 1u64]) |
+        (mac[2u64] ^ s0[2u64] ^ data[n + 2u64]) | (mac[3u64] ^ s0[3u64] ^ data[n + 3u64])
+    if diff == 0u8 { return true }
+    let z: u64 = 0u64
+    while z < n { data[z] = 0u8; z += 1u64 }
+    false
+}
+
+test "AES-128 FIPS-197 block vector" {
+    let key: [u8; 16] = [0x00u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8,
+        0x08u8, 0x09u8, 0x0Au8, 0x0Bu8, 0x0Cu8, 0x0Du8, 0x0Eu8, 0x0Fu8]
+    let pt: [u8; 16] = [0x00u8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8,
+        0x88u8, 0x99u8, 0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8, 0xEEu8, 0xFFu8]
+    let ct: [u8; 16] = aes128_encrypt(key, pt)
+    let exp: [u8; 16] = [0x69u8, 0xC4u8, 0xE0u8, 0xD8u8, 0x6Au8, 0x7Bu8, 0x04u8, 0x30u8,
+        0xD8u8, 0xCDu8, 0xB7u8, 0x80u8, 0x70u8, 0xB4u8, 0xC5u8, 0x5Au8]
+    let i: u64 = 0u64
+    while i < 16u64 { assert ct[i] == exp[i]; i += 1u64 }
+}
+
+
+test "AES-CCM* empty AAD matches Node aes-128-ccm vector" {
+    let key: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let nonce: [u8; 13] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    let data: [u8; 7] = [0u8; 7]
+    data[0u64] = 1u8; data[1u64] = 2u8; data[2u64] = 3u8
+    let aad: [u8; 1] = [0u8; 1]
+    assert aes_ccm_star_seal(key, nonce, aad[0..0u64], mut data[0..7u64])
+    assert data[0u64] == 0x17u8
+    let exp: [u8; 7] = [0x17u8, 0x36u8, 0xB7u8, 0xA7u8, 0x01u8, 0xACu8, 0xDDu8]
+    let i: u64 = 0u64
+    while i < 7u64 { assert data[i] == exp[i]; i += 1u64 }
+    assert aes_ccm_star_open(key, nonce, aad[0..0u64], mut data[0..7u64])
+    assert data[0u64] == 1u8 && data[1u64] == 2u8 && data[2u64] == 3u8
+}

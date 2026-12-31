@@ -3,7 +3,7 @@
 Fresh Claude Haiku 5.5 (`opencode-go/claude-haiku-5-5#low`) review of
 `apps/PureBloodedDeviceVerify/ble_sc_crypto.blood` (complete, 215 lines):
 AES-CMAC (RFC 4493) and Core Vol 3 Part H f4/f5/f6/g2 built on the existing
-pure-Blood AES-128 encrypt in ble_crypto.blood.
+pure-Blood AES-128 encrypt (now owned by the shared `platform/net/aes_ccm.blood`; originally in ble_crypto.blood).
 
 Final verdict: APPROVE WITH NOTES. No blocker/high/medium findings.
 
