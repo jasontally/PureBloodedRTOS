@@ -1175,8 +1175,10 @@ priv fn uart_trailing_space(line: [u8], len: u64, i: u64) -> bool {
 }
 
 /// Parses `T x y down`, `P x y`, `S`, `H`, `L`, `Z` (Thread self-test), or
-/// `R` (Thread C6 radio probe), or `V` (Thread timer-loop smoke) from a UART
-/// command line.
+/// `R` (Thread C6 radio probe), `V` (Thread timer-loop smoke), or `W` (C6
+/// Thread secure radio attach probe) from a UART command line. `R` and `W` are
+/// idle-bench commands that retune the radio to 802.15.4; `W` blocks ~3 s and
+/// reports ok=1 only when a real peer completes attach (see frames_tx/tx_ok).
 pub fn parse_uart_command(line: [u8], len: u64) -> UartCommand {
     if len == 0u64 { return uart_bad() }
     let op: u8 = line[0]
@@ -1203,6 +1205,10 @@ pub fn parse_uart_command(line: [u8], len: u64) -> UartCommand {
     if op == 'V' {
         if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
         return UartCommand { kind: 8u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
+    if op == 'W' {
+        if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
+        return UartCommand { kind: 9u32, x: 0i32, y: 0i32, down: 0u32 }
     }
     if op != 'T' && op != 'P' { return uart_bad() }
     let i0 = uart_skip_spaces(line, len, 1u64)
@@ -1269,7 +1275,7 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|lp|thread|thread_radio|thread_loop|help\r\n")
+        put("ack help cmd=touch|tap|status|lp|thread|thread_radio|thread_loop|thread_c6_loop|help\r\n")
         return st
     }
     if cmd.kind == 5u32 {
@@ -1303,6 +1309,30 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
     if cmd.kind == 8u32 {
         let ok = thread_loop_smoke()
         put("ack thread_loop ok="); put(if ok { "1" } else { "0" }); put("\r\n")
+        return st
+    }
+    if cmd.kind == 9u32 {
+        // Idle bench command like R: retunes the C6 radio to 802.15.4.
+        if !phy_calibrated {
+            put("ack thread_c6_loop ok=0 phy_fallback=1\r\n")
+            return st
+        }
+        let l0 = runtime.now_ns()
+        let key: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        let rs = esp32c6.c6_thread_attach_probe(thread_probe_config(), key, 3000u64, 2_000_000u64)
+        let us: u64 = (runtime.now_ns() - l0) / 1000u64
+        // ok means a real peer completed attach; frames_tx/tx_ok prove the
+        // secure Parent Request TX path even when no peer answers.
+        let ok: bool = rs.attached
+        put("ack thread_c6_loop ok="); put(if ok { "1" } else { "0" })
+        put(" frames_tx="); put_u64(rs.frames_tx)
+        put(" tx_ok="); put_u64(rs.tx_ok)
+        put(" rx_frames="); put_u64(rs.rx_frames)
+        put(" rx_accepted="); put_u64(rs.rx_accepted)
+        put(" timeouts="); put_u64(rs.timeouts)
+        put(" attempts="); put_u64(rs.attempts.to_u64())
+        put(" attached="); put(if rs.attached { "1" } else { "0" })
+        put(" us="); put_u64(us); put("\r\n")
         return st
     }
     if cmd.kind == 3u32 {
@@ -1588,6 +1618,10 @@ test "uart command parser handles touch tap status and rejects bad lines" {
     assert parse_uart_command(v[0..2u64], 2u64).kind == 8u32
     let vbad: [u8; 4] = ['V', ' ', '1', ' ']
     assert parse_uart_command(vbad[0..4u64], 4u64).kind == 0u32
+    let w: [u8; 2] = ['W', ' ']
+    assert parse_uart_command(w[0..2u64], 2u64).kind == 9u32
+    let wbad: [u8; 4] = ['W', ' ', '1', ' ']
+    assert parse_uart_command(wbad[0..4u64], 4u64).kind == 0u32
     let zbad: [u8; 4] = ['Z', ' ', '1', ' ']
     assert parse_uart_command(zbad[0..4u64], 4u64).kind == 0u32
     let rbad: [u8; 3] = ['R', 'x', ' ']

@@ -68,8 +68,13 @@ priv fn thread_service_wrap_lowpan(mut svc: ThreadService, dst_ip: Ipv6Addr,
     let pan_le: [u8; 2] = [(pan & 0xFFu16).to_u8(), (pan >> 8u16).to_u8()]
     let src_wire: [u8; 8] = thread_service_ext_wire(svc.runtime.state.config.ext_addr)
     let dst_wire: [u8; 8] = thread_service_ext_wire(dst_mac_ext)
+    // Broadcast (Parent Request) must not request an ACK: no peer answers an
+    // ACK to the 0xFFFF...FFFF destination, and hardware TX would time out.
+    let bcast: bool = dst_wire[0] == 0xFFu8 && dst_wire[1] == 0xFFu8 &&
+        dst_wire[2] == 0xFFu8 && dst_wire[3] == 0xFFu8 && dst_wire[4] == 0xFFu8 &&
+        dst_wire[5] == 0xFFu8 && dst_wire[6] == 0xFFu8 && dst_wire[7] == 0xFFu8
     let n = i154_build_secured_data_frame(mut out, svc.mac_sequence, pan_le,
-        dst_wire, src_wire, true, false, i154_key_index(svc.runtime.key_sequence),
+        dst_wire, src_wire, !bcast, false, i154_key_index(svc.runtime.key_sequence),
         svc.mac_frame_counter, svc.runtime.key, lowpan) ?? return .None
     svc.mac_sequence = svc.mac_sequence.wrapping_add(1u8)
     svc.mac_frame_counter = svc.mac_frame_counter.wrapping_add(1u32)
@@ -317,6 +322,8 @@ test "net.thread service full secured MAC+MLE attach and replay reject" {
     let Some(pv) = i154_open_secured_frame(frame[0..fn_len], key, mut opened[0..140u64]) else { assert false; return }
     assert pv.dest_ext == [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
     assert pv.src_ext == thread_service_ext_wire(dev_ext)
+    assert !pv.ack_request
+    assert pv.frame_pending == false
     // Existing neighbor with a much higher ACK counter must not be rolled back
     // when the Parent Response re-seeds/updates the entry.
     let npre = thread_neighbor_new(peer_ext, 0x1400u16, 1u32, 1u32, 0u32)
@@ -372,6 +379,7 @@ test "net.thread service full secured MAC+MLE attach and replay reject" {
     let Some(crv) = i154_open_secured_frame(creq[0..crn], key, mut opened[0..140u64]) else { assert false; return }
     assert crv.dest_ext == thread_service_ext_wire(peer_ext)
     assert crv.src_ext == thread_service_ext_wire(dev_ext)
+    assert crv.ack_request
     let more: [u8; 256] = [0u8; 256]
     let Some(crn2) = thread_service_next_tx_frame(mut svc, mut more[0..256u64]) else { assert false; return }
     assert crn2 > 0u64 && !svc.tx_active && svc.mac_frame_counter == 3u32
