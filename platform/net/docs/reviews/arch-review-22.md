@@ -1,29 +1,15 @@
-# Architecture review 22: ThreadService RX lowpan split and ThreadNet pump
+# Architecture review 22 — Blood 0.0.29 migration
 
-Fresh Claude Haiku 5.5 (`opencode-go/claude-haiku-5-5@low`) review of:
-- `platform/net/thread_service.blood` ~185-330: `ThreadRxInfo`,
-  `thread_service_rx_lowpan` (MAC auth/decrypt, key index/dest, link replay,
-  6LoWPAN reassembly to caller buffer, is_mle via thread_parse_mle_udp),
-  `thread_service_process_mle`, `thread_service_rx_frame` wrapper.
-- `platform/net/thread_loop.blood` ~110-145: `thread_loop_note_rx_accepted`
-  bookkeeping helper used by thread_loop_rx and ThreadNet pump.
-- `platform/net/thread_net_device.blood` ~360-405 and pump test: new
-  `thread_net_pump_frame` routes MLE to process_mle + loop note and non-MLE UDP
-  to ingest_lowpan; test builds secured UDP frame and pumps it, asserts bytes.
+Reviewer: `opencode-go/claude-haiku-5-5#low` (fresh session). Verdict: **APPROVE WITH NOTES**.
 
-Final verdict: APPROVE after follow-up (initial APPROVE WITH NOTES). No open
-blocker/high/medium findings.
+Files/ranges read:
+- `platform/net/thread_net_device.blood` 583-672 (commit `0073417` diff).
+- `package.lock` and `workspace.blood` (commits `ff1b6b2`, `5e2387d`, `0073417`).
+- 0.0.29 skill file and `std.sig` entries for `std.os.into_raw`, `std.os.from_raw`, `std.os.Fd.virtual`, `std.os.BorrowedFd.virtual_id`.
 
-Verified behavior matches prior rx_frame (arch-review-18/20):
-- Neighbor link counter commits before MLE MIC/replay checks.
-- Fragment size cap 256, tag/size/offset order checks, write bound, and
-  parse_fragment source bounds (sixlowpan.blood checks off+plen<=size and hdr
-  length) are safe.
-- lowpan_out length checked; non-MLE is consumed with MAC/reassembly state but
-  rx_frame returns false; process_mle does not re-open MAC frame.
-- is_mle requires thread_parse_mle_udp, which checks hop limit 255 and MLE UDP
-  ports 19788; no double MAC/reassembly.
-- thread_net_pump_frame captures in_parent before rx, updates loop timer only
-  on accepted MLE, routes non-MLE to ingest_lowpan.
+Findings:
+- Note, `platform/net/thread_net_device.blood:586-587`: the `ThreadNet` doc block was detached above the new helper. Fixed by moving `thread_net_fd_raw` above the layer doc block.
+- Note, `platform/net/thread_net_device.blood:598`: `raw.to_u32()` wrapped negative ids. Fixed by rejecting `raw < 0` with `EBADF`.
+- Note, `platform/net/thread_net_device.blood:664`: `std.os.into_raw` on a virtual fd consumes ownership and is side-effect free (`std/os.blood` returns the stored raw value). No action needed.
 
-Author validation: blood check ok, blood lint 0 findings, blood test 468 passed.
+Verification: `blood check` ok, `blood lint` 0 findings, `blood test` 466/466; device builds for ESP32-S3 blooddemo and ESP32-C6 DeviceVerify + AdaptiveDemo; ThreadNet targeted test 2/2.
