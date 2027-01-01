@@ -8,5 +8,6 @@ namespace purebloodedrtos
 /// PortMode 2, which starts secondaries through start_core1); false on the single-core
 /// ESP32-C6 RV32 direct-switch port (PortMode 1).
 pub fn port_dual_core() -> bool {
-    std.target.special_read(.PortMode) != 1u32
+    let mode = std.target.special_read(.PortMode)
+    mode == 0u32 || mode == 2u32
 }
