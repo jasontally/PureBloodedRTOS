@@ -1,7 +1,8 @@
-/// ESP32-S3 PHY frequency-set control bits from libphy `phy_hw_freq.o`:
-/// `phy_freq_module_resetn`, `ram_phy_en_hw_set_freq`, and
-/// `ram_phy_dis_hw_set_freq`. Full channel/PLL frequency tables and
-/// calibration remain to be ported.
+/// ESP32-S3 PHY frequency-set helpers from libphy `phy_hw_freq.o`:
+/// `phy_freq_module_resetn`, `ram_phy_en_hw_set_freq`,
+/// `ram_phy_dis_hw_set_freq`, `wr_rf_freq_mem`, `wait_freq_set_busy`, and
+/// `pll_cap_mem_update`. Full channel/PLL frequency tables and calibration
+/// remain to be ported.
 namespace esp32s3
 
 pub const S3_PHY_FREQ_RESETN_REG: u64 = 0x6000_E130u64
@@ -10,6 +11,9 @@ pub const S3_PHY_FREQ_RESETN_BIT: u32 = 1u32 << 17u32
 pub const S3_PHY_FREQ_HW_SET_BIT: u32 = 1u32 << 25u32
 pub const S3_PHY_FREQ_DATA_REG: u64 = 0x6000_E148u64
 pub const S3_PHY_FREQ_WRITE_STROBE: u32 = 1u32 << 9u32
+pub const S3_PHY_FREQ_PLLCAP_SRC_REG: u64 = 0x6000_E0C0u64
+pub const S3_PHY_FREQ_BUSY_REG: u64 = 0x6000_E168u64
+pub const S3_PHY_FREQ_TIMER_REG: u64 = 0x6003_5000u64
 
 /// `phy_freq_module_resetn`: clear RESETN bit17 then set it on 0x6000E130.
 pub fn s3_phy_freq_module_resetn() needs { soc.Mmio } {
@@ -55,6 +59,58 @@ pub fn s3_phy_wr_rf_freq_mem(index: u8, words: [u32; 3]) needs { soc.Mmio } {
     soc.reg_fence()
 }
 
+/// `wait_freq_set_busy`: poll 0x6000E168 bit31 until clear. While busy,
+/// compare 0x60035000 against its initial value; if elapsed exceeds
+/// `max_elapsed` (libphy 1000, logs "phy wait timeout") or `max_polls` reads
+/// pass, return false. The elapsed check runs after the busy poll increment
+/// and does not re-sample the busy bit, matching libphy's ordering; true is
+/// returned only on a poll that sees bit31 clear.
+pub fn s3_phy_wait_freq_set_busy(max_elapsed: u32, max_polls: u64) -> bool needs { soc.Mmio } {
+    let start: u32 = soc.reg_read32(S3_PHY_FREQ_TIMER_REG)
+    let polls: u64 = 0u64
+    while polls < max_polls {
+        let v: u32 = soc.reg_read32(S3_PHY_FREQ_BUSY_REG)
+        if (v & 0x8000_0000u32) == 0u32 { return true }
+        polls += 1u64
+        let now: u32 = soc.reg_read32(S3_PHY_FREQ_TIMER_REG)
+        if now.wrapping_sub(start) > max_elapsed { return false }
+    }
+    false
+}
+
+/// `pll_cap_mem_update(delta)`: loop 85 entries writing 0x6000E148 from the
+/// 0x6000E0C0 source register. Each entry adds 16-bit signed `delta` to the
+/// low byte plus source bit12 placed at bit8, writes the new low byte and
+/// the shifted high byte (whose bit0 lands at result bit12) over the
+/// source bits preserved by mask 0xEF00, and advances the ctrl low byte by
+/// 3; each write uses the 0x200 strobe on 0x6000E0C4. `delta` is passed as
+/// its 16-bit pattern.
+pub fn s3_phy_pll_cap_mem_update(delta: u16) needs { soc.Mmio } {
+    let i: u32 = 0u32
+    while i < 85u32 {
+        let low_byte: u32 = (i * 3u32) & 0xFFu32
+        let ctrl: u32 = soc.reg_read32(S3_PHY_FREQ_CTRL_REG)
+        soc.reg_write32(S3_PHY_FREQ_CTRL_REG, (ctrl & 0xFFFF_FF00u32) | low_byte)
+        let src: u32 = soc.reg_read32(S3_PHY_FREQ_PLLCAP_SRC_REG)
+        let e: u32 = (((src & 0xFFu32) | (((src >> 12u32) & 1u32) << 8u32)) +
+            delta.to_u32()) & 0xFFFFu32
+        let h: u32 = (e >> 8u32) & 0xFFu32
+        let hi: u32 = if h >= 0x80u32 {
+            (h << 12u32) | 0xFFF0_0000u32
+        } else {
+            h << 12u32
+        }
+        let out: u32 = hi | (src & 0xEF00u32) | (e & 0xFFu32)
+        soc.reg_write32(S3_PHY_FREQ_DATA_REG, out)
+        let c2: u32 = soc.reg_read32(S3_PHY_FREQ_CTRL_REG)
+        soc.reg_write32(S3_PHY_FREQ_CTRL_REG, c2 | S3_PHY_FREQ_WRITE_STROBE)
+        let c3: u32 = soc.reg_read32(S3_PHY_FREQ_CTRL_REG)
+        soc.reg_write32(S3_PHY_FREQ_CTRL_REG, c3 & ~S3_PHY_FREQ_WRITE_STROBE)
+        i += 1u32
+    }
+    soc.reg_fence()
+}
+
 priv fn freq_no_delay(_us: u32) {}
 
 @derive(Copy)
@@ -62,6 +118,13 @@ priv struct PhyFreqMockState {
     r_e130: u32,
     r_e0c4: u32,
     r_e148: u32,
+    r_e0c0: u32,
+    r_e168: u32,
+    r_35000: u32,
+    timer_step: u32,
+    busy_left: u32,
+    strobe_count: u32,
+    data_count: u32,
 }
 
 priv service PhyFreqMock {
@@ -70,16 +133,39 @@ priv service PhyFreqMock {
     fn resetn() -> u32
     fn ctrl() -> u32
     fn data() -> u32
+    fn set_source(v: u32)
+    fn set_busy_reads(n: u32)
+    fn set_timer_step(n: u32)
+    fn reset_timer()
+    fn strobe_count() -> u32
+    fn data_count() -> u32
 }
 
 priv layer PhyFreqMockMmio: soc.Mmio, PhyFreqMock {
     let state: std.sync.Shared<std.sync.Mutex<PhyFreqMockState>> =
-        std.sync.Shared.new_mutex<PhyFreqMockState>(PhyFreqMockState { r_e130: 0u32, r_e0c4: 0u32, r_e148: 0u32 })
+        std.sync.Shared.new_mutex<PhyFreqMockState>(PhyFreqMockState {
+            r_e130: 0u32, r_e0c4: 0u32, r_e148: 0u32, r_e0c0: 0u32,
+            r_e168: 0u32, r_35000: 0u32, timer_step: 0u32, busy_left: 0u32,
+            strobe_count: 0u32, data_count: 0u32,
+        })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PhyFreqMockState, u32>(state, |mut s: PhyFreqMockState| -> u32 {
             if addr == S3_PHY_FREQ_RESETN_REG { return s.r_e130 }
             if addr == S3_PHY_FREQ_CTRL_REG { return s.r_e0c4 }
             if addr == S3_PHY_FREQ_DATA_REG { return s.r_e148 }
+            if addr == S3_PHY_FREQ_PLLCAP_SRC_REG { return s.r_e0c0 }
+            if addr == S3_PHY_FREQ_BUSY_REG {
+                if s.busy_left > 0u32 {
+                    s.busy_left -= 1u32
+                    return 0x8000_0000u32
+                }
+                return 0u32
+            }
+            if addr == S3_PHY_FREQ_TIMER_REG {
+                let v: u32 = s.r_35000
+                s.r_35000 = s.r_35000.wrapping_add(s.timer_step)
+                return v
+            }
             assert false
             0u32
         })
@@ -89,9 +175,11 @@ priv layer PhyFreqMockMmio: soc.Mmio, PhyFreqMock {
             if addr == S3_PHY_FREQ_RESETN_REG {
                 s.r_e130 = value
             } else if addr == S3_PHY_FREQ_CTRL_REG {
+                if (value & S3_PHY_FREQ_WRITE_STROBE) != 0u32 { s.strobe_count += 1u32 }
                 s.r_e0c4 = value
             } else if addr == S3_PHY_FREQ_DATA_REG {
                 s.r_e148 = value
+                s.data_count += 1u32
             } else {
                 assert false
             }
@@ -103,6 +191,13 @@ priv layer PhyFreqMockMmio: soc.Mmio, PhyFreqMock {
             s.r_e130 = 0u32
             s.r_e0c4 = 0u32
             s.r_e148 = 0u32
+            s.r_e0c0 = 0u32
+            s.r_e168 = 0u32
+            s.r_35000 = 0u32
+            s.timer_step = 0u32
+            s.busy_left = 0u32
+            s.strobe_count = 0u32
+            s.data_count = 0u32
         })
     }
     fn set(resetn: u32, ctrl: u32) {
@@ -119,6 +214,24 @@ priv layer PhyFreqMockMmio: soc.Mmio, PhyFreqMock {
     }
     fn data() -> u32 {
         std.sync.Shared.with_mutex<PhyFreqMockState, u32>(state, |mut s: PhyFreqMockState| -> u32 { s.r_e148 })
+    }
+    fn set_source(v: u32) {
+        std.sync.Shared.with_mutex<PhyFreqMockState, ()>(state, |mut s: PhyFreqMockState| { s.r_e0c0 = v })
+    }
+    fn set_busy_reads(n: u32) {
+        std.sync.Shared.with_mutex<PhyFreqMockState, ()>(state, |mut s: PhyFreqMockState| { s.busy_left = n })
+    }
+    fn set_timer_step(n: u32) {
+        std.sync.Shared.with_mutex<PhyFreqMockState, ()>(state, |mut s: PhyFreqMockState| { s.timer_step = n })
+    }
+    fn reset_timer() {
+        std.sync.Shared.with_mutex<PhyFreqMockState, ()>(state, |mut s: PhyFreqMockState| { s.r_35000 = 0u32 })
+    }
+    fn strobe_count() -> u32 {
+        std.sync.Shared.with_mutex<PhyFreqMockState, u32>(state, |mut s: PhyFreqMockState| -> u32 { s.strobe_count })
+    }
+    fn data_count() -> u32 {
+        std.sync.Shared.with_mutex<PhyFreqMockState, u32>(state, |mut s: PhyFreqMockState| -> u32 { s.data_count })
     }
 }
 
@@ -142,5 +255,37 @@ test "S3 PHY freq resetn and hw-set control bits" {
         // 3*86=258 -> base 2, last index 2+2=4
         assert PhyFreqMock.ctrl() == 4u32
         assert PhyFreqMock.data() == 0x3333_3333u32
+    }
+    provide { PhyFreqMockMmio } {
+        PhyFreqMock.reset()
+        PhyFreqMock.set_busy_reads(3u32)
+        assert s3_phy_wait_freq_set_busy(100u32, 10u64)
+        PhyFreqMock.reset()
+        PhyFreqMock.set_busy_reads(100u32)
+        assert !s3_phy_wait_freq_set_busy(100u32, 10u64)
+        PhyFreqMock.reset()
+        PhyFreqMock.set_busy_reads(100u32)
+        PhyFreqMock.set_timer_step(4u32)
+        assert !s3_phy_wait_freq_set_busy(5u32, 100u64)
+        PhyFreqMock.reset()
+        PhyFreqMock.set(0u32, 0x1234_5000u32)
+        PhyFreqMock.set_source(0x0000_12FFu32)
+        s3_phy_pll_cap_mem_update(1u16)
+        assert PhyFreqMock.strobe_count() == 85u32
+        assert PhyFreqMock.data_count() == 85u32
+        assert PhyFreqMock.ctrl() == 0x1234_50FCu32
+        assert PhyFreqMock.data() == 0x0000_2200u32
+        PhyFreqMock.reset()
+        PhyFreqMock.set_source(0x0000_1234u32)
+        s3_phy_pll_cap_mem_update(0u16)
+        assert PhyFreqMock.data() == 0x0000_1234u32
+        PhyFreqMock.reset()
+        PhyFreqMock.set_source(0x0000_8001u32)
+        s3_phy_pll_cap_mem_update(0u16)
+        assert PhyFreqMock.data() == 0x0000_8001u32
+        PhyFreqMock.reset()
+        PhyFreqMock.set_source(0u32)
+        s3_phy_pll_cap_mem_update(0x8000u16)
+        assert PhyFreqMock.data() == 0xFFF8_0000u32
     }
 }
