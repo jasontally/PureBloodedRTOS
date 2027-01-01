@@ -1,0 +1,48 @@
+/// ESP32-S3 PHY API leaf helpers from libphy `phy_api.o`.
+namespace esp32s3
+
+/// `phy_set_tx_seed(value)`: write value bits6..0 into 0x6001C400 bits6..0,
+/// preserving the upper 25 bits.
+pub fn s3_phy_set_tx_seed(value: u8) needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6001_C400u64)
+    soc.reg_write32(0x6001_C400u64, (a & 0xFFFF_FF80u32) | (value.to_u32() & 0x7Fu32))
+    soc.reg_fence()
+}
+
+priv service TxSeedMock {
+    fn set(v: u32)
+    fn get() -> u32
+}
+
+priv layer TxSeedMockMmio: soc.Mmio, TxSeedMock {
+    let state: std.sync.Shared<std.sync.Mutex<u32>> = std.sync.Shared.new_mutex<u32>(0u32)
+    fn read32(addr: u64) -> u32 {
+        assert addr == 0x6001_C400u64
+        std.sync.Shared.with_mutex<u32, u32>(state, |mut v: u32| -> u32 { v })
+    }
+    fn write32(addr: u64, value: u32) {
+        assert addr == 0x6001_C400u64
+        std.sync.Shared.with_mutex<u32, ()>(state, |mut v: u32| { v = value })
+    }
+    fn fence() {}
+    fn set(v: u32) {
+        std.sync.Shared.with_mutex<u32, ()>(state, |mut s: u32| { s = v })
+    }
+    fn get() -> u32 {
+        std.sync.Shared.with_mutex<u32, u32>(state, |mut s: u32| -> u32 { s })
+    }
+}
+
+test "S3 PHY set_tx_seed masks low seven bits" {
+    provide { TxSeedMockMmio } {
+        TxSeedMock.set(0xFFFF_FFFFu32)
+        s3_phy_set_tx_seed(0x55u8)
+        assert TxSeedMock.get() == 0xFFFF_FFD5u32
+        TxSeedMock.set(0x1234_5600u32)
+        s3_phy_set_tx_seed(0xFFu8)
+        assert TxSeedMock.get() == 0x1234_567Fu32
+        TxSeedMock.set(0x0000_0080u32)
+        s3_phy_set_tx_seed(0u8)
+        assert TxSeedMock.get() == 0u32
+    }
+}

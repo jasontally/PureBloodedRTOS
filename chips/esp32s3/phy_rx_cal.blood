@@ -1,0 +1,80 @@
+/// ESP32-S3 RX calibration helpers from libphy `phy_rx_cal.o`.
+namespace esp32s3
+
+/// `rfrx_sat_rst(enable)`: writes 0x404 to 0x6001C068, then updates
+/// 0x6001C05C: enable ORs 0xD1080000 and finishes with mask 0xFFF80000 plus
+/// 0x800; disable first clears with 0x2EF7FFFF and finishes with mask
+/// 0xFFF80000 plus 0x400.
+pub fn s3_phy_rfrx_sat_rst(enable: bool) needs { soc.Mmio } {
+    soc.reg_write32(0x6001_C068u64, 0x0000_0404u32)
+    if enable {
+        let a: u32 = soc.reg_read32(0x6001_C05Cu64)
+        soc.reg_write32(0x6001_C05Cu64, a | 0xD108_0000u32)
+        let b: u32 = soc.reg_read32(0x6001_C05Cu64)
+        soc.reg_write32(0x6001_C05Cu64, (b & 0xFFF8_0000u32) | 0x0000_0800u32)
+    } else {
+        let a: u32 = soc.reg_read32(0x6001_C05Cu64)
+        soc.reg_write32(0x6001_C05Cu64, a & 0x2EF7_FFFFu32)
+        let b: u32 = soc.reg_read32(0x6001_C05Cu64)
+        soc.reg_write32(0x6001_C05Cu64, (b & 0xFFF8_0000u32) | 0x0000_0400u32)
+    }
+    soc.reg_fence()
+}
+
+priv service RxCalMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+}
+
+priv fn rx_cal_idx(addr: u64) -> u64 {
+    if addr == 0x6001_C068u64 { 0u64 } else if addr == 0x6001_C05Cu64 { 1u64 } else { assert false; 0u64 }
+}
+
+priv layer RxCalMockMmio: soc.Mmio, RxCalMock {
+    let state: std.sync.Shared<std.sync.Mutex<[u32; 2]>> =
+        std.sync.Shared.new_mutex<[u32; 2]>([0u32; 2])
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<[u32; 2], u32>(state, |mut s: [u32; 2]| -> u32 {
+            s[rx_cal_idx(addr)]
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<[u32; 2], ()>(state, |mut s: [u32; 2]| {
+            s[rx_cal_idx(addr)] = value
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<[u32; 2], ()>(state, |mut s: [u32; 2]| { s = [0u32; 2] })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<[u32; 2], ()>(state, |mut s: [u32; 2]| {
+            s[rx_cal_idx(addr)] = v
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<[u32; 2], u32>(state, |mut s: [u32; 2]| -> u32 {
+            s[rx_cal_idx(addr)]
+        })
+    }
+}
+
+test "S3 PHY rfrx_sat_rst enable and disable register writes" {
+    provide { RxCalMockMmio } {
+        RxCalMock.reset()
+        RxCalMock.set(0x6001_C05Cu64, 0xFFFF_FFFFu32)
+        s3_phy_rfrx_sat_rst(true)
+        assert RxCalMock.get(0x6001_C068u64) == 0x0000_0404u32
+        assert RxCalMock.get(0x6001_C05Cu64) == 0xFFF8_0800u32
+        RxCalMock.reset()
+        RxCalMock.set(0x6001_C05Cu64, 0xFFFF_FFFFu32)
+        s3_phy_rfrx_sat_rst(false)
+        assert RxCalMock.get(0x6001_C068u64) == 0x0000_0404u32
+        assert RxCalMock.get(0x6001_C05Cu64) == 0x2EF0_0400u32
+        RxCalMock.reset()
+        RxCalMock.set(0x6001_C05Cu64, 0x1234_5678u32)
+        s3_phy_rfrx_sat_rst(true)
+        assert RxCalMock.get(0x6001_C05Cu64) == 0xD338_0800u32
+    }
+}
