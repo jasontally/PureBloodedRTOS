@@ -1,0 +1,111 @@
+/// Pure-Blood ESP32-S3 `phy_param` state image. Vendor libphy keeps a global
+/// 0x2E4-byte `phy_param` in `.data.phy_param` (phy_init.o), initialized with
+/// the bytes below and mutated by PHY calibration/init functions. Blood has no
+/// closed global mutable PHY state, so orchestration passes this explicit
+/// image and returns the updated image.
+namespace esp32s3
+
+pub const S3_PHY_PARAM_LEN: u64 = 0x2E4u64
+
+@derive(Eq)
+pub struct PhyParam {
+    pub bytes: [u8; 740],
+}
+
+/// Initial `.data.phy_param` image from libphy phy_init.o. Only nonzero bytes
+/// are listed (source offsets from the 0x2E4-byte section).
+pub fn s3_phy_param_default() -> PhyParam {
+    let bytes: [u8; 740] = [0u8; 740]
+    bytes[0x068u64] = 0x7Fu8
+    bytes[0x069u64] = 0x6Fu8
+    bytes[0x06Au64] = 0x5Fu8
+    bytes[0x06Bu64] = 0x4Fu8
+    bytes[0x06Cu64] = 0x3Fu8
+    bytes[0x06Du64] = 0x2Fu8
+    bytes[0x06Eu64] = 0x1Fu8
+    bytes[0x06Fu64] = 0x0Fu8
+    bytes[0x070u64] = 0x0Bu8
+    bytes[0x071u64] = 0x07u8
+    bytes[0x072u64] = 0x03u8
+    bytes[0x073u64] = 0x02u8
+    bytes[0x074u64] = 0x01u8
+    bytes[0x076u64] = 0x2Bu8
+    bytes[0x078u64] = 0x28u8
+    bytes[0x07Au64] = 0x23u8
+    bytes[0x07Cu64] = 0x1Du8
+    bytes[0x07Eu64] = 0x16u8
+    bytes[0x080u64] = 0x0Du8
+    bytes[0x084u64] = 0xE9u8
+    bytes[0x085u64] = 0xFFu8
+    bytes[0x086u64] = 0xDEu8
+    bytes[0x087u64] = 0xFFu8
+    bytes[0x088u64] = 0xD0u8
+    bytes[0x089u64] = 0xFFu8
+    bytes[0x08Au64] = 0xB8u8
+    bytes[0x08Bu64] = 0xFFu8
+    bytes[0x08Cu64] = 0xB0u8
+    bytes[0x08Du64] = 0xFFu8
+    bytes[0x08Eu64] = 0xA4u8
+    bytes[0x08Fu64] = 0xFFu8
+    bytes[0x090u64] = 0x8Cu8
+    bytes[0x091u64] = 0xFFu8
+    bytes[0x098u64] = 0x64u8
+    bytes[0x09Cu64] = 0x01u8
+    bytes[0x09Du64] = 0x01u8
+    bytes[0x0AAu64] = 0x02u8
+    bytes[0x0AEu64] = 0xD8u8
+    bytes[0x0AFu64] = 0xFFu8
+    bytes[0x0B0u64] = 0x5Fu8
+    bytes[0x0B2u64] = 0xD8u8
+    bytes[0x0B3u64] = 0xFFu8
+    bytes[0x0B4u64] = 0x55u8
+    bytes[0x0B6u64] = 0xEDu8
+    bytes[0x0B7u64] = 0xEDu8
+    bytes[0x0B8u64] = 0xEDu8
+    bytes[0x0B9u64] = 0x25u8
+    bytes[0x0BAu64] = 0x25u8
+    bytes[0x0BBu64] = 0x25u8
+    bytes[0x0D1u64] = 0x9Eu8
+    bytes[0x0D2u64] = 0x01u8
+    bytes[0x0D4u64] = 0x3Bu8
+    bytes[0x0D5u64] = 0x2Eu8
+    bytes[0x0D6u64] = 0x1Cu8
+    bytes[0x0D8u64] = 0x50u8
+    bytes[0x0E4u64] = 0x30u8
+    bytes[0x0F1u64] = 0xFEu8
+    bytes[0x2DCu64] = 0x30u8
+    bytes[0x2DDu64] = 0x24u8
+    bytes[0x2DEu64] = 0x17u8
+    bytes[0x2DFu64] = 0x06u8
+    PhyParam { bytes: bytes }
+}
+
+pub fn s3_phy_param_get8(p: PhyParam, off: u64) -> u8 {
+    p.bytes[off]
+}
+
+pub fn s3_phy_param_set8(mut p: PhyParam, off: u64, v: u8) {
+    p.bytes[off] = v
+}
+
+test "S3 phy_param defaults match libphy .data.phy_param" {
+    let p = s3_phy_param_default()
+    assert S3_PHY_PARAM_LEN == 740u64
+    assert p.bytes.len() == 740u64
+    assert s3_phy_param_get8(p, 0x068u64) == 0x7Fu8
+    assert s3_phy_param_get8(p, 0x074u64) == 0x01u8
+    assert s3_phy_param_get8(p, 0x0B9u64) == 0x25u8
+    assert s3_phy_param_get8(p, 0x0D8u64) == 0x50u8
+    assert s3_phy_param_get8(p, 0x0BDu64) == 0u8
+    assert s3_phy_param_get8(p, 0x2DCu64) == 0x30u8
+    assert s3_phy_param_get8(p, 0x2DFu64) == 0x06u8
+    let h: u32 = 2166136261u32
+    let i: u64 = 0u64
+    while i < 740u64 {
+        h = (h ^ p.bytes[i].to_u32()).wrapping_mul(16777619u32)
+        i += 1u64
+    }
+    assert h == 0xB11D_0CA6u32
+    s3_phy_param_set8(mut p, 0x0BDu64, 0xABu8)
+    assert s3_phy_param_get8(p, 0x0BDu64) == 0xABu8
+}
