@@ -41,3 +41,20 @@ This points to missing OFDM TX emission in the C6 PHY/driver path (same on
 pure-Blood), not the 802.11 rate selector or MAC descriptor format. Next
 experiment: repeat the raw/normal C6 OFDM test under an older ESP-IDF release
 (e.g. 5.x) to separate IDF 6.1.1 PHY/driver regression from hardware/calibration.
+
+Older ESP-IDF 5.3.6 comparison (2027-01-01):
+- Installed /tmp/esp-idf-5.3.6 with riscv32-esp-elf esp-13.2.0 toolchain in
+  /tmp/espressif-5.3 and rebuilt the same raw-TX app (/tmp/c6rates53) and
+  station app (/tmp/c6sta53).
+- Raw TX with esp_wifi_config_80211_tx_rate(1M/6M/54M): cfg=0 tx=0(ESP_OK)
+  for all, register dumps similar; S3 sniffer captured only rate=0 (1 Mbps)
+  probe frames (12x) for all three requested rates.
+- Normal STA with esp_wifi_config_11b_rate(WIFI_IF_STA, true) against S3 WPA2
+  SoftAP: `disable_11b=0`, auth timed out (init -> auth -> init at 1 s), S3 AP
+  capture saw zero C6 frames.
+
+Conclusion: the C6 OFDM TX failure is not specific to ESP-IDF 6.1.1. Both
+6.1.1 and 5.3.6 fail to put forced/raw OFDM frames on air on this C6 board.
+Next checks: compare PHY TX rate/gain configuration with a known-good C6
+board/calibration, inspect whether the board/PHY requires OFDM-specific power
+calibration, or validate the same raw-OFDM app on another C6 device.
