@@ -1,5 +1,3 @@
-[![PureBloodedRTOS — kernel, platform, chip support, board support and apps](assets/og.svg)](https://github.com/jasontally/PureBloodedRTOS)
-
 # PureBloodedRTOS
 
 A pure-Blood embedded stack: the FreeRTOS-compatible kernel, platform packages, chip support, board support, and applications in one Blood workspace.
