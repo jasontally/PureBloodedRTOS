@@ -24,9 +24,9 @@ selects `.Opentitan` on the RV32 path (ibex-uart `0x40000000`, PLIC `0x48000000`
 `0x40100000` at 10 kHz; the single-core lock uses a plain load/store because Ibex has no A
 extension); see `apps/QemuOpentitanProbe/`. QEMU `k230` selects `.K230` on the RV64 path
 (ACLINT `0xF04000000` at 10 MHz, PLIC `0xF00000000` source 16, ns16550 UART0 `0x91400000`
-stride 4, ELF via `-bios` at `0x08000000`); see `apps/QemuK230Probe/`. QEMU `milkv-duo`
-selects `.MilkvDuo` on the RV64 path (ACLINT `0x74000000` at 10 MHz, PLIC `0x70000000`
-source 44, DesignWare UART0 `0x04140000` stride 4, 64 MiB RAM at `0x80000000`); see
+stride 4, ELF via `-bios` at `0x08000000`); see `apps/QemuK230Probe/`. QEMU `milkv-duo` selects
+`.MilkvDuo` on the RV64 path (ACLINT `0x74000000` at 10 MHz, PLIC `0x70000000` source 44,
+DesignWare UART0 `0x04140000` stride 4, 64 MiB RAM at `0x80000000`); see
 `apps/QemuMilkvDuoProbe/`. A new target adds its
 own description file and kernel/port fixes, not a copy of the port. `blood check` and `blood lint` pass
 with `port/` loaded, and `blood build --target esp32s3` builds both ELF and

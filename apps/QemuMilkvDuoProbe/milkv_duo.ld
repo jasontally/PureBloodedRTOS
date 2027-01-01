@@ -62,6 +62,7 @@ SECTIONS {
   PROVIDE(__stack_size = 64K);
   __stack_top = ORIGIN(RAM) + LENGTH(RAM);
   __blood_heap_end = __stack_top - __stack_size;
+  ASSERT(__blood_heap_start <= __blood_heap_end, "no heap space between .tohost and stack")
   ASSERT(__bss_end <= __blood_heap_end, "milkv-duo RAM overflow (bss + 64 KiB stack > 64 MiB)")
 
   /DISCARD/ : {

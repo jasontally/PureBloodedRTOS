@@ -24,5 +24,4 @@ PureBloodedRTOS host gates.
 Current verified QEMU commands and probe expectations are in each probe's README:
 `apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`, `apps/QemuRiscv32Probe/`,
 `apps/QemuSifiveUProbe/`, `apps/QemuSifiveUSmpProbe/`, `apps/QemuSifiveEProbe/`,
-`apps/QemuMicrochipIcicleProbe/`, `apps/QemuSpikeProbe/`, `apps/QemuOpentitanProbe/`, `apps/QemuK230Probe/`, and
-`apps/QemuMilkvDuoProbe/`.
+`apps/QemuMicrochipIcicleProbe/`, `apps/QemuSpikeProbe/`, `apps/QemuOpentitanProbe/`, `apps/QemuK230Probe/`, and `apps/QemuMilkvDuoProbe/`.
