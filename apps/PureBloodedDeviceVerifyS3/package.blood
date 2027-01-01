@@ -13,6 +13,7 @@ Package {
         Dep { name: "soc" }
         Dep { name: "audio" }
         Dep { name: "pcf85063" }
+        Dep { name: "cst816" }
     ]
     caps: [.Stdio]
 }

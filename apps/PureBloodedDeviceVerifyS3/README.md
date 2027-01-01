@@ -11,9 +11,9 @@ Validated on hardware:
 
 ```text
 === DEVICE VERIFY ===
-board=s3 devices=31 imu=0 amp_off=1 i2s48=1 screen=360x360
+board=s3 devices=31 touch_id=181 button=1 imu=0 amp_off=1 i2s48=1 screen=360x360
 rtc=1 year=2027 month=1 day=1 hour=12 min=34 sec=56
-battery mv=8313
+battery mv=8316
 mp3=1
 silent=1
 H -> ack help cmd=touch|tap|status|help backend=s3-partial
@@ -39,12 +39,15 @@ sec=56`, `ack rtc ok=1 ...`).
 
 Battery ADC check: reads ADC1 channel 7 (12 dB) and applies the 3.0/0.9945
 divider; boot logs `battery mv=...` and UART `A` replies
-`ack battery mv=8313 ok=1` when a sample below 12 V is returned (the bench
+`ack battery mv=8316 ok=1` when a sample below 12 V is returned (the bench
 board reads ~8.3 V with no battery connected, so the raw value is reported
 rather than a percentage).
 
 UART (USB-Serial-JTAG, 115200 8N1): `H` help, `S` status, `K` RTC self-test,
 `A` battery ADC, `T <x> <y> <down>`, `P <x> <y>` simulated tap.
+
+Board scan also logs the CST816 chip ID (`touch_id=181` = 0xB5) and BOOT
+button GPIO0 idle level (`button=1`, released high; 0 pressed; `err` on GPIO failure).
 
 Motion tile probes the QMI8658 address 0x6B and logs
 `motion ok=0 backend=absent-imu` on this board (no IMU populated); if a sensor

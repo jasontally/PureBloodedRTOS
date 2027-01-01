@@ -35,6 +35,23 @@ priv fn screen_code(s: purebloodeddeviceverify.Screen) -> u64 {
     }
 }
 
+/// Reads the CST816 chip identification register; None on I2C failure.
+priv fn touch_chip_id() -> Option<u8> needs { drivers.I2c } {
+    let cfg = cst816.Config { port: waveshare_esp32s3_touch_lcd_1_85c.I2C_PORT, addr: waveshare_esp32s3_touch_lcd_1_85c.ADDR_CST816 }
+    let id: u8 = try { cst816.chip_id(cfg)? } catch { cst816.Error.I2c => return Option<u8>.None }
+    Option<u8>.Some(id)
+}
+
+/// Returns Some(true) when BOOT (GPIO0) is released high, Some(false) when
+/// pressed low, and None when GPIO configuration/read fails.
+priv fn boot_button_released() -> Option<bool> needs { drivers.Gpio } {
+    let cfg_ok = try { drivers.Gpio.configure(0u8, drivers.GpioConfig { mode: .Input, pull: .Up })?; true } catch {
+        drivers.GpioError.InvalidPin { .. } => false,
+    }
+    if !cfg_ok { return Option<bool>.None }
+    try { Option<bool>.Some(drivers.Gpio.read(0u8)?) } catch { drivers.GpioError.InvalidPin { .. } => Option<bool>.None }
+}
+
 priv fn draw_screen(l: purebloodeddeviceverify.VerifyLayout, s: purebloodeddeviceverify.State) needs { bsp.Display } fails { bsp.BoardError } {
     let rb: u64 = l.width.to_u64() * 2u64
     // Two-row window buffer; ST77916 accepts row windows >= 1 row and the
@@ -414,6 +431,8 @@ priv fn verify_task(_arg: u32) {
         if !amp_ok { put("amp_off failed\r\n"); return }
         let dev_mask = waveshare_esp32s3_touch_lcd_1_85c.scan_devices()
         let imu_present = motion_probe()
+        let touch_id = touch_chip_id()
+        let button_up = boot_button_released()
         let cfg48 = waveshare_esp32s3_touch_lcd_1_85c.audio_i2s_config_rate(48_000u32)
         let audio_ok = try {
             drivers.I2s.configure_tx(cfg48)?
@@ -423,6 +442,16 @@ priv fn verify_task(_arg: u32) {
             drivers.I2sError.InvalidPort { .. } | drivers.I2sError.InvalidPin { .. } | drivers.I2sError.InvalidConfig | drivers.I2sError.InvalidBuffer | drivers.I2sError.Timeout => false
         }
         put("board=s3 devices="); put_u64(dev_mask.to_u64())
+        put(" touch_id=")
+        match touch_id {
+            Option.Some(id) => put_u64(id.to_u64()),
+            Option.None => put("err"),
+        }
+        put(" button=")
+        match button_up {
+            Option.Some(up) => put(if up { "1" } else { "0" }),
+            Option.None => put("err"),
+        }
         put(" imu="); put(if imu_present { "1" } else { "0" })
         put(" amp_off=1 i2s48="); put(if audio_ok { "1" } else { "0" })
         put(" screen="); put_u64(w.to_u64()); put("x"); put_u64(h.to_u64()); put("\r\n")
