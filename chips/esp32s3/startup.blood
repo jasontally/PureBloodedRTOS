@@ -21,6 +21,7 @@ pub const TIMG_WDT_DISABLE_MASK: u32 = (1u32 << 31u32) | (1u32 << 14u32)
 /// in `bootloader_config_wdt`/`rtc_wdt_disable`). USB/esptool resets can
 /// leave it disabled, masking the bug until the next real power cycle.
 pub const RTC_CNTL_WDTCONFIG0_OFFSET: u64 = 0x98u64
+pub const RTC_CNTL_WDTCONFIG1_OFFSET: u64 = 0x9Cu64
 pub const RTC_CNTL_WDTFEED_OFFSET: u64 = 0xACu64
 pub const RTC_CNTL_WDTWPROTECT_OFFSET: u64 = 0xB0u64
 pub const RTC_CNTL_WDT_WKEY_VALUE: u32 = 0x50D8_3AA1u32
@@ -37,6 +38,24 @@ pub const RTC_CNTL_SWD_WPROTECT_OFFSET: u64 = 0xB8u64
 pub const RTC_CNTL_SWD_WKEY_VALUE: u32 = 0x8F1D_312Au32
 pub const RTC_CNTL_SWD_DISABLE: u32 = 1u32 << 30u32
 pub const RTC_CNTL_SWD_BYPASS_RST: u32 = 1u32 << 17u32
+
+/// Arms the RTC watchdog stage 0 for a system reset after about
+/// `ticks / 2` slow-clock ticks (stage0 hold register is `ticks >> 1`).
+/// The RTC watchdog runs from the slow clock, so it keeps running if a PHY
+/// experiment stops the CPU/APB clock and does not need a power cycle.
+pub fn arm_rtc_wdt_reset(ticks: u32) needs { soc.Mmio } {
+    let base: u64 = soc.RTC_CNTL_BASE
+    soc.reg_write32(base + RTC_CNTL_WDTWPROTECT_OFFSET, RTC_CNTL_WDT_WKEY_VALUE)
+    soc.reg_write32(base + RTC_CNTL_WDTFEED_OFFSET, RTC_CNTL_WDT_FEED)
+    let cfg: u32 = soc.reg_read32(base + RTC_CNTL_WDTCONFIG0_OFFSET)
+    let clear_mask: u32 = RTC_CNTL_WDT_DISABLE_MASK
+        | (1u32 << 11u32) | (1u32 << 10u32)
+    let next: u32 = (cfg & ~clear_mask) | (3u32 << 28u32) | (1u32 << 12u32)
+    soc.reg_write32(base + RTC_CNTL_WDTCONFIG1_OFFSET, ticks >> 1u32)
+    soc.reg_write32(base + RTC_CNTL_WDTCONFIG0_OFFSET, next)
+    soc.reg_write32(base + RTC_CNTL_WDTWPROTECT_OFFSET, 0u32)
+    soc.reg_fence()
+}
 
 /// Stops both timer-group MWDT watchdogs, the RTC watchdog (including ROM
 /// flash-boot modes), and the super watchdog (SWD).

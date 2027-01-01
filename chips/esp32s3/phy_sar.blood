@@ -136,6 +136,7 @@ priv layer PhySarMockMmio: soc.Mmio, PhySarMock {
                 if s.pending { return s.last.to_u32() << 16u32 }
                 return 0u32
             }
+            if addr == S3_PHY_I2C_ANA_CONFIG_REG { return 0u32 }
             assert false
             0u32
         })
@@ -164,6 +165,7 @@ priv layer PhySarMockMmio: soc.Mmio, PhySarMock {
                 }
                 return
             }
+            if addr == S3_PHY_I2C_ANA_CONFIG_REG { return }
             assert false
         })
     }

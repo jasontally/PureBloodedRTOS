@@ -100,7 +100,8 @@ priv layer RcCalMockMmio: soc.Mmio, RcCalMock {
         })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<RcCalMockState, u32>(state, |mut s: RcCalMockState| -> u32 {
-            if addr == S3_PHY_I2C_CONF2_REG { s.conf2 }
+            if addr == S3_PHY_I2C_ANA_CONFIG_REG { 0u32 }
+            else if addr == S3_PHY_I2C_CONF2_REG { s.conf2 }
             else if addr == 0x6000_E000u64 { s.cmd0 }
             else if addr == 0x6000_E004u64 { s.cmd1 }
             else { assert false; 0u32 }
@@ -109,6 +110,7 @@ priv layer RcCalMockMmio: soc.Mmio, RcCalMock {
     fn write32(addr: u64, value: u32) {
         std.sync.Shared.with_mutex<RcCalMockState, ()>(state, |mut s: RcCalMockState| {
             if addr == S3_PHY_I2C_CONF2_REG { s.conf2 = value; return }
+            if addr == S3_PHY_I2C_ANA_CONFIG_REG { return }
             if addr != 0x6000_E000u64 && addr != 0x6000_E004u64 { assert false; return }
             let block: u32 = value & 0xFFu32
             let reg: u32 = (value >> 8u32) & 0xFFu32

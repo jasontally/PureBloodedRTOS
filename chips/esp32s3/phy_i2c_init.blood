@@ -12,6 +12,21 @@ pub const S3_PHY_I2C_MST0_MASKS: [u32; 13] = [
     0x0000_0400u32,
 ]
 
+/// S3 ROM `rom_get_i2c_read_mask` table for block ids 0x61..0x6d.
+/// Read operations write the complement of this value to ANA_CONFIG (0x6000E044).
+pub const S3_PHY_I2C_READ_MASKS: [u32; 13] = [
+    0x0040_0000u32, 0x0000_0800u32, 0x0000_0200u32, 0x0000_0100u32,
+    0x0001_0000u32, 0x0002_0000u32, 0x0000_0400u32, 0x0000_8000u32,
+    0x0004_0000u32, 0x0000_2000u32, 0x0000_1000u32, 0x0000_0000u32,
+    0x0000_4000u32,
+]
+
+pub fn s3_phy_get_i2c_read_mask(block: u32) -> u32 {
+    let idx: u32 = block.wrapping_sub(0x61u32) & 0xFFu32
+    if idx > 12u32 { return 0u32 }
+    S3_PHY_I2C_READ_MASKS[idx.to_u64()]
+}
+
 pub fn s3_phy_get_i2c_mst0_mask(block: u32) -> u32 {
     let idx: u32 = block.wrapping_sub(0x61u32) & 0xFFu32
     if idx > 12u32 { return 0u32 }
@@ -127,6 +142,7 @@ priv layer PhyInit1MockMmio: soc.Mmio, PhyInit1Mock {
                 }
                 return 0u32
             }
+            if addr == S3_PHY_I2C_ANA_CONFIG_REG { return 0u32 }
             assert false
             0u32
         })
@@ -165,6 +181,7 @@ priv layer PhyInit1MockMmio: soc.Mmio, PhyInit1Mock {
                 }
                 return
             }
+            if addr == S3_PHY_I2C_ANA_CONFIG_REG { return }
             assert false
         })
     }

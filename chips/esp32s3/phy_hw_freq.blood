@@ -342,6 +342,7 @@ priv layer FreqWriteMockMmio: soc.Mmio, FreqWriteMock {
                 return s.dout[((addr - 0x6000_E080u64) / 4u64).to_u32().to_u64()]
             }
             if addr == S3_PHY_I2C_CONF2_REG { return 0u32 }
+            if addr == S3_PHY_I2C_ANA_CONFIG_REG { return 0u32 }
             if addr == S3_PHY_I2C_BASE || addr == S3_PHY_I2C_BASE + 4u64 {
                 if s.pending { return s.last.to_u32() << 16u32 }
                 return 0u32
@@ -361,6 +362,7 @@ priv layer FreqWriteMockMmio: soc.Mmio, FreqWriteMock {
             if addr == 0x6003_509Cu64 { s.r3509c = value; return }
             if addr == 0x6003_5000u64 { s.r35000 = value; return }
             if addr == S3_PHY_I2C_CONF2_REG { return }
+            if addr == S3_PHY_I2C_ANA_CONFIG_REG { return }
             if addr == S3_PHY_I2C_BASE || addr == S3_PHY_I2C_BASE + 4u64 {
                 let is_write: bool = (value & 0x0100_0000u32) != 0u32
                 let is_read: bool = (value & 0x0400_0000u32) != 0u32

@@ -9,6 +9,7 @@ namespace esp32s3
 
 pub const S3_PHY_I2C_BASE: u64 = 0x6000_E000u64
 pub const S3_PHY_I2C_CONF2_REG: u64 = S3_PHY_I2C_BASE + 0x48u64
+pub const S3_PHY_I2C_ANA_CONFIG_REG: u64 = S3_PHY_I2C_BASE + 0x44u64
 pub const S3_PHY_I2C_CONF2_MASK: u32 = 0xFFFE_000Fu32
 pub const S3_PHY_I2C_CONF2_OR: u32 = 0x0001_FE00u32
 pub const S3_PHY_I2C_CONF2_FIELD_MASK: u32 = 0x0001_FFF0u32
@@ -74,10 +75,13 @@ pub fn s3_phy_i2c_wait_ready(addr: u64, max_polls: u64) -> bool needs { soc.Mmio
     radio.phy_i2c_wait_ready(addr, max_polls)
 }
 
-/// Analog-I2C read: CONF2 preamble, read command, bounded busy wait, byte in
-/// bits 16..23. Command encoding matches ram_chip_i2c_readReg_org.
+/// Analog-I2C read: CONF2 preamble, ANA_CONFIG read-mask complement write at
+/// E044, read command, bounded busy wait, byte in bits 16..23. Matches
+/// `ram_chip_i2c_readReg`/`ram_chip_i2c_readReg_org`; libphy writeReg does
+/// not touch ANA_CONFIG.
 pub fn s3_phy_i2c_read_reg(host_id: u32, reg_addr: u32, max_polls: u64) -> Option<u32> needs { soc.Mmio } {
     s3_phy_i2c_conf2_prepare()
+    soc.reg_write32(S3_PHY_I2C_ANA_CONFIG_REG, ~s3_phy_get_i2c_read_mask(host_id))
     let addr = s3_phy_i2c_master_addr(host_id)
     if !s3_phy_i2c_wait_ready(addr, max_polls) { return Option<u32>.None }
     soc.reg_write32(addr, s3_phy_i2c_read_cmd(host_id, reg_addr))
@@ -449,6 +453,7 @@ test "S3 PHY I2C host selection and command words" {
 
 priv struct PhyI2cMockState {
     conf2: u32,
+    e044: u32,
     regs: [u32; 64],
     regs62: [u32; 64],
     last_cmd: u32,
@@ -480,15 +485,17 @@ priv service PhyI2cMock {
     fn sys() -> u32
     fn ana() -> u32
     fn opt() -> u32
+    fn e044() -> u32
     fn fe_regs() -> [u32; 5]
 }
 
 priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
     let state: std.sync.Shared<std.sync.Mutex<PhyI2cMockState>> =
-        std.sync.Shared.new_mutex<PhyI2cMockState>(PhyI2cMockState { conf2: 0u32, regs: [0u32; 64], regs62: [0u32; 64], last_cmd: 0u32, write_count: 0u32, fail_at: 0u32, busy0: false, busy1: false, r_ana: 0u32, r_opt: 0u32, r_sys: 0u32, r_e058: 0u32, r_e060: 0u32, r_6000: 0u32, r_60fc: 0u32, r_sys10: 0u32 })
+        std.sync.Shared.new_mutex<PhyI2cMockState>(PhyI2cMockState { conf2: 0u32, e044: 0u32, regs: [0u32; 64], regs62: [0u32; 64], last_cmd: 0u32, write_count: 0u32, fail_at: 0u32, busy0: false, busy1: false, r_ana: 0u32, r_opt: 0u32, r_sys: 0u32, r_e058: 0u32, r_e060: 0u32, r_6000: 0u32, r_60fc: 0u32, r_sys10: 0u32 })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 {
             if addr == S3_PHY_I2C_CONF2_REG { return s.conf2 }
+            if addr == S3_PHY_I2C_ANA_CONFIG_REG { return s.e044 }
             if addr == S3_RTC_CNTL_ANA_CONF_REG { return s.r_ana }
             if addr == S3_RTC_CNTL_OPTIONS0_REG { return s.r_opt }
             if addr == S3_SYSCON_REG_0C { return s.r_sys }
@@ -518,6 +525,8 @@ priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
         std.sync.Shared.with_mutex<PhyI2cMockState, ()>(state, |mut s: PhyI2cMockState| {
             if addr == S3_PHY_I2C_CONF2_REG {
                 s.conf2 = value
+            } else if addr == S3_PHY_I2C_ANA_CONFIG_REG {
+                s.e044 = value
             } else if addr == S3_RTC_CNTL_ANA_CONF_REG {
                 s.r_ana = value
             } else if addr == S3_RTC_CNTL_OPTIONS0_REG {
@@ -555,6 +564,7 @@ priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
     fn reset() {
         std.sync.Shared.with_mutex<PhyI2cMockState, ()>(state, |mut s: PhyI2cMockState| {
             s.conf2 = 0u32
+            s.e044 = 0u32
             s.regs = [0u32; 64]
             s.regs62 = [0u32; 64]
             s.last_cmd = 0u32
@@ -617,6 +627,9 @@ priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
     }
     fn opt() -> u32 {
         std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 { s.r_opt })
+    }
+    fn e044() -> u32 {
+        std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 { s.e044 })
     }
     fn fe_regs() -> [u32; 5] {
         std.sync.Shared.with_mutex<PhyI2cMockState, [u32; 5]>(state, |mut s: PhyI2cMockState| -> [u32; 5] {
@@ -815,4 +828,19 @@ test "S3 PHY get_i2c_data fills tuning table for bitmap variants" {
     assert s3_phy_param_get8(p, 0xCEu64) == 148u8
     assert s3_phy_param_get8(p, 0xCFu64) == 68u8
     assert s3_phy_param_get8(p, 0xD0u64) == 38u8
+}
+
+test "S3 PHY I2C read writes complemented read mask to ANA_CONFIG" {
+    provide { PhyI2cMockMmio } {
+        PhyI2cMock.reset()
+        assert s3_phy_i2c_read_reg(0x66u32, 9u32, 8u64) == Option<u32>.Some(0u32)
+        assert PhyI2cMock.e044() == ~0x0002_0000u32
+        PhyI2cMock.reset()
+        assert s3_phy_i2c_read_reg(0x62u32, 9u32, 8u64) == Option<u32>.Some(0u32)
+        assert PhyI2cMock.e044() == ~0x0000_0800u32
+        let sentinel: u32 = PhyI2cMock.e044()
+        assert sentinel != 0u32
+        assert s3_phy_i2c_write_reg(0x66u32, 9u32, 3u32, 8u64)
+        assert PhyI2cMock.e044() == sentinel
+    }
 }

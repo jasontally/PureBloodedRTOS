@@ -401,6 +401,24 @@ test "disable_watchdogs clears MWDT and RTC watchdog flashboot modes" {
     }
 }
 
+test "arm_rtc_wdt_reset configures stage0 system reset on slow clock" {
+    provide { Mock } {
+        MockControl.poke(soc.RTC_CNTL_BASE + RTC_CNTL_WDTCONFIG0_OFFSET, 0xFFFF_FFFFu32)
+        arm_rtc_wdt_reset(400_000u32)
+        assert MockControl.peek(soc.RTC_CNTL_BASE + RTC_CNTL_WDTWPROTECT_OFFSET) == 0u32
+        assert MockControl.peek(soc.RTC_CNTL_BASE + RTC_CNTL_WDTCONFIG1_OFFSET) == 200_000u32
+        let cfg: u32 = MockControl.peek(soc.RTC_CNTL_BASE + RTC_CNTL_WDTCONFIG0_OFFSET)
+        assert (cfg & (1u32 << 31u32)) == 0u32
+        assert ((cfg >> 28u32) & 7u32) == 3u32
+        assert ((cfg >> 25u32) & 7u32) == 0u32
+        assert ((cfg >> 22u32) & 7u32) == 0u32
+        assert ((cfg >> 19u32) & 7u32) == 0u32
+        assert (cfg & (1u32 << 12u32)) != 0u32
+        assert (cfg & (1u32 << 11u32)) == 0u32
+        assert (cfg & (1u32 << 10u32)) == 0u32
+    }
+}
+
 test "interrupt constants match target port contract" {
     assert runtime.TICK_IRQ_CORE0 == 6u32
     assert runtime.TICK_IRQ_CORE1 == 15u32
