@@ -1,7 +1,6 @@
 /// ESP32-S3 PHY RF-PLL helpers from libphy `phy_rfpll.o`: cap read/write,
-/// SDM write, frequency synthesis arithmetic, restart_cal, and
-/// wait_rfpll_cal_end. Remaining RF-PLL calibration functions are still to be
-/// ported.
+/// SDM write, frequency synthesis arithmetic, restart_cal,
+/// wait_rfpll_cal_end, set_channel_rfpll_freq, and ROM chan_to_freq.
 namespace esp32s3
 
 /// `read_pll_cap`: read block 0x62 reg5 as the low byte, then block 0x62
@@ -21,6 +20,29 @@ pub fn s3_phy_write_pll_cap(cap: u16, max_polls: u64) -> bool needs { soc.Mmio }
     let hi: u32 = (cap.to_u32() >> 8u32) & 0x1u32
     if !s3_phy_i2c_write_reg(0x62u32, 1u32, lo, max_polls) { return false }
     s3_phy_i2c_write_reg_mask(0x62u32, 2u32, 4u32, 4u32, hi, max_polls)
+}
+
+/// `rom_chan_to_freq(channel)` from ESP32-S3 ROM: channel 14 -> 0x9B4
+/// (2484 MHz), channels 1..13 -> 0x96C + 5*(channel-1) (2412..2472 MHz),
+/// invalid channels -> 0x96C.
+pub fn s3_phy_rom_chan_to_freq(channel: u8) -> u16 {
+    if channel == 14u8 { return 0x9B4u16 }
+    if channel == 0u8 || channel > 14u8 { return 0x96Cu16 }
+    (0x96Cu32 + 5u32 * (channel.to_u32() - 1u32)).to_u16()
+}
+
+/// `set_channel_rfpll_freq(channel, band, offset)` from libphy phy_rfpll.o:
+/// converts channel to frequency, then when phy_param[0x120] bit5 is clear
+/// calls set_rf_freq_offset(band, freq, offset); when set calls
+/// set_chan_freq_sw_start with channel=(freq-0x960)&0xFF, offset, flag=band.
+pub fn s3_phy_set_channel_rfpll_freq(mut p: PhyParam, channel: u8, band: u8, offset: u16,
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let freq: u16 = s3_phy_rom_chan_to_freq(channel)
+    if (s3_phy_param_get32(p, 0x120u64) & 0x20u32) == 0u32 {
+        return s3_phy_set_rf_freq_offset(band, freq, offset, delay, max_polls)
+    }
+    let sw_chan: u8 = (freq.to_u32().wrapping_sub(0x960u32) & 0xFFu32).to_u8()
+    s3_phy_set_chan_freq_sw_start(mut p, sw_chan, offset, band, delay, max_polls)
 }
 
 /// `write_rfpll_sdm(bytes)`: block 0x63 reg0=7, reg3/4/5 = bytes[0..2],
@@ -194,6 +216,11 @@ priv struct RfpllMockState {
     last: u8,
     busy_left: u32,
     reg1_writes: u32,
+    e0c4: u32,
+    e150: u32,
+    e170: u32,
+    e148: u32,
+    r35000: u32,
 }
 
 priv service RfpllMock {
@@ -204,15 +231,24 @@ priv service RfpllMock {
     fn reg_block(block: u32, reg: u32) -> u8
     fn set_busy(n: u32)
     fn reg1_writes() -> u32
+    fn set_freq(addr: u64, v: u32)
+    fn get_freq(addr: u64) -> u32
 }
 
 priv layer RfpllMockMmio: soc.Mmio, RfpllMock {
     let state: std.sync.Shared<std.sync.Mutex<RfpllMockState>> =
         std.sync.Shared.new_mutex<RfpllMockState>(RfpllMockState {
-            regs: [0u8; 32], pending: false, last: 0u8, busy_left: 0u32, reg1_writes: 0u32,
+            regs: [0u8; 32], pending: false, last: 0u8, busy_left: 0u32, reg1_writes: 0u32, e0c4: 0u32, e150: 0u32,
+            e170: 0u32, e148: 0u32, r35000: 0u32,
         })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<RfpllMockState, u32>(state, |mut s: RfpllMockState| -> u32 {
+            if addr == S3_PHY_FREQ_CTRL_REG { return s.e0c4 }
+            if addr == 0x6000_E150u64 { return s.e150 }
+            if addr == 0x6000_E170u64 { return s.e170 }
+            if addr == S3_PHY_FREQ_DATA_REG { return s.e148 }
+            if addr == S3_PHY_FREQ_BUSY_REG { return 0u32 }
+            if addr == S3_PHY_FREQ_TIMER_REG { return s.r35000 }
             if addr == S3_PHY_I2C_CONF2_REG { return s.regs[0u64].to_u32() }
             if addr == S3_PHY_I2C_BASE || addr == S3_PHY_I2C_BASE + 4u64 {
                 if s.busy_left > 0u32 {
@@ -228,6 +264,11 @@ priv layer RfpllMockMmio: soc.Mmio, RfpllMock {
     }
     fn write32(addr: u64, value: u32) {
         std.sync.Shared.with_mutex<RfpllMockState, ()>(state, |mut s: RfpllMockState| {
+            if addr == S3_PHY_FREQ_CTRL_REG { s.e0c4 = value; return }
+            if addr == 0x6000_E150u64 { s.e150 = value; return }
+            if addr == 0x6000_E170u64 { s.e170 = value; return }
+            if addr == S3_PHY_FREQ_DATA_REG { s.e148 = value; return }
+            if addr == S3_PHY_FREQ_TIMER_REG { s.r35000 = value; return }
             if addr == S3_PHY_I2C_CONF2_REG { return }
             if addr == S3_PHY_I2C_BASE || addr == S3_PHY_I2C_BASE + 4u64 {
                 let is_write: bool = (value & 0x0100_0000u32) != 0u32
@@ -259,6 +300,11 @@ priv layer RfpllMockMmio: soc.Mmio, RfpllMock {
             s.last = 0u8
             s.busy_left = 0u32
             s.reg1_writes = 0u32
+            s.e0c4 = 0u32
+            s.e150 = 0u32
+            s.e170 = 0u32
+            s.e148 = 0u32
+            s.r35000 = 0u32
         })
     }
     fn set_reg(reg: u32, v: u8) {
@@ -292,6 +338,26 @@ priv layer RfpllMockMmio: soc.Mmio, RfpllMock {
     }
     fn reg1_writes() -> u32 {
         std.sync.Shared.with_mutex<RfpllMockState, u32>(state, |mut s: RfpllMockState| -> u32 { s.reg1_writes })
+    }
+    fn set_freq(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<RfpllMockState, ()>(state, |mut s: RfpllMockState| {
+            if addr == S3_PHY_FREQ_CTRL_REG { s.e0c4 = v }
+            else if addr == 0x6000_E150u64 { s.e150 = v }
+            else if addr == 0x6000_E170u64 { s.e170 = v }
+            else if addr == S3_PHY_FREQ_DATA_REG { s.e148 = v }
+            else if addr == S3_PHY_FREQ_TIMER_REG { s.r35000 = v }
+            else { assert false }
+        })
+    }
+    fn get_freq(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RfpllMockState, u32>(state, |mut s: RfpllMockState| -> u32 {
+            if addr == S3_PHY_FREQ_CTRL_REG { s.e0c4 }
+            else if addr == 0x6000_E150u64 { s.e150 }
+            else if addr == 0x6000_E170u64 { s.e170 }
+            else if addr == S3_PHY_FREQ_DATA_REG { s.e148 }
+            else if addr == S3_PHY_FREQ_TIMER_REG { s.r35000 }
+            else { assert false; 0u32 }
+        })
     }
 }
 
@@ -442,5 +508,38 @@ test "S3 PHY phy_set_freq and set_rf_freq_offset wrappers" {
         assert RfpllMock.reg_block(0x63u32, 3u32) == 91u8
         assert RfpllMock.reg_block(0x63u32, 4u32) == 177u8
         assert RfpllMock.reg_block(0x63u32, 5u32) == 59u8
+    }
+}
+
+test "S3 PHY rom_chan_to_freq and set_channel_rfpll_freq" {
+    assert s3_phy_rom_chan_to_freq(0u8) == 0x96Cu16
+    assert s3_phy_rom_chan_to_freq(1u8) == 0x96Cu16
+    assert s3_phy_rom_chan_to_freq(2u8) == 0x971u16
+    assert s3_phy_rom_chan_to_freq(13u8) == 0x9A8u16
+    assert s3_phy_rom_chan_to_freq(14u8) == 0x9B4u16
+    assert s3_phy_rom_chan_to_freq(15u8) == 0x96Cu16
+    provide { RfpllMockMmio } {
+        RfpllMock.reset()
+        RfpllMock.set_reg(5u32, 0x10u8)
+        RfpllMock.set_reg(7u32, 0x02u8)
+        RfpllMock.set_reg(12u32, 0x00u8)
+        let p = s3_phy_param_default()
+        assert s3_phy_set_channel_rfpll_freq(mut p, 1u8, 0u8, 0u16, rfpll_no_delay, 8u64)
+        assert RfpllMock.reg_block(0x63u32, 3u32) == 48u8
+        assert RfpllMock.reg_block(0x63u32, 4u32) == 102u8
+        assert RfpllMock.reg_block(0x63u32, 5u32) == 102u8
+        RfpllMock.reset()
+        RfpllMock.set_reg(5u32, 0x10u8)
+        RfpllMock.set_reg(7u32, 0x00u8)
+        RfpllMock.set_reg(12u32, 0x00u8)
+        RfpllMock.set_freq(S3_PHY_FREQ_CTRL_REG, 0xABCD_1234u32)
+        RfpllMock.set_freq(0x6000_E150u64, 0x1234_5678u32)
+        RfpllMock.set_freq(0x6000_E170u64, 0x0018_0000u32)
+        let p2 = s3_phy_param_default()
+        s3_phy_param_set32(mut p2, 0x120u64, 0x20u32)
+        assert s3_phy_set_channel_rfpll_freq(mut p2, 1u8, 0u8, 0u16, rfpll_no_delay, 8u64)
+        assert RfpllMock.get_freq(0x6000_E150u64) == 0x10C4_5678u32
+        assert RfpllMock.get_freq(S3_PHY_FREQ_CTRL_REG) == 0xABCD_1218u32
+        assert s3_phy_param_get16(p2, 0x2AAu64) == 0x10u16
     }
 }
