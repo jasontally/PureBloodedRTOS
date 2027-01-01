@@ -11,7 +11,8 @@ Validated on hardware:
 
 ```text
 === DEVICE VERIFY ===
-board=s3 amp_off=1 i2s48=1 screen=360x360
+board=s3 devices=31 imu=0 amp_off=1 i2s48=1 screen=360x360
+rtc=1 year=2027 month=1 day=1 hour=12 min=34 sec=56
 silent=1
 H -> ack help cmd=touch|tap|status|help backend=s3-partial
 S -> ack status screen=0 frame=...
@@ -36,9 +37,12 @@ sec=56`, `ack rtc ok=1 ...`).
 UART (USB-Serial-JTAG, 115200 8N1): `H` help, `S` status, `K` RTC self-test,
 `T <x> <y> <down>`, `P <x> <y>` simulated tap.
 
-Not yet ported on S3: Wi-Fi, BLE, motion sensor, and LP core. Those tiles or
-commands log `ok=0 backend=missing`; no success is reported without hardware
-evidence.
+Motion tile probes the QMI8658 address 0x6B and logs
+`motion ok=0 backend=absent-imu` on this board (no IMU populated); if a sensor
+ever responds it reports `unsupported-imu` instead of faking a reading.
+
+Not yet ported on S3: Wi-Fi, BLE, and LP core. Those tiles or commands log
+`ok=0 backend=missing`; no success is reported without hardware evidence.
 
 Build:
 

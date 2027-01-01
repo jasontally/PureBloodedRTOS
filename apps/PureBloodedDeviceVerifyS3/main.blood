@@ -14,6 +14,17 @@ priv fn put_u64(v: u64) needs { soc.Mmio } {
     esp32s3.usb_serial_jtag_write_u64(v)
 }
 
+/// Probes the QMI8658 motion sensor address (0x6B). The Waveshare
+/// ESP32-S3-Touch-LCD-1.85C board does not populate an IMU, so absence is the
+/// expected hardware result, not a missing driver.
+priv fn motion_probe() -> bool needs { drivers.I2c } {
+    try {
+        drivers.I2c.probe(waveshare_esp32s3_touch_lcd_1_85c.I2C_PORT, 0x6Bu8)?
+    } catch {
+        drivers.I2cError.InvalidPort { .. } | drivers.I2cError.InvalidPin { .. } | drivers.I2cError.InvalidAddress { .. } | drivers.I2cError.InvalidConfig | drivers.I2cError.Nack { .. } | drivers.I2cError.Timeout | drivers.I2cError.TooLong { .. } => false,
+    }
+}
+
 priv fn screen_code(s: purebloodeddeviceverify.Screen) -> u64 {
     match s {
         .Menu => 0u64,
@@ -246,7 +257,9 @@ priv fn dispatch(s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.Ve
             out.motion_ok = false
             out.motion_error = true
             out.dirty = true
-            put("motion ok=0 backend=missing\r\n")
+            put("motion ok=0 backend=")
+            put(if motion_probe() { "unsupported-imu" } else { "absent-imu" })
+            put("\r\n")
         }
     }
     out
@@ -391,6 +404,8 @@ priv fn verify_task(_arg: u32) {
             return
         }
         if !amp_ok { put("amp_off failed\r\n"); return }
+        let dev_mask = waveshare_esp32s3_touch_lcd_1_85c.scan_devices()
+        let imu_present = motion_probe()
         let cfg48 = waveshare_esp32s3_touch_lcd_1_85c.audio_i2s_config_rate(48_000u32)
         let audio_ok = try {
             drivers.I2s.configure_tx(cfg48)?
@@ -399,7 +414,9 @@ priv fn verify_task(_arg: u32) {
         } catch {
             drivers.I2sError.InvalidPort { .. } | drivers.I2sError.InvalidPin { .. } | drivers.I2sError.InvalidConfig | drivers.I2sError.InvalidBuffer | drivers.I2sError.Timeout => false
         }
-        put("board=s3 amp_off=1 i2s48="); put(if audio_ok { "1" } else { "0" })
+        put("board=s3 devices="); put_u64(dev_mask.to_u64())
+        put(" imu="); put(if imu_present { "1" } else { "0" })
+        put(" amp_off=1 i2s48="); put(if audio_ok { "1" } else { "0" })
         put(" screen="); put_u64(w.to_u64()); put("x"); put_u64(h.to_u64()); put("\r\n")
         match pcf85063.self_test(pcf85063.Config { port: waveshare_esp32s3_touch_lcd_1_85c.I2C_PORT, addr: waveshare_esp32s3_touch_lcd_1_85c.ADDR_PCF85063 }) {
             Option.Some(t) => {
