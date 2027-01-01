@@ -1,0 +1,178 @@
+/// ESP32-S3 ROM PHY register helpers from the ROM ELF: `rom_bb_reg_init`,
+/// `rom_mac_enable_bb`, `rom_bb_wdg_cfg`, `rom_tx_paon_set`,
+/// `rom_noise_floor_auto_set`, and `rom_write_gain_mem`.
+namespace esp32s3
+
+/// `rom_bb_reg_init` at ROM 0x40038CFC: write 0x170433AF to 0x6001CC48.
+pub fn s3_rom_bb_reg_init() needs { soc.Mmio } {
+    soc.reg_write32(0x6001_CC48u64, 0x1704_33AFu32)
+    soc.reg_fence()
+}
+
+/// `rom_mac_enable_bb` at ROM 0x40038D0C: set bit28, then clear and set bit1
+/// of SYSCON 0x6002600C.
+pub fn s3_rom_mac_enable_bb() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6002_600Cu64)
+    soc.reg_write32(0x6002_600Cu64, a | 0x1000_0000u32)
+    let b: u32 = soc.reg_read32(0x6002_600Cu64)
+    soc.reg_write32(0x6002_600Cu64, b & 0xFFFF_FFFDu32)
+    let c: u32 = soc.reg_read32(0x6002_600Cu64)
+    soc.reg_write32(0x6002_600Cu64, c | 2u32)
+    soc.reg_fence()
+}
+
+/// `rom_bb_wdg_cfg` at ROM 0x40038D4C: 0x6001D03C = (old & 0xBFFF0000) |
+/// 0x400000AA, then set bit31 of 0x6001D040.
+pub fn s3_rom_bb_wdg_cfg() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6001_D03Cu64)
+    soc.reg_write32(0x6001_D03Cu64, (a & 0xBFFF_0000u32) | 0x4000_00AAu32)
+    let b: u32 = soc.reg_read32(0x6001_D040u64)
+    soc.reg_write32(0x6001_D040u64, b | 0x8000_0000u32)
+    soc.reg_fence()
+}
+
+/// `rom_tx_paon_set` at ROM 0x40038974: 0x6001D000, 0x600060F8,
+/// 0x6001D06C constant, and 0x6001C400 bit19 clear sequence.
+pub fn s3_rom_tx_paon_set() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6001_D000u64)
+    soc.reg_write32(0x6001_D000u64, (a & 0xFFE0_07FFu32) | 0x0000_A000u32)
+    let b: u32 = soc.reg_read32(0x6000_60F8u64)
+    soc.reg_write32(0x6000_60F8u64, (b & 0xFFFF_00FFu32) | 0x0000_9C00u32)
+    soc.reg_write32(0x6001_D06Cu64, 0x06E2_B49Eu32)
+    let d: u32 = soc.reg_read32(0x6001_C400u64)
+    soc.reg_write32(0x6001_C400u64, d & 0xFFF8_FFFFu32)
+    soc.reg_fence()
+}
+
+/// `rom_noise_floor_auto_set` at ROM 0x40038750: set bits23 and 28 of
+/// 0x6001C018, then set bit0 of 0x6001D044 and 0x6001D050.
+pub fn s3_rom_noise_floor_auto_set() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6001_C018u64)
+    soc.reg_write32(0x6001_C018u64, a | 0x0080_0000u32)
+    let b: u32 = soc.reg_read32(0x6001_C018u64)
+    soc.reg_write32(0x6001_C018u64, b | 0x1000_0000u32)
+    let c: u32 = soc.reg_read32(0x6001_D044u64)
+    soc.reg_write32(0x6001_D044u64, c | 1u32)
+    let d: u32 = soc.reg_read32(0x6001_D050u64)
+    soc.reg_write32(0x6001_D050u64, d | 1u32)
+    soc.reg_fence()
+}
+
+/// `rom_write_gain_mem(a2, a3, index)` at ROM 0x400381D8: writes 0x600060CC =
+/// a3, 0x600060C8 = (index << 8) | 0x100F0, then 0x600060CC = a2,
+/// 0x600060C8 = (index << 8) | 0x1000F.
+pub fn s3_rom_write_gain_mem(a2: u32, a3: u32, index: u8) needs { soc.Mmio } {
+    let base: u32 = index.to_u32() << 8u32
+    soc.reg_write32(0x6000_60CCu64, a3)
+    soc.reg_write32(0x6000_60C8u64, base + 0x0001_00F0u32)
+    soc.reg_write32(0x6000_60CCu64, a2)
+    soc.reg_write32(0x6000_60C8u64, base + 0x0001_000Fu32)
+    soc.reg_fence()
+}
+
+priv struct RomRegMockState {
+    nreg: u64,
+    addrs: [u64; 32],
+    vals: [u32; 32],
+}
+
+priv service RomRegMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+}
+
+priv layer RomRegMockMmio: soc.Mmio, RomRegMock {
+    let state: std.sync.Shared<std.sync.Mutex<RomRegMockState>> =
+        std.sync.Shared.new_mutex<RomRegMockState>(RomRegMockState {
+            nreg: 0u64, addrs: [0u64; 32], vals: [0u32; 32],
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RomRegMockState, u32>(state, |mut s: RomRegMockState| -> u32 {
+            let i: u64 = 0u64
+            while i < s.nreg {
+                if s.addrs[i] == addr { return s.vals[i] }
+                i += 1u64
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RomRegMockState, ()>(state, |mut s: RomRegMockState| {
+            let i: u64 = 0u64
+            while i < s.nreg {
+                if s.addrs[i] == addr { s.vals[i] = value; return }
+                i += 1u64
+            }
+            assert s.nreg < 32u64
+            s.addrs[s.nreg] = addr
+            s.vals[s.nreg] = value
+            s.nreg += 1u64
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RomRegMockState, ()>(state, |mut s: RomRegMockState| {
+            s.nreg = 0u64
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<RomRegMockState, ()>(state, |mut s: RomRegMockState| {
+            let i: u64 = 0u64
+            while i < s.nreg {
+                if s.addrs[i] == addr { s.vals[i] = v; return }
+                i += 1u64
+            }
+            assert s.nreg < 32u64
+            s.addrs[s.nreg] = addr
+            s.vals[s.nreg] = v
+            s.nreg += 1u64
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RomRegMockState, u32>(state, |mut s: RomRegMockState| -> u32 {
+            let i: u64 = 0u64
+            while i < s.nreg {
+                if s.addrs[i] == addr { return s.vals[i] }
+                i += 1u64
+            }
+            0u32
+        })
+    }
+}
+
+test "S3 ROM register helpers sequences" {
+    provide { RomRegMockMmio } {
+        RomRegMock.reset()
+        s3_rom_bb_reg_init()
+        assert RomRegMock.get(0x6001_CC48u64) == 0x1704_33AFu32
+        RomRegMock.reset()
+        s3_rom_mac_enable_bb()
+        assert RomRegMock.get(0x6002_600Cu64) == 0x1000_0002u32
+        RomRegMock.reset()
+        RomRegMock.set(0x6001_D03Cu64, 0xFFFF_FFFFu32)
+        s3_rom_bb_wdg_cfg()
+        assert RomRegMock.get(0x6001_D03Cu64) == 0xFFFF_00AAu32
+        assert RomRegMock.get(0x6001_D040u64) == 0x8000_0000u32
+        RomRegMock.reset()
+        RomRegMock.set(0x6001_D000u64, 0xFFFF_FFFFu32)
+        RomRegMock.set(0x6000_60F8u64, 0xFFFF_FFFFu32)
+        RomRegMock.set(0x6001_C400u64, 0xFFFF_FFFFu32)
+        s3_rom_tx_paon_set()
+        assert RomRegMock.get(0x6001_D000u64) == 0xFFE0_A7FFu32
+        assert RomRegMock.get(0x6000_60F8u64) == 0xFFFF_9CFFu32
+        assert RomRegMock.get(0x6001_D06Cu64) == 0x06E2_B49Eu32
+        assert RomRegMock.get(0x6001_C400u64) == 0xFFF8_FFFFu32
+        RomRegMock.reset()
+        s3_rom_noise_floor_auto_set()
+        assert RomRegMock.get(0x6001_C018u64) == 0x1080_0000u32
+        assert RomRegMock.get(0x6001_D044u64) == 1u32
+        assert RomRegMock.get(0x6001_D050u64) == 1u32
+        RomRegMock.reset()
+        RomRegMock.set(0x6000_60C8u64, 0xFFFF_FFFFu32)
+        RomRegMock.set(0x6000_60CCu64, 0xFFFF_FFFFu32)
+        s3_rom_write_gain_mem(0x1234_5678u32, 0x9ABC_DEF0u32, 3u8)
+        assert RomRegMock.get(0x6000_60CCu64) == 0x1234_5678u32
+        assert RomRegMock.get(0x6000_60C8u64) == 0x0001_030Fu32
+    }
+}
