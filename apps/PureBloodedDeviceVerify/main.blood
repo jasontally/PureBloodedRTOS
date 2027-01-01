@@ -1793,7 +1793,9 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
             let pkt: [u8; 80] = [0u8; 80]
             let base: u64 = i * 4u64
             let crc = wifi_probe_request_ssid(1u32, ssids[base..base + 4u64], mut pkt[0..80u64])
-            let total: u64 = 39u64 + 4u64 + 4u64
+            // Probe builder appends FCS; the MAC appends FCS itself, so pass
+            // only the 802.11 body (39 + 4-byte SSID) to the TX path.
+            let total: u64 = 39u64 + 4u64
             if crc != 0u32 && esp32c6.c6_wifi_tx_rated(pkt[0..total], i.to_u32()) { okc += 1u32 }
             ble_delay_us(5_000u32)
             i += 1u64

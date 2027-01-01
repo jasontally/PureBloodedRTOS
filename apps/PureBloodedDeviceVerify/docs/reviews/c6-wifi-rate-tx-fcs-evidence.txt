@@ -1,0 +1,19 @@
+ESP32-C6 DeviceVerify CCK rate diagnostic FCS/PLCP length fix
+Image: /tmp/deviceverify.bin at 0x100000 on /dev/cu.usbmodem3101
+SHA256: 493dafa0c16553a933f3eb538082cfc74ec3cc4c831824d0bdcde3546e1e2ee7
+Host gate: check ok, 478 passed, 0 lint findings.
+
+UART D (`wifirates`) now passes the probe-request body without the FCS
+appended by wifi_probe_request_ssid, because c6_wifi_tx_rated adds the air
+length and the MAC appends FCS. Before the fix only RT1M was decoded on air;
+after the fix the S3 promiscuous sniffer captured all four CCK rates:
+ack wifirates ok=1 sent=4 us=25201
+RT1M rate=0 len=47
+RT2M rate=1 len=47
+RT5M rate=2 len=47
+RT11 rate=3 len=47
+
+OFDM/HT/HE remain separate: the MAC PLCP/HT-SIG/PLCP2 register layouts were
+confirmed from decompiled C6 libpp and an ESP-IDF reference app, but OFDM/HT
+frames still do not appear on the S3 sniffer despite TX_DONE; the temporary
+OFDM/HT changes were kept out of this commit.
