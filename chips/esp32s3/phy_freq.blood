@@ -8,6 +8,8 @@ pub const S3_PHY_FREQ_RESETN_REG: u64 = 0x6000_E130u64
 pub const S3_PHY_FREQ_CTRL_REG: u64 = 0x6000_E0C4u64
 pub const S3_PHY_FREQ_RESETN_BIT: u32 = 1u32 << 17u32
 pub const S3_PHY_FREQ_HW_SET_BIT: u32 = 1u32 << 25u32
+pub const S3_PHY_FREQ_DATA_REG: u64 = 0x6000_E148u64
+pub const S3_PHY_FREQ_WRITE_STROBE: u32 = 1u32 << 9u32
 
 /// `phy_freq_module_resetn`: clear RESETN bit17 then set it on 0x6000E130.
 pub fn s3_phy_freq_module_resetn() needs { soc.Mmio } {
@@ -34,12 +36,32 @@ pub fn s3_phy_dis_hw_set_freq(delay_us: fn(u32) -> ()) needs { soc.Mmio } {
     delay_us(2u32)
 }
 
+/// `wr_rf_freq_mem(index, words)` from libphy phy_hw_freq.o: writes three
+/// 32-bit words to 0x6000E148. For each word i=0..2: ctrl 0x6000E0C4 low byte
+/// = (3*index+i)&0xFF, data = words[i], ctrl bit9 strobe set then cleared.
+pub fn s3_phy_wr_rf_freq_mem(index: u8, words: [u32; 3]) needs { soc.Mmio } {
+    let base: u32 = (index.to_u32() * 3u32) & 0xFFu32
+    let i: u32 = 0u32
+    while i < 3u32 {
+        let ctrl: u32 = soc.reg_read32(S3_PHY_FREQ_CTRL_REG)
+        soc.reg_write32(S3_PHY_FREQ_CTRL_REG, (ctrl & 0xFFFF_FF00u32) | ((base + i) & 0xFFu32))
+        soc.reg_write32(S3_PHY_FREQ_DATA_REG, words[i.to_u64()])
+        let c2: u32 = soc.reg_read32(S3_PHY_FREQ_CTRL_REG)
+        soc.reg_write32(S3_PHY_FREQ_CTRL_REG, c2 | S3_PHY_FREQ_WRITE_STROBE)
+        let c3: u32 = soc.reg_read32(S3_PHY_FREQ_CTRL_REG)
+        soc.reg_write32(S3_PHY_FREQ_CTRL_REG, c3 & ~S3_PHY_FREQ_WRITE_STROBE)
+        i += 1u32
+    }
+    soc.reg_fence()
+}
+
 priv fn freq_no_delay(_us: u32) {}
 
 @derive(Copy)
 priv struct PhyFreqMockState {
     r_e130: u32,
     r_e0c4: u32,
+    r_e148: u32,
 }
 
 priv service PhyFreqMock {
@@ -47,15 +69,17 @@ priv service PhyFreqMock {
     fn set(resetn: u32, ctrl: u32)
     fn resetn() -> u32
     fn ctrl() -> u32
+    fn data() -> u32
 }
 
 priv layer PhyFreqMockMmio: soc.Mmio, PhyFreqMock {
     let state: std.sync.Shared<std.sync.Mutex<PhyFreqMockState>> =
-        std.sync.Shared.new_mutex<PhyFreqMockState>(PhyFreqMockState { r_e130: 0u32, r_e0c4: 0u32 })
+        std.sync.Shared.new_mutex<PhyFreqMockState>(PhyFreqMockState { r_e130: 0u32, r_e0c4: 0u32, r_e148: 0u32 })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PhyFreqMockState, u32>(state, |mut s: PhyFreqMockState| -> u32 {
             if addr == S3_PHY_FREQ_RESETN_REG { return s.r_e130 }
             if addr == S3_PHY_FREQ_CTRL_REG { return s.r_e0c4 }
+            if addr == S3_PHY_FREQ_DATA_REG { return s.r_e148 }
             assert false
             0u32
         })
@@ -66,6 +90,8 @@ priv layer PhyFreqMockMmio: soc.Mmio, PhyFreqMock {
                 s.r_e130 = value
             } else if addr == S3_PHY_FREQ_CTRL_REG {
                 s.r_e0c4 = value
+            } else if addr == S3_PHY_FREQ_DATA_REG {
+                s.r_e148 = value
             } else {
                 assert false
             }
@@ -76,6 +102,7 @@ priv layer PhyFreqMockMmio: soc.Mmio, PhyFreqMock {
         std.sync.Shared.with_mutex<PhyFreqMockState, ()>(state, |mut s: PhyFreqMockState| {
             s.r_e130 = 0u32
             s.r_e0c4 = 0u32
+            s.r_e148 = 0u32
         })
     }
     fn set(resetn: u32, ctrl: u32) {
@@ -90,6 +117,9 @@ priv layer PhyFreqMockMmio: soc.Mmio, PhyFreqMock {
     fn ctrl() -> u32 {
         std.sync.Shared.with_mutex<PhyFreqMockState, u32>(state, |mut s: PhyFreqMockState| -> u32 { s.r_e0c4 })
     }
+    fn data() -> u32 {
+        std.sync.Shared.with_mutex<PhyFreqMockState, u32>(state, |mut s: PhyFreqMockState| -> u32 { s.r_e148 })
+    }
 }
 
 test "S3 PHY freq resetn and hw-set control bits" {
@@ -102,5 +132,15 @@ test "S3 PHY freq resetn and hw-set control bits" {
         assert PhyFreqMock.ctrl() == 0x0200_0001u32
         s3_phy_en_hw_set_freq()
         assert PhyFreqMock.ctrl() == 0x0000_0001u32
+        PhyFreqMock.reset()
+        let w: [u32; 3] = [0x1111_1111u32, 0x2222_2222u32, 0x3333_3333u32]
+        s3_phy_wr_rf_freq_mem(2u8, w)
+        assert PhyFreqMock.ctrl() == 8u32
+        assert PhyFreqMock.data() == 0x3333_3333u32
+        PhyFreqMock.reset()
+        s3_phy_wr_rf_freq_mem(86u8, w)
+        // 3*86=258 -> base 2, last index 2+2=4
+        assert PhyFreqMock.ctrl() == 4u32
+        assert PhyFreqMock.data() == 0x3333_3333u32
     }
 }
