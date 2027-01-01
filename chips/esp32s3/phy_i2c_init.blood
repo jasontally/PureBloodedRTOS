@@ -69,6 +69,15 @@ pub fn s3_phy_i2c_init1(p: PhyParam, max_polls: u64) -> bool needs { soc.Mmio } 
     true
 }
 
+/// Hardware probe for the ported `phy_i2c_init1`: opens the I2C analog
+/// power rails, runs init1 with the default `phy_param`, and returns true
+/// only if every parallel write and the follow-up read/SAR2 step succeeds.
+pub fn s3_phy_init1_probe() -> bool needs { soc.Mmio } {
+    s3_phy_open_i2c_xpd()
+    let p = s3_phy_param_default()
+    s3_phy_i2c_init1(p, 64u64)
+}
+
 priv struct PhyInit1MockState {
     conf2: u32,
     cmds: [u32; 64],
