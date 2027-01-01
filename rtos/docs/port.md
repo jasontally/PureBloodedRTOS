@@ -29,7 +29,10 @@ stride 4, ELF via `-bios` at `0x08000000`); see `apps/QemuK230Probe/`. QEMU `mil
 DesignWare UART0 `0x04140000` stride 4, 64 MiB RAM at `0x80000000`); see
 `apps/QemuMilkvDuoProbe/`. QEMU `riscv-server-ref` selects `.RiscvServerRef` on the RV64
 path (ACLINT mtimer `0x02000000`, no PLIC, NS16550 `0x10000000`, 10 MHz); see
-`apps/QemuRiscvServerRefProbe/`. A new target adds its
+`apps/QemuRiscvServerRefProbe/`. QEMU `tt-atlantis` and `xiangshan-kunminghu` select
+`.TtAtlantis` and `.XiangshanKunminghu` on the RV64 path (ACLINT at `0xa2180000` 1 GHz /
+`0x38000000` 1 MHz, stride-4 UART at `0xd4110000` / `0x310b0000`, no PLIC); see
+`apps/QemuTtAtlantisProbe/` and `apps/QemuXiangshanKunminghuProbe/`. A new target adds its
 own description file and kernel/port fixes, not a copy of the port. `blood check` and `blood lint` pass
 with `port/` loaded, and `blood build --target esp32s3` builds both ELF and
 `--emit staticlib` port probes. Verified on ESP32-S3 (Xtensa LX7) hardware,

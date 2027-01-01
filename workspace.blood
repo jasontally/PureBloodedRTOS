@@ -31,6 +31,8 @@ Workspace {
         "apps/QemuK230Probe",
         "apps/QemuMilkvDuoProbe",
         "apps/QemuRiscvServerRefProbe",
+        "apps/QemuTtAtlantisProbe",
+        "apps/QemuXiangshanKunminghuProbe",
     ]
     toolchain: "0.0.29"
 }

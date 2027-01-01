@@ -19,6 +19,8 @@ const SPIKE_TOHOST: u64 = 0x8008_0000u64
 const OPENTITAN_UART_BASE: u64 = 0x4000_0000u64
 const K230_UART0_BASE: u64 = 0x9140_0000u64
 const MILKV_DUO_UART0_BASE: u64 = 0x0414_0000u64
+const TT_ATLANTIS_UART1_BASE: u64 = 0xD411_0000u64
+const XIANGSHAN_SERIAL_BASE: u64 = 0x310B_0000u64
 
 priv fn is_sifive() -> bool {
     let m = std.port.current_machine()
@@ -49,14 +51,25 @@ priv fn is_riscv_server_ref() -> bool {
     std.port.current_machine() is std.port.Machine.RiscvServerRef
 }
 
-// K230 and milkv-duo share the 4-byte-stride ns16550 UART layout (THR +0, IER +4, LCR +0x0C,
-// LSR +0x14); only the base address differs.
+priv fn is_tt_atlantis() -> bool {
+    std.port.current_machine() is std.port.Machine.TtAtlantis
+}
+
+priv fn is_xiangshan_kunminghu() -> bool {
+    std.port.current_machine() is std.port.Machine.XiangshanKunminghu
+}
+
+// K230, milkv-duo, tt-atlantis and xiangshan-kunminghu share the 4-byte-stride ns16550 UART
+// layout (THR +0, IER +4, LCR +0x0C, LSR +0x14); only the base address differs.
 priv fn is_ns16550_stride4() -> bool {
-    is_k230() || is_milkv_duo()
+    is_k230() || is_milkv_duo() || is_tt_atlantis() || is_xiangshan_kunminghu()
 }
 
 priv fn ns16550_stride4_base() -> u64 {
-    if is_milkv_duo() { MILKV_DUO_UART0_BASE } else { K230_UART0_BASE }
+    if is_milkv_duo() { MILKV_DUO_UART0_BASE }
+    else if is_tt_atlantis() { TT_ATLANTIS_UART1_BASE }
+    else if is_xiangshan_kunminghu() { XIANGSHAN_SERIAL_BASE }
+    else { K230_UART0_BASE }
 }
 
 priv fn htif_write_tohost(value: u64) {
@@ -671,6 +684,10 @@ priv fn controller(_arg: u32) {
         put("SKIP PLIC external interrupt (no PLIC on QEMU spike)\r\n")
     } else if machine is std.port.Machine.RiscvServerRef {
         put("SKIP PLIC external interrupt (no PLIC on QEMU riscv-server-ref)\r\n")
+    } else if machine is std.port.Machine.TtAtlantis {
+        put("SKIP PLIC external interrupt (no PLIC on QEMU tt-atlantis)\r\n")
+    } else if machine is std.port.Machine.XiangshanKunminghu {
+        put("SKIP PLIC external interrupt (no PLIC on QEMU xiangshan-kunminghu)\r\n")
     } else {
         let sifive = is_sifive()
         let opentitan = is_opentitan()

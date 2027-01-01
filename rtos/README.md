@@ -66,12 +66,21 @@ difference; every difference is documented in
   passes (ACLINT mtimer `0x02000000` at 10 MHz, NS16550 `0x10000000` byte registers; the
   PLIC IRQ check is skipped because the machine has no PLIC) via
   `std.port.select_machine(.RiscvServerRef)`.
+- **QEMU verified (tt-atlantis / xiangshan-kunminghu):** `tt-atlantis` with
+  `riscv64imafdc`, `tt_atlantis.ld`, `-smp 1 -bios <elf>` (boot at `0x0`, ACLINT
+  `0xa2180000` mtime `+0`/mtimecmp `+0x8000` at 1 GHz, UART1 `0xd4110000` stride 4) and
+  `xiangshan-kunminghu` with `riscv64imafdc`, default 128 MiB script, `-bios <elf>`
+  (ACLINT `0x38000000` at 1 MHz, serial `0x310b0000` stride 4) each pass the 21-check
+  probe (PLIC check skipped; both machines have no PLIC) via
+  `std.port.select_machine(.TtAtlantis)` / `(.XiangshanKunminghu)`.
   See `apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`,
   `apps/QemuRiscv32Probe/`, `apps/QemuSifiveUProbe/`,
   `apps/QemuSifiveUSmpProbe/`, `apps/QemuSifiveEProbe/`,
   `apps/QemuMicrochipIcicleProbe/`, `apps/QemuSpikeProbe/`,
   `apps/QemuOpentitanProbe/`, `apps/QemuK230Probe/`, `apps/QemuMilkvDuoProbe/`,
-  `apps/QemuRiscvServerRefProbe/`, and `docs/qemu-riscv-platforms.md`.
+  `apps/QemuRiscvServerRefProbe/`, `apps/QemuTtAtlantisProbe/`,
+  `apps/QemuXiangshanKunminghuProbe/`, and `docs/qemu-riscv-platforms.md`.
+  Platform expansion stops at rank 11; `shakti_c` is not planned (QEMU deprecated).
 - Kernel tests run on the host. On ESP32-S3, the port, SMP scheduling, tick,
   interrupts, queues, notifications, timers, and context switching are
   verified on hardware. On ESP32-C6, the direct-switch port with the

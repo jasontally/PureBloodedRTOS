@@ -1,0 +1,5 @@
+namespace rtosprobexiangshan
+
+pub fn main() -> u8 {
+    return qemuriscvprobekit.run_single_hart(true, .XiangshanKunminghu)
+}
