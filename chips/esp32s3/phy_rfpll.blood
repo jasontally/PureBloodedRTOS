@@ -22,9 +22,19 @@ pub fn s3_phy_write_pll_cap(cap: u16, max_polls: u64) -> bool needs { soc.Mmio }
     s3_phy_i2c_write_reg_mask(0x62u32, 2u32, 4u32, 4u32, hi, max_polls)
 }
 
+/// `write_rfpll_sdm(bytes)`: block 0x63 reg0=7, reg3/4/5 = bytes[0..2],
+/// then reg0=23. Returns false on a failed write.
+pub fn s3_phy_write_rfpll_sdm(bytes: [u8; 3], max_polls: u64) -> bool needs { soc.Mmio } {
+    if !s3_phy_i2c_write_reg(0x63u32, 0u32, 7u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(0x63u32, 3u32, bytes[0u64].to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(0x63u32, 4u32, bytes[1u64].to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(0x63u32, 5u32, bytes[2u64].to_u32(), max_polls) { return false }
+    s3_phy_i2c_write_reg(0x63u32, 0u32, 23u32, max_polls)
+}
+
 @derive(Copy)
 priv struct RfpllMockState {
-    regs: [u8; 16],
+    regs: [u8; 32],
     pending: bool,
     last: u8,
     busy_left: u32,
@@ -34,13 +44,15 @@ priv service RfpllMock {
     fn reset()
     fn set_reg(reg: u32, v: u8)
     fn reg(reg: u32) -> u8
+    fn set_reg_block(block: u32, reg: u32, v: u8)
+    fn reg_block(block: u32, reg: u32) -> u8
     fn set_busy(n: u32)
 }
 
 priv layer RfpllMockMmio: soc.Mmio, RfpllMock {
     let state: std.sync.Shared<std.sync.Mutex<RfpllMockState>> =
         std.sync.Shared.new_mutex<RfpllMockState>(RfpllMockState {
-            regs: [0u8; 16], pending: false, last: 0u8, busy_left: 0u32,
+            regs: [0u8; 32], pending: false, last: 0u8, busy_left: 0u32,
         })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<RfpllMockState, u32>(state, |mut s: RfpllMockState| -> u32 {
@@ -65,11 +77,13 @@ priv layer RfpllMockMmio: soc.Mmio, RfpllMock {
                 let is_read: bool = (value & 0x0400_0000u32) != 0u32
                 let block: u32 = value & 0xFFu32
                 let reg: u32 = (value >> 8u32) & 0xFFu32
-                if is_write && is_read && block == 0x62u32 && reg < 16u32 {
-                    s.regs[reg.to_u64()] = ((value >> 16u32) & 0xFFu32).to_u8()
+                let known: bool = (block == 0x62u32 || block == 0x63u32) && reg < 16u32
+                let slot: u64 = if block == 0x63u32 { 16u64 + reg.to_u64() } else { reg.to_u64() }
+                if is_write && is_read && known {
+                    s.regs[slot] = ((value >> 16u32) & 0xFFu32).to_u8()
                     s.pending = false
-                } else if is_read && !is_write && block == 0x62u32 && reg < 16u32 {
-                    s.last = s.regs[reg.to_u64()]
+                } else if is_read && !is_write && known {
+                    s.last = s.regs[slot]
                     s.pending = true
                 } else {
                     s.pending = false
@@ -82,7 +96,7 @@ priv layer RfpllMockMmio: soc.Mmio, RfpllMock {
     fn fence() {}
     fn reset() {
         std.sync.Shared.with_mutex<RfpllMockState, ()>(state, |mut s: RfpllMockState| {
-            s.regs = [0u8; 16]
+            s.regs = [0u8; 32]
             s.pending = false
             s.last = 0u8
             s.busy_left = 0u32
@@ -96,6 +110,22 @@ priv layer RfpllMockMmio: soc.Mmio, RfpllMock {
     fn reg(reg: u32) -> u8 {
         std.sync.Shared.with_mutex<RfpllMockState, u8>(state, |mut s: RfpllMockState| -> u8 {
             if reg < 16u32 { s.regs[reg.to_u64()] } else { 0u8 }
+        })
+    }
+    fn set_reg_block(block: u32, reg: u32, v: u8) {
+        std.sync.Shared.with_mutex<RfpllMockState, ()>(state, |mut s: RfpllMockState| {
+            if reg < 16u32 {
+                let slot: u64 = if block == 0x63u32 { 16u64 + reg.to_u64() } else { reg.to_u64() }
+                s.regs[slot] = v
+            }
+        })
+    }
+    fn reg_block(block: u32, reg: u32) -> u8 {
+        std.sync.Shared.with_mutex<RfpllMockState, u8>(state, |mut s: RfpllMockState| -> u8 {
+            if reg < 16u32 {
+                let slot: u64 = if block == 0x63u32 { 16u64 + reg.to_u64() } else { reg.to_u64() }
+                s.regs[slot]
+            } else { 0u8 }
         })
     }
     fn set_busy(n: u32) {
@@ -123,5 +153,17 @@ test "S3 PHY RF-PLL cap read/write" {
         RfpllMock.set_busy(64u32)
         assert s3_phy_read_pll_cap(8u64) is .None
         assert !s3_phy_write_pll_cap(0x1ABu16, 8u64)
+    }
+    provide { RfpllMockMmio } {
+        RfpllMock.reset()
+        let b: [u8; 3] = [0x12u8, 0x34u8, 0x56u8]
+        assert s3_phy_write_rfpll_sdm(b, 8u64)
+        assert RfpllMock.reg_block(0x63u32, 0u32) == 23u8
+        assert RfpllMock.reg_block(0x63u32, 3u32) == 0x12u8
+        assert RfpllMock.reg_block(0x63u32, 4u32) == 0x34u8
+        assert RfpllMock.reg_block(0x63u32, 5u32) == 0x56u8
+        RfpllMock.reset()
+        RfpllMock.set_busy(64u32)
+        assert !s3_phy_write_rfpll_sdm(b, 8u64)
     }
 }

@@ -111,6 +111,51 @@ pub fn s3_phy_pll_cap_mem_update(delta: u16) needs { soc.Mmio } {
     soc.reg_fence()
 }
 
+@derive(Copy, Eq, Show)
+pub struct S3RfpllOffsetResult {
+    pub value: u16,
+    pub changed: bool,
+}
+
+/// `correct_rfpll_offset(offset, flag, *stored)` from libphy phy_rfpll.o:
+/// target = sext16(offset); when flag==0 target = (9*target)>>2, else
+/// (27*target)>>3, truncated to signed 16 bits. If target differs from the
+/// signed stored value, add the difference to the low 24 bits of the
+/// 0x6000E0C0 source for 85 entries written to 0x6000E148 with ctrl low byte
+/// starting at 1 and incrementing by 3 plus the 0x200 strobe. Returns the new
+/// stored 16-bit pattern and whether any update ran.
+pub fn s3_phy_correct_rfpll_offset(target: u16, flag: u8, stored: u16) -> S3RfpllOffsetResult needs { soc.Mmio } {
+    let t: i32 = target.to_i32()
+    let x0: i32 = if t >= 32768i32 { t - 65536i32 } else { t }
+    let x1: i32 = if flag == 0u8 { (9i32 * x0) >> 2i32 } else { (27i32 * x0) >> 3i32 }
+    let bits: u32 = x1.to_u32() & 0xFFFFu32
+    let x16: i32 = if bits >= 0x8000u32 { bits.to_i32() - 65536i32 } else { bits.to_i32() }
+    let s: i32 = stored.to_i32()
+    let old: i32 = if s >= 32768i32 { s - 65536i32 } else { s }
+    let new_value: u16 = bits.to_u16()
+    if x16 == old {
+        return S3RfpllOffsetResult { value: new_value, changed: false }
+    }
+    let delta: i32 = x16 - old
+    let i: u32 = 0u32
+    while i < 85u32 {
+        let low_byte: u32 = (1u32 + i * 3u32) & 0xFFu32
+        let ctrl: u32 = soc.reg_read32(S3_PHY_FREQ_CTRL_REG)
+        soc.reg_write32(S3_PHY_FREQ_CTRL_REG, (ctrl & 0xFFFF_FF00u32) | low_byte)
+        let src: u32 = soc.reg_read32(S3_PHY_FREQ_PLLCAP_SRC_REG)
+        let sum: u32 = ((src & 0x00FF_FFFFu32).to_i32() + delta).to_u32()
+        let out: u32 = (src & 0xFF00_0000u32) | (sum & 0x00FF_FFFFu32)
+        soc.reg_write32(S3_PHY_FREQ_DATA_REG, out)
+        let c2: u32 = soc.reg_read32(S3_PHY_FREQ_CTRL_REG)
+        soc.reg_write32(S3_PHY_FREQ_CTRL_REG, c2 | S3_PHY_FREQ_WRITE_STROBE)
+        let c3: u32 = soc.reg_read32(S3_PHY_FREQ_CTRL_REG)
+        soc.reg_write32(S3_PHY_FREQ_CTRL_REG, c3 & ~S3_PHY_FREQ_WRITE_STROBE)
+        i += 1u32
+    }
+    soc.reg_fence()
+    S3RfpllOffsetResult { value: new_value, changed: true }
+}
+
 priv fn freq_no_delay(_us: u32) {}
 
 @derive(Copy)
@@ -287,5 +332,23 @@ test "S3 PHY freq resetn and hw-set control bits" {
         PhyFreqMock.set_source(0u32)
         s3_phy_pll_cap_mem_update(0x8000u16)
         assert PhyFreqMock.data() == 0xFFF8_0000u32
+        PhyFreqMock.reset()
+        PhyFreqMock.set_source(0xAABB_CCDDu32)
+        let r0 = s3_phy_correct_rfpll_offset(4u16, 0u8, 5u16)
+        assert r0.changed && r0.value == 9u16
+        assert PhyFreqMock.strobe_count() == 85u32
+        assert PhyFreqMock.ctrl() == 0xFDu32
+        assert PhyFreqMock.data() == 0xAABB_CCE1u32
+        PhyFreqMock.reset()
+        PhyFreqMock.set_source(0xAABB_CCDDu32)
+        let r1 = s3_phy_correct_rfpll_offset(0xFFF8u16, 1u8, 0xFFE5u16)
+        assert !r1.changed && r1.value == 0xFFE5u16
+        assert PhyFreqMock.strobe_count() == 0u32
+        assert PhyFreqMock.data_count() == 0u32
+        PhyFreqMock.reset()
+        PhyFreqMock.set_source(0u32)
+        let r2 = s3_phy_correct_rfpll_offset(0xFFF9u16, 0u8, 0u16)
+        assert r2.changed && r2.value == 0xFFF0u16
+        assert PhyFreqMock.data() == 0x00FF_FFF0u32
     }
 }
