@@ -1,0 +1,223 @@
+/// ESP32-S3 TX power tracking helpers from ROM and libphy `phy_track.o`:
+/// `rom_linear_to_db`, `phy_get_vdd33`, and `txpwr_offset`.
+namespace esp32s3
+
+/// `rom_linear_to_db(linear, shift)` at ROM 0x40036794: scales the input by
+/// `shift`, locates the top bit with NSAU, indexes the ROM table
+/// [0,4,8,12,16,19,22,25,28,31,34,36,39,41,44,46], and returns the
+/// multiplied/clamped dB code as i16.
+pub fn s3_rom_linear_to_db(linear: u32, shift: u8) -> i16 {
+    let t: [u8; 16] = [0u8, 4u8, 8u8, 12u8, 16u8, 19u8, 22u8, 25u8,
+        28u8, 31u8, 34u8, 36u8, 39u8, 41u8, 44u8, 46u8]
+    let a9: u32 = if shift >= 3u8 {
+        ((linear.to_i32() >> (shift.to_i32() - 3i32)).to_u32())
+    } else {
+        linear << (3u32 - shift.to_u32())
+    }
+    let clz: u32 = if a9 == 0u32 { 32u32 } else {
+        // Count leading zeros without a builtin.
+        let n: u32 = 0u32
+        let v: u32 = a9
+        let bit: u32 = 31u32
+        let found: bool = false
+        while !found {
+            if ((v >> bit) & 1u32) != 0u32 { found = true } else { n += 1u32; bit -= 1u32 }
+        }
+        n
+    }
+    let raw: u32 = (28u32.wrapping_sub(clz)) & 0xFFu32
+    let s: i32 = if raw >= 128u32 { raw.to_i32() - 256i32 } else { raw.to_i32() }
+    let res: i32 = if s >= 1i32 {
+        let idx: u64 = ((a9.to_i32() >> (s - 1i32)).to_u32() & 0xFu32).to_u64()
+        t[idx].to_i32() + s * 48i32
+    } else {
+        t[(a9 & 0xFu32).to_u64()].to_i32()
+    }
+    res.to_i16()
+}
+
+/// `phy_get_vdd33(delay, max_polls)` from libphy phy_debug.o: reads bias ref
+/// code, enters PBUS debug mode, sets block 0x6B reg9 bit7, reads SAR2 vol(3),
+/// computes (15 * sar * 256) / bias (or returns sar when bias is 0), restores
+/// reg9 bit7 and PBUS work mode. Returns None on helper failure.
+pub fn s3_phy_get_vdd33(delay: fn(u32) -> (), max_polls: u64) -> Option<u16> needs { soc.Mmio } {
+    let bias: u16 = s3_phy_get_bias_ref_code(delay, max_polls) ?? return Option<u16>.None
+    s3_rom_pbus_debugmode(delay)
+    if !s3_rom_pbus_force_test(4u8, 1u8, 2u16, max_polls) { return Option<u16>.None }
+    if !s3_phy_i2c_write_reg_mask(0x6Bu32, 9u32, 7u32, 7u32, 1u32, max_polls) { return Option<u16>.None }
+    let sar: u16 = s3_phy_rom_get_sar2_vol(3u32, delay, max_polls) ?? return Option<u16>.None
+    let vdd: u16 = if bias != 0u16 {
+        let num: i32 = (sar.to_i32() * 15i32) << 8i32
+        ((num / bias.to_i32()) & 0xFFFFi32).to_u16()
+    } else { sar }
+    if !s3_phy_i2c_write_reg_mask(0x6Bu32, 9u32, 7u32, 7u32, 0u32, max_polls) { return Option<u16>.None }
+    if !s3_rom_pbus_force_test(4u8, 1u8, 0u16, max_polls) { return Option<u16>.None }
+    s3_rom_pbus_workmode(delay)
+    Option<u16>.Some(vdd)
+}
+
+/// `txpwr_offset(p, delay, max_polls)` from libphy phy_track.o: when
+/// phy_param[0x120] bit22 is clear, reads VDD33, computes the dB offset
+/// against 0xCE4 when VDD <= 0xCE3, packs (vdd << 16) | (offset << 8) into
+/// phy_param[0x200], and sets phy_param[0x120] bit22. Returns false if VDD
+/// read fails.
+pub fn s3_phy_txpwr_offset(mut p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if (s3_phy_param_get32(p, 0x120u64) & 0x0040_0000u32) != 0u32 { return true }
+    let vdd: u16 = s3_phy_get_vdd33(delay, max_polls) ?? return false
+    let off: u32 = if vdd <= 0x0CE3u16 {
+        let db1: i32 = s3_rom_linear_to_db(vdd.to_u32(), 3u8).to_i32()
+        let db2: i32 = s3_rom_linear_to_db(0x0CE4u32, 3u8).to_i32()
+        let t: i32 = (db1 - db2) << 1i32
+        let t8: i32 = t & 0xFFi32
+        let s: i32 = if t8 >= 128i32 { t8 - 256i32 } else { t8 }
+        let u: i32 = s + 2i32
+        ((u >> 2i32) & 0xFFi32).to_u32()
+    } else { 0u32 }
+    let packed: u32 = (vdd.to_u32() << 16u32) | ((off & 0xFFu32) << 8u32)
+    s3_phy_param_set32(mut p, 0x200u64, packed)
+    let v: u32 = s3_phy_param_get32(p, 0x120u64)
+    s3_phy_param_set32(mut p, 0x120u64, v | 0x0040_0000u32)
+    true
+}
+
+priv struct TrackMockState {
+    nreg: u64,
+    addrs: [u64; 128],
+    vals: [u32; 128],
+    n_i2c: u64,
+    i2c_addr: [u64; 64],
+    i2c_val: [u32; 64],
+    cmd0: u32,
+    cmd1: u32,
+    sar_dout1: u32,
+}
+
+priv service TrackMock {
+    fn reset()
+    fn set_sar(v: u32)
+}
+
+priv layer TrackMockMmio: soc.Mmio, TrackMock {
+    let state: std.sync.Shared<std.sync.Mutex<TrackMockState>> =
+        std.sync.Shared.new_mutex<TrackMockState>(TrackMockState {
+            nreg: 0u64, addrs: [0u64; 128], vals: [0u32; 128],
+            n_i2c: 0u64, i2c_addr: [0u64; 64], i2c_val: [0u32; 64],
+            cmd0: 0u32, cmd1: 0u32, sar_dout1: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TrackMockState, u32>(state, |mut s: TrackMockState| -> u32 {
+            if addr == 0x6000_E000u64 { return s.cmd0 }
+            if addr == 0x6000_E004u64 { return s.cmd1 }
+            if addr == 0x6000_E084u64 { return s.sar_dout1 }
+            let i: u64 = 0u64
+            while i < s.nreg {
+                if s.addrs[i] == addr {
+                    if addr == 0x6000_E050u64 { return s.vals[i] | 0x0700_0000u32 }
+                    return s.vals[i]
+                }
+                i += 1u64
+            }
+            if addr == 0x6000_E050u64 { return 0x0700_0000u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<TrackMockState, ()>(state, |mut s: TrackMockState| {
+            if addr == 0x6000_E000u64 || addr == 0x6000_E004u64 {
+                let is_write: bool = (value & 0x0500_0000u32) == 0x0500_0000u32
+                let is_read: bool = (value & 0x0500_0000u32) == 0x0400_0000u32
+                if is_write || is_read {
+                    let block: u32 = value & 0xFFu32
+                    let reg: u32 = (value >> 8u32) & 0xFFu32
+                    let key: u64 = (block.to_u64() << 8u64) | reg.to_u64()
+                    if is_write {
+                        let v: u32 = (value >> 16u32) & 0xFFu32
+                        if key == 0x06B09u64 && (v & 0x80u32) != 0u32 { s.sar_dout1 = 2461u32 }
+                        let i: u64 = 0u64
+                        let found: bool = false
+                        while i < s.n_i2c && !found {
+                            if s.i2c_addr[i] == key { s.i2c_val[i] = v; found = true }
+                            i += 1u64
+                        }
+                        if !found && s.n_i2c < 64u64 {
+                            s.i2c_addr[s.n_i2c] = key
+                            s.i2c_val[s.n_i2c] = v
+                            s.n_i2c += 1u64
+                        }
+                        if addr == 0x6000_E000u64 { s.cmd0 = 0u32 } else { s.cmd1 = 0u32 }
+                    } else {
+                        let val: u32 = 0u32
+                        let i: u64 = 0u64
+                        let found: bool = false
+                        while i < s.n_i2c && !found {
+                            if s.i2c_addr[i] == key { val = s.i2c_val[i]; found = true }
+                            i += 1u64
+                        }
+                        let res: u32 = (val & 0xFFu32) << 16u32
+                        if addr == 0x6000_E000u64 { s.cmd0 = res } else { s.cmd1 = res }
+                    }
+                    return
+                }
+                if addr == 0x6000_E000u64 { s.cmd0 = 0u32 } else { s.cmd1 = 0u32 }
+                return
+            }
+            let i: u64 = 0u64
+            while i < s.nreg {
+                if s.addrs[i] == addr { s.vals[i] = value; return }
+                i += 1u64
+            }
+            assert s.nreg < 128u64
+            s.addrs[s.nreg] = addr
+            s.vals[s.nreg] = value
+            s.nreg += 1u64
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<TrackMockState, ()>(state, |mut s: TrackMockState| {
+            s.nreg = 0u64
+            s.n_i2c = 0u64
+            s.cmd0 = 0u32
+            s.cmd1 = 0u32
+            s.sar_dout1 = 0u32
+        })
+    }
+    fn set_sar(v: u32) {
+        std.sync.Shared.with_mutex<TrackMockState, ()>(state, |mut s: TrackMockState| {
+            s.sar_dout1 = v
+        })
+    }
+}
+
+priv fn track_no_delay(_us: u32) {}
+
+test "S3 ROM linear_to_db and phy_get_vdd33/txpwr_offset" {
+    assert s3_rom_linear_to_db(0u32, 3u8) == 0i16
+    assert s3_rom_linear_to_db(1u32, 3u8) == 4i16
+    assert s3_rom_linear_to_db(10u32, 3u8) == 34i16
+    assert s3_rom_linear_to_db(100u32, 3u8) == 175i16
+    assert s3_rom_linear_to_db(1000u32, 3u8) == 334i16
+    assert s3_rom_linear_to_db(3291u32, 3u8) == 415i16
+    assert s3_rom_linear_to_db(3840u32, 3u8) == 428i16
+    assert s3_rom_linear_to_db(10000u32, 5u8) == 396i16
+    assert s3_rom_linear_to_db(100u32, 0u8) == 319i16
+    // High-bit input follows Xtensa arithmetic sra (0x80000000 >> 0 then >> 27 -> -16, index 0).
+    assert s3_rom_linear_to_db(0x8000_0000u32, 3u8) == 1344i16
+    provide { TrackMockMmio } {
+        TrackMock.reset()
+        TrackMock.set_sar(3000u32)
+        match s3_phy_get_vdd33(track_no_delay, 8u64) {
+            Option.Some(v) => assert v == 3150u16,
+            Option.None => assert false,
+        }
+        TrackMock.reset()
+        TrackMock.set_sar(3000u32)
+        let p = s3_phy_param_default()
+        assert s3_phy_txpwr_offset(mut p, track_no_delay, 8u64)
+        assert s3_phy_param_get32(p, 0x200u64) == 0x0C4E_FF00u32
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x0040_0000u32) == 0x0040_0000u32
+        TrackMock.set_sar(9999u32)
+        assert s3_phy_txpwr_offset(mut p, track_no_delay, 8u64)
+        assert s3_phy_param_get32(p, 0x200u64) == 0x0C4E_FF00u32
+    }
+}
