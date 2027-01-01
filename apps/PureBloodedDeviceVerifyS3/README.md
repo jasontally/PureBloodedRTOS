@@ -13,7 +13,8 @@ Validated on hardware:
 === DEVICE VERIFY ===
 board=s3 devices=31 imu=0 amp_off=1 i2s48=1 screen=360x360
 rtc=1 year=2027 month=1 day=1 hour=12 min=34 sec=56
-battery mv=8316
+battery mv=8313
+mp3=1
 silent=1
 H -> ack help cmd=touch|tap|status|help backend=s3-partial
 S -> ack status screen=0 frame=...
@@ -28,8 +29,9 @@ Microphone capture uses the ES7210 dual-mic ADC on I2S1 RX (48 kHz) and the
 tone tile plays a 100 Hz..16 kHz log-spaced sine sweep through ES8311 at
 volume 50, then always restores mute, volume 0, and amplifier off. The sweep
 is synthesized on-device because the S3 target's fixed 32 KiB static Blood
-heap cannot hold the ~30 KiB stack used by the MP3 decoder; the shared package
-still carries the MP3 sweep for the C6 image.
+heap cannot hold the ~30 KiB stack/heap used by the MP3 PCM decoder. Boot still
+validates the carried MP3 asset without allocating it (const slice): `mp3=1`
+confirms 40 frames, 15380 bytes, 48 kHz mono via `audio.summarize_mp3`.
 
 RTC check: PCF85063 is written with 2027-01-01 12:34:56 weekday 5 and read
 back at boot and on UART `K` (`rtc=1 year=2027 month=1 day=1 hour=12 min=34
@@ -37,7 +39,7 @@ sec=56`, `ack rtc ok=1 ...`).
 
 Battery ADC check: reads ADC1 channel 7 (12 dB) and applies the 3.0/0.9945
 divider; boot logs `battery mv=...` and UART `A` replies
-`ack battery mv=8325 ok=1` when a sample below 12 V is returned (the bench
+`ack battery mv=8313 ok=1` when a sample below 12 V is returned (the bench
 board reads ~8.3 V with no battery connected, so the raw value is reported
 rather than a percentage).
 
