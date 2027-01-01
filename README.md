@@ -12,8 +12,15 @@ Prebuilt flash images are attached to GitHub releases:
 [PureBloodedRTOS releases](https://github.com/jasontally/PureBloodedRTOS/releases).
 
 Current pre-release: [`c6-alpha-20270101`](https://github.com/jasontally/PureBloodedRTOS/releases/tag/c6-alpha-20270101)
-contains the ESP32-C6 `adaptivedemo.bin` and `deviceverify.bin` images. ESP32-S3
-images and the dual-device screenshot set are pending S3 validation.
+contains:
+
+| Image | Board | Notes |
+| --- | --- | --- |
+| `adaptivedemo.bin` | ESP32-C6 Touch-AMOLED-1.8 | Ichor Skimmer / Crimson Synth adaptive demo, silent by default |
+| `deviceverify.bin` | ESP32-C6 Touch-AMOLED-1.8 | DeviceVerify UART image |
+| `blooddemo-s3.bin` | ESP32-S3 Touch-LCD-1.85C V2 | Blood demo / Ichor Skimmer / Crimson Synth, silent by default |
+
+ESP32-S3 DeviceVerify and the dual-device screenshot set are still pending.
 
 ## Packages
 
