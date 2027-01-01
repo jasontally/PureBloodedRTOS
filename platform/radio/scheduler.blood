@@ -1,0 +1,208 @@
+/// Generic cooperative time-slicing state machine for a shared radio (or any
+/// single-resource peripheral shared by several protocols). Platform backends
+/// map their protocols to slot indices 0..7 and perform the hardware switch
+/// returned by `step`; this package has no hardware or OS dependency.
+namespace radio
+
+pub const MAX_SLOTS: u8 = 8u8
+pub const NO_SLOT: u8 = 0xFFu8
+
+@derive(Copy, Eq, Show)
+pub enum SliceAction {
+    Idle,
+    Keep { slot: u8 },
+    Switch { from: Option<u8>, to: u8 },
+}
+
+@derive(Copy, Eq, Show)
+pub struct Scheduler {
+    pub wants: u16,
+    pub active: Option<u8>,
+    pub active_since_us: u64,
+    pub quantum_us: u64,
+    pub last_slot: u8,
+    pub switches: u64,
+    pub preemptions: u64,
+}
+
+pub fn scheduler_new(quantum_us: u64) -> Scheduler {
+    Scheduler {
+        wants: 0u16,
+        active: .None,
+        active_since_us: 0u64,
+        quantum_us: quantum_us,
+        last_slot: NO_SLOT,
+        switches: 0u64,
+        preemptions: 0u64,
+    }
+}
+
+fn slot_bit(slot: u8) -> u16 {
+    (1u32 << slot.to_u32()).to_u16()
+}
+
+pub fn scheduler_want(mut s: Scheduler, slot: u8, want: bool) {
+    if slot >= MAX_SLOTS { return }
+    let bit: u16 = slot_bit(slot)
+    if want { s.wants = s.wants | bit } else { s.wants = s.wants & ~bit }
+}
+
+pub fn scheduler_is_wanted(s: Scheduler, slot: u8) -> bool {
+    if slot >= MAX_SLOTS { return false }
+    (s.wants & slot_bit(slot)) != 0u16
+}
+
+pub fn scheduler_request(mut s: Scheduler, slot: u8) {
+    scheduler_want(mut s, slot, true)
+}
+
+pub fn scheduler_release(mut s: Scheduler, slot: u8) {
+    scheduler_want(mut s, slot, false)
+}
+
+fn scheduler_next(s: Scheduler, after: u8) -> Option<u8> {
+    if (s.wants & 0x00FFu16) == 0u16 { return .None }
+    let start: u32 = if after < MAX_SLOTS { after.to_u32() } else { MAX_SLOTS.to_u32() - 1u32 }
+    let i: u32 = 1u32
+    while i <= MAX_SLOTS.to_u32() {
+        let cand: u8 = ((start + i) % MAX_SLOTS.to_u32()).to_u8()
+        if (s.wants & slot_bit(cand)) != 0u16 { return .Some(cand) }
+        i += 1u32
+    }
+    .None
+}
+
+/// Advances the scheduler at `now_us` and returns the slot that may run. A
+/// wanted active slot keeps the resource until `quantum_us` elapses while
+/// another slot is wanted (preemption); then the next wanted slot wins
+/// round-robin. An unwanted active slot switches immediately to the next
+/// wanted slot, or releases to Idle. `quantum_us == 0` disables preemption.
+pub fn scheduler_step(mut s: Scheduler, now_us: u64) -> SliceAction {
+    match s.active {
+        .Some(slot) => {
+            if !scheduler_is_wanted(s, slot) {
+                match scheduler_next(s, slot) {
+                    .Some(next) => {
+                        s.active = .Some(next)
+                        s.active_since_us = now_us
+                        s.last_slot = next
+                        s.switches += 1u64
+                        .Switch { from: .Some(slot), to: next }
+                    },
+                    .None => {
+                        s.active = .None
+                        .Idle
+                    },
+                }
+            } else {
+                let elapsed: u64 = if now_us >= s.active_since_us { now_us - s.active_since_us } else { 0u64 }
+                let expired: bool = s.quantum_us > 0u64 && elapsed >= s.quantum_us
+                let other: bool = ((s.wants & 0x00FFu16) & ~slot_bit(slot)) != 0u16
+                if expired && other {
+                    match scheduler_next(s, slot) {
+                        .Some(next) => {
+                            s.active = .Some(next)
+                            s.active_since_us = now_us
+                            s.last_slot = next
+                            s.switches += 1u64
+                            s.preemptions += 1u64
+                            .Switch { from: .Some(slot), to: next }
+                        },
+                        .None => .Keep { slot: slot },
+                    }
+                } else {
+                    .Keep { slot: slot }
+                }
+            }
+        },
+        .None => {
+            match scheduler_next(s, s.last_slot) {
+                .Some(next) => {
+                    s.active = .Some(next)
+                    s.active_since_us = now_us
+                    s.last_slot = next
+                    s.switches += 1u64
+                    .Switch { from: .None, to: next }
+                },
+                .None => .Idle,
+            }
+        },
+    }
+}
+
+test "radio scheduler grants, keeps, preempts round-robin, and releases" {
+    let s = scheduler_new(1000u64)
+    assert s.wants == 0u16 && s.active is .None
+    assert scheduler_step(mut s, 0u64) is .Idle
+    scheduler_request(mut s, 0u8)
+    scheduler_request(mut s, 1u8)
+    scheduler_request(mut s, 2u8)
+    assert scheduler_is_wanted(s, 0u8) && scheduler_is_wanted(s, 2u8)
+    match scheduler_step(mut s, 0u64) {
+        .Switch { from, to } => { assert from is .None && to == 0u8 },
+        _ => assert false,
+    }
+    assert s.switches == 1u64 && s.preemptions == 0u64
+    match scheduler_step(mut s, 500u64) {
+        .Keep { slot } => assert slot == 0u8,
+        _ => assert false,
+    }
+    match scheduler_step(mut s, 1000u64) {
+        .Switch { from, to } => { assert from == .Some(0u8) && to == 1u8 },
+        _ => assert false,
+    }
+    assert s.preemptions == 1u64 && s.switches == 2u64
+    match scheduler_step(mut s, 2000u64) {
+        .Switch { to, .. } => assert to == 2u8,
+        _ => assert false,
+    }
+    match scheduler_step(mut s, 3000u64) {
+        .Switch { to, .. } => assert to == 0u8,
+        _ => assert false,
+    }
+    scheduler_release(mut s, 0u8)
+    match scheduler_step(mut s, 3001u64) {
+        .Switch { from, to } => { assert from == .Some(0u8) && to == 1u8 },
+        _ => assert false,
+    }
+    assert s.preemptions == 3u64
+    scheduler_release(mut s, 1u8)
+    scheduler_release(mut s, 2u8)
+    assert scheduler_step(mut s, 4000u64) is .Idle
+    assert s.active is .None
+    assert scheduler_step(mut s, 5000u64) is .Idle
+    scheduler_request(mut s, 2u8)
+    match scheduler_step(mut s, 6000u64) {
+        .Switch { from, to } => { assert from is .None && to == 2u8 },
+        _ => assert false,
+    }
+}
+
+test "radio scheduler ignores invalid slots and zero quantum disables preemption" {
+    let s = scheduler_new(0u64)
+    scheduler_request(mut s, 8u8)
+    assert s.wants == 0u16
+    scheduler_request(mut s, 3u8)
+    scheduler_request(mut s, 4u8)
+    match scheduler_step(mut s, 0u64) {
+        .Switch { to, .. } => assert to == 3u8,
+        _ => assert false,
+    }
+    match scheduler_step(mut s, 10_000_000u64) {
+        .Keep { slot } => assert slot == 3u8,
+        _ => assert false,
+    }
+    assert s.preemptions == 0u64
+    // Clock going backwards never preempts.
+    let s2 = scheduler_new(100u64)
+    scheduler_request(mut s2, 1u8)
+    scheduler_request(mut s2, 2u8)
+    match scheduler_step(mut s2, 1000u64) {
+        .Switch { to, .. } => assert to == 1u8,
+        _ => assert false,
+    }
+    match scheduler_step(mut s2, 500u64) {
+        .Keep { slot } => assert slot == 1u8,
+        _ => assert false,
+    }
+}

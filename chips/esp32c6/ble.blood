@@ -178,6 +178,18 @@ priv fn c6_ble_wait_event(reg: u64, max_polls: u64) -> bool needs { soc.Mmio } {
     false
 }
 
+/// Runtime BLE TX output level (BTMAC+0x50C[4:0], measured valid 0x00..0x0F).
+pub fn c6_ble_set_tx_power(power: u32) -> bool needs { soc.Mmio } {
+    if power > 0x0Fu32 { return false }
+    soc.reg_write32(C6_BT_MAC_TX_POWER, power)
+    soc.reg_fence()
+    true
+}
+
+pub fn c6_ble_get_tx_power() -> u32 needs { soc.Mmio } {
+    soc.reg_read32(C6_BT_MAC_TX_POWER) & 0x0Fu32
+}
+
 /// Transmits the PDU buffer already written at the TX buffer address on `chan`
 /// (Section 6.6 run(0x000, ...)): set channel and whitening, clear events,
 /// start transmit, wait for End, then disable and wait for Disabled. Matches

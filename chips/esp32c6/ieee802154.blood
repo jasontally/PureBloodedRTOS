@@ -321,6 +321,18 @@ pub fn c6_zb_radio_init(pan_id: u16, short_addr: u16, ext_addr: [u8; 8], channel
     true
 }
 
+/// Runtime 802.15.4 TX power index (0..31) written to MAC TX_POWER.
+pub fn c6_zb_set_tx_power_index(index: u8) -> bool needs { soc.Mmio } {
+    if index > 31u8 { return false }
+    soc.reg_write32(C6_ZB_TX_POWER_REG, index.to_u32())
+    soc.reg_fence()
+    true
+}
+
+pub fn c6_zb_get_tx_power_index() -> u8 needs { soc.Mmio } {
+    (soc.reg_read32(C6_ZB_TX_POWER_REG) & 0x1Fu32).to_u8()
+}
+
 /// Starts one transmit. Broadcast PSDU completes on TX_DONE; a frame with
 /// FCF ACK-request waits for ACK_RX_DONE (hardware auto-ACK) within max_polls.
 /// Returns false on TX_ABORT, missing ACK, or timeout.

@@ -60,6 +60,52 @@ pub fn c6_rom_chan14_mic_cfg(
     c6_rom_phy_set_most_tpw(v, channel, cal, param_f7, param_123, param_8, pp_7, phy_18e, phy_190, phy_192, phy_194, param_d0, delay_us)
 }
 
+/// Result of runtime Wi-Fi TX power application: updated PHY image plus the
+/// generated gain-table first entry and whether the ROM gain programming ran.
+@derive(Eq)
+pub struct WifiTxPowerResult {
+    pub state: PhyParam,
+    pub ran: bool,
+    pub pp6: u8,
+    pub out1_0: i8,
+    pub out3_0: u16,
+}
+
+/// Runtime Wi-Fi TX power in dBm (1..21): sets PHY+6 to `power_dbm * 4`
+/// (quarter-dBm units) and regenerates/writes the Wi-Fi TX gain table via
+/// `wifi_set_tx_gain` for `channel`, updating the explicit PHY image so later
+/// channel switches keep the limit.
+pub fn c6_phy_set_wifi_tx_power(st: PhyParam, channel: u32, power_dbm: u8,
+        delay_us: fn(u32) -> ()) -> Option<WifiTxPowerResult> needs { soc.Mmio } {
+    if power_dbm < 1u8 || power_dbm > 21u8 { return .None }
+    let pp6: u8 = power_dbm * 4u8
+    let cal: [i8; 3] = [
+        c6_phy_param_get8(st, 0xF1u64).to_i8(),
+        c6_phy_param_get8(st, 0xF2u64).to_i8(),
+        c6_phy_param_get8(st, 0xF3u64).to_i8(),
+    ]
+    let r = c6_rom_phy_set_most_tpw(pp6, channel, cal,
+        c6_phy_param_get8(st, 0xF7u64).to_i8(),
+        c6_phy_param_get8(st, 0x123u64),
+        c6_phy_param_get8(st, 0x08u64),
+        c6_phy_param_get8(st, 0x07u64),
+        c6_phy_param_get16(st, 0x18Eu64),
+        c6_phy_param_get16(st, 0x190u64),
+        c6_phy_param_get16(st, 0x192u64),
+        c6_phy_param_get16(st, 0x194u64),
+        c6_phy_param_get16(st, 0xD0u64),
+        delay_us)
+    let next_bytes: [u8; 424] = st.bytes
+    next_bytes[0x06u64] = pp6
+    .Some(WifiTxPowerResult {
+        state: PhyParam { bytes: next_bytes },
+        ran: r.ran,
+        pp6: pp6,
+        out1_0: r.tables.out1[0u64],
+        out3_0: r.tables.out3[0u64],
+    })
+}
+
 @derive(Copy)
 priv struct MostTpwMockState {
     mic: u32,

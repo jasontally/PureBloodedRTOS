@@ -1,0 +1,200 @@
+/// ESP32-C6 shared-radio coexistence backend: maps the generic
+/// `radio.Scheduler` slots to Wi-Fi, BLE, and IEEE 802.15.4 hardware switching
+/// and holds explicit runtime TX-power settings for each radio.
+namespace esp32c6
+
+@derive(Copy, Eq, Show)
+pub enum RadioOwner { Wifi, Ble, Ieee802154 }
+
+pub const C6_RADIO_SLOT_WIFI: u8 = 0u8
+pub const C6_RADIO_SLOT_BLE: u8 = 1u8
+pub const C6_RADIO_SLOT_ZB: u8 = 2u8
+
+pub fn c6_radio_slot(owner: RadioOwner) -> u8 {
+    match owner {
+        .Wifi => C6_RADIO_SLOT_WIFI,
+        .Ble => C6_RADIO_SLOT_BLE,
+        .Ieee802154 => C6_RADIO_SLOT_ZB,
+    }
+}
+
+pub fn c6_radio_owner_from_slot(slot: u8) -> Option<RadioOwner> {
+    match slot {
+        C6_RADIO_SLOT_WIFI => .Some(.Wifi),
+        C6_RADIO_SLOT_BLE => .Some(.Ble),
+        C6_RADIO_SLOT_ZB => .Some(.Ieee802154),
+        _ => .None,
+    }
+}
+
+/// Shared radio owner state: generic schedule plus the hardware radio that
+/// currently owns the PHY/BB and the configured TX power per radio.
+@derive(Eq, Show)
+pub struct C6RadioCoex {
+    pub sched: radio.Scheduler,
+    pub hw_owner: Option<RadioOwner>,
+    pub ble_tx_level: u8,
+    pub zb_tx_index: u8,
+    pub hw_switches: u64,
+    pub hw_failures: u64,
+    pub hw_stops: u64,
+}
+
+pub fn c6_coex_new(quantum_us: u64) -> C6RadioCoex {
+    C6RadioCoex {
+        sched: radio.scheduler_new(quantum_us),
+        hw_owner: .None,
+        ble_tx_level: 0x0Du8,
+        zb_tx_index: 0x0Fu8,
+        hw_switches: 0u64,
+        hw_failures: 0u64,
+        hw_stops: 0u64,
+    }
+}
+
+pub fn c6_coex_request(mut c: C6RadioCoex, owner: RadioOwner) {
+    radio.scheduler_request(mut c.sched, c6_radio_slot(owner))
+}
+
+pub fn c6_coex_release(mut c: C6RadioCoex, owner: RadioOwner) {
+    radio.scheduler_release(mut c.sched, c6_radio_slot(owner))
+}
+
+pub fn c6_coex_release_all(mut c: C6RadioCoex) {
+    radio.scheduler_release(mut c.sched, C6_RADIO_SLOT_WIFI)
+    radio.scheduler_release(mut c.sched, C6_RADIO_SLOT_BLE)
+    radio.scheduler_release(mut c.sched, C6_RADIO_SLOT_ZB)
+}
+
+/// Stops the selected radio's MAC/RX so another radio can take the PHY/BB.
+pub fn c6_radio_stop(owner: RadioOwner) needs { soc.Mmio } {
+    match owner {
+        .Wifi => {
+            c6_wifi_rx_stop()
+            c6_wifi_mac_reset()
+        },
+        .Ble => {
+            c6_bt_reset_baseband()
+            c6_bt_reset_mac()
+        },
+        .Ieee802154 => {
+            soc.reg_write32(C6_ZB_CMD_REG, C6_ZB_CMD_STOP)
+            c6_zb_mac_reset()
+        },
+    }
+    soc.reg_fence()
+}
+
+/// Prepares shared modem clocks/PHY and the selected protocol's baseband,
+/// applying the stored runtime TX-power setting for BLE/802.15.4. Wi-Fi TX
+/// power is applied by `c6_phy_set_wifi_tx_power` and carried in PhyParam.
+pub fn c6_radio_enter(owner: RadioOwner, ble_tx_level: u8, zb_tx_index: u8) -> bool needs { soc.Mmio } {
+    c6_modem_phy_enable()
+    c6_bt_modem_clock_enable()
+    match owner {
+        .Wifi => {
+            c6_phy_wifi_enable_set(true)
+            true
+        },
+        .Ble => {
+            c6_bt_reset_baseband()
+            c6_bt_reset_mac()
+            c6_bt_bb_v2_init()
+            let _ = c6_ble_set_tx_power(ble_tx_level.to_u32())
+            true
+        },
+        .Ieee802154 => {
+            c6_phy_wifi_enable_set(true)
+            c6_zb_modem_clock_enable()
+            c6_zb_mac_reset()
+            c6_bt_bb_v2_init()
+            let _ = c6_zb_set_tx_power_index(zb_tx_index)
+            true
+        },
+    }
+}
+
+/// Advances the generic scheduler and performs the hardware radio switch when
+/// ownership changes. Returns the scheduler action; `c.hw_owner` reflects the
+/// radio actually selected (None after a switch failure or idle stop).
+pub fn c6_coex_step(mut c: C6RadioCoex, now_us: u64) -> radio.SliceAction needs { soc.Mmio } {
+    let action = radio.scheduler_step(mut c.sched, now_us)
+    match action {
+        .Switch { from, to } => {
+            match c.hw_owner {
+                .Some(old) => {
+                    c6_radio_stop(old)
+                    c.hw_stops += 1u64
+                    c.hw_owner = .None
+                },
+                .None => (),
+            }
+            match c6_radio_owner_from_slot(to) {
+                .Some(owner) => {
+                    if c6_radio_enter(owner, c.ble_tx_level, c.zb_tx_index) {
+                        c.hw_owner = .Some(owner)
+                        c.hw_switches += 1u64
+                    } else {
+                        c.hw_failures += 1u64
+                        c.hw_owner = .None
+                    }
+                },
+                .None => { c.hw_failures += 1u64 },
+            }
+            action
+        },
+        .Idle => {
+            match c.hw_owner {
+                .Some(old) => {
+                    c6_radio_stop(old)
+                    c.hw_stops += 1u64
+                    c.hw_owner = .None
+                },
+                .None => (),
+            }
+            action
+        },
+        .Keep { .. } => action,
+    }
+}
+
+/// Runtime Wi-Fi TX power in dBm (1..21, validated by
+/// `c6_phy_set_wifi_tx_power`): applies the PHY gain-table update for
+/// `channel` now and stores the value for subsequent scheduling.
+pub fn c6_coex_set_wifi_tx_power(mut c: C6RadioCoex, st: PhyParam, channel: u32,
+        power_dbm: u8, delay_us: fn(u32) -> ()) -> Option<WifiTxPowerResult> needs { soc.Mmio } {
+    c6_phy_set_wifi_tx_power(st, channel, power_dbm, delay_us)
+}
+
+/// Runtime BLE TX output level (0..15).
+pub fn c6_coex_set_ble_tx_power(mut c: C6RadioCoex, level: u8) -> bool needs { soc.Mmio } {
+    if !c6_ble_set_tx_power(level.to_u32()) { return false }
+    c.ble_tx_level = level
+    true
+}
+
+/// Runtime 802.15.4 TX power index (0..31).
+pub fn c6_coex_set_zb_tx_power(mut c: C6RadioCoex, index: u8) -> bool needs { soc.Mmio } {
+    if !c6_zb_set_tx_power_index(index) { return false }
+    c.zb_tx_index = index
+    true
+}
+
+test "C6 radio owner slots and coex defaults" {
+    assert c6_radio_slot(.Wifi) == 0u8
+    assert c6_radio_slot(.Ble) == 1u8
+    assert c6_radio_slot(.Ieee802154) == 2u8
+    assert c6_radio_owner_from_slot(0u8) == .Some(.Wifi)
+    assert c6_radio_owner_from_slot(1u8) == .Some(.Ble)
+    assert c6_radio_owner_from_slot(2u8) == .Some(.Ieee802154)
+    assert c6_radio_owner_from_slot(3u8) is .None
+    let c = c6_coex_new(5000u64)
+    assert c.ble_tx_level == 0x0Du8 && c.zb_tx_index == 0x0Fu8
+    assert c.hw_owner is .None && c.hw_switches == 0u64 && c.hw_failures == 0u64
+    c6_coex_request(mut c, .Wifi)
+    c6_coex_request(mut c, .Ble)
+    assert radio.scheduler_is_wanted(c.sched, 0u8) && radio.scheduler_is_wanted(c.sched, 1u8)
+    assert !radio.scheduler_is_wanted(c.sched, 2u8)
+    c6_coex_release_all(mut c)
+    assert c.sched.wants == 0u16
+}
