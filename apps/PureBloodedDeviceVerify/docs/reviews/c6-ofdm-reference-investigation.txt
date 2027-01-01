@@ -58,3 +58,38 @@ Conclusion: the C6 OFDM TX failure is not specific to ESP-IDF 6.1.1. Both
 Next checks: compare PHY TX rate/gain configuration with a known-good C6
 board/calibration, inspect whether the board/PHY requires OFDM-specific power
 calibration, or validate the same raw-OFDM app on another C6 device.
+
+Follow-up 2027-01-01: stock ESP-IDF OFDM with the correct PLCP1 rate and
+pure-Blood direct OFDM rate test.
+
+1. ESP-IDF API correction: `esp_wifi_config_80211_tx_rate` returned ESP_FAIL
+   when called after esp_wifi_init and before esp_wifi_start (contrary to the
+   header note) and returned ESP_OK after start but raw TX still wrote PLCP1
+   rate 0. The newer `esp_wifi_config_80211_tx(ifx, &config)` with
+   `phymode=WIFI_PHY_MODE_11G, rate=WIFI_PHY_RATE_6M` after start returned
+   ESP_OK and the raw TX registers showed the OFDM rate:
+     RAW 6M tx=0 d6c=00630488 1488=2000b02b 14ac=14140014 14bc=004002c4
+   (PLCP1 len=43, rate=0x0B; bit29=1). In the same run the 1M config produced
+   four probe frames on air (S3 sniffer: rate=0), while the 6M config produced
+   zero on-air frames even though every esp_wifi_80211_tx call returned ESP_OK
+   and the TX registers held the OFDM rate.
+
+2. Pure-Blood direct OFDM test (temporary, reverted): mapped IEEE 500 kbps rate
+   bytes 6/9/12/18/24/36/48/54 Mbps to PLCP1 rate indices
+   0x0B/0x0F/0x0A/0x0E/0x09/0x0D/0x08/0x0C; sent 4 CCK + 8 OFDM probe requests
+   from DeviceVerify UART `D`. TX_DONE set for all 12 (sent=12), S3 sniffer on
+   channel 1 captured the 4 CCK probes at rates 0..3 and zero OFDM probes.
+   Writing PLCP2=0x00400004 (libpp legacy PLCP2 bits22/bit2) and
+   TX_PWR=0x14141414 did not make OFDM frames appear. Adding PLCP0 bits21/22
+   (0x00600000) on top of the existing start bits caused TX_DONE timeout for
+   all rates, so that was reverted. All experimental changes were reverted;
+   release images were re-flashed and re-validated (C6 thread_attach=1;
+   S3 silent=1).
+
+Conclusion: on this ESP32-C6 board both stock ESP-IDF (with PLCP1 rate
+verified as 6M) and the pure-Blood TX path set the MAC OFDM rate and report
+TX_DONE, yet no OFDM frame appears on air, while CCK frames from the same
+paths are captured. The next required step is a second ESP32-C6 board (or a
+known-good C6 OFDM capture/reference) to separate a board/PHY calibration
+defect from a common driver configuration gap. No unverified OFDM code is
+committed.
