@@ -25,3 +25,19 @@ associated to an AP that excludes 11b rates / requires OFDM (ESP-IDF issue
 19164 reports C6 STA 11b frames despite esp_wifi_config_11b_rate, and OFDM
 traffic to an AP with a 12 Mbps minimum rate). Pure-Blood raw TX remains CCK
 only (1/2/5.5/11 Mbps validated); no unverified OFDM code was committed.
+
+Follow-up tests (2027-01-01):
+- S3 SoftAP normal (11B|11G|11N), C6 ESP-IDF STA normal traffic: connected,
+  S3 AP capture saw 150 data frames at rate=6 (5.5 Mbps short-preamble CCK)
+  and 17 management/data frames at rate=0. Rate control stayed on CCK.
+- C6 ESP-IDF STA with esp_wifi_config_11b_rate(WIFI_IF_STA, true): auth
+  attempt timed out (init -> auth -> init); S3 AP promiscuous capture saw
+  zero C6 frames, including no OFDM authentication frame.
+- S3 SoftAP with esp_wifi_config_11b_rate(WIFI_IF_AP, true): ignores the C6
+  station's 1 Mbps probe, so it cannot serve as an OFDM-only AP for a C6 STA
+  that still probes at 1 Mbps.
+
+This points to missing OFDM TX emission in the C6 PHY/driver path (same on
+pure-Blood), not the 802.11 rate selector or MAC descriptor format. Next
+experiment: repeat the raw/normal C6 OFDM test under an older ESP-IDF release
+(e.g. 5.x) to separate IDF 6.1.1 PHY/driver regression from hardware/calibration.
