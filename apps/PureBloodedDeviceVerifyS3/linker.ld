@@ -1,7 +1,7 @@
 /* ESP32-S3 DeviceVerify flash-XIP linker layout without the demo's reserved
    framebuffer and DMA window. IRAM vectors/startup alias DRAM 0x3FC88000..
    0x3FC8C000; a 16 KiB I2S DMA window sits at 0x3FC8C000, rodata/data/bss
-   follow at 0x3FC90000, with a 24 KiB main stack
+   follow at 0x3FC90000, with a 64 KiB main stack
    reserve at the top and task stacks from the static heap. */
 OUTPUT_ARCH(xtensa)
 ENTRY(_start)
@@ -25,7 +25,7 @@ SECTIONS {
   __data_load = LOADADDR(.data);
   .bss (NOLOAD) : ALIGN(8) { __bss_start = .; *(.sbss .sbss.*) *(.bss .bss.*) *(COMMON) . = ALIGN(16); __bss_end = .; } > DRAM
   . = ALIGN(16);
-  PROVIDE(__stack_size = 24K); __stack_top = ORIGIN(DRAM) + LENGTH(DRAM);
+  PROVIDE(__stack_size = 64K); __stack_top = ORIGIN(DRAM) + LENGTH(DRAM);
   __blood_heap_start = .; __blood_heap_end = __stack_top - __stack_size;
   ASSERT(_iram_end <= ORIGIN(IRAM) + LENGTH(IRAM), "IRAM overflow")
   ASSERT(__bss_end <= __stack_top - __stack_size, "stack overlaps .bss")

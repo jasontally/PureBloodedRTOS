@@ -1031,3 +1031,20 @@ test "MP3 sweep decodes to 46080 PCM samples matching reference minimp3 output" 
     }
     assert sum > 79_600_000i64 && sum < 79_700_000i64
 }
+
+test "MP3 sweep decodes into caller-provided u32 words and rejects undersized output" {
+    let words = std.Vec.filled<u32>(46080u64, 0u32)
+    let view = words.view_of_mut()
+    let n = match audio.decode_mp3_to_pcm_u32(sweep_mp3(), mut view) {
+        Option.Some(v) => v,
+        Option.None => { assert false; return },
+    }
+    assert n == 46080u64
+    assert words[1650u64].to_u16().to_i16() == 1i16
+    let s2300: i16 = words[2300u64].to_u16().to_i16()
+    assert s2300 > 1617i16 && s2300 < 1625i16
+    let s40000: i16 = words[40000u64].to_u16().to_i16()
+    assert s40000 > -3044i16 && s40000 < -3036i16
+    let small: [u32; 10] = [0u32; 10]
+    assert audio.decode_mp3_to_pcm_u32(sweep_mp3(), mut small[0..10u64]) is .None
+}

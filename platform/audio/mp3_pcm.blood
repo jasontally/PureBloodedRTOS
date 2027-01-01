@@ -509,20 +509,18 @@ priv fn finish_channel(mut grbuf: [f32], mut overlap: [f32], gr: Mp3Granule) {
     change_sign(mut grbuf)
 }
 
-/// Decodes a complete MPEG-1 Layer III stream (all frames from ID3v2 end to
-/// EOF or an ID3v1 "TAG" trailer) to interleaved signed 16-bit PCM at the
-/// stream's sample rate. A truncated trailing frame or trailing non-frame
-/// bytes are dropped (matching minimp3); returns None on an unsupported frame
-/// header inside the stream, a missing main-data reservoir reference, or an
-/// empty stream.
-pub fn decode_mp3_to_pcm(data: [u8]) -> Option<Vec<i16>> {
+/// Shared MP3 frame decoder. When `word_mode` is false, appends interleaved
+/// signed 16-bit samples to `samples_out`; when true, writes each sample as a
+/// zero-extended u32 word into `words_out` (checked against its length) so a
+/// PSRAM-backed caller can supply the destination. Returns the sample count.
+priv fn decode_mp3_to_pcm_core(data: [u8], word_mode: bool, mut samples_out: Vec<i16>, mut words_out: [u32]) -> Option<u64> {
     let start: u64 = id3v2_offset(data) ?? return .None
-    let out = std.Vec.with_capacity<i16>(46080u64)
     let qmf: [f32; 960] = [0.0; 960]
     let ov0: [f32; 288] = [0.0; 288]
     let ov1: [f32; 288] = [0.0; 288]
     let reserv: [u8; 511] = [0u8; 511]
     let reserv_len: u64 = 0u64
+    let written: u64 = 0u64
     let off: u64 = start
     while off < data.len() {
         if data.len() - off >= 128u64 && data[off] == 'T' && data[off + 1u64] == 'A' && data[off + 2u64] == 'G' {
@@ -606,7 +604,16 @@ pub fn decode_mp3_to_pcm(data: [u8]) -> Option<Vec<i16>> {
         }
         let total: u64 = 1152u64 * nch.to_u64()
         i = 0u64
-        while i < total { out.push(frame_pcm[i]); i += 1u64 }
+        while i < total {
+            if word_mode {
+                if written >= words_out.len() { return .None }
+                words_out[written] = frame_pcm[i].to_u16().to_u32()
+            } else {
+                samples_out.push(frame_pcm[i])
+            }
+            written += 1u64
+            i += 1u64
+        }
         let pos_bytes: u64 = (bs_pos + 7u64) / 8u64
         if pos_bytes > md_len { return .None }
         let remains: u64 = md_len - pos_bytes
@@ -618,5 +625,28 @@ pub fn decode_mp3_to_pcm(data: [u8]) -> Option<Vec<i16>> {
         off += flen
     }
     if off == start { return .None }
+    .Some(written)
+}
+
+/// Decodes a complete MPEG-1 Layer III stream (all frames from ID3v2 end to
+/// EOF or an ID3v1 "TAG" trailer) to interleaved signed 16-bit PCM at the
+/// stream's sample rate. A truncated trailing frame or trailing non-frame
+/// bytes are dropped (matching minimp3); returns None on an unsupported frame
+/// header inside the stream, a missing main-data reservoir reference, or an
+/// empty stream.
+pub fn decode_mp3_to_pcm(data: [u8]) -> Option<Vec<i16>> {
+    let out = std.Vec.with_capacity<i16>(46080u64)
+    let dummy: [u32; 1] = [0u32; 1]
+    let _ = decode_mp3_to_pcm_core(data, false, mut out, mut dummy[0..0u64]) ?? return .None
     .Some(out)
+}
+
+/// Decodes the stream into caller-provided u32 words, one zero-extended signed
+/// 16-bit sample per word (for example a PSRAM-backed slice). Returns the
+/// number of samples written, or None when the stream is invalid or `out` is
+/// too small; after None, the contents of `out` are undefined (a failing frame
+/// may have left partial output). Convert back with `word.to_u16().to_i16()`.
+pub fn decode_mp3_to_pcm_u32(data: [u8], mut out: [u32]) -> Option<u64> {
+    let dummy = std.Vec.with_capacity<i16>(0u64)
+    decode_mp3_to_pcm_core(data, true, mut dummy, mut out)
 }

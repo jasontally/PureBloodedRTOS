@@ -6,6 +6,12 @@ namespace purebloodeddeviceverifys3
 
 const DISPLAY_BATCH_ROWS: u32 = 2u32
 
+/// PSRAM-backed decoded MP3 sweep: 46,080 samples, one zero-extended i16 per
+/// u32 word (184,320 bytes) at the start of the 8 MiB mapped PSRAM window.
+priv const PSRAM_PCM_BASE: u64 = esp32s3.PSRAM_VADDR_BASE
+priv const PSRAM_PCM_SAMPLES: u64 = 46080u64
+priv const PSRAM_PCM_BYTES: u64 = PSRAM_PCM_SAMPLES * 4u64
+
 priv fn put(s: str) needs { soc.Mmio } {
     esp32s3.usb_serial_jtag_write_bytes(s)
 }
@@ -123,52 +129,64 @@ priv fn capture_and_measure(mut samples: [i16]) -> purebloodeddeviceverify.MicMe
     }
 }
 
-/// Tone test for S3: plays a 100 Hz..16 kHz log-spaced sine sweep (48
-/// chunks x 510 stereo frames, 48 kHz) at volume 50 with the amplifier on and
-/// always restores mute + volume 0 + amplifier off. The S3 target's fixed
-/// 32 KiB static Blood heap cannot hold the ~30 KiB stack needed by
-/// `audio.decode_mp3_to_pcm`, so the S3 sweep is synthesized directly; the
-/// embedded MP3 sweep remains available to the C6 image and to a future S3
-/// runtime with a larger heap/PSRAM-backed decoder stack.
-priv fn sweep_freqs() -> [u32; 48] {
-    [100u32, 111u32, 124u32, 138u32, 154u32, 172u32, 191u32, 213u32, 237u32, 264u32, 294u32, 328u32, 365u32, 407u32, 453u32, 505u32, 563u32, 627u32, 698u32, 778u32, 867u32, 966u32, 1076u32, 1198u32, 1335u32, 1487u32, 1657u32, 1846u32, 2056u32, 2291u32, 2552u32, 2843u32, 3167u32, 3528u32, 3931u32, 4379u32, 4878u32, 5434u32, 6054u32, 6745u32, 7514u32, 8370u32, 9325u32, 10388u32, 11573u32, 12892u32, 14362u32, 16000u32]
+/// Decodes the embedded MP3 sweep into PSRAM-backed u32 words before the RTOS
+/// starts (so the decoder runs on the 64 KiB main stack rather than a task
+/// stack from the fixed 32 KiB Xtensa heap). Returns the sample count, or 0.
+priv fn decode_boot_mp3() -> u64 {
+    let map = std.mem.MemoryMap.empty()
+    if !std.mem.MemoryMap.add(mut map, PSRAM_PCM_BASE, PSRAM_PCM_BYTES) { return 0u64 }
+    provide { std.mem.AddressedMemory.Regions(move map), runtime.Memory.Live } {
+        match runtime.Memory.open(PSRAM_PCM_BASE, PSRAM_PCM_BYTES, 64u64) {
+            Option.Some(mem) => {
+                let words = mem.u32_slice()
+                match audio.decode_mp3_to_pcm_u32(purebloodeddeviceverify.SWEEP_MP3[0..purebloodeddeviceverify.SWEEP_MP3_LEN], mut words) {
+                    Option.Some(n) => n,
+                    Option.None => 0u64,
+                }
+            },
+            Option.None => 0u64,
+        }
+    }
 }
 
-priv fn run_tone() -> (bool, bool) needs { bsp.Audio, drivers.I2c, drivers.I2s, runtime.Time } {
+/// Tone test for S3: plays the PSRAM-backed PCM decoded from the embedded
+/// 100 Hz..16 kHz 48 kHz MP3 sweep through ES8311 at volume 50 with the
+/// amplifier on, always restoring mute + volume 0 + amplifier off.
+priv fn run_tone(pcm_samples: u64) -> (bool, bool) needs { bsp.Audio, drivers.I2c, drivers.I2s, runtime.Time } {
     let samples: [i16; 1020] = [0i16; 1020]
-    let table: [i16; 64] = [
-        0i16, 1176i16, 2341i16, 3483i16, 4592i16, 5657i16, 6667i16, 7613i16,
-        8485i16, 9276i16, 9978i16, 10583i16, 11087i16, 11483i16, 11769i16, 11942i16,
-        12000i16, 11942i16, 11769i16, 11483i16, 11087i16, 10583i16, 9978i16, 9276i16,
-        8485i16, 7613i16, 6667i16, 5657i16, 4592i16, 3483i16, 2341i16, 1176i16,
-        0i16, -1176i16, -2341i16, -3483i16, -4592i16, -5657i16, -6667i16, -7613i16,
-        -8485i16, -9276i16, -9978i16, -10583i16, -11087i16, -11483i16, -11769i16, -11942i16,
-        -12000i16, -11942i16, -11769i16, -11483i16, -11087i16, -10583i16, -9978i16, -9276i16,
-        -8485i16, -7613i16, -6667i16, -5657i16, -4592i16, -3483i16, -2341i16, -1176i16,
-    ]
-    let freqs = sweep_freqs()
     let ok: bool = false
-    let unmuted = set_mute(false)
-    let volume = set_volume(50u32)
-    let amp_ok = if unmuted && volume { amp(true) } else { false }
-    ok = amp_ok
-    if amp_ok {
-        runtime.delay_ms(150u64)
-        let phase: u32 = 0u32
-        let ci: u64 = 0u64
-        while ci < 48u64 && ok {
-            // 64-entry table: increment = freq * 64 / 48000 in Q16.
-            let inc: u32 = (freqs[ci].to_u64() * 64u64 * 65536u64 / 48000u64).to_u32()
-            let f: u64 = 0u64
-            while f < 510u64 {
-                phase = (phase + inc) & 0x003F_FFFFu32
-                let v: i16 = table[((phase >> 16u32) & 63u32).to_u64()]
-                samples[f * 2u64] = v
-                samples[f * 2u64 + 1u64] = v
-                f += 1u64
+    if pcm_samples > 0u64 && pcm_samples <= PSRAM_PCM_SAMPLES {
+        let map = std.mem.MemoryMap.empty()
+        if std.mem.MemoryMap.add(mut map, PSRAM_PCM_BASE, PSRAM_PCM_BYTES) {
+            ok = provide { std.mem.AddressedMemory.Regions(move map), runtime.Memory.Live } {
+                match runtime.Memory.open(PSRAM_PCM_BASE, PSRAM_PCM_BYTES, 64u64) {
+                    Option.Some(mem) => {
+                        let words = mem.u32_slice()
+                        let unmuted = set_mute(false)
+                        let volume = set_volume(50u32)
+                        let amp_ok = if unmuted && volume { amp(true) } else { false }
+                        let played: bool = amp_ok
+                        if amp_ok {
+                            runtime.delay_ms(150u64)
+                            let pos: u64 = 0u64
+                            while pos < pcm_samples && played {
+                                let n = if pcm_samples - pos > 510u64 { 510u64 } else { pcm_samples - pos }
+                                let f: u64 = 0u64
+                                while f < n {
+                                    let v: i16 = words[pos + f].to_u16().to_i16()
+                                    samples[f * 2u64] = v
+                                    samples[f * 2u64 + 1u64] = v
+                                    f += 1u64
+                                }
+                                if !play_chunk(samples) { played = false }
+                                pos += n
+                            }
+                        }
+                        played
+                    },
+                    Option.None => false,
+                }
             }
-            if !play_chunk(samples) { ok = false }
-            ci += 1u64
         }
     }
     let amp_off = amp(false)
@@ -177,7 +195,7 @@ priv fn run_tone() -> (bool, bool) needs { bsp.Audio, drivers.I2c, drivers.I2s, 
     (ok, amp_off && volume_zero && muted)
 }
 
-priv fn dispatch(s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.VerifyLayout, audio_ok: bool) -> purebloodeddeviceverify.State needs { bsp.Audio, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio } {
+priv fn dispatch(s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.VerifyLayout, audio_ok: bool, pcm_samples: u64) -> purebloodeddeviceverify.State needs { bsp.Audio, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio } {
     let action = s.pending
     let out = purebloodeddeviceverify.clear_action(s)
     match action {
@@ -200,9 +218,9 @@ priv fn dispatch(s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.Ve
         }
         .Tone => {
             let tone_ok: bool = false
-            let restored: bool = true
-            if audio_ok {
-                let (o, r) = run_tone()
+            let restored: bool = false
+            if audio_ok && pcm_samples > 0u64 {
+                let (o, r) = run_tone(pcm_samples)
                 tone_ok = o
                 restored = r
             }
@@ -210,7 +228,7 @@ priv fn dispatch(s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.Ve
             put("tone runs="); put_u64(out.tone_runs.to_u64())
             put(" ok="); put(if tone_ok { "1" } else { "0" })
             put(" silent_restored="); put(if restored { "1" } else { "0" })
-            put(" backend="); put(if audio_ok { "s3-es8311" } else { "missing" })
+            put(" source=mp3 backend="); put(if audio_ok { "s3-es8311" } else { "missing" })
             put("\r\n")
         }
         .TouchSim => {
@@ -291,7 +309,7 @@ priv fn dispatch(s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.Ve
     out
 }
 
-priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.VerifyLayout, audio_ok: bool) -> purebloodeddeviceverify.State needs { bsp.Audio, bsp.Display, bsp.Touch, drivers.Adc, drivers.Gpio, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio } {
+priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.VerifyLayout, audio_ok: bool, pcm_samples: u64) -> purebloodeddeviceverify.State needs { bsp.Audio, bsp.Display, bsp.Touch, drivers.Adc, drivers.Gpio, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio } {
     let cmd = purebloodeddeviceverify.parse_uart_command(line, len)
     let st = s
     let t0: u64 = if rx_t0 == 0u64 { runtime.now_ns() } else { rx_t0 }
@@ -373,12 +391,12 @@ priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify
             purebloodeddeviceverify.InputEvent.Up { x: cmd.x, y: cmd.y }
         }
         out = purebloodeddeviceverify.step(out, input, l)
-        out = dispatch(out, l, audio_ok)
+        out = dispatch(out, l, audio_ok, pcm_samples)
     } else {
         out = purebloodeddeviceverify.step(out, purebloodeddeviceverify.InputEvent.Down { x: cmd.x, y: cmd.y }, l)
-        out = dispatch(out, l, audio_ok)
+        out = dispatch(out, l, audio_ok, pcm_samples)
         out = purebloodeddeviceverify.step(out, purebloodeddeviceverify.InputEvent.Up { x: cmd.x, y: cmd.y }, l)
-        out = dispatch(out, l, audio_ok)
+        out = dispatch(out, l, audio_ok, pcm_samples)
     }
     let draw_us: u64 = 0u64
     if out.dirty {
@@ -412,19 +430,22 @@ pub fn main() -> u8 {
         if !esp32s3.usb_serial_jtag_init() { return 1u8 }
         esp32s3.disable_watchdogs()
         if !esp32s3.configure_cpu_clock_240() { return 1u8 }
+        let psram_ready = esp32s3.psram_init_and_map(esp32s3.PSRAM_VADDR_BASE, esp32s3.PSRAM_DEFAULT_PAGES) &&
+            esp32s3.psram_probe_mapped(esp32s3.PSRAM_VADDR_BASE)
+        let pcm_samples: u64 = if psram_ready { decode_boot_mp3() } else { 0u64 }
         purebloodedrtos.init(purebloodedrtos.Config {
             enable_timers: false
             number_of_cores: 2u32
             tick_rate_hz: 1000u32
         })
-        let verify = purebloodedrtos.spawn("verify", 4096u32, 2u32, 0u32, 0i32, verify_task)
+        let verify = purebloodedrtos.spawn("verify", 4096u32, 2u32, pcm_samples.to_u32(), 0i32, verify_task)
         if verify == 0u32 { return 1u8 }
         purebloodedrtos.start(1000u32)
         0u8
     }
 }
 
-priv fn verify_task(_arg: u32) {
+priv fn verify_task(arg: u32) {
     provide {
         esp32s3.Mmio.Live,
         esp32s3.Cpu.Live,
@@ -497,11 +518,12 @@ priv fn verify_task(_arg: u32) {
             },
             Option.None => { put("rtc=0\r\n") },
         }
+        let pcm_samples: u64 = arg.to_u64()
         let l = purebloodeddeviceverify.layout_for(w, h)
         let st = purebloodeddeviceverify.initial()
         let drawn_boot = safe_draw(l, st)
         if !drawn_boot { put("draw failed\r\n") }
-        let psram_ok: bool = esp32s3.psram_init_and_map(esp32s3.PSRAM_VADDR_BASE, esp32s3.PSRAM_DEFAULT_PAGES) &&
+        let psram_ok: bool = esp32s3.psram_has_mapping() &&
             esp32s3.psram_probe_mapped(esp32s3.PSRAM_VADDR_BASE)
         if psram_ok {
             put("psram=1 pages="); put_u64(esp32s3.PSRAM_DEFAULT_PAGES); put("\r\n")
@@ -515,7 +537,8 @@ priv fn verify_task(_arg: u32) {
                 ms.sample_rate == 48000u32 && ms.channels == 1u8,
             Option.None => false,
         }
-        put("mp3="); put(if mp3_ok { "1" } else { "0" }); put("\r\n")
+        put("mp3="); put(if mp3_ok { "1" } else { "0" })
+        put(" pcm="); put_u64(arg.to_u64()); put("\r\n")
         put("silent=1\r\n")
         let tracker = bsp.TouchTracker.new(w.to_i32() - 1i32, h.to_i32() - 1i32)
         let touch_err_logged = false
@@ -540,7 +563,7 @@ priv fn verify_task(_arg: u32) {
                         bsp.TouchPhase.Up => purebloodeddeviceverify.InputEvent.Up { x: ev.point.x, y: ev.point.y }
                     }
                     state = purebloodeddeviceverify.step(state, input, l)
-                    state = dispatch(state, l, audio_ok)
+                    state = dispatch(state, l, audio_ok, pcm_samples)
                 }
                 Option.None => ()
             }
@@ -554,7 +577,7 @@ priv fn verify_task(_arg: u32) {
                             if discarding {
                                 discarding = false
                             } else if line_len > 0u64 {
-                                state = handle_uart(line[0..line_len], line_len, rx_t0, state, l, audio_ok)
+                                state = handle_uart(line[0..line_len], line_len, rx_t0, state, l, audio_ok, pcm_samples)
                             }
                             line_len = 0u64
                             rx_t0 = 0u64

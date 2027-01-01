@@ -15,7 +15,7 @@ board=s3 devices=31 touch_id=181 button=1 imu=0 amp_off=1 i2s48=1 screen=360x360
 rtc=1 year=2027 month=1 day=1 hour=12 min=34 sec=56
 psram=1 pages=128
 battery mv=8313
-mp3=1
+mp3=1 pcm=46080
 silent=1
 H -> ack help cmd=touch|tap|status|rtc|battery|input|help backend=s3-partial
 S -> ack status screen=0 frame=...
@@ -23,16 +23,18 @@ P 93 117 -> touch_sim runs=1 hits=2 ok=1 (TOUCH tile)
 P 265 117 -> reg_start points=5 tol=40 (REG tile)
 P 180 322 -> back_to_menu
 P 93 78 -> mic runs=1 peak=32713 nonzero=1526 sumsq=... ok=1 backend=s3-es7210
-P 265 78 -> tone runs=1 ok=1 silent_restored=1 backend=s3-es8311
+P 265 78 -> tone runs=1 ok=1 silent_restored=1 source=mp3 backend=s3-es8311
 ```
 
 Microphone capture uses the ES7210 dual-mic ADC on I2S1 RX (48 kHz) and the
-tone tile plays a 100 Hz..16 kHz log-spaced sine sweep through ES8311 at
-volume 50, then always restores mute, volume 0, and amplifier off. The sweep
-is synthesized on-device because the S3 target's fixed 32 KiB static Blood
-heap cannot hold the ~30 KiB stack/heap used by the MP3 PCM decoder. Boot still
-validates the carried MP3 asset without allocating it (const slice): `mp3=1`
-confirms 40 frames, 15380 bytes, 48 kHz mono via `audio.summarize_mp3`.
+tone tile plays the carried 100 Hz..16 kHz MP3 sweep through ES8311 at
+volume 50, then always restores mute, volume 0, and amplifier off. The S3
+target has a fixed 32 KiB Xtensa compiler heap, so the decoder runs once at
+boot on the 64 KiB main stack (before the RTOS starts) and writes 46,080
+zero-extended i16 samples into PSRAM at 0x3D000000 (`audio.decode_mp3_to_pcm_u32`
+with a `runtime.Memory`-validated PSRAM slice). Boot logs `mp3=1 pcm=46080`,
+confirming the 40-frame/15380-byte/48 kHz mono asset summary and the decoded
+sample count; the tone tile reads the PSRAM PCM (`source=mp3`).
 
 RTC check: PCF85063 is written with 2027-01-01 12:34:56 weekday 5 and read
 back at boot and on UART `K` (`rtc=1 year=2027 month=1 day=1 hour=12 min=34
@@ -50,7 +52,8 @@ UART (USB-Serial-JTAG, 115200 8N1): `H` help, `S` status, `K` RTC self-test,
 PSRAM check: initializes and maps the 8 MiB octal PSRAM at 0x3D000000 and
 probes the mapped window; boot logs `psram=1 pages=128` only on success
 (`pages` is the mapped 128 x 64 KiB pages; failure logs `psram=0` and no
-pages). The probe proves the first page is reachable, not full capacity.
+pages). The probe proves the first page is reachable, not full capacity; the
+MP3 PCM buffer uses the first 184,320 bytes of this mapping.
 
 Board scan also logs the CST816 chip ID (`touch_id=181` = 0xB5) and BOOT
 button GPIO0 idle level (`button=1`, released high; 0 pressed; `err` on GPIO failure).
@@ -62,7 +65,7 @@ ever responds it reports `unsupported-imu` instead of faking a reading.
 Not yet ported on S3: Wi-Fi, BLE, and LP core. Those tiles or commands log
 `ok=0 backend=missing`; no success is reported without hardware evidence.
 
-Build:
+Build (the linker reserves a 64 KiB main stack for the boot-time MP3 decode):
 
 ```sh
 blood build --target esp32s3 --opt=s \
