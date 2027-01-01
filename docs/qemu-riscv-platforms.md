@@ -19,7 +19,7 @@ PureBloodedRTOS host gates.
 | 9 | `milkv-duo` (CV1800B C906) | Partial SoC model, limited devices | Low | **Done**: `riscv64imafdc` 22-check probe 22/22 (64 MiB RAM `0x80000000`, DesignWare UART0 `0x04140000` stride 4, PLIC `0x70000000` source 44, ACLINT `0x74000000` 10 MHz, `-bios none -kernel`) via `.MilkvDuo`; see `apps/QemuMilkvDuoProbe/` |
 | 10 | `riscv-server-ref` | Complete server-class reference but SBI/OpenSBI-oriented, no M-mode bare-metal path | Low for FreeRTOS | **Done**: `riscv64imafdc` 21-check probe 21/21 (ACLINT mtimer `0x02000000` mtimecmp `+0` / mtime `+0x7FF8`, NS16550 `0x10000000` byte registers, no PLIC so IRQ check skipped) via `.RiscvServerRef`; see `apps/QemuRiscvServerRefProbe/` |
 | 11 | `tt-atlantis` / `xiangshan-kunminghu` | Experimental/niche SoC models | Very low | **Done**: `tt-atlantis` `riscv64imafdc` 21-check probe 21/21 (boot at `0x0` via `-bios -smp 1`, ACLINT `0xa2180000` mtime `+0` / mtimecmp `+0x8000` at 1 GHz, UART1 `0xd4110000` stride 4; no PLIC) and `xiangshan-kunminghu` `riscv64imafdc` 21-check probe 21/21 (boot at `0x80000000` via `-bios`, ACLINT `0x38000000` at 1 MHz, serial `0x310b0000` stride 4; no PLIC); see `apps/QemuTtAtlantisProbe/`, `apps/QemuXiangshanKunminghuProbe/` |
-| 12 | `shakti_c` (deprecated in QEMU) | Deprecated/unmaintained in QEMU with no known users | Very low | **Not planned** |
+| 12 | `shakti_c` (deprecated in QEMU) | Deprecated and unmaintained in QEMU | Very low | **Not planned** |
 
 Current verified QEMU commands and probe expectations are in each probe's README:
 `apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`, `apps/QemuRiscv32Probe/`,
