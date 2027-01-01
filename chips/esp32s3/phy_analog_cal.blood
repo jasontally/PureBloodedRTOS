@@ -1,0 +1,188 @@
+/// ESP32-S3 analog calibration helpers from libphy `phy_analog_cal.o`:
+/// `get_rc_dout` and `rc_cal` (integer equivalent of the libphy double math).
+namespace esp32s3
+
+/// Signed multiply-high based division sequence used by the RC calibration
+/// compiler output: ((x + mulsh(x, magic)) >> shift) - sign(x).
+pub fn s3_phy_rc_magic_div(x: i32, magic: u32, shift: u32) -> i32 {
+    let m: i64 = if magic >= 0x8000_0000u32 {
+        magic.to_i64() - 0x1_0000_0000i64
+    } else {
+        magic.to_i64()
+    }
+    let prod: i64 = x.to_i64() * m
+    let hi: i64 = prod >> 32i64
+    let sign: i64 = if x < 0i32 { -1i64 } else { 0i64 }
+    let q: i64 = ((x.to_i64() + hi) >> shift.to_i64()) - sign
+    q.to_i32()
+}
+
+/// `get_rc_dout(code, delay)`: runs the analog-I2C RC oscillator sequence on
+/// block 0x6A/0x61, delays 100 us, reads block 0x6A reg5 bits5..0, and
+/// restores the two control bits. Returns None on any I2C failure.
+pub fn s3_phy_get_rc_dout(code: u8, delay: fn(u32) -> (), max_polls: u64) -> Option<u8> needs { soc.Mmio } {
+    let b: u32 = 0x6Au32
+    if !s3_phy_i2c_write_reg_mask(b, 2u32, 6u32, 5u32, 2u32, max_polls) { return Option<u8>.None }
+    if !s3_phy_i2c_write_reg_mask(b, 6u32, 4u32, 0u32, 2u32, max_polls) { return Option<u8>.None }
+    let sel: u32 = if code == 1u8 { 7u32 } else if code == 2u8 { 6u32 } else { 11u32 }
+    if !s3_phy_i2c_write_reg_mask(b, 4u32, 7u32, 4u32, sel, max_polls) { return Option<u8>.None }
+    if !s3_phy_i2c_write_reg_mask(0x61u32, 8u32, 2u32, 2u32, 1u32, max_polls) { return Option<u8>.None }
+    if !s3_phy_i2c_write_reg_mask(b, 4u32, 0u32, 0u32, 1u32, max_polls) { return Option<u8>.None }
+    if !s3_phy_i2c_write_reg_mask(b, 4u32, 3u32, 3u32, 0u32, max_polls) { return Option<u8>.None }
+    if !s3_phy_i2c_write_reg_mask(b, 4u32, 3u32, 3u32, 1u32, max_polls) { return Option<u8>.None }
+    delay(100u32)
+    let raw: u32 = s3_phy_i2c_read_reg(b, 5u32, max_polls) ?? return Option<u8>.None
+    let out: u8 = (raw & 0x3Fu32).to_u8()
+    if !s3_phy_i2c_write_reg_mask(0x61u32, 8u32, 2u32, 2u32, 0u32, max_polls) { return Option<u8>.None }
+    if !s3_phy_i2c_write_reg_mask(b, 4u32, 0u32, 0u32, 0u32, max_polls) { return Option<u8>.None }
+    Option<u8>.Some(out)
+}
+
+priv fn rc_clamp(v: i32) -> u8 {
+    if v > 63i32 { 63u8 } else if v < 2i32 { 2u8 } else { v.to_u8() }
+}
+
+/// `rc_cal(p, delay, max_polls)`: if phy_param[0x120] bit23 is set returns
+/// true without work. Otherwise reads the RC code from phy_param[0xF3] via
+/// `get_rc_dout`, stores phy_param[0x166], and fills calibration table bytes
+/// 0x167..0x16E using the integer equivalents of the libphy double math and
+/// clamping to [2,63], then sets bit23 of phy_param[0x120].
+pub fn s3_phy_rc_cal(mut p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if (s3_phy_param_get32(p, 0x120u64) & 0x0080_0000u32) != 0u32 { return true }
+    let p2a5: u8 = s3_phy_param_get8(p, 0x2A5u64)
+    let div8: i32 = if p2a5 == 0u8 { 190i32 } else { 155i32 }
+    let div7: i32 = if p2a5 == 0u8 { 410i32 } else { 355i32 }
+    let code: u8 = s3_phy_param_get8(p, 0xF3u64)
+    let rc = s3_phy_get_rc_dout(code, delay, max_polls) ?? return false
+    s3_phy_param_set8(mut p, 0x166u64, rc)
+    let x: i32 = 82i32 * (rc.to_i32() + 56i32)
+    let m1: i32 = s3_phy_rc_magic_div(x, 0xAC76_9185u32, 7u32) - 8i32
+    let m2: i32 = s3_phy_rc_magic_div(x, 0x4FEC_04FFu32, 7u32) - 8i32
+    let m3: i32 = s3_phy_rc_magic_div(x, 0xD20D_20D3u32, 8u32) - 8i32
+    let d8: i32 = (x / div8) - 8i32
+    let d7: i32 = (x / div7) - 8i32
+    let f1: i32 = ((x - 2080i32) / 260i32)
+    let f2: i32 = ((5i32 * x - 7904i32) / 988i32)
+    s3_phy_param_set8(mut p, 0x167u64, rc_clamp(m1))
+    s3_phy_param_set8(mut p, 0x168u64, rc_clamp(d8))
+    s3_phy_param_set8(mut p, 0x169u64, rc_clamp(m2))
+    s3_phy_param_set8(mut p, 0x16Au64, rc_clamp(d7))
+    s3_phy_param_set8(mut p, 0x16Bu64, rc_clamp(f1))
+    s3_phy_param_set8(mut p, 0x16Cu64, rc_clamp(m3))
+    s3_phy_param_set8(mut p, 0x16Du64, rc_clamp(f2))
+    s3_phy_param_set8(mut p, 0x16Eu64, rc_clamp(m3))
+    let v: u32 = s3_phy_param_get32(p, 0x120u64)
+    s3_phy_param_set32(mut p, 0x120u64, v | 0x0080_0000u32)
+    true
+}
+
+priv struct RcCalMockState {
+    conf2: u32,
+    cmd0: u32,
+    cmd1: u32,
+    regs: [u32; 512],
+}
+
+priv service RcCalMock {
+    fn reset()
+    fn set_i2c(block: u32, reg: u32, v: u8)
+    fn get_i2c(block: u32, reg: u32) -> u8
+}
+
+priv fn rc_block_index(block: u32) -> u64 {
+    if block == 0x61u32 { 0u64 } else if block == 0x6Au32 { 256u64 } else { assert false; 0u64 }
+}
+
+priv layer RcCalMockMmio: soc.Mmio, RcCalMock {
+    let state: std.sync.Shared<std.sync.Mutex<RcCalMockState>> =
+        std.sync.Shared.new_mutex<RcCalMockState>(RcCalMockState {
+            conf2: 0u32, cmd0: 0u32, cmd1: 0u32, regs: [0u32; 512],
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RcCalMockState, u32>(state, |mut s: RcCalMockState| -> u32 {
+            if addr == S3_PHY_I2C_CONF2_REG { s.conf2 }
+            else if addr == 0x6000_E000u64 { s.cmd0 }
+            else if addr == 0x6000_E004u64 { s.cmd1 }
+            else { assert false; 0u32 }
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RcCalMockState, ()>(state, |mut s: RcCalMockState| {
+            if addr == S3_PHY_I2C_CONF2_REG { s.conf2 = value; return }
+            if addr != 0x6000_E000u64 && addr != 0x6000_E004u64 { assert false; return }
+            let block: u32 = value & 0xFFu32
+            let reg: u32 = (value >> 8u32) & 0xFFu32
+            let idx: u64 = rc_block_index(block) + reg.to_u64()
+            if (value & 0x0500_0000u32) == 0x0500_0000u32 {
+                s.regs[idx] = (value >> 16u32) & 0xFFu32
+                if addr == 0x6000_E000u64 { s.cmd0 = 0u32 } else { s.cmd1 = 0u32 }
+            } else if (value & 0x0400_0000u32) == 0x0400_0000u32 {
+                let res: u32 = (s.regs[idx] & 0xFFu32) << 16u32
+                if addr == 0x6000_E000u64 { s.cmd0 = res } else { s.cmd1 = res }
+            } else { assert false }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RcCalMockState, ()>(state, |mut s: RcCalMockState| {
+            s.conf2 = 0u32; s.cmd0 = 0u32; s.cmd1 = 0u32; s.regs = [0u32; 512]
+        })
+    }
+    fn set_i2c(block: u32, reg: u32, v: u8) {
+        std.sync.Shared.with_mutex<RcCalMockState, ()>(state, |mut s: RcCalMockState| {
+            s.regs[rc_block_index(block) + reg.to_u64()] = v.to_u32()
+        })
+    }
+    fn get_i2c(block: u32, reg: u32) -> u8 {
+        std.sync.Shared.with_mutex<RcCalMockState, u8>(state, |mut s: RcCalMockState| -> u8 {
+            (s.regs[rc_block_index(block) + reg.to_u64()] & 0xFFu32).to_u8()
+        })
+    }
+}
+
+priv fn rc_no_delay(_us: u32) {}
+
+test "S3 PHY get_rc_dout and rc_cal integer calibration path" {
+    provide { RcCalMockMmio } {
+        RcCalMock.reset()
+        RcCalMock.set_i2c(0x6Au32, 5u32, 0xD5u8)
+        let d = s3_phy_get_rc_dout(1u8, rc_no_delay, 8u64) ?? return
+        assert d == 0x15u8
+        RcCalMock.reset()
+        RcCalMock.set_i2c(0x6Au32, 5u32, 21u8)
+        let p = s3_phy_param_default()
+        s3_phy_param_set8(mut p, 0xF3u64, 1u8)
+        assert s3_phy_rc_cal(mut p, rc_no_delay, 8u64)
+        assert s3_phy_param_get8(p, 0x166u64) == 21u8
+        assert s3_phy_param_get8(p, 0x167u64) == 25u8
+        assert s3_phy_param_get8(p, 0x168u64) == 25u8
+        assert s3_phy_param_get8(p, 0x169u64) == 56u8
+        assert s3_phy_param_get8(p, 0x16Au64) == 7u8
+        assert s3_phy_param_get8(p, 0x16Bu64) == 16u8
+        assert s3_phy_param_get8(p, 0x16Cu64) == 12u8
+        assert s3_phy_param_get8(p, 0x16Du64) == 23u8
+        assert s3_phy_param_get8(p, 0x16Eu64) == 12u8
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x0080_0000u32) == 0x0080_0000u32
+        let p2 = s3_phy_param_default()
+        s3_phy_param_set32(mut p2, 0x120u64, 0x0080_0000u32)
+        let before = s3_phy_param_get8(p2, 0x167u64)
+        assert s3_phy_rc_cal(mut p2, rc_no_delay, 8u64)
+        assert s3_phy_param_get8(p2, 0x166u64) == 0u8
+        assert s3_phy_param_get8(p2, 0x167u64) == before
+        RcCalMock.reset()
+        RcCalMock.set_i2c(0x6Au32, 5u32, 0u8)
+        let p3 = s3_phy_param_default()
+        s3_phy_param_set8(mut p3, 0x2A5u64, 1u8)
+        assert s3_phy_rc_cal(mut p3, rc_no_delay, 8u64)
+        assert s3_phy_param_get8(p3, 0x167u64) == 16u8
+        assert s3_phy_param_get8(p3, 0x168u64) == 21u8
+        assert s3_phy_param_get8(p3, 0x169u64) == 39u8
+        assert s3_phy_param_get8(p3, 0x16Au64) == 4u8
+        assert s3_phy_param_get8(p3, 0x16Bu64) == 9u8
+        assert s3_phy_param_get8(p3, 0x16Cu64) == 6u8
+        assert s3_phy_param_get8(p3, 0x16Du64) == 15u8
+        assert s3_phy_param_get8(p3, 0x16Eu64) == 6u8
+        assert s3_phy_rc_magic_div(6232i32, 0xAC76_9185u32, 7u32) - 8i32 == 24i32
+        assert s3_phy_rc_magic_div(6232i32, 0xD20D_20D3u32, 8u32) - 8i32 == 11i32
+    }
+}
