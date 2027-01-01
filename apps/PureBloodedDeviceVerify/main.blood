@@ -466,6 +466,7 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
             res.dns_ok = nr.dns_ok
             res.dns_ip = nr.dns_ip
             res.tcp_ok = nr.tcp_ok
+            res.http_ok = nr.http_ok
             res.net_tx = nr.tx_frames
             res.net_rx = nr.rx_frames
         }
@@ -1455,6 +1456,7 @@ priv fn dispatch(s: State, l: VerifyLayout, phy: esp32c6.PhyParam) -> State need
                 put(" dnsq="); put(if cr.dns_ok { "1" } else { "0" })
                 if cr.dns_ok { put(" dns_ip="); put_ip(cr.dns_ip) }
                 put(" tcp="); put(if cr.tcp_ok { "1" } else { "0" })
+                put(" http="); put(if cr.http_ok { "1" } else { "0" })
                 put(" net_tx="); put_u64(cr.net_tx.to_u64())
                 put(" net_rx="); put_u64(cr.net_rx.to_u64())
             }
@@ -2049,6 +2051,7 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
             put(" dnsq="); put(if cr.dns_ok { "1" } else { "0" })
             if cr.dns_ok { put(" dns_ip="); put_ip(cr.dns_ip) }
             put(" tcp="); put(if cr.tcp_ok { "1" } else { "0" })
+            put(" http="); put(if cr.http_ok { "1" } else { "0" })
             put(" net_tx="); put_u64(cr.net_tx.to_u64())
             put(" net_rx="); put_u64(cr.net_rx.to_u64())
         }

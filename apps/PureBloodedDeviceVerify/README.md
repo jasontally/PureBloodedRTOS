@@ -67,9 +67,10 @@ Current milestone:
     lease is applied through `net.netif` and the same CCMP link runs ARP
     resolution for the gateway, an ICMP echo request/reply, a DNS A query
     (`example.com` via the DHCP DNS server, `net.dns`), and a TCP
-    SYN/SYN-ACK/ACK connect to the gateway HTTP port. Hardware-validated on
-    ATT357: `netif=1 prefix=24 arp=1 ping=1 dnsq=1 dns_ip=172.66.147.243
-    tcp=1 net_tx=5 net_rx=4`. WPA3-SAE still associates with
+    SYN/SYN-ACK/ACK connect to the gateway HTTP port followed by an HTTP/1.0
+    GET with status-line check and RST close. Hardware-validated on ATT357:
+    `netif=1 prefix=24 arp=1 ping=1 dnsq=1 dns_ip=172.66.147.243 tcp=1
+    http=1 net_tx=7 net_rx=6`. WPA3-SAE still associates with
     `backend=c6-wpa3-sae`; DHCP and later over-air checks over WPA3 use the
     same CCMP path and have not been separately recorded yet.
   - Radio bring-up: boot enables the modem/PHY power+clock domains

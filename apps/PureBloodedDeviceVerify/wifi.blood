@@ -517,6 +517,7 @@ pub struct WifiConnectResult {
     pub dns_ok: bool,
     pub dns_ip: u32,
     pub tcp_ok: bool,
+    pub http_ok: bool,
     pub net_tx: u32,
     pub net_rx: u32,
 }
@@ -531,6 +532,6 @@ pub fn wifi_connect_empty() -> WifiConnectResult {
         dhcp_gateway: 0u32, dhcp_dns: 0u32, dhcp_lease: 0u32,
         dhcp_tx: 0u32, dhcp_rx: 0u32,
         netif_ok: false, netif_prefix: 0u8, arp_ok: false, ping_ok: false,
-        dns_ok: false, dns_ip: 0u32, tcp_ok: false, net_tx: 0u32, net_rx: 0u32,
+        dns_ok: false, dns_ip: 0u32, tcp_ok: false, http_ok: false, net_tx: 0u32, net_rx: 0u32,
     }
 }

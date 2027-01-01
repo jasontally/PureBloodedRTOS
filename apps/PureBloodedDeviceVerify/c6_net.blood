@@ -1,10 +1,12 @@
 /// Pure-Blood over-air IPv4 checks on C6 after DHCP: netif lease application,
-/// ARP resolution, ICMP echo, DNS A query, and a TCP SYN/SYN-ACK/ACK connect.
+/// ARP resolution, ICMP echo, DNS A query, and a TCP SYN/SYN-ACK/ACK connect
+/// followed by an HTTP/1.0 GET and status-line check.
 /// Uses the CCMP data path from `net.ccmp` and continues the DHCP TX PN,
 /// sequence number, and RX replay window passed in `state`.
 namespace purebloodeddeviceverify
 
 pub const WIFI_LINK_WAIT_TICKS: u64 = 12_000_000u64
+pub const WIFI_HTTP_WAIT_TICKS: u64 = 24_000_000u64
 pub const WIFI_LINK_TRIES: u32 = 3u32
 pub const ETHERTYPE_IPV4: u16 = 0x0800u16
 pub const ETHERTYPE_ARP: u16 = 0x0806u16
@@ -19,6 +21,7 @@ pub struct WifiNetResult {
     pub dns_ok: bool,
     pub dns_ip: u32,
     pub tcp_ok: bool,
+    pub http_ok: bool,
     pub tx_frames: u32,
     pub rx_frames: u32,
     pub stage: u32,
@@ -27,7 +30,7 @@ pub struct WifiNetResult {
 pub fn wifi_net_empty() -> WifiNetResult {
     WifiNetResult {
         netif_ok: false, netif_prefix: 0u8, arp_ok: false, gateway_mac: [0u8; 6],
-        ping_ok: false, dns_ok: false, dns_ip: 0u32, tcp_ok: false,
+        ping_ok: false, dns_ok: false, dns_ip: 0u32, tcp_ok: false, http_ok: false,
         tx_frames: 0u32, rx_frames: 0u32, stage: 0u32,
     }
 }
@@ -287,26 +290,27 @@ priv fn dns_probe(bssid: [u8; 6], sta: [u8; 6], tk: [u8; 16], tx_rate: u32,
 }
 
 priv fn tcp_probe(bssid: [u8; 6], sta: [u8; 6], tk: [u8; 16], tx_rate: u32,
-    local_ip: u32, gw_ip: u32, gw_mac: [u8; 6], mut state: [u64; 5]) -> bool needs { soc.Mmio, std.sys.Random } {
-    let r = net_random_u32() ?? return false
+    local_ip: u32, gw_ip: u32, gw_mac: [u8; 6], mut state: [u64; 5]) -> (bool, bool) needs { soc.Mmio, std.sys.Random } {
+    let r = net_random_u32() ?? return (false, false)
     let src_port: u16 = (40000u32 + (r & 0x0FFFu32)).to_u16()
     let seq: u32 = r ^ 0xA5A5_5A5Au32
     let empty: [u8; 1] = [0u8; 1]
     let tcp: [u8; 32] = [0u8; 32]
     let tlen = net.build_tcp_ipv4(local_ip, gw_ip, src_port, 80u16, seq, 0u32,
         net.TCP_FLAG_SYN, 64240u16, empty[0..0u64], mut tcp[0..32u64]) ?? 0u64
-    if tlen == 0u64 { return false }
+    if tlen == 0u64 { return (false, false) }
     let ip: [u8; 64] = [0u8; 64]
     let ilen = net.build_ipv4(local_ip, gw_ip, net.IPV4_PROTO_TCP, 0xC602u16, 64u8, tcp[0..tlen], mut ip[0..64u64]) ?? 0u64
-    if ilen == 0u64 { return false }
-    let ok: bool = false
+    if ilen == 0u64 { return (false, false) }
+    let handshake_ok: bool = false
+    let peer_seq: u32 = 0u32
     let tries: u32 = 0u32
-    while tries < WIFI_LINK_TRIES && !ok {
+    while tries < WIFI_LINK_TRIES && !handshake_ok {
         if send_payload(bssid, sta, gw_mac, tk, tx_rate, ETHERTYPE_IPV4, ip[0..ilen], mut state) {
             link_delay_us(5000u32)
             let deadline = esp32c6.c6_systimer_now_ticks() + WIFI_LINK_WAIT_TICKS
             let rxbuf: [u8; 512] = [0u8; 512]
-            while esp32c6.c6_systimer_now_ticks() < deadline && !ok {
+            while esp32c6.c6_systimer_now_ticks() < deadline && !handshake_ok {
                 let l = wait_payload_until(bssid, sta, tk, deadline, mut state, mut rxbuf[0..512u64])
                 if l >= 8u64 + 20u64 + 20u64 && rxbuf[6u64] == 0x08u8 && rxbuf[7u64] == 0x00u8 {
                     match net.parse_ipv4(rxbuf[8u64..l]) {
@@ -330,7 +334,8 @@ priv fn tcp_probe(bssid: [u8; 6], sta: [u8; 6], tk: [u8; 16], tx_rate: u32,
                                                     64u8, ack[0..alen], mut aip[0..64u64]) ?? 0u64
                                                 if alen > 0u64 && ail > 0u64 {
                                                     if send_payload(bssid, sta, gw_mac, tk, tx_rate, ETHERTYPE_IPV4, aip[0..ail], mut state) {
-                                                        ok = true
+                                                        handshake_ok = true
+                                                        peer_seq = t.seq.wrapping_add(1u32)
                                                     }
                                                 }
                                             }
@@ -347,7 +352,68 @@ priv fn tcp_probe(bssid: [u8; 6], sta: [u8; 6], tk: [u8; 16], tx_rate: u32,
         }
         tries += 1u32
     }
-    ok
+    if !handshake_ok { return (false, false) }
+    // HTTP/1.0 GET: router HTTP port responds with a status line we can check.
+    let req: [u8; 18] = ['G', 'E', 'T', ' ', '/', ' ', 'H', 'T', 'T', 'P', '/', '1', '.', '0', '\r', '\n', '\r', '\n']
+    let our_seq: u32 = seq.wrapping_add(1u32)
+    let req_tcp: [u8; 64] = [0u8; 64]
+    let rtlen = net.build_tcp_ipv4(local_ip, gw_ip, src_port, 80u16, our_seq, peer_seq,
+        net.TCP_FLAG_PSH | net.TCP_FLAG_ACK, 64240u16, req[0..18u64], mut req_tcp[0..64u64]) ?? 0u64
+    if rtlen == 0u64 { return (true, false) }
+    let req_ip: [u8; 96] = [0u8; 96]
+    let rilen = net.build_ipv4(local_ip, gw_ip, net.IPV4_PROTO_TCP, 0xC604u16, 64u8,
+        req_tcp[0..rtlen], mut req_ip[0..96u64]) ?? 0u64
+    if rilen == 0u64 { return (true, false) }
+    if !send_payload(bssid, sta, gw_mac, tk, tx_rate, ETHERTYPE_IPV4, req_ip[0..rilen], mut state) {
+        return (true, false)
+    }
+    link_delay_us(5000u32)
+    let also_seq: u32 = our_seq.wrapping_add(18u32)
+    let http_ok: bool = false
+    let deadline = esp32c6.c6_systimer_now_ticks() + WIFI_HTTP_WAIT_TICKS
+    let rxbuf: [u8; 512] = [0u8; 512]
+    while esp32c6.c6_systimer_now_ticks() < deadline && !http_ok {
+        let l = wait_payload_until(bssid, sta, tk, deadline, mut state, mut rxbuf[0..512u64])
+        if l >= 8u64 + 20u64 + 20u64 && rxbuf[6u64] == 0x08u8 && rxbuf[7u64] == 0x00u8 {
+            match net.parse_ipv4(rxbuf[8u64..l]) {
+                Option.Some(v) => {
+                    let end: u64 = 8u64 + v.total_len.to_u64()
+                    if v.protocol == net.IPV4_PROTO_TCP && v.src == gw_ip && v.dst == local_ip && end <= l {
+                        let toff: u64 = 8u64 + v.header_len
+                        if net.tcp_checksum_ipv4(v.src, v.dst, rxbuf[toff..end]) == 0u16 {
+                            match net.parse_tcp(rxbuf[toff..end]) {
+                                Option.Some(t) => {
+                                    if t.src_port == 80u16 && t.dst_port == src_port && (t.flags & net.TCP_FLAG_ACK) != 0u8 &&
+                                        t.ack == also_seq && t.seq == peer_seq && t.payload_len >= 5u64 {
+                                        let ds: u64 = toff + t.payload_offset
+                                        if ds + t.payload_len <= end &&
+                                            rxbuf[ds] == 'H' && rxbuf[ds + 1u64] == 'T' && rxbuf[ds + 2u64] == 'T' &&
+                                            rxbuf[ds + 3u64] == 'P' && rxbuf[ds + 4u64] == '/' {
+                                            let peer_next = t.seq.wrapping_add(t.payload_len.to_u32())
+                                            let rst: [u8; 32] = [0u8; 32]
+                                            let rlen = net.build_tcp_ipv4(local_ip, gw_ip, src_port, 80u16,
+                                                also_seq, peer_next, net.TCP_FLAG_RST | net.TCP_FLAG_ACK,
+                                                64240u16, empty[0..0u64], mut rst[0..32u64]) ?? 0u64
+                                            let rip: [u8; 64] = [0u8; 64]
+                                            let ripn = net.build_ipv4(local_ip, gw_ip, net.IPV4_PROTO_TCP, 0xC605u16,
+                                                64u8, rst[0..rlen], mut rip[0..64u64]) ?? 0u64
+                                            if rlen > 0u64 && ripn > 0u64 {
+                                                let _ = send_payload(bssid, sta, gw_mac, tk, tx_rate, ETHERTYPE_IPV4, rip[0..ripn], mut state)
+                                            }
+                                            http_ok = true
+                                        }
+                                    }
+                                },
+                                Option.None => (),
+                            }
+                        }
+                    }
+                },
+                Option.None => (),
+            }
+        }
+    }
+    (true, http_ok)
 }
 
 /// Applies the DHCP lease to netif, then runs ARP, ICMP echo, DNS A query, and
@@ -406,10 +472,12 @@ pub fn wifi_net_checks_c6(bssid: [u8; 6], sta: [u8; 6], tk: [u8; 16], tx_rate: u
     res.tx_frames = state[3u64].to_u32()
     res.rx_frames = state[4u64].to_u32()
     res.stage = 35u32
-    res.tcp_ok = tcp_probe(bssid, sta, tk, tx_rate, ip, gateway, gw_mac, mut state)
+    let (tcp_ok, http_ok) = tcp_probe(bssid, sta, tk, tx_rate, ip, gateway, gw_mac, mut state)
+    res.tcp_ok = tcp_ok
+    res.http_ok = http_ok
     res.tx_frames = state[3u64].to_u32()
     res.rx_frames = state[4u64].to_u32()
-    res.stage = if res.tcp_ok { 40u32 } else { 36u32 }
+    res.stage = if res.http_ok { 40u32 } else if res.tcp_ok { 37u32 } else { 36u32 }
     esp32c6.c6_wifi_rx_stop()
     res
 }
