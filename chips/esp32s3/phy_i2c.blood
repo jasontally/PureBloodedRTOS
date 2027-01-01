@@ -1,6 +1,6 @@
 /// ESP32-S3 PHY analog-I2C primitives from libphy `phy_i2c.o`:
 /// `ram_get_i2c_hostid` master selection and CONF2 preamble, command words,
-/// and the busy-bit constant. This is the first I2C slice of the S3 PHY port; the full
+/// busy polling, and a read-only register probe. This is the first I2C slice of the S3 PHY port; the full
 /// `phy_i2c_init1/init2` analog register sequences are still to be ported.
 namespace esp32s3
 
@@ -13,7 +13,7 @@ pub const S3_PHY_I2C_BUSY_BIT: u32 = 0x0200_0000u32
 
 /// `ram_get_i2c_hostid`: returns 1 for host ids 0x62..0x6b in mask 0x227
 /// (0x62, 0x63, 0x64, 0x67, 0x6b), else 0. The ROM also updates CONF2 in the
-/// same routine; callers run `s3_phy_i2c_conf2_prepare` for that side effect.
+/// same routine; read_reg applies that preamble on every access.
 pub fn s3_phy_i2c_hostid(host_id: u32) -> u32 {
     let idx: u32 = host_id.wrapping_sub(0x62u32) & 0xFFu32
     if idx > 9u32 { return 0u32 }
@@ -58,6 +58,32 @@ pub fn s3_phy_i2c_conf2_probe() -> bool needs { soc.Mmio } {
     s3_phy_i2c_conf2_prepare()
     let v: u32 = soc.reg_read32(S3_PHY_I2C_CONF2_REG)
     s3_phy_i2c_conf2_field_ok(v)
+}
+
+/// Polls the command register busy bit (bit 25) until clear, bounded.
+pub fn s3_phy_i2c_wait_ready(addr: u64, max_polls: u64) -> bool needs { soc.Mmio } {
+    let polls: u64 = 0u64
+    while polls < max_polls {
+        if (soc.reg_read32(addr) & S3_PHY_I2C_BUSY_BIT) == 0u32 { return true }
+        polls += 1u64
+    }
+    false
+}
+
+/// Analog-I2C read: CONF2 preamble, read command, bounded busy wait, byte in
+/// bits 16..23. Command encoding matches ram_chip_i2c_readReg_org.
+pub fn s3_phy_i2c_read_reg(host_id: u32, reg_addr: u32, max_polls: u64) -> Option<u32> needs { soc.Mmio } {
+    s3_phy_i2c_conf2_prepare()
+    let addr = s3_phy_i2c_master_addr(host_id)
+    if !s3_phy_i2c_wait_ready(addr, max_polls) { return Option<u32>.None }
+    soc.reg_write32(addr, s3_phy_i2c_read_cmd(host_id, reg_addr))
+    if !s3_phy_i2c_wait_ready(addr, max_polls) { return Option<u32>.None }
+    Option<u32>.Some((soc.reg_read32(addr) >> 16u32) & 0xFFu32)
+}
+
+/// Read-only probe on block 0x6B register 0: no analog register is written.
+pub fn s3_phy_i2c_read_probe() -> Option<u32> needs { soc.Mmio } {
+    s3_phy_i2c_read_reg(0x6Bu32, 0u32, 1000u64)
 }
 
 test "S3 PHY I2C host selection and command words" {
