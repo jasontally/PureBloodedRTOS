@@ -10,15 +10,17 @@ const SIFIVE_UART_TXDATA: u64 = 0x1001_0000u64
 const SIFIVE_UART_TXCTRL: u64 = 0x1001_0008u64
 const SIFIVE_UART_IE: u64 = 0x1001_0010u64
 
+priv fn is_sifive() -> bool { std.port.current_machine() is std.port.Machine.SifiveU }
+
 pub fn init_console() {
-    if std.port.current_machine() is std.port.Machine.SifiveU {
+    if is_sifive() {
         // txen = 1, TX watermark count = 1 so IP.TXWM asserts when the FIFO is empty.
         std.hw.mmio_write32(SIFIVE_UART_TXCTRL, 1u32 | (1u32 << 16u32))
     }
 }
 
 priv fn uart_tx_byte(b: u8) {
-    if std.port.current_machine() is std.port.Machine.SifiveU {
+    if is_sifive() {
         // TXFIFO read bit 31 reports TX FIFO full; wait until there is room.
         while (std.hw.mmio_read32(SIFIVE_UART_TXDATA) & 0x8000_0000u32) != 0u32 { }
         std.hw.mmio_write32(SIFIVE_UART_TXDATA, b.to_u32())
@@ -56,7 +58,7 @@ pub fn put_u32(v: u32) {
 }
 
 pub fn finish(code: u32) {
-    if std.port.current_machine() is std.port.Machine.SifiveU {
+    if is_sifive() {
         // No SiFive test finisher on sifive_u: print summary, then halt in wfi.
         while true { std.port.halt() }
     }
@@ -135,7 +137,7 @@ priv struct ProbeState {
 priv fn uart_irq_handler(_source: u32) {
     // Deassert the UART interrupt before the PLIC claim is completed: NS16550 IER or
     // SiFive UART IE.
-    if std.port.current_machine() is std.port.Machine.SifiveU {
+    if is_sifive() {
         std.hw.mmio_write32(SIFIVE_UART_IE, 0u32)
     } else {
         std.hw.mmio_write8(0x1000_0001u64, 0u8)
@@ -199,7 +201,7 @@ priv fn s1_b(_arg: u32) {
 }
 
 priv fn dyn(seed: i32) -> i32 {
-    if std.port.current_machine() is std.port.Machine.SifiveU {
+    if is_sifive() {
         // SiFive UART RXDATA (+4); an empty FIFO reads 0x80000000, so keep the low byte.
         return seed + (std.hw.mmio_read32(0x1001_0004u64) & 0xFFu32).to_i32()
     }
@@ -512,7 +514,7 @@ priv fn controller(_arg: u32) {
 
     // 1c. PLIC external interrupt: NS16550 THRE is source 10 on QEMU virt; SiFive UART0
     // TX watermark is source 4 on sifive_u.
-    let sifive = std.port.current_machine() is std.port.Machine.SifiveU
+    let sifive = is_sifive()
     let irq_src: u32 = if sifive { 4u32 } else { 10u32 }
     with_probe(|mut s| { s.irq_count = 0u32 })
     let irq_reg = std.port.irq_register(irq_src, 1u32, uart_irq_handler)
