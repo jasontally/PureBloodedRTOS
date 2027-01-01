@@ -1,0 +1,84 @@
+/// ESP32-S3 PHY analog-I2C primitives from libphy `phy_i2c.o`:
+/// `ram_get_i2c_hostid` master selection and CONF2 preamble, command words,
+/// and the busy-bit constant. This is the first I2C slice of the S3 PHY port; the full
+/// `phy_i2c_init1/init2` analog register sequences are still to be ported.
+namespace esp32s3
+
+pub const S3_PHY_I2C_BASE: u64 = 0x6000_E000u64
+pub const S3_PHY_I2C_CONF2_REG: u64 = S3_PHY_I2C_BASE + 0x48u64
+pub const S3_PHY_I2C_CONF2_MASK: u32 = 0xFFFE_000Fu32
+pub const S3_PHY_I2C_CONF2_OR: u32 = 0x0001_FE00u32
+pub const S3_PHY_I2C_CONF2_FIELD_MASK: u32 = 0x0001_FFF0u32
+pub const S3_PHY_I2C_BUSY_BIT: u32 = 0x0200_0000u32
+
+/// `ram_get_i2c_hostid`: returns 1 for host ids 0x62..0x6b in mask 0x227
+/// (0x62, 0x63, 0x64, 0x67, 0x6b), else 0. The ROM also updates CONF2 in the
+/// same routine; callers run `s3_phy_i2c_conf2_prepare` for that side effect.
+pub fn s3_phy_i2c_hostid(host_id: u32) -> u32 {
+    let idx: u32 = host_id.wrapping_sub(0x62u32) & 0xFFu32
+    if idx > 9u32 { return 0u32 }
+    if ((1u32 << idx) & 0x227u32) != 0u32 { 1u32 } else { 0u32 }
+}
+
+/// `rom_chip_i2c_readReg` command word (control bits 26, reg 8..15, host 0..7).
+pub fn s3_phy_i2c_read_cmd(host_id: u32, reg_addr: u32) -> u32 {
+    0x0400_0000u32 | ((reg_addr & 0xFFu32) << 8u32) | (host_id & 0xFFu32)
+}
+
+/// `rom_chip_i2c_writeReg` command word (control bits 26 and 24, data
+/// 16..23, reg 8..15, host 0..7).
+pub fn s3_phy_i2c_write_cmd(host_id: u32, reg_addr: u32, value: u32) -> u32 {
+    0x0500_0000u32 | ((value & 0xFFu32) << 16u32) | ((reg_addr & 0xFFu32) << 8u32) | (host_id & 0xFFu32)
+}
+
+/// Host command register address: 0x6000E000 + selected master * 4.
+pub fn s3_phy_i2c_master_addr(host_id: u32) -> u64 {
+    S3_PHY_I2C_BASE + (s3_phy_i2c_hostid(host_id).to_u64() << 2u64)
+}
+
+/// CONF2 value after the `ram_get_i2c_hostid` read-modify-write:
+/// `(v & 0xFFFE000F) | 0x1FE00`.
+pub fn s3_phy_i2c_conf2_value(v: u32) -> u32 {
+    (v & S3_PHY_I2C_CONF2_MASK) | S3_PHY_I2C_CONF2_OR
+}
+
+pub fn s3_phy_i2c_conf2_field_ok(v: u32) -> bool {
+    (v & S3_PHY_I2C_CONF2_FIELD_MASK) == S3_PHY_I2C_CONF2_OR
+}
+
+/// Mirrors the CONF2 read-modify-write in `ram_get_i2c_hostid`.
+pub fn s3_phy_i2c_conf2_prepare() needs { soc.Mmio } {
+    let v: u32 = soc.reg_read32(S3_PHY_I2C_CONF2_REG)
+    soc.reg_write32(S3_PHY_I2C_CONF2_REG, s3_phy_i2c_conf2_value(v))
+    soc.reg_fence()
+}
+
+/// Applies the CONF2 preamble and verifies the resulting field readback.
+pub fn s3_phy_i2c_conf2_probe() -> bool needs { soc.Mmio } {
+    s3_phy_i2c_conf2_prepare()
+    let v: u32 = soc.reg_read32(S3_PHY_I2C_CONF2_REG)
+    s3_phy_i2c_conf2_field_ok(v)
+}
+
+test "S3 PHY I2C host selection and command words" {
+    assert S3_PHY_I2C_CONF2_REG == 0x6000_E048u64
+    assert S3_PHY_I2C_BUSY_BIT == 0x0200_0000u32
+    assert s3_phy_i2c_hostid(0x62u32) == 1u32
+    assert s3_phy_i2c_hostid(0x63u32) == 1u32
+    assert s3_phy_i2c_hostid(0x64u32) == 1u32
+    assert s3_phy_i2c_hostid(0x67u32) == 1u32
+    assert s3_phy_i2c_hostid(0x6Bu32) == 1u32
+    assert s3_phy_i2c_hostid(0x65u32) == 0u32
+    assert s3_phy_i2c_hostid(0x6Au32) == 0u32
+    assert s3_phy_i2c_hostid(0x70u32) == 0u32
+    assert s3_phy_i2c_master_addr(0x62u32) == 0x6000_E004u64
+    assert s3_phy_i2c_master_addr(0x66u32) == 0x6000_E000u64
+    assert s3_phy_i2c_read_cmd(0x62u32, 0x0Fu32) == 0x0400_0F62u32
+    assert s3_phy_i2c_write_cmd(0x62u32, 0x04u32, 0x28u32) == 0x0528_0462u32
+    assert s3_phy_i2c_conf2_value(0xFFFF_FFFFu32) == 0xFFFF_FE0Fu32
+    assert s3_phy_i2c_conf2_value(0u32) == 0x0001_FE00u32
+    assert s3_phy_i2c_conf2_field_ok(0xFFFF_FE0Fu32)
+    assert s3_phy_i2c_conf2_field_ok(0x0001_FE00u32)
+    assert !s3_phy_i2c_conf2_field_ok(0x0001_FC00u32)
+    assert !s3_phy_i2c_conf2_field_ok(0xFFFF_FFFFu32)
+}

@@ -57,11 +57,15 @@ RTC_CNTL WIFI_FORCE_PD/FORCE_ISO, pulse the SYSCON modem reset field while the
 common clock is on, then enable common/PHY/RNG clocks and release BT
 baseband/MAC/LP resets). UART `R` replays it and verifies the register state:
 `ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=0 iso=128
-clk=4294764479 rst=0 mac=132:199:187:96:42:56` (decimal bytes of the
+clk=4294764479 rst=0 mac=132:199:187:96:42:56 i2c=1` (decimal bytes of the
 factory base MAC 84:c7:bb:60:2a:38, read by `chips/esp32s3/efuse.blood` from
 the S3 MAC_0/MAC_1 eFuse words; the same file derives the IDF default
-STA/AP/BT/ETH offsets +0/+1/+2/+3 for future interface setup). This is only
-the clock/power and MAC foundation:
+STA/AP/BT/ETH offsets +0/+1/+2/+3 for future interface setup).
+`chips/esp32s3/phy_i2c.blood` begins the PHY port with the libphy
+`ram_get_i2c_hostid` host selection, CONF2 preamble, analog-I2C command words,
+and the busy-bit constant; `R` applies/verifies the CONF2 preamble (`i2c=1`) with a
+read-modify-write side effect on CONF2 (`0x6000E048`). This is
+only the clock/power, MAC, and analog-I2C foundation:
 PHY calibration/init and the Wi-Fi/BLE MAC/controller paths are not ported yet.
 
 LP-core check: loads the carried Blood ULP-RISC-V self-test image into RTC
