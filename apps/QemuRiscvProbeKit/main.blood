@@ -27,6 +27,13 @@ pub fn init_console() {
     }
 }
 
+/// Writes the SiFive UART0 interrupt-enable register (IE, offset 0x10) on sifive_u/sifive_e.
+pub fn sifive_ie_write(value: u32) {
+    if is_sifive() {
+        std.hw.mmio_write32(sifive_uart_base() + 0x10u64, value)
+    }
+}
+
 priv fn uart_tx_byte(b: u8) {
     if is_sifive() {
         let base = sifive_uart_base()
@@ -147,7 +154,7 @@ priv fn uart_irq_handler(_source: u32) {
     // Deassert the UART interrupt before the PLIC claim is completed: NS16550 IER or
     // SiFive UART IE.
     if is_sifive() {
-        std.hw.mmio_write32(sifive_uart_base() + 0x10u64, 0u32)
+        sifive_ie_write(0u32)
     } else {
         std.hw.mmio_write8(0x1000_0001u64, 0u8)
     }
@@ -529,10 +536,10 @@ priv fn controller(_arg: u32) {
     with_probe(|mut s| { s.irq_count = 0u32 })
     let irq_reg = std.port.irq_register(irq_src, 1u32, uart_irq_handler)
     std.port.irq_enable(irq_src)
-    if sifive { std.hw.mmio_write32(sifive_uart_base() + 0x10u64, 1u32) }
+    if sifive { sifive_ie_write(1u32) }
     else { std.hw.mmio_write8(0x1000_0001u64, 2u8) }
     purebloodedrtos.delay(10u32)
-    if sifive { std.hw.mmio_write32(sifive_uart_base() + 0x10u64, 0u32) }
+    if sifive { sifive_ie_write(0u32) }
     else { std.hw.mmio_write8(0x1000_0001u64, 0u8) }
     std.port.irq_disable(irq_src)
     let irq_ok = with_probe(|mut s| -> bool { s.irq_count >= 1u32 })
