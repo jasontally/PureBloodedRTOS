@@ -1,8 +1,9 @@
 /// ESP32-S3 PHY analog-I2C primitives from libphy `phy_i2c.o`:
 /// `ram_get_i2c_hostid` master selection and CONF2 preamble, command words,
 /// busy polling, and a documented-init-register read/write/readback probe.
-/// This is the first I2C slice of the S3 PHY port; the full
-/// `phy_i2c_init1/init2` analog register sequences are still to be ported.
+/// This is the first I2C slice of the S3 PHY port; `phy_i2c_init2` is ported
+/// (block 0x67, masked tail, block 0x62), while `phy_i2c_init1` and the wider
+/// PHY calibration/register init remain to be ported.
 namespace esp32s3
 
 pub const S3_PHY_I2C_BASE: u64 = 0x6000_E000u64
@@ -94,7 +95,7 @@ pub fn s3_phy_i2c_mask_value(old: u32, msb: u32, lsb: u32, value: u32) -> u32 {
 }
 
 /// Analog-I2C write: CONF2 preamble, bounded ready wait, write command, wait.
-/// Not used by the read-only probe; kept for the upcoming PHY init sequences.
+/// Used by the PHY init2/bias/bbpll sequences; not called by the read probe.
 pub fn s3_phy_i2c_write_reg(host_id: u32, reg_addr: u32, value: u32, max_polls: u64) -> bool needs { soc.Mmio } {
     s3_phy_i2c_conf2_prepare()
     let addr = s3_phy_i2c_master_addr(host_id)
@@ -152,8 +153,8 @@ pub fn s3_phy_i2c_init2_reg29(p16d: u8) -> u8 {
 /// register values followed by calibration-byte writes from `f`, then the
 /// fixed 255 write to reg 56 (disassembly 0x21c, after the field writes).
 /// Returns false on the first failed write (libphy continues; Blood exits
-/// early). Ceiling: the trailing masked/0x62 writes of phy_i2c_init2 are not
-/// ported yet.
+/// early). This is the block 0x67 stage; `s3_phy_i2c_init2` also runs the
+/// masked tail and block 0x62 writes.
 pub fn s3_phy_i2c_init2_block67(f: S3PhyI2cInit2Fields, max_polls: u64) -> bool needs { soc.Mmio } {
     let b: u32 = 0x67u32
     if !s3_phy_i2c_write_reg(b, 36u32, 72u32, max_polls) { return false }
@@ -225,6 +226,22 @@ pub fn s3_phy_i2c_bbpll_set(p2a6_is_zero: bool, max_polls: u64) -> Option<S3PhyB
     }
     let p161 = s3_phy_i2c_read_reg(b, 5u32, max_polls) ?? return Option<S3PhyBbpllData>.None
     Option<S3PhyBbpllData>.Some(S3PhyBbpllData { p209: p209.to_u8(), p210: p210.to_u8(), p161: p161.to_u8() })
+}
+
+/// Tail of libphy `phy_i2c_init2`: masked block 0x67 reg2 bits3:2 = 1, then
+/// block 0x62 reg0=168, reg11=72, reg2=136.
+pub fn s3_phy_i2c_init2_tail(max_polls: u64) -> bool needs { soc.Mmio } {
+    if !s3_phy_i2c_write_reg_mask(0x67u32, 2u32, 3u32, 2u32, 1u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(0x62u32, 0u32, 168u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(0x62u32, 11u32, 72u32, max_polls) { return false }
+    s3_phy_i2c_write_reg(0x62u32, 2u32, 136u32, max_polls)
+}
+
+/// Complete port of libphy `phy_i2c_init2`: block 0x67 direct-write stage
+/// followed by the masked tail and block 0x62 writes.
+pub fn s3_phy_i2c_init2(f: S3PhyI2cInit2Fields, max_polls: u64) -> bool needs { soc.Mmio } {
+    if !s3_phy_i2c_init2_block67(f, max_polls) { return false }
+    s3_phy_i2c_init2_tail(max_polls)
 }
 
 /// `bias_reg_set(enable)` from libphy phy_i2c.o: two block 0x6A writes.
@@ -302,6 +319,7 @@ test "S3 PHY I2C host selection and command words" {
 priv struct PhyI2cMockState {
     conf2: u32,
     regs: [u32; 64],
+    regs62: [u32; 64],
     last_cmd: u32,
     write_count: u32,
     fail_at: u32,
@@ -312,20 +330,25 @@ priv service PhyI2cMock {
     fn set_fail_at(n: u32)
     fn write_count() -> u32
     fn reg(reg: u32) -> u32
+    fn reg62(reg: u32) -> u32
     fn set_reg(reg: u32, value: u32)
 }
 
 priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
     let state: std.sync.Shared<std.sync.Mutex<PhyI2cMockState>> =
-        std.sync.Shared.new_mutex<PhyI2cMockState>(PhyI2cMockState { conf2: 0u32, regs: [0u32; 64], last_cmd: 0u32, write_count: 0u32, fail_at: 0u32 })
+        std.sync.Shared.new_mutex<PhyI2cMockState>(PhyI2cMockState { conf2: 0u32, regs: [0u32; 64], regs62: [0u32; 64], last_cmd: 0u32, write_count: 0u32, fail_at: 0u32 })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 {
             if addr == S3_PHY_I2C_CONF2_REG { return s.conf2 }
             if addr == S3_PHY_I2C_BASE || addr == S3_PHY_I2C_BASE + 4u64 {
                 if s.fail_at != 0u32 && s.write_count >= s.fail_at { return S3_PHY_I2C_BUSY_BIT }
                 if (s.last_cmd & 0x0400_0000u32) != 0u32 && (s.last_cmd & 0x0100_0000u32) == 0u32 {
+                    let block: u32 = s.last_cmd & 0xFFu32
                     let reg: u32 = (s.last_cmd >> 8u32) & 0xFFu32
-                    if reg < 64u32 { return s.regs[reg.to_u64()] << 16u32 }
+                    if reg < 64u32 {
+                        if block == 0x62u32 { return s.regs62[reg.to_u64()] << 16u32 }
+                        return s.regs[reg.to_u64()] << 16u32
+                    }
                 }
                 return 0u32
             }
@@ -340,9 +363,12 @@ priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
                 s.write_count += 1u32
                 s.last_cmd = value
                 if (value & 0x0500_0000u32) == 0x0500_0000u32 {
+                    let block: u32 = value & 0xFFu32
                     let reg: u32 = (value >> 8u32) & 0xFFu32
                     let data: u32 = (value >> 16u32) & 0xFFu32
-                    if reg < 64u32 { s.regs[reg.to_u64()] = data }
+                    if reg < 64u32 {
+                        if block == 0x62u32 { s.regs62[reg.to_u64()] = data } else { s.regs[reg.to_u64()] = data }
+                    }
                 }
             }
         })
@@ -352,6 +378,7 @@ priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
         std.sync.Shared.with_mutex<PhyI2cMockState, ()>(state, |mut s: PhyI2cMockState| {
             s.conf2 = 0u32
             s.regs = [0u32; 64]
+            s.regs62 = [0u32; 64]
             s.last_cmd = 0u32
             s.write_count = 0u32
             s.fail_at = 0u32
@@ -367,6 +394,12 @@ priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
         std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 {
             if reg >= 64u32 { return 0u32 }
             s.regs[reg.to_u64()]
+        })
+    }
+    fn reg62(reg: u32) -> u32 {
+        std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 {
+            if reg >= 64u32 { return 0u32 }
+            s.regs62[reg.to_u64()]
         })
     }
     fn set_reg(reg: u32, value: u32) {
@@ -401,6 +434,11 @@ test "PHY I2C init2 and bias write order in fake MMIO" {
         assert PhyI2cMock.reg(30u32) == 7u32 && PhyI2cMock.reg(31u32) == 7u32
         assert PhyI2cMock.reg(56u32) == 255u32
         assert PhyI2cMock.reg(28u32) == 0x20u32
+        PhyI2cMock.reset()
+        assert s3_phy_i2c_init2(f, 8u64)
+        assert PhyI2cMock.write_count() == 34u32
+        assert PhyI2cMock.reg(2u32) == 4u32
+        assert PhyI2cMock.reg62(0u32) == 168u32 && PhyI2cMock.reg62(11u32) == 72u32 && PhyI2cMock.reg62(2u32) == 136u32
         // Early exit after two command writes: second write's completion wait times out.
         PhyI2cMock.reset()
         PhyI2cMock.set_fail_at(2u32)
