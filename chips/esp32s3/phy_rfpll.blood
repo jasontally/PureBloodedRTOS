@@ -110,6 +110,27 @@ pub fn s3_phy_rfpll_set_freq(freq_raw: u16, band: u8, offset: u16, mut out: [u8]
     true
 }
 
+/// `get_rf_freq_cap(freq_raw, offset, cap_out)` from libphy phy_rfpll.o:
+/// runs set_rfpll_freq using the band byte at phy_param[0xF3] (local SDM
+/// digits are discarded as caller scratch), then fills cap_out[0] with block
+/// 0x62 reg5 (bits7..0) and cap_out[1] with 0x80 | (reg7 bit2 << 4) |
+/// (reg6 bits3..0). Returns false on any failure.
+pub fn s3_phy_get_rf_freq_cap(p: PhyParam, freq_raw: u16, offset: u16, mut cap_out: [u8],
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if cap_out.len() < 2u64 { return false }
+    let band: u8 = s3_phy_param_get8(p, 0xF3u64)
+    let sdm: [u8; 3] = [0u8; 3]
+    if !s3_phy_set_rfpll_freq(band, freq_raw, offset, sdm, delay, max_polls) { return false }
+    let r5: u32 = s3_phy_i2c_read_reg(0x62u32, 5u32, max_polls) ?? return false
+    let r7: u32 = s3_phy_i2c_read_reg(0x62u32, 7u32, max_polls) ?? return false
+    let r6: u32 = s3_phy_i2c_read_reg(0x62u32, 6u32, max_polls) ?? return false
+    cap_out[0u64] = (r5 & 0xFFu32).to_u8()
+    let bit2: u32 = radio.phy_i2c_field(r7, 2u32, 2u32)
+    let low4: u32 = radio.phy_i2c_field(r6, 3u32, 0u32)
+    cap_out[1u64] = (0x80u32 | (bit2 << 4u32) | low4).to_u8()
+    true
+}
+
 /// `restart_cal`: block 0x62 reg0 bit6=1, bit5=0, bit5=1, bit6=0.
 pub fn s3_phy_restart_cal(max_polls: u64) -> bool needs { soc.Mmio } {
     if !s3_phy_i2c_write_reg_mask(0x62u32, 0u32, 6u32, 6u32, 1u32, max_polls) { return false }
@@ -354,5 +375,35 @@ test "S3 PHY rfpll_cap_init_cal and set_rfpll_freq" {
         assert RfpllMock.reg_block(0x63u32, 4u32) == 102u8
         assert RfpllMock.reg_block(0x63u32, 5u32) == 102u8
         assert (RfpllMock.reg(11u32) & 0x40u8) == 0x40u8
+    }
+}
+
+test "S3 PHY get_rf_freq_cap" {
+    provide { RfpllMockMmio } {
+        RfpllMock.reset()
+        RfpllMock.set_reg(5u32, 0xABu8)
+        RfpllMock.set_reg(6u32, 0x0Au8)
+        RfpllMock.set_reg(7u32, 0x06u8)
+        RfpllMock.set_reg(12u32, 0x00u8)
+        let p = s3_phy_param_default()
+        let cap: [u8; 2] = [0u8; 2]
+        assert s3_phy_get_rf_freq_cap(p, 2412u16, 0u16, mut cap, rfpll_no_delay, 8u64)
+        assert cap[0] == 0xABu8 && cap[1] == 0x9Au8
+        assert RfpllMock.reg1_writes() == 21u32
+        let short: [u8; 1] = [0u8; 1]
+        assert !s3_phy_get_rf_freq_cap(p, 2412u16, 0u16, mut short, rfpll_no_delay, 8u64)
+        RfpllMock.reset()
+        RfpllMock.set_reg(5u32, 0xABu8)
+        RfpllMock.set_reg(6u32, 0x0Au8)
+        RfpllMock.set_reg(7u32, 0x06u8)
+        RfpllMock.set_reg(12u32, 0x00u8)
+        let p1 = s3_phy_param_default()
+        s3_phy_param_set8(mut p1, 0xF3u64, 1u8)
+        let cap1: [u8; 2] = [0u8; 2]
+        assert s3_phy_get_rf_freq_cap(p1, 2412u16, 0u16, mut cap1, rfpll_no_delay, 8u64)
+        assert cap1[0] == 0xABu8 && cap1[1] == 0x9Au8
+        assert RfpllMock.reg_block(0x63u32, 3u32) == 91u8
+        assert RfpllMock.reg_block(0x63u32, 4u32) == 177u8
+        assert RfpllMock.reg_block(0x63u32, 5u32) == 59u8
     }
 }
