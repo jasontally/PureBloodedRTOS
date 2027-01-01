@@ -24,6 +24,7 @@ Workspace {
         "apps/QemuRiscvProbeKit",
         "apps/QemuSifiveUProbe",
         "apps/QemuSifiveUSmpProbe",
+        "apps/QemuSifiveEProbe",
     ]
     toolchain: "0.0.29"
 }
