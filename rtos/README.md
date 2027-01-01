@@ -31,8 +31,13 @@ difference; every difference is documented in
   tick, CLINT MSIP cross-core yields, per-hart PLIC contexts, secondary-hart
   startup). `qemu-system-riscv32 -M virt` with `riscv32imac` / `riscv32imafc`
   passes the 22-check probe through `std.port.select_machine(.QemuVirt)`.
+- **QEMU verified (sifive_u):** `qemu-system-riscv64 -M sifive_u` with
+  `riscv64imac` (`sifive-u54` CPU): 22-check single-hart probe (SiFive UART0,
+  PLIC source 4, 1 MHz CLINT) and 5-check 2-hart SMP probe pass via
+  `std.port.select_machine(.SifiveU)`.
   See `apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`,
-  `apps/QemuRiscv32Probe/`, and `docs/qemu-riscv-platforms.md`.
+  `apps/QemuRiscv32Probe/`, `apps/QemuSifiveUProbe/`,
+  `apps/QemuSifiveUSmpProbe/`, and `docs/qemu-riscv-platforms.md`.
 - Kernel tests run on the host. On ESP32-S3, the port, SMP scheduling, tick,
   interrupts, queues, notifications, timers, and context switching are
   verified on hardware. On ESP32-C6, the direct-switch port with the

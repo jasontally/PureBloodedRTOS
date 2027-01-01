@@ -1,0 +1,9 @@
+Package {
+    name: "qemusifiveuprobe"
+    version: "0.1.0"
+    entry: "rtosprobesifiveu.main"
+    deps: [
+        Dep { name: "qemuriscvprobekit" }
+    ]
+    caps: []
+}

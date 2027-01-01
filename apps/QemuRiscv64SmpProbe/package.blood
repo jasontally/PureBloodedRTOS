@@ -3,7 +3,6 @@ Package {
     version: "0.1.0"
     entry: "rtossmpprobe.main"
     deps: [
-        Dep { name: "purebloodedrtos" }
         Dep { name: "qemuriscvprobekit" }
     ]
     caps: []

@@ -1,5 +1,5 @@
 namespace rtosprobe32
 
 pub fn main() -> u8 {
-    return qemuriscvprobekit.run_single_hart(false)
+    return qemuriscvprobekit.run_single_hart(false, .QemuVirt)
 }

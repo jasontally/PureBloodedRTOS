@@ -10,8 +10,8 @@ PureBloodedRTOS host gates.
 | --- | --- | --- | --- | --- |
 | 1 | `virt` RV64 (incl. `rva23u64`/`rva23s64`) | First-class, most complete: CLINT/PLIC, SMP, NS16550, VirtIO/PCI, many CPU models | Highest for QEMU-based RV64 FreeRTOS demos and CI | **Done**: single-hart 22-check probe (incl. PLIC IRQ, RVV vlen 128/256/512, rva23u64) and 2-hart SMP 5-check probe; `riscv64imac`/`imafdc`/`imafdcv` |
 | 2 | `virt` RV32 | Same first-class virt platform | Very high: widest embedded RISC-V FreeRTOS deployment (RV32IMAC/IMAFC) | **Done**: 22-check probe passes on `riscv32imac` and `riscv32imafc` via `std.port.select_machine(.QemuVirt)` (CLINT tick, PLIC claim/complete, UART THRE IRQ); see `apps/QemuRiscv32Probe/` |
-| 3 | `sifive_u` (RV64 U54/U74) | First-class SiFive U series: CLINT, PLIC, UART, GEM, SMP | High: classic HiFive Unleashed-class FreeRTOS target | **Next** |
-| 4 | `sifive_e` (RV32 E31) | First-class SiFive E series MCU model: CLINT, PLIC, UART, GPIO | High: HiFive1-class embedded FreeRTOS target | Planned |
+| 3 | `sifive_u` (RV64 U54/U74) | First-class SiFive U series: CLINT, PLIC, UART, GEM, SMP | High: classic HiFive Unleashed-class FreeRTOS target | **Done**: `riscv64imac` single-hart 22/22 (SiFive UART0, PLIC source 4, 1 MHz CLINT, `rtosprobe` via `.SifiveU`) and 2-hart SMP 5/5; see `apps/QemuSifiveUProbe/`, `apps/QemuSifiveUSmpProbe/` |
+| 4 | `sifive_e` (RV32 E31) | First-class SiFive E series MCU model: CLINT, PLIC, UART, GPIO | High: HiFive1-class embedded FreeRTOS target | **Next** |
 | 5 | `microchip-icicle-kit` (PolarFire RV64GC, 4 harts) | Moderate: core CLINT/PLIC/UART/MMU present, many SoC peripherals absent | Medium: PolarFire SoC FreeRTOS demo exists | Planned |
 | 6 | `spike` | First-class ISA/HTIF reference platform, minimal devices | Medium in RISC-V toolchains, low for FreeRTOS | Candidate after board machines |
 | 7 | `opentitan` (RV32IMC Ibex, Earl Grey) | First-class QEMU OpenTitan model | Low-medium (security MCU demos) | Candidate |

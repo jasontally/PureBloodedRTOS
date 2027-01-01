@@ -1,0 +1,5 @@
+namespace rtossifiveusmpprobe
+
+pub fn main() -> u8 {
+    return qemuriscvprobekit.run_smp_probe(.SifiveU)
+}

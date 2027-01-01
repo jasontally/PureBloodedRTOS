@@ -1,0 +1,9 @@
+Package {
+    name: "qemusifiveusmpprobe"
+    version: "0.1.0"
+    entry: "rtossifiveusmpprobe.main"
+    deps: [
+        Dep { name: "qemuriscvprobekit" }
+    ]
+    caps: []
+}

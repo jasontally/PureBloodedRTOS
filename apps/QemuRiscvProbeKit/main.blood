@@ -1,11 +1,29 @@
 namespace qemuriscvprobekit
 
-// QEMU virt NS16550 UART (0x10000000) and SiFive test finisher (0x00100000) via direct MMIO.
+// QEMU virt NS16550 UART (0x10000000) + SiFive test finisher (0x00100000), and QEMU
+// sifive_u SiFive UART0 (0x10010000: TXDATA +0, TXCTRL +8, IE +0x10). Selected by
+// std.port.current_machine(); sifive_u has no test finisher so its probe halts in wfi.
 const UART_THR: u64 = 0x1000_0000u64
 const UART_LSR: u64 = 0x1000_0005u64
 const FINISHER: u64 = 0x0010_0000u64
+const SIFIVE_UART_TXDATA: u64 = 0x1001_0000u64
+const SIFIVE_UART_TXCTRL: u64 = 0x1001_0008u64
+const SIFIVE_UART_IE: u64 = 0x1001_0010u64
+
+pub fn init_console() {
+    if std.port.current_machine() is std.port.Machine.SifiveU {
+        // txen = 1, TX watermark count = 1 so IP.TXWM asserts when the FIFO is empty.
+        std.hw.mmio_write32(SIFIVE_UART_TXCTRL, 1u32 | (1u32 << 16u32))
+    }
+}
 
 priv fn uart_tx_byte(b: u8) {
+    if std.port.current_machine() is std.port.Machine.SifiveU {
+        // TXFIFO read bit 31 reports TX FIFO full; wait until there is room.
+        while (std.hw.mmio_read32(SIFIVE_UART_TXDATA) & 0x8000_0000u32) != 0u32 { }
+        std.hw.mmio_write32(SIFIVE_UART_TXDATA, b.to_u32())
+        return
+    }
     while (std.hw.mmio_read8(UART_LSR) & 0x20u8) == 0u8 { }
     std.hw.mmio_write8(UART_THR, b)
 }
@@ -38,6 +56,10 @@ pub fn put_u32(v: u32) {
 }
 
 pub fn finish(code: u32) {
+    if std.port.current_machine() is std.port.Machine.SifiveU {
+        // No SiFive test finisher on sifive_u: print summary, then halt in wfi.
+        while true { std.port.halt() }
+    }
     std.hw.mmio_write32(FINISHER, if code == 0u32 { 0x5555u32 } else { (code << 16u32) | 0x3333u32 })
     while true { }
 }
@@ -111,8 +133,13 @@ priv struct ProbeState {
 }
 
 priv fn uart_irq_handler(_source: u32) {
-    // Deassert the NS16550 THRE interrupt before the PLIC claim is completed.
-    std.hw.mmio_write8(0x1000_0001u64, 0u8)
+    // Deassert the UART interrupt before the PLIC claim is completed: NS16550 IER or
+    // SiFive UART IE.
+    if std.port.current_machine() is std.port.Machine.SifiveU {
+        std.hw.mmio_write32(SIFIVE_UART_IE, 0u32)
+    } else {
+        std.hw.mmio_write8(0x1000_0001u64, 0u8)
+    }
     with_probe(|mut s| { s.irq_count += 1u32 })
 }
 
@@ -172,6 +199,10 @@ priv fn s1_b(_arg: u32) {
 }
 
 priv fn dyn(seed: i32) -> i32 {
+    if std.port.current_machine() is std.port.Machine.SifiveU {
+        // SiFive UART RXDATA (+4); an empty FIFO reads 0x80000000, so keep the low byte.
+        return seed + (std.hw.mmio_read32(0x1001_0004u64) & 0xFFu32).to_i32()
+    }
     return seed + std.hw.mmio_read8(0x1000_0000u64).to_i32()
 }
 
@@ -479,14 +510,19 @@ priv fn controller(_arg: u32) {
     let vec_ok = with_probe(|mut s| -> bool { s.vec_a_ok == 1u32 && s.vec_b_ok == 1u32 })
     check("vector/simd context switch", va != 0u32 && vb != 0u32 && vec_ok)
 
-    // 1c. PLIC external interrupt: NS16550 UART THRE is source 10 on QEMU virt.
+    // 1c. PLIC external interrupt: NS16550 THRE is source 10 on QEMU virt; SiFive UART0
+    // TX watermark is source 4 on sifive_u.
+    let sifive = std.port.current_machine() is std.port.Machine.SifiveU
+    let irq_src: u32 = if sifive { 4u32 } else { 10u32 }
     with_probe(|mut s| { s.irq_count = 0u32 })
-    let irq_reg = std.port.irq_register(10u32, 1u32, uart_irq_handler)
-    std.port.irq_enable(10u32)
-    std.hw.mmio_write8(0x1000_0001u64, 2u8)
+    let irq_reg = std.port.irq_register(irq_src, 1u32, uart_irq_handler)
+    std.port.irq_enable(irq_src)
+    if sifive { std.hw.mmio_write32(SIFIVE_UART_IE, 1u32) }
+    else { std.hw.mmio_write8(0x1000_0001u64, 2u8) }
     purebloodedrtos.delay(10u32)
-    std.hw.mmio_write8(0x1000_0001u64, 0u8)
-    std.port.irq_disable(10u32)
+    if sifive { std.hw.mmio_write32(SIFIVE_UART_IE, 0u32) }
+    else { std.hw.mmio_write8(0x1000_0001u64, 0u8) }
+    std.port.irq_disable(irq_src)
     let irq_ok = with_probe(|mut s| -> bool { s.irq_count >= 1u32 })
     check("PLIC external interrupt (UART THRE)", irq_reg && irq_ok)
 
@@ -759,10 +795,10 @@ priv fn controller(_arg: u32) {
     finish(if ff == 0u32 && fp > 0u32 { 0u32 } else { 9u32 })
 }
 
-/// Runs the shared 22-check single-hart probe; `is64` only selects the RV32/RV64 report tag.
-pub fn run_single_hart(is64: bool) -> u8 {
-    // No-op on RV64 virt (`port_wide()` returns early); selects CLINT/PLIC on RV32.
-    std.port.select_machine(.QemuVirt)
+/// Runs the shared 22-check single-hart probe on `machine`; `is64` selects the RV32/RV64 tag.
+pub fn run_single_hart(is64: bool, machine: std.port.Machine) -> u8 {
+    std.port.select_machine(machine)
+    init_console()
     let cfg = purebloodedrtos.Config {
         number_of_cores: 1u32
         enable_timers: true
@@ -869,6 +905,264 @@ pub fn run_single_hart(is64: bool) -> u8 {
     let _ = std.port.set_root<ProbeState>(st)
     let ctl = purebloodedrtos.spawn("ctl", 1536u32, 20u32, 0u32, 0i32, controller)
     if ctl == 0u32 { return 1u8 }
+    purebloodedrtos.start(1000u32)
+    0u8
+}
+
+priv struct SmpState {
+    q_cross: purebloodedrtos.Queue<u32>,
+    q_pp0: purebloodedrtos.Queue<u32>,
+    q_pp1: purebloodedrtos.Queue<u32>,
+    passed: u32,
+    failed: u32,
+    wake_flag: u32,
+    wake_value: u32,
+    notify_flag: u32,
+    notify_value: u32,
+    spin0_count: u32,
+    spin1_count: u32,
+    pp0_count: u32,
+    pp1_count: u32,
+    stop_pp: u32,
+    stop_spin: u32,
+    tick_elapsed: u32,
+    tick_core: u32,
+    high_flag: u32,
+}
+
+priv fn new_smp_state() -> SmpState {
+    let q_cross = purebloodedrtos.with_rtos_setup(|mut st| -> purebloodedrtos.Queue<u32> {
+        purebloodedrtos.Queue.new<u32>(mut st.kernel, 1u32)
+    })
+    let q_pp0 = purebloodedrtos.with_rtos_setup(|mut st| -> purebloodedrtos.Queue<u32> {
+        purebloodedrtos.Queue.new<u32>(mut st.kernel, 1u32)
+    })
+    let q_pp1 = purebloodedrtos.with_rtos_setup(|mut st| -> purebloodedrtos.Queue<u32> {
+        purebloodedrtos.Queue.new<u32>(mut st.kernel, 1u32)
+    })
+    SmpState {
+        q_cross: q_cross, q_pp0: q_pp0, q_pp1: q_pp1,
+        passed: 0u32, failed: 0u32, wake_flag: 0u32, wake_value: 0u32,
+        notify_flag: 0u32, notify_value: 0u32, spin0_count: 0u32, spin1_count: 0u32,
+        pp0_count: 0u32, pp1_count: 0u32, stop_pp: 0u32, stop_spin: 0u32,
+        tick_elapsed: 0u32, tick_core: 99u32, high_flag: 0u32,
+    }
+}
+
+priv fn smp_root_id() -> std.port.RootId {
+    match std.port.find_root<SmpState>() {
+        .Some(r) => r,
+        .None => { assert false; std.port.set_root<SmpState>(new_smp_state()) }
+    }
+}
+
+priv fn with_smp<R: ?Discard>(f: |mut SmpState| -> R from {}) -> R {
+    std.port.with_root<SmpState, R>(smp_root_id(), f)
+}
+
+priv fn smp_tick_now() -> u32 {
+    purebloodedrtos.with_rtos_setup(|mut st| -> u32 { st.kernel.tick_count() })
+}
+
+priv fn smp_check(name: str, ok: bool) {
+    if ok {
+        with_smp(|mut s| { s.passed += 1u32 })
+        put("PASS ")
+    } else {
+        with_smp(|mut s| { s.failed += 1u32 })
+        put("FAIL ")
+    }
+    put(name)
+    put("\r\n")
+}
+
+// ---------------------------------------------------------------------------
+// Secondary hart entry and tasks
+// ---------------------------------------------------------------------------
+
+priv fn core1_entry() {
+    while !purebloodedrtos.start_secondary() { }
+    while true { purebloodedrtos.delay(1000u32) }
+}
+
+priv fn spin_worker(which: u32) {
+    let n: u32 = 0u32
+    while with_smp(|mut s| -> bool { s.stop_spin == 0u32 }) {
+        n = n.wrapping_add(1u32)
+        if which == 0u32 {
+            with_smp(|mut s| { s.spin0_count = n })
+        } else {
+            with_smp(|mut s| { s.spin1_count = n })
+        }
+    }
+    if which == 0u32 { with_smp(|mut s| { s.spin0_count = n }) }
+    else { with_smp(|mut s| { s.spin1_count = n }) }
+}
+
+priv fn wake_worker(_arg: u32) {
+    with_smp(|mut s| {
+        match purebloodedrtos.queue_receive(mut s.q_cross, 500u32) {
+            .Some(v) => { s.wake_value = v; s.wake_flag = 1u32 }
+            .None => { s.wake_flag = 2u32 }
+        }
+    })
+}
+
+priv fn notify_worker(_arg: u32) {
+    with_smp(|mut s| {
+        let (n, v) = purebloodedrtos.notify_wait(0u32, 0u32, 0xFFFF_FFFFu32, 500u32)
+        s.notify_flag = if n { 1u32 } else { 2u32 }
+        s.notify_value = v
+    })
+}
+
+priv fn pp_core0(_arg: u32) {
+    let n: u32 = 0u32
+    while with_smp(|mut s| -> bool { s.stop_pp == 0u32 }) {
+        let r0 = with_smp(|mut s| -> i32 {
+            purebloodedrtos.queue_send(mut s.q_pp1, n, .Back, 100u32)
+        })
+        if r0 == purebloodedrtos.PD_PASS {
+            let got = with_smp(|mut s| -> bool {
+                match purebloodedrtos.queue_receive(mut s.q_pp0, 100u32) {
+                    .Some(v) => v == n,
+                    .None => false,
+                }
+            })
+            if got { n += 1u32 }
+        }
+    }
+    with_smp(|mut s| { s.pp0_count = n })
+}
+
+priv fn pp_core1(_arg: u32) {
+    let n: u32 = 0u32
+    while with_smp(|mut s| -> bool { s.stop_pp == 0u32 }) {
+        let got = with_smp(|mut s| -> bool {
+            match purebloodedrtos.queue_receive(mut s.q_pp1, 100u32) {
+                .Some(v) => {
+                    let _ = purebloodedrtos.queue_send(mut s.q_pp0, v, .Back, 100u32)
+                    true
+                }
+                .None => false,
+            }
+        })
+        if got { n += 1u32 }
+    }
+    with_smp(|mut s| { s.pp1_count = n })
+}
+
+priv fn high_core1(_arg: u32) {
+    purebloodedrtos.delay(40u32)
+    with_smp(|mut s| { s.high_flag = 1u32 })
+}
+
+priv fn tick_worker(_arg: u32) {
+    let core = std.port.core_id()
+    let t0 = smp_tick_now()
+    purebloodedrtos.delay(50u32)
+    let t1 = smp_tick_now()
+    with_smp(|mut s| {
+        s.tick_core = if core == 1u32 { 1u32 } else { 2u32 }
+        s.tick_elapsed = t1.wrapping_sub(t0)
+    })
+}
+
+priv fn smp_controller(_arg: u32) {
+    put("RTOS_RV64_SMP_PROBE_START tick=")
+    put_u32(purebloodedrtos.tick_hz())
+    put(" cores=")
+    put_u32(purebloodedrtos.with_rtos_setup(|mut st| -> u32 { st.kernel.config.number_of_cores }))
+    put("\r\n")
+
+    // 1. Cross-core queue wake (core 0 sends to a task blocked on core 1).
+    with_smp(|mut s| { s.wake_flag = 0u32; s.wake_value = 0u32 })
+    let wk = purebloodedrtos.spawn("wake1", 512u32, 9u32, 0u32, 1i32, wake_worker)
+    purebloodedrtos.delay(30u32)
+    let _ = with_smp(|mut s| -> i32 { purebloodedrtos.queue_send(mut s.q_cross, 0x1234u32, .Back, 0u32) })
+    purebloodedrtos.delay(30u32)
+    let woke = with_smp(|mut s| -> bool { s.wake_flag == 1u32 && s.wake_value == 0x1234u32 })
+    smp_check("cross-core queue wake (core0->core1)", wk != 0u32 && woke)
+
+    // 2. Cross-core notification wake.
+    with_smp(|mut s| { s.notify_flag = 0u32; s.notify_value = 0u32 })
+    let nt = purebloodedrtos.spawn("notify1", 512u32, 9u32, 0u32, 1i32, notify_worker)
+    purebloodedrtos.delay(30u32)
+    let _ = purebloodedrtos.notify_task(nt, 0u32, 0x77u32, .SetValueWithOverwrite)
+    purebloodedrtos.delay(30u32)
+    let notified = with_smp(|mut s| -> bool { s.notify_flag == 1u32 && s.notify_value == 0x77u32 })
+    smp_check("cross-core task notification", nt != 0u32 && notified)
+
+    // 3. Per-hart tick delivery on core 1.
+    with_smp(|mut s| { s.tick_elapsed = 0u32; s.tick_core = 99u32 })
+    let tw = purebloodedrtos.spawn("tick1", 512u32, 9u32, 0u32, 1i32, tick_worker)
+    purebloodedrtos.delay(90u32)
+    let tick_ok = with_smp(|mut s| -> bool { s.tick_core == 1u32 && s.tick_elapsed >= 40u32 && s.tick_elapsed <= 120u32 })
+    smp_check("per-hart CLINT tick on core1", tw != 0u32 && tick_ok)
+
+    // 4. Queue ping-pong across both harts for 200 ticks.
+    with_smp(|mut s| { s.stop_pp = 0u32; s.pp0_count = 0u32; s.pp1_count = 0u32 })
+    let p0 = purebloodedrtos.spawn("pp0", 512u32, 8u32, 0u32, 0i32, pp_core0)
+    let p1 = purebloodedrtos.spawn("pp1", 512u32, 8u32, 0u32, 1i32, pp_core1)
+    purebloodedrtos.delay(200u32)
+    with_smp(|mut s| { s.stop_pp = 1u32 })
+    // Wake a possibly blocked pp1 so it reaches its loop exit promptly.
+    let _ = with_smp(|mut s| -> i32 { purebloodedrtos.queue_send(mut s.q_pp1, 0u32, .Back, 0u32) })
+    purebloodedrtos.delay(80u32)
+    let pp_a = with_smp(|mut s| -> u32 { s.pp0_count })
+    let pp_b = with_smp(|mut s| -> u32 { s.pp1_count })
+    put("INFO pp0=")
+    put_u32(pp_a)
+    put(" pp1=")
+    put_u32(pp_b)
+    put("\r\n")
+    smp_check("cross-core queue ping-pong", p0 != 0u32 && p1 != 0u32 && pp_a > 0u32 && pp_b > 0u32)
+
+    // 5. Preemptive higher-priority delayed wake on core 1 while a lower-priority task spins.
+    with_smp(|mut s| { s.stop_spin = 0u32; s.spin0_count = 0u32; s.high_flag = 0u32 })
+    let s0 = purebloodedrtos.spawn("spin0", 384u32, 6u32, 0u32, 1i32, spin_worker)
+    let hi1 = purebloodedrtos.spawn("high1", 512u32, 12u32, 0u32, 1i32, high_core1)
+    purebloodedrtos.delay(100u32)
+    with_smp(|mut s| { s.stop_spin = 1u32 })
+    purebloodedrtos.delay(40u32)
+    let c0 = with_smp(|mut s| -> u32 { s.spin0_count })
+    let hf = with_smp(|mut s| -> u32 { s.high_flag })
+    put("INFO spin0=")
+    put_u32(c0)
+    put(" high=")
+    put_u32(hf)
+    put("\r\n")
+    smp_check("core1 preemptive delayed wake", s0 != 0u32 && hi1 != 0u32 && c0 > 0u32 && hf == 1u32)
+
+    let fp = with_smp(|mut s| -> u32 { s.passed })
+    let ff = with_smp(|mut s| -> u32 { s.failed })
+    put("RTOS_RV64_SMP_SUMMARY PASS=")
+    put_u32(fp)
+    put(" FAIL=")
+    put_u32(ff)
+    put(" TICK_HZ=")
+    put_u32(purebloodedrtos.tick_hz())
+    put("\r\n")
+    finish(if ff == 0u32 && fp > 0u32 { 0u32 } else { 9u32 })
+}
+
+pub fn run_smp_probe(machine: std.port.Machine) -> u8 {
+    std.port.select_machine(machine)
+    init_console()
+    let cfg = purebloodedrtos.Config {
+        number_of_cores: 2u32
+        enable_timers: true
+        tick_rate_hz: 1000u32
+        max_timers: 4u32
+        timer_queue_length: 4u32
+        timer_task_stack_depth: 768u32
+        min_stack_size: 256u32
+    }
+    purebloodedrtos.init(cfg)
+    let _ = std.port.set_root<SmpState>(new_smp_state())
+    let ctl = purebloodedrtos.spawn("ctl", 1536u32, 20u32, 0u32, 0i32, smp_controller)
+    if ctl == 0u32 { return 1u8 }
+    let _ = std.port.start_core1(core1_entry)
     purebloodedrtos.start(1000u32)
     0u8
 }
