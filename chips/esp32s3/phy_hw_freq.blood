@@ -1,6 +1,6 @@
 /// ESP32-S3 PHY frequency table code from libphy `phy_hw_freq.o`:
-/// `set_chan_freq_hw_init`, `get_rf_freq_init`, `freq_get_i2c_data`,
-/// `freq_i2c_write_set`, and `freq_i2c_data_write`.
+/// `set_chan_freq_sw_start`, `set_chan_freq_hw_init`, `get_rf_freq_init`,
+/// `freq_get_i2c_data`, `freq_i2c_write_set`, and `freq_i2c_data_write`.
 namespace esp32s3
 
 pub const S3_FREQ_TABLE_MAX: u64 = 20u64
@@ -99,6 +99,47 @@ pub fn s3_phy_get_rf_freq_init(mut p: PhyParam, delay: fn(u32) -> (), max_polls:
     }
     s3_phy_param_set32(mut p, 0x120u64, s3_phy_param_get32(p, 0x120u64) | 0x20u32)
     s3_phy_param_set16(mut p, 0xE2u64, 0u16)
+    true
+}
+
+/// `set_chan_freq_sw_start(channel, offset, flag, delay)` from libphy
+/// phy_hw_freq.o: clear E0C4 bit8, correct the RF-PLL offset stored at
+/// phy_param[0xE2], set E150 bits20..27 = channel, set E0C4 low byte =
+/// (channel*2)&0xFF, then up to 3 retries of wait_freq_set_busy, toggle
+/// E0C4 bit8, delay(1), wait_freq_set_busy, and check E170 bits23..17 ==
+/// channel. If all 3 attempts miss, the retry loop ends without reporting an
+/// error and execution continues. Finally reads the PLL cap and stores it at
+/// phy_param[0x2AA]. Returns false on failed PLL cap read (stricter than
+/// libphy).
+pub fn s3_phy_set_chan_freq_sw_start(mut p: PhyParam, channel: u8, offset: u16, flag: u8,
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let ctrl: u32 = soc.reg_read32(0x6000_E0C4u64)
+    soc.reg_write32(0x6000_E0C4u64, ctrl & 0xFFFF_FEFFu32)
+    let stored: u16 = s3_phy_param_get16(p, 0xE2u64)
+    let corr = s3_phy_correct_rfpll_offset(offset, flag, stored)
+    s3_phy_param_set16(mut p, 0xE2u64, corr.value)
+    let e150: u32 = soc.reg_read32(0x6000_E150u64)
+    soc.reg_write32(0x6000_E150u64, (e150 & 0xF00F_FFFFu32) | ((channel.to_u32() & 0xFFu32) << 20u32))
+    let c1: u32 = soc.reg_read32(0x6000_E0C4u64)
+    soc.reg_write32(0x6000_E0C4u64, (c1 & 0xFFFF_FF00u32) | ((channel.to_u32() << 1u32) & 0xFFu32))
+    let retries: u32 = 3u32
+    let left: u32 = retries
+    let done: bool = false
+    while !done && left > 0u32 {
+        let _ = s3_phy_wait_freq_set_busy(1000u32, max_polls)
+        let a: u32 = soc.reg_read32(0x6000_E0C4u64)
+        soc.reg_write32(0x6000_E0C4u64, a | 0x100u32)
+        let b: u32 = soc.reg_read32(0x6000_E0C4u64)
+        soc.reg_write32(0x6000_E0C4u64, b & 0xFFFF_FEFFu32)
+        delay(1u32)
+        let _ = s3_phy_wait_freq_set_busy(1000u32, max_polls)
+        let e170: u32 = soc.reg_read32(0x6000_E170u64)
+        if ((e170 >> 17u32) & 0x7Fu32) == channel.to_u32() { done = true }
+        else { left -= 1u32 }
+    }
+    let cap: u16 = s3_phy_read_pll_cap(max_polls) ?? return false
+    s3_phy_param_set16(mut p, 0x2AAu64, cap)
+    soc.reg_fence()
     true
 }
 
@@ -268,6 +309,7 @@ priv struct FreqWriteMockState {
     e060: u32,
     dout: [u32; 8],
     r3509c: u32,
+    r35000: u32,
 }
 
 priv fn freq_write_mock_idx(addr: u64) -> u64 { (addr - 0x6000_E0C0u64) / 4u64 }
@@ -287,7 +329,7 @@ priv layer FreqWriteMockMmio: soc.Mmio, FreqWriteMock {
     let state: std.sync.Shared<std.sync.Mutex<FreqWriteMockState>> =
         std.sync.Shared.new_mutex<FreqWriteMockState>(FreqWriteMockState {
             regs: [0u32; 64], i2c: [0u8; 64], pending: false, last: 0u8,
-            e050: 0u32, e05c: 0u32, e060: 0u32, dout: [0u32; 8], r3509c: 0u32,
+            e050: 0u32, e05c: 0u32, e060: 0u32, dout: [0u32; 8], r3509c: 0u32, r35000: 0u32,
         })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<FreqWriteMockState, u32>(state, |mut s: FreqWriteMockState| -> u32 {
@@ -295,6 +337,7 @@ priv layer FreqWriteMockMmio: soc.Mmio, FreqWriteMock {
             if addr == 0x6000_E05Cu64 { return s.e05c }
             if addr == 0x6000_E060u64 { return s.e060 }
             if addr == 0x6003_509Cu64 { return s.r3509c }
+            if addr == 0x6003_5000u64 { return s.r35000 }
             if addr >= 0x6000_E080u64 && addr < 0x6000_E080u64 + 32u64 {
                 return s.dout[((addr - 0x6000_E080u64) / 4u64).to_u32().to_u64()]
             }
@@ -316,6 +359,7 @@ priv layer FreqWriteMockMmio: soc.Mmio, FreqWriteMock {
             if addr == 0x6000_E05Cu64 { s.e05c = value; return }
             if addr == 0x6000_E060u64 { s.e060 = value; return }
             if addr == 0x6003_509Cu64 { s.r3509c = value; return }
+            if addr == 0x6003_5000u64 { s.r35000 = value; return }
             if addr == S3_PHY_I2C_CONF2_REG { return }
             if addr == S3_PHY_I2C_BASE || addr == S3_PHY_I2C_BASE + 4u64 {
                 let is_write: bool = (value & 0x0100_0000u32) != 0u32
@@ -356,6 +400,7 @@ priv layer FreqWriteMockMmio: soc.Mmio, FreqWriteMock {
             s.e060 = 0u32
             s.dout = [0u32; 8]
             s.r3509c = 0u32
+            s.r35000 = 0u32
         })
     }
     fn set(addr: u64, v: u32) {
@@ -386,6 +431,7 @@ priv layer FreqWriteMockMmio: soc.Mmio, FreqWriteMock {
             else if addr == 0x6000_E05Cu64 { s.e05c = v }
             else if addr == 0x6000_E060u64 { s.e060 = v }
             else if addr == 0x6003_509Cu64 { s.r3509c = v }
+            else if addr == 0x6003_5000u64 { s.r35000 = v }
             else { assert false }
         })
     }
@@ -395,6 +441,7 @@ priv layer FreqWriteMockMmio: soc.Mmio, FreqWriteMock {
             else if addr == 0x6000_E05Cu64 { s.e05c }
             else if addr == 0x6000_E060u64 { s.e060 }
             else if addr == 0x6003_509Cu64 { s.r3509c }
+            else if addr == 0x6003_5000u64 { s.r35000 }
             else { assert false; 0u32 }
         })
     }
@@ -540,5 +587,25 @@ test "S3 PHY set_chan_freq_hw_init integration" {
         assert FreqWriteMock.i2c(0x6Au32, 2u32) == 0xA0u8
         assert FreqWriteMock.i2c(0x6Au32, 7u32) == 0x01u8
         assert FreqWriteMock.get_sar(0x6000_E060u64) == 0xABCD_0012u32
+    }
+}
+
+test "S3 PHY set_chan_freq_sw_start channel switch and offset correction" {
+    provide { FreqWriteMockMmio } {
+        FreqWriteMock.reset()
+        FreqWriteMock.set(0x6000_E0C4u64, 0xABCD_1234u32)
+        FreqWriteMock.set(0x6000_E150u64, 0x1234_5678u32)
+        FreqWriteMock.set(0x6000_E170u64, 0x0014_0000u32)
+        FreqWriteMock.set_i2c(0x62u32, 5u32, 0x10u8)
+        FreqWriteMock.set_i2c(0x62u32, 7u32, 0x00u8)
+        let p = s3_phy_param_default()
+        s3_phy_param_set16(mut p, 0xE2u64, 5u16)
+        assert s3_phy_set_chan_freq_sw_start(mut p, 0x0Au8, 4u16, 0u8, hw_freq_no_delay, 8u64)
+        assert s3_phy_param_get16(p, 0xE2u64) == 9u16
+        assert s3_phy_param_get16(p, 0x2AAu64) == 0x10u16
+        assert FreqWriteMock.get(0x6000_E150u64) == 0x10A4_5678u32
+        assert FreqWriteMock.get(0x6000_E0C4u64) == 0xABCD_1014u32
+        assert FreqWriteMock.i2c(0x62u32, 5u32) == 0x10u8
+        assert FreqWriteMock.i2c(0x62u32, 7u32) == 0x00u8
     }
 }
