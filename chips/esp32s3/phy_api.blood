@@ -43,6 +43,6 @@ test "S3 PHY set_tx_seed masks low seven bits" {
         assert TxSeedMock.get() == 0x1234_567Fu32
         TxSeedMock.set(0x0000_0080u32)
         s3_phy_set_tx_seed(0u8)
-        assert TxSeedMock.get() == 0u32
+        assert TxSeedMock.get() == 0x0000_0080u32
     }
 }
