@@ -33,6 +33,57 @@ pub fn s3_phy_write_rfpll_sdm(bytes: [u8; 3], max_polls: u64) -> bool needs { so
     s3_phy_i2c_write_reg(0x63u32, 0u32, 23u32, max_polls)
 }
 
+/// `rfpll_cap_init_cal(delay)` from libphy phy_rfpll.o: set block 0x62 reg11
+/// bit6=1, read the initial cap, then scan two 10-step ranges around the cap
+/// writing each candidate with ram_write_pll_cap, delay 20, and testing block
+/// 0x62 reg12 bits3:2. Each round tests cap+1..cap+10 inclusive (cap+11 is
+/// the exclusive loop bound, matching libphy's compare-after-increment).
+/// Candidates whose field is zero accumulate (sum truncated to 16 bits and
+/// count masked to 8 bits on each step, matching libphy extui/mask); the scan
+/// stops a range once a nonzero field follows a counted candidate. Writes the
+/// average (or initial cap when none counted), delay 5, and returns
+/// (initial_cap << 16) | average. Returns None on a failed I2C access
+/// (stricter than libphy).
+pub fn s3_phy_rfpll_cap_init_cal(delay: fn(u32) -> (), max_polls: u64) -> Option<u32> needs { soc.Mmio } {
+    if !s3_phy_i2c_write_reg_mask(0x62u32, 11u32, 6u32, 6u32, 1u32, max_polls) { return .None }
+    let cap16: u16 = s3_phy_read_pll_cap(max_polls) ?? return .None
+    let cap: u32 = cap16.to_u32()
+    let start_down: u32 = ((cap << 1u32) & 0xFFFFu32) + 1u32
+    let start_up: u32 = (cap + 1u32) & 0xFFFFu32
+    let end_up: u32 = (cap + 11u32) & 0xFFFFu32
+    let count: u32 = 0u32
+    let sum: u32 = 0u32
+    let round: u32 = 0u32
+    while round < 2u32 {
+        let candidate: u32 = start_up
+        let stop: bool = false
+        while !stop {
+            let v: u32 = if round == 0u32 {
+                (start_down + 0x1_0000u32 - candidate) & 0xFFFFu32
+            } else { candidate }
+            if !s3_phy_write_pll_cap(v.to_u16(), max_polls) { return .None }
+            delay(20u32)
+            let raw: u32 = s3_phy_i2c_read_reg(0x62u32, 12u32, max_polls) ?? return .None
+            let field: u32 = radio.phy_i2c_field(raw, 3u32, 2u32)
+            if field == 0u32 {
+                sum = (sum + v) & 0xFFFFu32
+                count = (count + 1u32) & 0xFFu32
+            } else if count != 0u32 {
+                stop = true
+            }
+            if !stop {
+                candidate = (candidate + 1u32) & 0xFFFFu32
+                if candidate == end_up { stop = true }
+            }
+        }
+        round += 1u32
+    }
+    let avg: u32 = if count != 0u32 { sum / count } else { cap }
+    if !s3_phy_write_pll_cap(avg.to_u16(), max_polls) { return .None }
+    delay(5u32)
+    .Some(((cap << 16u32) & 0xFFFF_0000u32) | (avg & 0xFFFFu32))
+}
+
 /// `rfpll_set_freq(freq_raw, band, offset, out)` from libphy phy_rfpll.o:
 /// chooses divisor base 26 (band 1), 32 (band 2), else 40; denom = base*3000;
 /// num = 4000*freq_raw + 4*sext16(offset) - 32*denom; emits the three
@@ -67,6 +118,21 @@ pub fn s3_phy_restart_cal(max_polls: u64) -> bool needs { soc.Mmio } {
     s3_phy_i2c_write_reg_mask(0x62u32, 0u32, 6u32, 6u32, 0u32, max_polls)
 }
 
+/// `set_rfpll_freq(band, freq_raw, offset, out, delay)` from libphy
+/// phy_rfpll.o: clear block 0x62 reg11 bit6, compute SDM digits, write SDM,
+/// restart calibration, wait for it, delay 5 us, then run cap init cal.
+pub fn s3_phy_set_rfpll_freq(band: u8, freq_raw: u16, offset: u16, out: [u8; 3],
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if !s3_phy_i2c_write_reg_mask(0x62u32, 11u32, 6u32, 6u32, 0u32, max_polls) { return false }
+    let digits: [u8; 3] = out
+    if !s3_phy_rfpll_set_freq(freq_raw, band, offset, mut digits) { return false }
+    if !s3_phy_write_rfpll_sdm(digits, max_polls) { return false }
+    if !s3_phy_restart_cal(max_polls) { return false }
+    if !s3_phy_wait_rfpll_cal_end(delay, max_polls) { return false }
+    delay(5u32)
+    s3_phy_rfpll_cap_init_cal(delay, max_polls) is .Some(_)
+}
+
 /// `wait_rfpll_cal_end(delay_us)`: up to 100 iterations of delay(20) then
 /// read block 0x62 reg7 bit1; returns true when the bit is nonzero. On the
 /// final iteration libphy logs a timeout; this returns false without the log.
@@ -90,6 +156,7 @@ priv struct RfpllMockState {
     pending: bool,
     last: u8,
     busy_left: u32,
+    reg1_writes: u32,
 }
 
 priv service RfpllMock {
@@ -99,12 +166,13 @@ priv service RfpllMock {
     fn set_reg_block(block: u32, reg: u32, v: u8)
     fn reg_block(block: u32, reg: u32) -> u8
     fn set_busy(n: u32)
+    fn reg1_writes() -> u32
 }
 
 priv layer RfpllMockMmio: soc.Mmio, RfpllMock {
     let state: std.sync.Shared<std.sync.Mutex<RfpllMockState>> =
         std.sync.Shared.new_mutex<RfpllMockState>(RfpllMockState {
-            regs: [0u8; 32], pending: false, last: 0u8, busy_left: 0u32,
+            regs: [0u8; 32], pending: false, last: 0u8, busy_left: 0u32, reg1_writes: 0u32,
         })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<RfpllMockState, u32>(state, |mut s: RfpllMockState| -> u32 {
@@ -132,6 +200,7 @@ priv layer RfpllMockMmio: soc.Mmio, RfpllMock {
                 let known: bool = (block == 0x62u32 || block == 0x63u32) && reg < 16u32
                 let slot: u64 = if block == 0x63u32 { 16u64 + reg.to_u64() } else { reg.to_u64() }
                 if is_write && is_read && known {
+                    if block == 0x62u32 && reg == 1u32 { s.reg1_writes += 1u32 }
                     s.regs[slot] = ((value >> 16u32) & 0xFFu32).to_u8()
                     s.pending = false
                 } else if is_read && !is_write && known {
@@ -152,6 +221,7 @@ priv layer RfpllMockMmio: soc.Mmio, RfpllMock {
             s.pending = false
             s.last = 0u8
             s.busy_left = 0u32
+            s.reg1_writes = 0u32
         })
     }
     fn set_reg(reg: u32, v: u8) {
@@ -182,6 +252,9 @@ priv layer RfpllMockMmio: soc.Mmio, RfpllMock {
     }
     fn set_busy(n: u32) {
         std.sync.Shared.with_mutex<RfpllMockState, ()>(state, |mut s: RfpllMockState| { s.busy_left = n })
+    }
+    fn reg1_writes() -> u32 {
+        std.sync.Shared.with_mutex<RfpllMockState, u32>(state, |mut s: RfpllMockState| -> u32 { s.reg1_writes })
     }
 }
 
@@ -249,5 +322,37 @@ test "S3 PHY rfpll_set_freq arithmetic and restart/wait helpers" {
         RfpllMock.reset()
         RfpllMock.set_reg(7u32, 0x00u8)
         assert !s3_phy_wait_rfpll_cal_end(rfpll_no_delay, 8u64)
+    }
+}
+
+test "S3 PHY rfpll_cap_init_cal and set_rfpll_freq" {
+    provide { RfpllMockMmio } {
+        RfpllMock.reset()
+        RfpllMock.set_reg(5u32, 0x10u8)
+        RfpllMock.set_reg(7u32, 0x00u8)
+        RfpllMock.set_reg(12u32, 0x00u8)
+        let r = s3_phy_rfpll_cap_init_cal(rfpll_no_delay, 8u64)
+        assert r == .Some(0x0010_0010u32)
+        // 20 candidate writes (10 per round) + final average write.
+        assert RfpllMock.reg1_writes() == 21u32
+        assert (RfpllMock.reg(11u32) & 0x40u8) == 0x40u8
+        assert RfpllMock.reg(1u32) == 0x10u8
+        RfpllMock.reset()
+        RfpllMock.set_reg(5u32, 0x00u8)
+        RfpllMock.set_reg(7u32, 0x00u8)
+        RfpllMock.set_reg(12u32, 0x00u8)
+        let r0 = s3_phy_rfpll_cap_init_cal(rfpll_no_delay, 8u64)
+        assert r0 == .Some(0u32)
+        assert RfpllMock.reg1_writes() == 21u32
+        RfpllMock.reset()
+        RfpllMock.set_reg(5u32, 0x10u8)
+        RfpllMock.set_reg(7u32, 0x02u8)
+        RfpllMock.set_reg(12u32, 0x00u8)
+        let o: [u8; 3] = [0u8; 3]
+        assert s3_phy_set_rfpll_freq(0u8, 2412u16, 0u16, o, rfpll_no_delay, 8u64)
+        assert RfpllMock.reg_block(0x63u32, 3u32) == 48u8
+        assert RfpllMock.reg_block(0x63u32, 4u32) == 102u8
+        assert RfpllMock.reg_block(0x63u32, 5u32) == 102u8
+        assert (RfpllMock.reg(11u32) & 0x40u8) == 0x40u8
     }
 }
