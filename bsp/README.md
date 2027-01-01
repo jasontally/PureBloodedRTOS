@@ -24,8 +24,8 @@ interfaces from [PureBloodedPlatform](https://github.com/jasontally/PureBloodedR
 | [`components/cst816/`](components/cst816/docs/interface.md) | Reusable CST816 capacitive touch controller (single-point). |
 | [`components/st77916/`](components/st77916/docs/interface.md) | Reusable ST77916 QSPI panel protocol/init/window helpers. |
 | [`components/es8311/`](components/es8311/docs/interface.md) | Reusable ES8311 audio codec register/init sequence. |
-| [`components/es7210/`](components/es7210/docs/interface.md) | Reusable ES7210 dual-microphone ADC component. |
-| [`components/pcf85063/`](components/pcf85063/docs/interface.md) | Reusable PCF85063 RTC component. |
+| [`components/es7210/`](components/es7210/) | Reusable ES7210 dual-microphone ADC component. |
+| [`components/pcf85063/`](components/pcf85063/) | Reusable PCF85063 RTC component. |
 | [`boards/waveshare_esp32s3_touch_lcd_1_85c/`](boards/waveshare_esp32s3_touch_lcd_1_85c/docs/interface.md) | Board package for the Waveshare ESP32-S3-Touch-LCD-1.85C board: pin map, component composition, board services. |
 | [`boards/waveshare_esp32c6_touch_amoled_1_8/`](boards/waveshare_esp32c6_touch_amoled_1_8/) | Board package for the Waveshare ESP32-C6-Touch-AMOLED-1.8 (V2) board: 368x448 CO5300 AMOLED, CST820 touch, ES8311 audio, TCA9554 expander, AXP2101 PMIC; composes the `esp32c6` live layers. |
 

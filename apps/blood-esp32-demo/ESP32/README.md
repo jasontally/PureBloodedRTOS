@@ -64,7 +64,7 @@ in internal SRAM; use 8 MB octal PSRAM for large buffers/assets.
   ESP32-C6-Touch-AMOLED-1.8 V2 board with an **ESP32-C6 (single-core 32-bit
   RISC-V, RV32IMAC)**.
 
-**Demo proof:** the ICHOR firmware (`blood-esp32-demo/`) runs its renderer,
+**Demo proof (S3):** the ICHOR firmware (`blood-esp32-demo/`) runs its renderer,
 touch UI, RTC, battery, backlight policy, audio synth, game and panel protocol
 in Blood. Latest serial profile in its README: ~80 fps ambient (~12 ms/frame),
 full-duplex audio with ES7210 mic reactive input, BOOT volume overlay, ~360-460

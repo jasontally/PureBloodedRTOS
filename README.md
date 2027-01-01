@@ -67,7 +67,8 @@ and does not need a person to drive it: the same image accepts UART commands
 (`P <x> <y>` tap, `T <x> <y> <down>` press/release, `S` status, `H` help,
 `C <ssid> <password>` Wi-Fi connect), which is how the GIF above was recorded
 and how latency and touch-to-response numbers are measured. Where a path is not
-ported yet (S3 radio, S3 IMU) report `ok=0` with a backend tag (`backend=missing` or `backend=absent-imu`).
+ported yet (S3 radio, S3 IMU) report `ok=0` with a backend tag
+(`backend=missing` or `backend=absent-imu`).
 
 On QEMU RISC-V targets, `QemuDeviceVerify` (virt RV64/RV32) and
 `QemuSifiveUDeviceVerify` (sifive_u RV64), and `QemuShaktiCDeviceVerify`
@@ -125,7 +126,7 @@ APPS
     -> qemudemo -> purebloodedrtos, blooddemocore, qemu -> soc, runtime, net
 
 BOARDS
-  waveshare_esp32s3_touch_lcd_1_85c -> bsp, tca9554, cst816, st77916, es8311, es7210, drivers, runtime (test: soc)
+  waveshare_esp32s3_touch_lcd_1_85c -> bsp, tca9554, cst816, st77916, es8311, es7210, drivers, runtime, soc
   waveshare_esp32c6_touch_amoled_1_8 -> bsp, tca9554, es8311, esp32c6, drivers, runtime, soc
 
 BSP / COMPONENTS

@@ -49,8 +49,7 @@ BSP
 
 BOARDS
   waveshare_esp32s3_touch_lcd_1_85c
-                    -> bsp, tca9554, cst816, st77916, es8311, es7210, drivers, runtime
-                       test dep: soc
+                    -> bsp, tca9554, cst816, st77916, es8311, es7210, drivers, runtime, soc
   waveshare_esp32c6_touch_amoled_1_8
                     -> bsp, tca9554, es8311, esp32c6, drivers, runtime, soc
 
@@ -99,7 +98,7 @@ APPS
 - `platform` packages depend only on `soc` or nothing: `runtime` and `boot` need `soc`, `drivers` adds `runtime`, `radio` needs `soc` for `soc.Mmio` polling and holds chip-neutral radio helpers (`platform/radio/phy_i2c.blood`, `ble_phy.blood`, `scheduler.blood`), and `net` and `audio` have no package dependencies.
 - Both chip packages depend on `soc`, `runtime`, `boot`, `drivers`, and `radio`; chip-specific PHY I2C register addresses, masks, and CONF2 sequencing stay in each chip package and delegate shared command/field/poll arithmetic to `radio`.
 - `bsp` depends only on `drivers`. Reusable components add `runtime` where needed; `cst816` also uses `bsp`.
-- Board packages compose `bsp`, components, and Platform packages. The ESP32-C6 board package also depends on `esp32c6`; the ESP32-S3 board package receives `esp32s3` from the app at its root and has only a test dependency on `soc`.
+- Board packages compose `bsp`, components, and Platform packages. The ESP32-C6 board package also depends on `esp32c6`; the ESP32-S3 board package receives `esp32s3` from the app at its root and depends on `soc`.
 - `net` is a standalone protocol package with no package dependencies; it is consumed by `PureBloodedDeviceVerify` and `chips/qemu`. `qemu` implements `net.Nic` for QEMU virtio-net and Cadence GEM and owns the QEMU MMIO/time/UART/random live layers.
 - `flac` is the only external Blood package; it is pinned in root `package.lock`.
 - Device builds use the separate `jasontally/blood` compiler fork: branch `pureblooded-target` for `esp32s3`, branch `riscv-port` for `riscv32imac`/`riscv32imafc`, and branch `riscv64-port-v0.0.29` for `riscv64imac`/`riscv64imafdc`/`riscv64imafdcv` (QEMU RISC-V).

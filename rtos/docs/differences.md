@@ -71,7 +71,7 @@ their negative impact.
    (FPU/PIE/DSP/watchpoints/spinlock timing/tickless idle) are not ported.
    Platform coverage: ESP32-S3 (Xtensa LX7) and ESP32-C6 (single-core RISC-V
    RV32IMAC) are verified on hardware, and the shared port runs on QEMU RISC-V
-   machines rank 1-12 in `docs/qemu-riscv-platforms.md`.
+   machines rank 1-12 in `../../docs/qemu-riscv-platforms.md`.
 
 6. **Typed queues instead of raw byte buffers.** (Type and memory safety.)
    Blood is statically typed and has no untyped memory copy/void pointer.
@@ -211,7 +211,8 @@ their negative impact.
 1. **Platform coverage.** The kernel and ports are verified on the Waveshare
    ESP32-S3-Touch-LCD-1.85C board (dual-core Xtensa LX7) and the Waveshare
    ESP32-C6-Touch-AMOLED-1.8 V2 board (single-core 32-bit RISC-V, RV32IMAC),
-   and on the QEMU RISC-V machines listed in `docs/qemu-riscv-platforms.md`.
+   and on the QEMU RISC-V machines listed in
+   `../../docs/qemu-riscv-platforms.md`.
    The C6 probe runs single-core with timers enabled and wakes from a timer
    daemon callback, not a separate hardware peripheral ISR path.
 

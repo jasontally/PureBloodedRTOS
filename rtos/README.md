@@ -80,7 +80,7 @@ difference; every difference is documented in
   `apps/QemuOpentitanProbe/`, `apps/QemuK230Probe/`, `apps/QemuMilkvDuoProbe/`,
   `apps/QemuRiscvServerRefProbe/`, `apps/QemuTtAtlantisProbe/`,
   `apps/QemuXiangshanKunminghuProbe/`, `apps/QemuShaktiCProbe/`, and
-  `docs/qemu-riscv-platforms.md`.
+  `../docs/qemu-riscv-platforms.md`.
 - **QEMU verified (shakti_c):** `qemu-system-riscv64 -M shakti_c` with
   `riscv64imac` and `-bios <elf>`: 21-check probe passes (boot at `0x80000000`
   via ROM `0x1000`, Shakti UART `0x00011300`, ACLINT `0x02000000` at 10 MHz,

@@ -7,7 +7,7 @@ shared port with `std.port.select_machine`. All ports use the pure-Blood target
 interface (`std.target`, `std.port`, `@section`), with no C, assembly, FFI, or
 hand-written shims. Verified on ESP32-S3 (Xtensa LX7) and ESP32-C6 (RISC-V
 RV32IMAC) hardware, and on the QEMU RISC-V machines in
-`docs/qemu-riscv-platforms.md`.
+`../../docs/qemu-riscv-platforms.md`.
 
 ## Landed by Blood target support
 
@@ -73,7 +73,7 @@ check ok, lint 0. Evidence:
    did not route a separate hardware peripheral ISR wake path. Only the
    Waveshare ESP32-C6-Touch-AMOLED-1.8 (V2) board is verified.
 3. **QEMU RISC-V coverage:** the verified machines are listed in
-   `docs/qemu-riscv-platforms.md`. `shakti_c` is deprecated in QEMU, has no
+   `../../docs/qemu-riscv-platforms.md`. `shakti_c` is deprecated in QEMU, has no
    wired PLIC source or NIC, and is UART-only (IRQ check skipped).
 4. **Hardware-only FreeRTOS tests:** FPU/PIE/DSP/watchpoints, spinlock timing,
    and tickless idle tests are not ported.

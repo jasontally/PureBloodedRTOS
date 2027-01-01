@@ -101,7 +101,7 @@ group names the reference behavior and the ESP-IDF/upstream tests it covers.
   yield, context switch, preemptive tick/time slicing, delayed wake, queues,
   notifications, event groups, stream/message buffers, software timers,
   critical sections, and a 180 s smoke run at 1000 Hz (20/20 checks).
-- QEMU RISC-V (ranks 1-12 in `docs/qemu-riscv-platforms.md`): each machine
+- QEMU RISC-V (ranks 1-12 in `../../docs/qemu-riscv-platforms.md`): each machine
   passes its shared RTOS probe (10-22 checks, or SMP 5-check on virt/sifive_u).
 - Coverage note: ESP32-C6 wake was tested from a software-timer callback, not
   a separate hardware peripheral ISR.
