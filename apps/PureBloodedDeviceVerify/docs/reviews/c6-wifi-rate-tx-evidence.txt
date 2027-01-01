@@ -1,0 +1,30 @@
+ESP32-C6 DeviceVerify rate-aware Wi-Fi TX evidence
+Image: /tmp/deviceverify.bin at 0x100000 on /dev/cu.usbmodem3101
+SHA256: 64f8605c3ad39e68c6de52071eacdf23a1d600ee32ec9467c069d90e845911b9
+Compiler: /tmp/blood-dev-v29-final + /tmp/stdstore-v29-final (merged 0.0.29 fork)
+Host gate: check ok, 476 passed, 0 lint findings.
+60 s reboot gate: bytes=1964, boot thread_attach=1, panic=0, WDT=0,
+backtrace=0; phy_init=1 status=1 flags=26269352 cal0=89 cal1=1.
+
+Hardware: C6 UART `D` (`wifirates`) sends four probe requests on channel 1
+with SSIDs RT1M/RT2M/RT5M/RT11 at legacy rate indices 0/1/2/3. Capture by
+the temporary ESP32-S3 Wi-Fi promiscuous sniffer (not a repo deliverable):
+ack wifirates ok=1 sent=4 us=26225
+S3 SNIFF: RT ssid=RT1M rate=0 sig_mode=0 len=51 rssi=-30
+S3 SNIFF: RT ssid=RT2M rate=1 sig_mode=0 len=51 rssi=-29
+S3 SNIFF: RT ssid=RT5M rate=2 sig_mode=0 len=51 rssi=-29
+S3 SNIFF: RT ssid=RT11 rate=3 sig_mode=0 len=51 rssi=-30
+Meaning: PLCP1 (MAC+0x1488) bits 12..16 select the legacy rate on air;
+indices 0..3 map to 1 / 2 / 5.5 / 11 Mbps.
+
+Implementation: `c6_wifi_tx_rated(frame, rate_index)` validates rate_index <=3,
+writes `air_len | (rate_index << 12)` to PLCP1, and `c6_wifi_tx` is now the
+rate-0 wrapper. `wifi_connect_c6` uses the negotiated AP-basic rate from
+`wifi_rt_basic_rate_code` for auth/assoc/EAPOL frames. Selection/fallback
+tests remain in `apps/PureBloodedDeviceVerify/wifi.blood`: fastest AP-basic
+rate wins; basic mask 0x03 (1/2 Mbps) chooses 2 Mbps even when 11 Mbps is
+supported but non-basic; no rate IE falls back to 1 Mbps. Live `B` scan on
+ATT357/2WIRE657 reported basic_rates=15, rt_rate_500k=22 (11 Mbps).
+
+Ceiling: only legacy 802.11b basic rates (1/2/5.5/11 Mbps) are rate-aware
+today; OFDM/HT/VHT/HE non-real-time TX rates remain future best-effort work.

@@ -120,7 +120,8 @@ pub fn c6_wifi_rx_poll(mut out: [u8]) -> u64 needs { soc.Mmio } {
 
 // Transmit slot 0 (E264): descriptor word0 = 0xC0000000 | (8 + air_len) << 14
 // | 0x58, buffer = [air_len (len+4 FCS), 0, frame], TX_LIST=+0xD6C,
-// TX_LEN=+0x1488, INT_RAW/INT_CLEAR=+0xC44/+0xC4C bit7 TX_DONE.
+// TX_LEN/PLCP1=+0x1488 (length bits 0..11, legacy rate index bits 12..16),
+// INT_RAW/INT_CLEAR=+0xC44/+0xC4C bit7 TX_DONE.
 pub const C6_WIFI_TX_LIST_REG: u64 = C6_WIFI_MAC_BASE + 0xD6Cu64
 pub const C6_WIFI_TX_LEN_REG: u64 = C6_WIFI_MAC_BASE + 0x1488u64
 pub const C6_WIFI_INT_RAW_REG: u64 = C6_WIFI_MAC_BASE + 0xC44u64
@@ -147,11 +148,34 @@ pub fn c6_wifi_tx_desc_word0(air_len: u32) -> u32 {
     C6_WIFI_TX_DESC_FLAGS | (total << 14u32) | (total & 0x3FFFu32)
 }
 
+/// Rate index in PLCP1 bits 12..16 for legacy 802.11b rate codes:
+/// 0 = 1 Mbps, 1 = 2 Mbps, 2 = 5.5 Mbps, 3 = 11 Mbps. Unknown codes fall back
+/// to 0 (1 Mbps).
+pub fn c6_wifi_rate_index(rate_code: u8) -> u32 {
+    match rate_code {
+        0x02u8 => 0u32,
+        0x04u8 => 1u32,
+        0x0Bu8 => 2u32,
+        0x16u8 => 3u32,
+        _ => 0u32,
+    }
+}
+
+/// PLCP1 queue-0 register value: air length in bits 0..11 plus the legacy rate
+/// index in bits 12..16 (MAC+0x1488; matches the C6 libpp blob's
+/// `mac_tx_set_plcp1` layout).
+pub fn c6_wifi_tx_plcp1(air_len: u32, rate_index: u32) -> u32 {
+    (air_len & 0xFFFu32) | ((rate_index & 0x1Fu32) << 12u32)
+}
+
 /// Writes a frame to the fixed TX buffer after the 4-byte air length and a
 /// zero word, installs the slot-0 descriptor, clears TX_DONE, triggers
 /// TX_LIST bits 31/30, and waits up to ~20 ms for INT_RAW bit 7.
-pub fn c6_wifi_tx(frame: [u8]) -> bool needs { soc.Mmio } {
+/// `rate_index` 0..3 selects legacy 1 / 2 / 5.5 / 11 Mbps via PLCP1 bits
+/// 12..16; other values are rejected.
+pub fn c6_wifi_tx_rated(frame: [u8], rate_index: u32) -> bool needs { soc.Mmio } {
     if frame.len() == 0u64 || frame.len() > C6_WIFI_TX_MAX_FRAME { return false }
+    if rate_index > 3u32 { return false }
     let air: u32 = (frame.len().to_u32()) + 4u32
     soc.reg_write32(C6_WIFI_TX_BUF_BASE, air)
     soc.reg_write32(C6_WIFI_TX_BUF_BASE + 4u64, 0u32)
@@ -171,7 +195,7 @@ pub fn c6_wifi_tx(frame: [u8]) -> bool needs { soc.Mmio } {
     soc.reg_write32(C6_WIFI_INT_CLEAR_REG, C6_WIFI_TX_DONE_BIT)
     let low: u32 = (C6_WIFI_TX_DESC_BASE & 0x000F_FFFFu64).to_u32()
     soc.reg_write32(C6_WIFI_TX_LIST_REG, low)
-    soc.reg_write32(C6_WIFI_TX_LEN_REG, air)
+    soc.reg_write32(C6_WIFI_TX_LEN_REG, c6_wifi_tx_plcp1(air, rate_index))
     soc.reg_write32(C6_WIFI_TX_LIST_REG, low | 0xC000_0000u32)
     soc.reg_fence()
     let start = c6_systimer_now_ticks()
@@ -182,6 +206,11 @@ pub fn c6_wifi_tx(frame: [u8]) -> bool needs { soc.Mmio } {
         }
     }
     false
+}
+
+/// Transmits at the default legacy 1 Mbps rate (rate index 0).
+pub fn c6_wifi_tx(frame: [u8]) -> bool needs { soc.Mmio } {
+    c6_wifi_tx_rated(frame, 0u32)
 }
 
 /// Pulses the MODEM_SYSCON Wi-Fi MAC reset bit (rst_wifimac, bit 10). IDF's
@@ -382,6 +411,16 @@ test "C6 Wi-Fi TX writes slot-0 descriptor, length and payload and sees TX_DONE"
         assert WifiTxMock.get(6u32) == 0x5634_12B0u32
         let bad: [u8; 1] = [0u8; 1]
         assert !c6_wifi_tx(bad[0..0u64])
+        // Rate-aware TX sets PLCP1 bits 12..16 while preserving air length.
+        assert c6_wifi_rate_index(0x02u8) == 0u32
+        assert c6_wifi_rate_index(0x04u8) == 1u32
+        assert c6_wifi_rate_index(0x0Bu8) == 2u32
+        assert c6_wifi_rate_index(0x16u8) == 3u32
+        assert c6_wifi_rate_index(0x3Fu8) == 0u32
+        assert c6_wifi_tx_plcp1(34u32, 3u32) == 34u32 | (3u32 << 12u32)
+        assert c6_wifi_tx_rated(f[0..30u64], 3u32)
+        assert WifiTxMock.get(1u32) == (34u32 | (3u32 << 12u32))
+        assert c6_wifi_tx_rated(f[0..30u64], 4u32) == false
     }
 }
 

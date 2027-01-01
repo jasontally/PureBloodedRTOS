@@ -176,6 +176,7 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
     res.bssid = scan.bss.bssid
     res.basic_rates = scan.bss.basic_rates
     res.rt_rate_code = wifi_rt_basic_rate_code(scan.bss)
+    let tx_rate: u32 = esp32c6.c6_wifi_rate_index(res.rt_rate_code)
     if !scan.bss.privacy { res.stage = 10u32; return res }
     // Derive PMK (4096 PBKDF2 rounds) and SNonce before bringing RX up so the
     // AP's M1 is consumed immediately after the association response.
@@ -194,7 +195,7 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
     let auth_ok: bool = false
     let tries: u32 = 0u32
     while tries < 3u32 && !auth_ok {
-        let sent = esp32c6.c6_wifi_tx(auth[0..alen])
+        let sent = esp32c6.c6_wifi_tx_rated(auth[0..alen], tx_rate)
         res.tx_ok = sent
         if sent {
             match wifi_wait_resp(1u32, scan.bss.bssid, 300u64 * 1000u64 * 16u64) {
@@ -216,7 +217,7 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
     let assoc_ok: bool = false
     let atries: u32 = 0u32
     while atries < 3u32 && !assoc_ok {
-        let sent = esp32c6.c6_wifi_tx(assoc[0..nlen])
+        let sent = esp32c6.c6_wifi_tx_rated(assoc[0..nlen], tx_rate)
         res.tx_ok = sent
         if sent {
             match wifi_wait_resp(2u32, scan.bss.bssid, 400u64 * 1000u64 * 16u64) {
@@ -257,7 +258,7 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
                         let m2len = wpa2_build_m2(ptk[0..16u64], replay, snonce, mut m2)
                         let wlen = wpa2_wrap_eapol(1u16, scan.bss.bssid, m2[0..m2len], mut wire)
                         if m2len > 0u64 && wlen > 0u64 {
-                            res.tx_ok = esp32c6.c6_wifi_tx(wire[0..wlen])
+                            res.tx_ok = esp32c6.c6_wifi_tx_rated(wire[0..wlen], tx_rate)
                             m1_ok = res.tx_ok
                         }
                     }
@@ -285,7 +286,7 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
                             let m4len = wpa2_build_m4(ptk[0..16u64], replay, mut m4)
                             let wlen = wpa2_wrap_eapol(2u16, scan.bss.bssid, m4[0..m4len], mut wire)
                             if m4len > 0u64 && wlen > 0u64 {
-                                res.tx_ok = esp32c6.c6_wifi_tx(wire[0..wlen])
+                                res.tx_ok = esp32c6.c6_wifi_tx_rated(wire[0..wlen], tx_rate)
                                 m3_ok = res.tx_ok
                             }
                         }
@@ -306,7 +307,7 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
                             wpa2_eapol_replay(eapol[0..elen], mut replay)
                             let m2len = wpa2_build_m2(ptk[0..16u64], replay, snonce, mut m2)
                             let wlen = wpa2_wrap_eapol(1u16, scan.bss.bssid, m2[0..m2len], mut wire)
-                            if m2len > 0u64 && wlen > 0u64 { res.tx_ok = esp32c6.c6_wifi_tx(wire[0..wlen]) }
+                            if m2len > 0u64 && wlen > 0u64 { res.tx_ok = esp32c6.c6_wifi_tx_rated(wire[0..wlen], tx_rate) }
                         }
                     }
                 },
@@ -1450,6 +1451,10 @@ pub fn parse_uart_command(line: [u8], len: u64) -> UartCommand {
         if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
         return UartCommand { kind: 15u32, x: 0i32, y: 0i32, down: 0u32 }
     }
+    if op == 'D' {
+        if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
+        return UartCommand { kind: 16u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
     if op != 'T' && op != 'P' { return uart_bad() }
     let i0 = uart_skip_spaces(line, len, 1u64)
     let (xv, i1, ok1) = uart_parse_num(line, len, i0)
@@ -1515,7 +1520,7 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|lp|thread|thread_radio|thread_loop|thread_c6_loop|thread_udp|coex|txpwr|blepwr|wifimode|basicscan|help\r\n")
+        put("ack help cmd=touch|tap|status|lp|thread|thread_radio|thread_loop|thread_c6_loop|thread_udp|coex|txpwr|blepwr|wifimode|basicscan|wifirates|help\r\n")
         return st
     }
     if cmd.kind == 5u32 {
@@ -1692,6 +1697,38 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         put(" ble_hi="); put(if ble_hi_ok { "1" } else { "0" })
         put(" zb_lo="); put(if zb_lo_ok { "1" } else { "0" })
         put(" zb_hi="); put(if zb_hi_ok { "1" } else { "0" })
+        put(" us="); put_u64(us); put("\r\n")
+        return st
+    }
+    if cmd.kind == 16u32 {
+        if !phy_calibrated {
+            put("ack wifirates ok=0 phy_fallback=1\r\n")
+            return st
+        }
+        let l0 = runtime.now_ns()
+        let inp = esp32c6.c6_phy_chan_input(phy, 1u32)
+        if !esp32c6.c6_rom_chip_v7_set_chan(inp, ble_delay_us, 100_000u64) ||
+            !esp32c6.c6_wifi_mac_init() {
+            put("ack wifirates ok=0 init=0\r\n")
+            return st
+        }
+        let ssids: [u8; 16] = ['R', 'T', '1', 'M', 'R', 'T', '2', 'M',
+            'R', 'T', '5', 'M', 'R', 'T', '1', '1']
+        // Diagnostic command: leaves channel 1 and the MAC initialized.
+        let okc: u32 = 0u32
+        let i: u64 = 0u64
+        while i < 4u64 {
+            let pkt: [u8; 80] = [0u8; 80]
+            let base: u64 = i * 4u64
+            let crc = wifi_probe_request_ssid(1u32, ssids[base..base + 4u64], mut pkt[0..80u64])
+            let total: u64 = 39u64 + 4u64 + 4u64
+            if crc != 0u32 && esp32c6.c6_wifi_tx_rated(pkt[0..total], i.to_u32()) { okc += 1u32 }
+            ble_delay_us(5_000u32)
+            i += 1u64
+        }
+        let us: u64 = (runtime.now_ns() - l0) / 1000u64
+        put("ack wifirates ok="); put(if okc == 4u32 { "1" } else { "0" })
+        put(" sent="); put_u64(okc.to_u64())
         put(" us="); put_u64(us); put("\r\n")
         return st
     }
@@ -2074,6 +2111,8 @@ test "uart command parser handles touch tap status and rejects bad lines" {
     assert parse_uart_command(n[0..2u64], 2u64).kind == 14u32
     let b: [u8; 2] = ['B', ' ']
     assert parse_uart_command(b[0..2u64], 2u64).kind == 15u32
+    let d: [u8; 2] = ['D', ' ']
+    assert parse_uart_command(d[0..2u64], 2u64).kind == 16u32
     let zbad: [u8; 4] = ['Z', ' ', '1', ' ']
     assert parse_uart_command(zbad[0..4u64], 4u64).kind == 0u32
     let rbad: [u8; 3] = ['R', 'x', ' ']
