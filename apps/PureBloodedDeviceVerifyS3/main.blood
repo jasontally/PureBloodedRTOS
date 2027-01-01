@@ -358,6 +358,18 @@ priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify
         put(" iso="); put_u64(r.iso.to_u64())
         put(" clk="); put_u64(r.clk.to_u64())
         put(" rst="); put_u64(r.rst.to_u64())
+        put(" mac=")
+        match esp32s3.s3_factory_mac() {
+            Option.Some(m) => {
+                let i: u64 = 0u64
+                while i < 6u64 {
+                    put_u64(m[i].to_u64())
+                    if i + 1u64 < 6u64 { put(":") }
+                    i += 1u64
+                }
+            },
+            Option.None => put("err"),
+        }
         put("\r\n")
         return st
     }

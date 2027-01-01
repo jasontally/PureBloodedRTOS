@@ -19,7 +19,7 @@ lp_core=1 lp_counter=1285
 mp3=1 pcm=46080
 silent=1
 H -> ack help cmd=touch|tap|status|rtc|battery|input|lp|radio|help backend=s3-partial
-R -> ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=0 iso=128 clk=4294764479 rst=0
+R -> ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=0 iso=128 clk=4294764479 rst=0 mac=132:199:187:96:42:56
 S -> ack status screen=0 frame=...
 P 93 117 -> touch_sim runs=1 hits=2 ok=1 (TOUCH tile)
 P 265 117 -> reg_start points=5 tol=40 (REG tile)
@@ -57,8 +57,10 @@ RTC_CNTL WIFI_FORCE_PD/FORCE_ISO, pulse the SYSCON modem reset field while the
 common clock is on, then enable common/PHY/RNG clocks and release BT
 baseband/MAC/LP resets). UART `R` replays it and verifies the register state:
 `ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=0 iso=128
-clk=4294764479 rst=0`. This is only the clock/power foundation: PHY
-calibration/init and the Wi-Fi/BLE MAC/controller paths are not ported yet.
+clk=4294764479 rst=0 mac=132:199:187:96:42:56` (decimal bytes of the
+factory base MAC 84:c7:bb:60:2a:38, read by `chips/esp32s3/efuse.blood` from
+the S3 MAC_0/MAC_1 eFuse words). This is only the clock/power foundation:
+PHY calibration/init and the Wi-Fi/BLE MAC/controller paths are not ported yet.
 
 LP-core check: loads the carried Blood ULP-RISC-V self-test image into RTC
 slow memory (HP 0x5000_0000, ULP offsets 0..0x1FFF), resets and starts the ULP
