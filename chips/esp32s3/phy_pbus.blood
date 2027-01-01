@@ -1,5 +1,6 @@
-/// ESP32-S3 PHY PBUS helpers from libphy `phy_pbus.o`. Currently ports
-/// `save_pbus_reg`; remaining PBUS calibration/mode helpers still to be ported.
+/// ESP32-S3 PHY PBUS helpers from libphy `phy_pbus.o`: `save_pbus_reg` and
+/// `ram_pbus_force_mode`; remaining PBUS calibration helpers still to be
+/// ported.
 namespace esp32s3
 
 pub const S3_PHY_PBUS_SAVE_BASE: u64 = 0x6000_60E0u64
@@ -16,39 +17,118 @@ pub fn s3_phy_save_pbus_reg(mut p: PhyParam) needs { soc.Mmio } {
     soc.reg_fence()
 }
 
+pub const S3_PHY_PBUS_FORCE_MODE_REG: u64 = 0x6000_610Cu64
+pub const S3_PHY_PBUS_FORCE_TEST_REG: u64 = 0x6000_6104u64
+pub const S3_PHY_PBUS_TOP_REG: u64 = 0x6001_C02Cu64
+
+priv fn pbus_no_delay(_us: u32) {}
+
+/// `ram_pbus_force_mode(debug, delay)` from libphy phy_pbus.o:
+/// debug=true clears 0x6000610C bit27 and sets 0x60006104 bit0.
+/// debug=false clears 0x60006104 bit0, sets 0x6000610C bit27, and when
+/// SYSCON 0x6002600C bit1 is set: delay(1), replace 0x6001C02C low24 with
+/// OR 0x32000000, set bit23, delay(2), clear bit23.
+pub fn s3_phy_ram_pbus_force_mode(debug: bool, delay: fn(u32) -> ()) needs { soc.Mmio } {
+    if debug {
+        let a: u32 = soc.reg_read32(S3_PHY_PBUS_FORCE_MODE_REG)
+        soc.reg_write32(S3_PHY_PBUS_FORCE_MODE_REG, a & 0xF7FF_FFFFu32)
+        let b: u32 = soc.reg_read32(S3_PHY_PBUS_FORCE_TEST_REG)
+        soc.reg_write32(S3_PHY_PBUS_FORCE_TEST_REG, b | 1u32)
+        soc.reg_fence()
+        return
+    }
+    let c: u32 = soc.reg_read32(S3_PHY_PBUS_FORCE_TEST_REG)
+    soc.reg_write32(S3_PHY_PBUS_FORCE_TEST_REG, c & 0xFFFF_FFFEu32)
+    let d: u32 = soc.reg_read32(S3_PHY_PBUS_FORCE_MODE_REG)
+    soc.reg_write32(S3_PHY_PBUS_FORCE_MODE_REG, d | 0x0800_0000u32)
+    if (soc.reg_read32(S3_SYSCON_REG_0C) & 2u32) != 0u32 {
+        delay(1u32)
+        let e: u32 = soc.reg_read32(S3_PHY_PBUS_TOP_REG)
+        soc.reg_write32(S3_PHY_PBUS_TOP_REG, (e & 0x00FF_FFFFu32) | 0x3200_0000u32)
+        let f: u32 = soc.reg_read32(S3_PHY_PBUS_TOP_REG)
+        soc.reg_write32(S3_PHY_PBUS_TOP_REG, f | 0x0080_0000u32)
+        delay(2u32)
+        let g: u32 = soc.reg_read32(S3_PHY_PBUS_TOP_REG)
+        soc.reg_write32(S3_PHY_PBUS_TOP_REG, g & 0xFF7F_FFFFu32)
+    }
+    soc.reg_fence()
+}
+
 @derive(Copy)
 priv struct PbusSaveMockState {
     regs: [u32; 6],
+    r610c: u32,
+    r6104: u32,
+    r_sys: u32,
+    r_top: u32,
 }
 
 priv service PbusSaveMock {
     fn reset()
     fn set(i: u64, v: u32)
+    fn set_addr(addr: u64, v: u32)
+    fn get_addr(addr: u64) -> u32
 }
 
 priv layer PbusSaveMockMmio: soc.Mmio, PbusSaveMock {
     let state: std.sync.Shared<std.sync.Mutex<PbusSaveMockState>> =
-        std.sync.Shared.new_mutex<PbusSaveMockState>(PbusSaveMockState { regs: [0u32; 6] })
+        std.sync.Shared.new_mutex<PbusSaveMockState>(PbusSaveMockState {
+            regs: [0u32; 6], r610c: 0u32, r6104: 0u32, r_sys: 0u32, r_top: 0u32,
+        })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PbusSaveMockState, u32>(state, |mut s: PbusSaveMockState| -> u32 {
             if addr >= S3_PHY_PBUS_SAVE_BASE && addr < S3_PHY_PBUS_SAVE_BASE + 24u64 {
                 let idx: u64 = (addr - S3_PHY_PBUS_SAVE_BASE) / 4u64
                 return s.regs[idx]
             }
+            if addr == S3_PHY_PBUS_FORCE_MODE_REG { return s.r610c }
+            if addr == S3_PHY_PBUS_FORCE_TEST_REG { return s.r6104 }
+            if addr == S3_SYSCON_REG_0C { return s.r_sys }
+            if addr == S3_PHY_PBUS_TOP_REG { return s.r_top }
             assert false
             0u32
         })
     }
-    fn write32(_addr: u64, _value: u32) { assert false }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PbusSaveMockState, ()>(state, |mut s: PbusSaveMockState| {
+            if addr == S3_PHY_PBUS_FORCE_MODE_REG { s.r610c = value }
+            else if addr == S3_PHY_PBUS_FORCE_TEST_REG { s.r6104 = value }
+            else if addr == S3_SYSCON_REG_0C { s.r_sys = value }
+            else if addr == S3_PHY_PBUS_TOP_REG { s.r_top = value }
+            else { assert false }
+        })
+    }
     fn fence() {}
     fn reset() {
         std.sync.Shared.with_mutex<PbusSaveMockState, ()>(state, |mut s: PbusSaveMockState| {
             s.regs = [0u32; 6]
+            s.r610c = 0u32
+            s.r6104 = 0u32
+            s.r_sys = 0u32
+            s.r_top = 0u32
         })
     }
     fn set(i: u64, v: u32) {
         std.sync.Shared.with_mutex<PbusSaveMockState, ()>(state, |mut s: PbusSaveMockState| {
             if i < 6u64 { s.regs[i] = v }
+        })
+    }
+    fn set_addr(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<PbusSaveMockState, ()>(state, |mut s: PbusSaveMockState| {
+            if addr == S3_PHY_PBUS_FORCE_MODE_REG { s.r610c = v }
+            else if addr == S3_PHY_PBUS_FORCE_TEST_REG { s.r6104 = v }
+            else if addr == S3_SYSCON_REG_0C { s.r_sys = v }
+            else if addr == S3_PHY_PBUS_TOP_REG { s.r_top = v }
+            else { assert false }
+        })
+    }
+    fn get_addr(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PbusSaveMockState, u32>(state, |mut s: PbusSaveMockState| -> u32 {
+            if addr == S3_PHY_PBUS_FORCE_MODE_REG { s.r610c }
+            else if addr == S3_PHY_PBUS_FORCE_TEST_REG { s.r6104 }
+            else if addr == S3_SYSCON_REG_0C { s.r_sys }
+            else if addr == S3_PHY_PBUS_TOP_REG { s.r_top }
+            else { assert false; 0u32 }
         })
     }
 }
@@ -71,5 +151,26 @@ test "S3 PHY save_pbus_reg copies six PBUS words to phy_param" {
         assert s3_phy_param_get32(p, 0x2BCu64) == 0x5555_0005u32
         assert s3_phy_param_get32(p, 0x2C0u64) == 0x6666_0006u32
         assert p.bytes[0x2ACu64] == 0x01u8 && p.bytes[0x2AFu64] == 0x11u8
+    }
+}
+
+test "S3 PHY ram_pbus_force_mode debug, work, and SYSCON-gated top sequence" {
+    provide { PbusSaveMockMmio } {
+        PbusSaveMock.reset()
+        PbusSaveMock.set_addr(S3_PHY_PBUS_FORCE_MODE_REG, 0xFFFF_FFFFu32)
+        s3_phy_ram_pbus_force_mode(true, pbus_no_delay)
+        assert PbusSaveMock.get_addr(S3_PHY_PBUS_FORCE_MODE_REG) == 0xF7FF_FFFFu32
+        assert PbusSaveMock.get_addr(S3_PHY_PBUS_FORCE_TEST_REG) == 1u32
+        PbusSaveMock.reset()
+        PbusSaveMock.set_addr(S3_PHY_PBUS_FORCE_TEST_REG, 0x33u32)
+        s3_phy_ram_pbus_force_mode(false, pbus_no_delay)
+        assert PbusSaveMock.get_addr(S3_PHY_PBUS_FORCE_TEST_REG) == 0x32u32
+        assert PbusSaveMock.get_addr(S3_PHY_PBUS_FORCE_MODE_REG) == 0x0800_0000u32
+        assert PbusSaveMock.get_addr(S3_PHY_PBUS_TOP_REG) == 0u32
+        PbusSaveMock.reset()
+        PbusSaveMock.set_addr(S3_SYSCON_REG_0C, 2u32)
+        PbusSaveMock.set_addr(S3_PHY_PBUS_TOP_REG, 0xFF80_ABCDu32)
+        s3_phy_ram_pbus_force_mode(false, pbus_no_delay)
+        assert PbusSaveMock.get_addr(S3_PHY_PBUS_TOP_REG) == 0x3200_ABCDu32
     }
 }
