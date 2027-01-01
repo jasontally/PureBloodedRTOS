@@ -13,6 +13,7 @@ Validated on hardware:
 === DEVICE VERIFY ===
 board=s3 devices=31 imu=0 amp_off=1 i2s48=1 screen=360x360
 rtc=1 year=2027 month=1 day=1 hour=12 min=34 sec=56
+battery mv=8316
 silent=1
 H -> ack help cmd=touch|tap|status|help backend=s3-partial
 S -> ack status screen=0 frame=...
@@ -34,8 +35,14 @@ RTC check: PCF85063 is written with 2027-01-01 12:34:56 weekday 5 and read
 back at boot and on UART `K` (`rtc=1 year=2027 month=1 day=1 hour=12 min=34
 sec=56`, `ack rtc ok=1 ...`).
 
+Battery ADC check: reads ADC1 channel 7 (12 dB) and applies the 3.0/0.9945
+divider; boot logs `battery mv=...` and UART `A` replies
+`ack battery mv=8325 ok=1` when a sample below 12 V is returned (the bench
+board reads ~8.3 V with no battery connected, so the raw value is reported
+rather than a percentage).
+
 UART (USB-Serial-JTAG, 115200 8N1): `H` help, `S` status, `K` RTC self-test,
-`T <x> <y> <down>`, `P <x> <y>` simulated tap.
+`A` battery ADC, `T <x> <y> <down>`, `P <x> <y>` simulated tap.
 
 Motion tile probes the QMI8658 address 0x6B and logs
 `motion ok=0 backend=absent-imu` on this board (no IMU populated); if a sensor

@@ -1553,6 +1553,10 @@ pub fn parse_uart_command(line: [u8], len: u64) -> UartCommand {
         if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
         return UartCommand { kind: 18u32, x: 0i32, y: 0i32, down: 0u32 }
     }
+    if op == 'A' {
+        if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
+        return UartCommand { kind: 19u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
     if op == 'Z' {
         if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
         return UartCommand { kind: 6u32, x: 0i32, y: 0i32, down: 0u32 }
@@ -1667,7 +1671,7 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|rtc|lp|thread|thread_radio|thread_loop|thread_c6_loop|thread_udp|coex|txpwr|blepwr|wifimode|basicscan|wifirates|wificonnect|help\r\n")
+        put("ack help cmd=touch|tap|status|rtc|battery|lp|thread|thread_radio|thread_loop|thread_c6_loop|thread_udp|coex|txpwr|blepwr|wifimode|basicscan|wifirates|wificonnect|help\r\n")
         return st
     }
     if cmd.kind == 18u32 {
@@ -1683,6 +1687,19 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
             },
             Option.None => { put("ack rtc ok=0\r\n") },
         }
+        return st
+    }
+    if cmd.kind == 19u32 {
+        let mv = try { waveshare_esp32c6_touch_amoled_1_8.battery_mv()? } catch {
+            bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => 0u32,
+        }
+        let pct = try { waveshare_esp32c6_touch_amoled_1_8.battery_percent()? } catch {
+            bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => -1i32,
+        }
+        put("ack battery mv="); put_u64(mv.to_u64())
+        put(" pct="); put_i32(pct)
+        put(" ok="); put(if mv >= 2500u32 && mv <= 5000u32 && pct >= 0i32 { "1" } else { "0" })
+        put("\r\n")
         return st
     }
     if cmd.kind == 5u32 {
@@ -2144,6 +2161,10 @@ priv fn verify_task(_arg: u32) {
             },
             Option.None => { put("rtc=0\r\n") },
         }
+        let batt_mv = try { waveshare_esp32c6_touch_amoled_1_8.battery_mv()? } catch {
+            bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => 0u32,
+        }
+        put("battery mv="); put_u64(batt_mv.to_u64()); put("\r\n")
         let flac_ok: bool = try {
             let au = flac.decode(sweep_flac(), 150_000u64)?
             au.format.sample_rate == 48000u32 && au.format.channels == 1u8 && au.pcm_le.len() == 86_400u64
@@ -2302,6 +2323,8 @@ test "uart command parser handles touch tap status and rejects bad lines" {
     assert c.kind == 1u32 && c.x == 123i32 && c.y == 456i32 && c.down == 1u32
     let k: [u8; 1] = ['K']
     assert parse_uart_command(k[0..1u64], 1u64).kind == 18u32
+    let a: [u8; 1] = ['A']
+    assert parse_uart_command(a[0..1u64], 1u64).kind == 19u32
     let p: [u8; 5] = ['P', ' ', '7', ' ', '9']
     let c2 = parse_uart_command(p[0..5u64], 5u64)
     assert c2.kind == 2u32 && c2.x == 7i32 && c2.y == 9i32

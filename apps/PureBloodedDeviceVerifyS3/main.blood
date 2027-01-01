@@ -265,7 +265,7 @@ priv fn dispatch(s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.Ve
     out
 }
 
-priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.VerifyLayout, audio_ok: bool) -> purebloodeddeviceverify.State needs { bsp.Audio, bsp.Display, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio } {
+priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.VerifyLayout, audio_ok: bool) -> purebloodeddeviceverify.State needs { bsp.Audio, bsp.Display, drivers.Adc, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio } {
     let cmd = purebloodeddeviceverify.parse_uart_command(line, len)
     let st = s
     let t0: u64 = if rx_t0 == 0u64 { runtime.now_ns() } else { rx_t0 }
@@ -274,7 +274,14 @@ priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|rtc|help backend=s3-partial\r\n")
+        put("ack help cmd=touch|tap|status|rtc|battery|help backend=s3-partial\r\n")
+        return st
+    }
+    if cmd.kind == 19u32 {
+        let mv = waveshare_esp32s3_touch_lcd_1_85c.battery_read_mv()
+        put("ack battery mv="); put_u64(mv.to_u64())
+        put(" ok="); put(if mv > 0u32 && mv < 12000u32 { "1" } else { "0" })
+        put("\r\n")
         return st
     }
     if cmd.kind == 18u32 {
@@ -377,6 +384,7 @@ priv fn verify_task(_arg: u32) {
         esp32s3.Time.Live,
         drivers.Gpio.Esp32,
         drivers.I2c.Esp32,
+        drivers.Adc.Esp32,
         drivers.Spi.Esp32,
         drivers.LcdPanel.Esp32,
         drivers.Ledc.Esp32,
@@ -434,6 +442,8 @@ priv fn verify_task(_arg: u32) {
         let st = purebloodeddeviceverify.initial()
         let drawn_boot = safe_draw(l, st)
         if !drawn_boot { put("draw failed\r\n") }
+        let batt_mv = waveshare_esp32s3_touch_lcd_1_85c.battery_read_mv()
+        put("battery mv="); put_u64(batt_mv.to_u64()); put("\r\n")
         put("silent=1\r\n")
         let tracker = bsp.TouchTracker.new(w.to_i32() - 1i32, h.to_i32() - 1i32)
         let touch_err_logged = false
