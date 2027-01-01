@@ -651,7 +651,7 @@ pub struct BleConnEvent {
 /// the preloaded TX PDU header (LLID plus SN/NESN) after the central packet,
 /// transmit it, then stop the radio. Leaves the received PDU in `rx_addr` for
 /// the caller when `heard` is true.
-pub fn c6_ble_conn_event(chan: u32, open_us: i64, listen_us: i64, tx_addr: u64, prev_addr: u64, rx_addr: u64, tx_llid: u8, sn_in: u8, nesn_in: u8, pending_in: bool) -> BleConnEvent needs { soc.Mmio } {
+pub fn c6_ble_conn_event(chan: u32, open_us: i64, listen_us: i64, tx_addr: u64, prev_addr: u64, rx_addr: u64, tx_llid: u8, tx_md: bool, sn_in: u8, nesn_in: u8, pending_in: bool) -> BleConnEvent needs { soc.Mmio } {
     let ev = BleConnEvent {
         heard: false, addr_us: 0i64, tx_done: false, tx_acked: false, tx_new: false,
         rx_llid: 0u8, rx_len: 0u8,
@@ -706,7 +706,9 @@ pub fn c6_ble_conn_event(chan: u32, open_us: i64, listen_us: i64, tx_addr: u64, 
     let src_addr: u64 = if use_new { tx_addr } else { prev_addr }
     ev.tx_new = use_new
     let src_llid: u8 = if use_new { tx_llid } else { c6_ble_read_buffer_byte(prev_addr, 0u64) & 3u8 }
-    let hdr: u32 = (src_llid & 3u8).to_u32() | (ev.nesn.to_u32() << 2u32) | (ev.sn.to_u32() << 3u32)
+    let use_md: bool = if use_new { tx_md } else { (c6_ble_read_buffer_byte(prev_addr, 0u64) & 0x10u8) != 0u8 }
+    let hdr: u32 = (src_llid & 3u8).to_u32() | (ev.nesn.to_u32() << 2u32) | (ev.sn.to_u32() << 3u32) |
+        (if use_md { 0x10u32 } else { 0u32 })
     let w0: u32 = soc.reg_read32(src_addr)
     soc.reg_write32(src_addr, (w0 & 0xFFFF_FF00u32) | hdr)
     soc.reg_write32(C6_BT_MAC_TX_BUF_LO, c6_ble_buffer_lo(src_addr))

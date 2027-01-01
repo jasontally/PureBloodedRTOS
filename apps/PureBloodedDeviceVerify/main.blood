@@ -432,6 +432,9 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
     let txq_pending: bool = false
     let txq_encrypted: bool = false
     let txq_stage_after: u32 = 0u32
+    let sc_q: [u8; 80] = [0u8; 80]
+    let sc_q_len: u64 = 0u64
+    let sc_q_stage: u32 = 0u32
     let att_db = gatt_db_default()
     let att_rsp: [u8; 256] = [0u8; 256]
     let sc_active: bool = false
@@ -471,7 +474,22 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
     // stage: 0 none, 1 wait confirm, 2 wait random, 3 wait enc_req, 4 enc_rsp queued,
     // 5 ready start_enc_req, 6 start_enc_req queued, 7 wait start_enc_rsp, 8 start_enc_rsp queued.
     let stage: u32 = 0u32
-    while events < 160u32 {
+    while events < 600u32 {
+        if !txq_pending && sc_q_len > 0u64 {
+            let wq = l2cap_wrap(L2CAP_CID_SMP, sc_q[0..sc_q_len], mut txq[0..256u64])
+            if wq > 0u64 {
+                txq_len = wq
+                txq_offset = 0u64
+                txq_llid = 2u8
+                txq_encrypted = false
+                txq_stage_after = sc_q_stage
+                txq_pending = true
+            } else {
+                smp_err = true
+            }
+            sc_q_len = 0u64
+            sc_q_stage = 0u32
+        }
         if !txq_pending && stage == 5u32 {
             txq[0u64] = LL_OP_START_ENC_REQ
             txq_len = 1u64
@@ -485,19 +503,6 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
         let txw: [u8; 40] = [0u8; 40]
         let frag_len: u64 = 0u64
         let tx_send_llid: u8 = if txq_pending { if txq_llid == 2u8 && txq_offset > 0u64 { 1u8 } else { txq_llid } } else { 1u8 }
-        if !txq_pending && enc_tx {
-            // After encryption starts, an empty LL PDU carries a 4-byte MIC.
-            let e0: [u8; 1] = [0u8; 1]
-            let m4: [u8; 4] = [0u8; 4]
-            let nonce = ble_ll_nonce(tx_ctr, false, iv)
-            if ble_ccm_encrypt(sk, nonce, 1u8, e0[0..0u64], mut m4[0..4u64]) {
-                txw[1u64] = 4u8
-                let mk: u64 = 0u64
-                while mk < 4u64 { txw[2u64 + mk] = m4[mk]; mk += 1u64 }
-            } else {
-                smp_err = true
-            }
-        }
         if txq_pending {
             let remain: u64 = txq_len - txq_offset
             // Encrypted fragments add a 4-byte MIC; keep on-air payload <=27
@@ -527,11 +532,11 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
             put("ble conn txbuf=0\r\n")
             return false
         }
+        let tx_md: bool = txq_pending && (txq_offset + frag_len < txq_len)
         let (chan, open_us, next_u) = esp32c6.c6_ble_conn_event_plan(st)
         let wide: i64 = esp32c6.c6_ble_widening_us(st.entry_us, st.anchor_us, st.sca)
         let listen_us: i64 = 2i64 * wide + conn.win_size.to_i64() * 1250i64 + 40i64
-        let ev = esp32c6.c6_ble_conn_event(chan.to_u32(), open_us, listen_us, BLE_TX_BUF_ADDR, BLE_PREV_BUF_ADDR, BLE_RX_BUF_ADDR, tx_send_llid, sn, nesn, pending)
-        if ev.tx_new && !txq_pending && enc_tx { tx_ctr += 1u64 }
+        let ev = esp32c6.c6_ble_conn_event(chan.to_u32(), open_us, listen_us, BLE_TX_BUF_ADDR, BLE_PREV_BUF_ADDR, BLE_RX_BUF_ADDR, tx_send_llid, tx_md, sn, nesn, pending)
         if ev.tx_new && txq_pending {
             if txq_encrypted { tx_ctr += 1u64 }
             txq_offset += frag_len
@@ -547,6 +552,24 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
                 else if after == 2u32 { enc_rx = true; stage = 7u32 }
                 else if after == 3u32 { paired = true; stage = 9u32 }
                 else if after == 4u32 { stage = 3u32 }
+                else if after == 5u32 {
+                    let sc_c = sc_smp_confirm_pdu(sc_smp, mut sc_out[0..80u64])
+                    if sc_c == 17u64 {
+                        let wc = l2cap_wrap(L2CAP_CID_SMP, sc_out[0..17u64], mut txq[0..256u64])
+                        if wc > 0u64 {
+                            txq_len = wc
+                            txq_offset = 0u64
+                            txq_llid = 2u8
+                            txq_encrypted = false
+                            txq_stage_after = 0u32
+                            txq_pending = true
+                        } else {
+                            smp_err = true
+                        }
+                    } else {
+                        smp_err = true
+                    }
+                }
             }
         }
         sn = ev.sn
@@ -794,20 +817,31 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
                                         last_smp = code2
                                         let sc_n = sc_smp_rx(mut sc_smp, asm[4u64..4u64 + plen], plen, mut sc_out[0..80u64])
                                         if sc_smp.state is .Failed { smp_err = true; sc_active = false }
+                                        if sc_smp.state is .Complete {
+                                            let kk: u64 = 0u64
+                                            while kk < 16u64 { stk[kk] = sc_smp.ltk[kk]; kk += 1u64 }
+                                        }
                                         if sc_n > 0u64 {
-                                            let w = l2cap_wrap(L2CAP_CID_SMP, sc_out[0..sc_n], mut txq[0..256u64])
-                                            if w > 0u64 {
-                                                txq_len = w
-                                                txq_offset = 0u64
-                                                txq_llid = 2u8
-                                                txq_encrypted = false
-                                                txq_stage_after = 0u32
-                                                txq_pending = true
-                                                if sc_smp.state is .Complete {
-                                                    let kk: u64 = 0u64
-                                                    while kk < 16u64 { stk[kk] = sc_smp.ltk[kk]; kk += 1u64 }
-                                                    txq_stage_after = 4u32
+                                            let sc_after: u32 = if sc_smp.state is .Complete { 4u32 }
+                                                else if code2 == SMP_SC_PUBLIC_KEY { 5u32 } else { 0u32 }
+                                            if !txq_pending && sc_q_len == 0u64 {
+                                                let w = l2cap_wrap(L2CAP_CID_SMP, sc_out[0..sc_n], mut txq[0..256u64])
+                                                if w > 0u64 {
+                                                    txq_len = w
+                                                    txq_offset = 0u64
+                                                    txq_llid = 2u8
+                                                    txq_encrypted = false
+                                                    txq_stage_after = sc_after
+                                                    txq_pending = true
+                                                } else {
+                                                    smp_err = true
+                                                    sc_active = false
                                                 }
+                                            } else if sc_q_len == 0u64 {
+                                                let qi: u64 = 0u64
+                                                while qi < sc_n { sc_q[qi] = sc_out[qi]; qi += 1u64 }
+                                                sc_q_len = sc_n
+                                                sc_q_stage = sc_after
                                             } else {
                                                 smp_err = true
                                                 sc_active = false
@@ -891,7 +925,7 @@ priv fn ble_try_connectable() -> BlePairOutcome needs { soc.Mmio, std.sys.Random
     while events < 1200u32 && !found {
         let ch: u32 = 37u32
         while ch < 40u32 && !found {
-            let r = esp32c6.c6_ble_adv_listen(ch, BLE_TX_BUF_ADDR, BLE_RX_BUF_ADDR, 200_000u64, 20_000u64)
+            let r = esp32c6.c6_ble_adv_listen(ch, BLE_TX_BUF_ADDR, BLE_RX_BUF_ADDR, 200_000u64, 100_000u64)
             if r is .ScanReq { scans += 1u32 }
             else if r is .TxFailed { txfail += 1u32 }
             else if r is .OtherPacket { nother += 1u32 }

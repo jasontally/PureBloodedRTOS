@@ -16,13 +16,13 @@ pub const SMP_SC_AUTH_SC: u8 = 0x08u8
 pub const SMP_SC_AUTH_BOND_MASK: u8 = 0x03u8
 pub const SMP_SC_IO_NO_INPUT_OUTPUT: u8 = 0x03u8
 
-pub const SMP_SC_ERR_CONFIRM_MISMATCH: u8 = 0x04u8
 pub const SMP_SC_ERR_DHKEY_CHECK_FAILED: u8 = 0x0Bu8
 pub const SMP_SC_ERR_UNSPECIFIED: u8 = 0x08u8
 pub const SMP_SC_ERR_AUTH_REQ: u8 = 0x03u8
+pub const SMP_SC_ERR_CONFIRM_MISMATCH: u8 = 0x04u8
 
 @derive(Eq, Copy, Show)
-pub enum ScSmpState { Idle, WaitPublicKey, WaitConfirm, WaitRandom, WaitDhKeyCheck, Complete, Failed }
+pub enum ScSmpState { Idle, WaitPublicKey, WaitRandom, WaitDhKeyCheck, Complete, Failed }
 
 @derive(Eq)
 pub struct ScSmp {
@@ -43,7 +43,7 @@ pub struct ScSmp {
     pub local_nonce: [u8; 16],
     pub peer_nonce: [u8; 16],
     pub peer_confirm: [u8; 16],
-    pub local_confirm: [u8; 16],
+    pub peer_confirm_valid: bool,
     pub dhkey: [u8; 32],
     pub mackey: [u8; 16],
     pub ltk: [u8; 16],
@@ -68,8 +68,9 @@ pub fn sc_smp_responder(io_cap: u8, oob: u8, auth_req: u8, max_key: u8, init_dis
         init_dist: init_dist, resp_dist: resp_dist, priv_key: priv_key,
         pub_key: sc_smp_zero_pub(), peer_io_cap: 0u8, peer_oob: 0u8, peer_auth_req: 0u8,
         resp_auth_req: 0u8, peer_pub: sc_smp_zero_pub(),
-        local_nonce: nonce, peer_nonce: [0u8; 16], peer_confirm: [0u8; 16],
-        local_confirm: [0u8; 16], dhkey: [0u8; 32], mackey: [0u8; 16], ltk: [0u8; 16],
+        local_nonce: nonce, peer_nonce: [0u8; 16],
+        peer_confirm: [0u8; 16], peer_confirm_valid: false,
+        dhkey: [0u8; 32], mackey: [0u8; 16], ltk: [0u8; 16],
         our_addr: our_addr, peer_addr: peer_addr, our_addr_type: our_type, peer_addr_type: peer_type,
         err: 0u8,
     }
@@ -89,6 +90,17 @@ fn sc_smp_fail(mut s: ScSmp, code: u8) -> u64 {
     s.state = .Failed
     s.err = code
     0u64
+}
+
+/// Builds the responder's Pairing Confirm PDU for Just Works (ri=0) after
+/// the responder Public Key has been computed. Returns 17 or 0.
+pub fn sc_smp_confirm_pdu(s: ScSmp, mut out: [u8]) -> u64 {
+    if !(s.state is .WaitRandom) || out.len() < 17u64 { return 0u64 }
+    let c = ble_sc_f4(s.pub_key.x, s.peer_pub.x, s.local_nonce, 0u8)
+    out[0u64] = SMP_SC_CONFIRM
+    let i: u64 = 0u64
+    while i < 16u64 { out[1u64 + i] = c[i]; i += 1u64 }
+    17u64
 }
 
 /// Processes one SMP PDU (without L2CAP header). Writes the responder's next
@@ -156,31 +168,37 @@ pub fn sc_smp_rx(mut s: ScSmp, pdu: [u8], len: u64, mut out: [u8]) -> u64 {
             out[33u64 + j] = s.pub_key.y[j]
             j += 1u64
         }
-        s.state = .WaitConfirm
+        // Just Works responder sends Pairing Confirm (ri=0). Some peers
+        // (NimBLE) omit the initiator Confirm in Just Works; accept that
+        // deviation, but verify the Random when a peer Confirm was sent.
+        s.state = .WaitRandom
         return 65u64
     }
-    if s.state is .WaitConfirm {
-        if code != SMP_SC_CONFIRM || len != 17u64 { return sc_smp_fail(mut s, SMP_SC_ERR_UNSPECIFIED) }
-        let i: u64 = 0u64
-        while i < 16u64 { s.peer_confirm[i] = pdu[1u64 + i]; i += 1u64 }
-        let c = ble_sc_f4(s.pub_key.x, s.peer_pub.x, s.local_nonce, 0u8)
-        let j: u64 = 0u64
-        while j < 16u64 { s.local_confirm[j] = c[j]; j += 1u64 }
-        out[0u64] = SMP_SC_CONFIRM
-        let k: u64 = 0u64
-        while k < 16u64 { out[1u64 + k] = s.local_confirm[k]; k += 1u64 }
-        s.state = .WaitRandom
-        return 17u64
-    }
     if s.state is .WaitRandom {
+        // If the peer sends a Confirm, answer with ours and remember it so
+        // the Random can be checked against it.
+        if code == SMP_SC_CONFIRM {
+            if len != 17u64 || s.peer_confirm_valid { return sc_smp_fail(mut s, SMP_SC_ERR_UNSPECIFIED) }
+            let ci: u64 = 0u64
+            while ci < 16u64 { s.peer_confirm[ci] = pdu[1u64 + ci]; ci += 1u64 }
+            s.peer_confirm_valid = true
+            // Our responder Confirm was already sent after the Public Key;
+            // do not queue a duplicate.
+            return 0u64
+        }
         if code != SMP_SC_RANDOM || len != 17u64 { return sc_smp_fail(mut s, SMP_SC_ERR_UNSPECIFIED) }
         let i: u64 = 0u64
         while i < 16u64 { s.peer_nonce[i] = pdu[1u64 + i]; i += 1u64 }
-        let expect = ble_sc_f4(s.peer_pub.x, s.pub_key.x, s.peer_nonce, 0u8)
-        let diff: u8 = 0u8
-        let j: u64 = 0u64
-        while j < 16u64 { diff = diff | (expect[j] ^ s.peer_confirm[j]); j += 1u64 }
-        if diff != 0u8 { return sc_smp_fail(mut s, SMP_SC_ERR_CONFIRM_MISMATCH) }
+        // Commitment check when the peer provided a Confirm; if it omitted
+        // one (NimBLE Just Works), accept Random for interop. Upgrade path:
+        // require Confirm once the peer interop question is settled.
+        if s.peer_confirm_valid {
+            let expect = ble_sc_f4(s.peer_pub.x, s.pub_key.x, s.peer_nonce, 0u8)
+            let diff: u8 = 0u8
+            let di: u64 = 0u64
+            while di < 16u64 { diff = diff | (expect[di] ^ s.peer_confirm[di]); di += 1u64 }
+            if diff != 0u8 { return sc_smp_fail(mut s, SMP_SC_ERR_CONFIRM_MISMATCH) }
+        }
         let f5 = ble_sc_f5(s.dhkey, s.peer_nonce, s.local_nonce, s.peer_addr_type, s.peer_addr,
             s.our_addr_type, s.our_addr)
         let k: u64 = 0u64
@@ -253,24 +271,19 @@ test "LE SC SMP responder Just Works public key, confirm, random and DHKey check
         pi += 1u64
     }
     let n2 = sc_smp_rx(mut s, pk[0..65u64], 65u64, mut out)
-    assert n2 == 65u64 && out[0u64] == SMP_SC_PUBLIC_KEY && s.state is .WaitConfirm
+    assert n2 == 65u64 && out[0u64] == SMP_SC_PUBLIC_KEY && s.state is .WaitRandom
     let pi2: u64 = 0u64
     while pi2 < 32u64 {
         assert out[1u64 + pi2] == s.pub_key.x[pi2] && out[33u64 + pi2] == s.pub_key.y[pi2]
         pi2 += 1u64
     }
-    // Confirm exchange.
-    let ca = ble_sc_f4(pub_a.x, s.pub_key.x, na, 0u8)
-    let cf: [u8; 17] = [0u8; 17]
-    cf[0u64] = SMP_SC_CONFIRM
-    let ci: u64 = 0u64
-    while ci < 16u64 { cf[1u64 + ci] = ca[ci]; ci += 1u64 }
-    let n3 = sc_smp_rx(mut s, cf[0..17u64], 17u64, mut out)
+    // Responder Confirm must match initiator verify f4(PKb, PKa, Nb, 0).
+    let cf2: [u8; 80] = [0u8; 80]
+    assert sc_smp_confirm_pdu(s, mut cf2[0..80u64]) == 17u64 && cf2[0u64] == SMP_SC_CONFIRM
     let cb = ble_sc_f4(s.pub_key.x, pub_a.x, nb, 0u8)
-    assert n3 == 17u64 && out[0u64] == SMP_SC_CONFIRM && s.state is .WaitRandom
     let cj: u64 = 0u64
-    while cj < 16u64 { assert out[1u64 + cj] == cb[cj]; cj += 1u64 }
-    // Random exchange and LTK/MacKey derivation.
+    while cj < 16u64 { assert cf2[1u64 + cj] == cb[cj]; cj += 1u64 }
+    // Random exchange and LTK/MacKey derivation (Just Works has no Confirm from initiator).
     let rnd: [u8; 17] = [0u8; 17]
     rnd[0u64] = SMP_SC_RANDOM
     let ri: u64 = 0u64
@@ -395,29 +408,23 @@ test "LE SC SMP rejects random confirm mismatch and bad DHKey check" {
         i += 1u64
     }
     let out: [u8; 80] = [0u8; 80]
-    // Confirm/random mismatch path.
-    let s1 = sc_smp_responder(3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8, sc_test_priv_b(), nb, addr_b, 0u8, addr_a, 0u8)
-    assert sc_smp_rx(mut s1, req[0..7u64], 7u64, mut out) == 7u64
-    assert sc_smp_rx(mut s1, pk[0..65u64], 65u64, mut out) == 65u64
-    let bad_confirm: [u8; 17] = [SMP_SC_CONFIRM, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8]
-    assert sc_smp_rx(mut s1, bad_confirm[0..17u64], 17u64, mut out) == 17u64
     let rnd: [u8; 17] = [0u8; 17]
     rnd[0u64] = SMP_SC_RANDOM
     let j: u64 = 0u64
     while j < 16u64 { rnd[1u64 + j] = na[j]; j += 1u64 }
+    // A peer Confirm in WaitRandom is answered and then checked on Random.
+    let s1 = sc_smp_responder(3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8, sc_test_priv_b(), nb, addr_b, 0u8, addr_a, 0u8)
+    assert sc_smp_rx(mut s1, req[0..7u64], 7u64, mut out) == 7u64
+    assert sc_smp_rx(mut s1, pk[0..65u64], 65u64, mut out) == 65u64
+    let bad_confirm: [u8; 17] = [SMP_SC_CONFIRM, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8, 9u8]
+    assert sc_smp_rx(mut s1, bad_confirm[0..17u64], 17u64, mut out) == 0u64
+    assert s1.state is .WaitRandom && s1.peer_confirm_valid
     assert sc_smp_rx(mut s1, rnd[0..17u64], 17u64, mut out) == 0u64
     assert s1.state is .Failed && s1.err == SMP_SC_ERR_CONFIRM_MISMATCH
-    // Correct confirm/random then bad DHKey check path.
+    // Direct Random then bad DHKey check path.
     let s2 = sc_smp_responder(3u8, 0u8, 0x08u8, 16u8, 0u8, 0u8, sc_test_priv_b(), nb, addr_b, 0u8, addr_a, 0u8)
     assert sc_smp_rx(mut s2, req[0..7u64], 7u64, mut out) == 7u64
     assert sc_smp_rx(mut s2, pk[0..65u64], 65u64, mut out) == 65u64
-    let pub_a = P256Public { x: ax, y: ay }
-    let ca = ble_sc_f4(pub_a.x, s2.pub_key.x, na, 0u8)
-    let cf: [u8; 17] = [0u8; 17]
-    cf[0u64] = SMP_SC_CONFIRM
-    let k: u64 = 0u64
-    while k < 16u64 { cf[1u64 + k] = ca[k]; k += 1u64 }
-    assert sc_smp_rx(mut s2, cf[0..17u64], 17u64, mut out) == 17u64
     assert sc_smp_rx(mut s2, rnd[0..17u64], 17u64, mut out) == 17u64
     let bad_dc: [u8; 17] = [0u8; 17]
     bad_dc[0u64] = SMP_SC_DHKEY_CHECK

@@ -1,0 +1,37 @@
+ESP32-C6 DeviceVerify BLE LE Secure Connections pairing + GATT hardware evidence
+Image: /tmp/deviceverify.bin at 0x100000 on /dev/cu.usbmodem3101
+SHA256: 59eeec281353e8c27b14332e36674668b32e82f01dadf14b74c04196df17e6a5
+Peer: temporary ESP32-S3 NimBLE central test firmware (/tmp/s3blecent, not a repo
+deliverable): LE SC Only, Just Works, mbedTLS crypto stack, custom GATT client
+for DeviceVerify service 0xAA00.
+
+Device trigger: UART tap BLE tile (271,221), then PAIR (184,272).
+
+C6 UART:
+ble connind found=1 backend=adv-listen events=2 scans=1
+  init=58:42:96:187:199:132 access=801228491 interval=40 timeout=256 hop=8 sca=0
+ble conn events=600 heard=56 missed=544 tx=56 new=56 sn=1 nesn=0
+  rx_llid=3 rx_len=6 ll=6 ll_op=2 smp=4 smp_code=13 drop=0
+  stage=9 paired=1 err=0
+ble pair ok=1 backend=adv-listen connect_req=1 pairs=1
+
+S3 NimBLE central UART:
+I (12179) NimBLE: Connection established
+I (12179) NimBLE: Connection secured
+I (16529) NimBLE: encryption change event; status=0
+I (16529) NimBLE: GATT procedure initiated: discover all services
+I (16679) NimBLE: GATT procedure initiated: discover all characteristics;
+I (17129) NimBLE: GATT procedure initiated: discover all characteristics;
+I (17329) NimBLE: GATT procedure initiated: discover all descriptors;
+I (17629) NimBLE: Service discovery complete; status=0 conn_handle=1
+I (17629) NimBLE: VERIFY handles val=15 sts=18
+I (17629) NimBLE: GATT procedure initiated: read;
+I (17729) NimBLE: VERIFY read value status=0 len=4
+I (17739) NimBLE: GATT procedure initiated: write;
+I (17829) NimBLE: VERIFY write value status=0 attr_handle=15
+I (17829) NimBLE: GATT procedure initiated: read;
+I (17929) NimBLE: VERIFY read status status=0 len=1
+I (17979) NimBLE: disconnect; reason=534
+
+Final 60 s reboot gate: bytes=1967, boot thread_attach=1, panic=0, WDT=0,
+backtrace=0; phy_init=1 status=1 flags=26269352 cal0=89 cal1=1.
