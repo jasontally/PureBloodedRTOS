@@ -1,0 +1,20 @@
+WPA3-SAE/PMF hardware validation (2027-01-01)
+AP: ESP32-S3 SoftAP C6WPA3 ch1, password 4019072120, auth WPA3_PSK,
+    SAE_PWE_BOTH, PMF required (BSSID 84:c7:bb:60:2a:39).
+STA: ESP32-C6 DeviceVerify pure-Blood raw TX/RX.
+
+S3 AP serial:
+  WPA3AP: started ssid=C6WPA3 ch=6 auth=WPA3_PSK pmf=required
+  WPA3AP: AUTH src=c6:00:00:00:00:06 alg=3 seq=1 status=0 len=132
+  WPA3AP: AUTH src=c6:00:00:00:00:06 alg=3 seq=2 status=0 len=68
+  WPA3AP: event base=WIFI_EVENT id=14 (AP_STACONNECTED)
+
+C6 serial:
+  ack wificonnect ok=1 backend=c6-wpa3-sae stage=9 auth=1 assoc=1 wpa2=1
+  status=0 tx=1 ch=1 basic_rates=15 rt_rate_500k=22 psk=0 sae=1 mfpc=1
+  mfpr=1 bssid=132:199:187:96:42:57 ssid=C6WPA3 ssid_len=6 attempts=1
+
+Regression WPA2-PSK on ATT357:
+  ack wificonnect ok=1 backend=c6-wpa2-psk stage=9 auth=1 assoc=1 wpa2=1
+  status=0 tx=1 ch=1 psk=1 sae=0 mfpc=0 mfpr=0
+  bssid=240:129:117:4:15:254 ssid=ATT357 ssid_len=6 attempts=2

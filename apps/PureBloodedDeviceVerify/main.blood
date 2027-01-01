@@ -153,11 +153,50 @@ priv fn wifi_wait_eapol(bssid: [u8; 6], timeout_ticks: u64, mut out: [u8; 512]) 
     0u64
 }
 
-/// Wi-Fi connect (C6 pure-Blood TX + RX): WPA2-PSK only. Finds the named
-/// privacy BSS, authenticates/associates with RSN CCMP, then runs the
-/// WPA2-PSK 4-way handshake (M1 -> M2, M3 -> M4). Open/null/WEP/WPA1 are
-/// rejected (stage 10); WPA3-SAE/PMF is not implemented yet. Connected means
-/// M4 was sent; DHCP/data keys are later.
+priv fn wifi_random32(mut out: [u8; 32]) -> bool needs { std.sys.Random } {
+    let rv: Vec<u8> = try { std.sys.Random.bytes(32u64)? } catch { std.os.Errno { .. } => { return false } }
+    if rv.len() < 32u64 { return false }
+    let i: u64 = 0u64
+    while i < 32u64 { out[i] = rv[i]; i += 1u64 }
+    true
+}
+
+priv fn wifi_wait_sae_commit(bssid: [u8; 6], timeout_ticks: u64) -> Option<SaeCommit> needs { soc.Mmio } {
+    let frame: [u8; 1024] = [0u8; 1024]
+    let start = esp32c6.c6_systimer_now_ticks()
+    while (esp32c6.c6_systimer_now_ticks() - start) < timeout_ticks {
+        let flen = esp32c6.c6_wifi_rx_poll(mut frame[0..1024u64])
+        if flen > 0u64 {
+            match sae_parse_commit(frame[0..flen], flen, bssid) {
+                Option.Some(c) => { return Option<SaeCommit>.Some(c) },
+                Option.None => (),
+            }
+        }
+    }
+    Option<SaeCommit>.None
+}
+
+priv fn wifi_wait_sae_confirm(bssid: [u8; 6], timeout_ticks: u64) -> Option<SaeConfirmMsg> needs { soc.Mmio } {
+    let frame: [u8; 1024] = [0u8; 1024]
+    let start = esp32c6.c6_systimer_now_ticks()
+    while (esp32c6.c6_systimer_now_ticks() - start) < timeout_ticks {
+        let flen = esp32c6.c6_wifi_rx_poll(mut frame[0..1024u64])
+        if flen > 0u64 {
+            match sae_parse_confirm(frame[0..flen], flen, bssid) {
+                Option.Some(c) => { return Option<SaeConfirmMsg>.Some(c) },
+                Option.None => (),
+            }
+        }
+    }
+    Option<SaeConfirmMsg>.None
+}
+
+/// Wi-Fi connect (C6 pure-Blood TX + RX): WPA3-SAE (PMF) when the BSS
+/// advertises SAE AKM, otherwise WPA2-PSK. Finds the named privacy BSS,
+/// authenticates (SAE commit/confirm or open-system) and associates with RSN
+/// CCMP, then runs the 4-way handshake (M1 -> M2, M3 -> M4). Open/null/WEP/
+/// WPA1 are rejected (stage 10). Connected means M4 was sent; DHCP/data keys
+/// are later.
 priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: [u8], pass_len: u32) -> WifiConnectResult needs { soc.Mmio, std.sys.Random } {
     let res = wifi_connect_empty()
     // stage 10: WPA2-PSK requires an 8..63 byte passphrase and a privacy BSS.
@@ -182,41 +221,102 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
     res.mfpr = scan.bss.mfpr
     let tx_rate: u32 = esp32c6.c6_wifi_rate_index(res.rt_rate_code)
     if !scan.bss.privacy { res.stage = 10u32; return res }
-    // Derive PMK (4096 PBKDF2 rounds) and SNonce before bringing RX up so the
-    // AP's M1 is consumed immediately after the association response.
-    let pmk: [u8; 32] = wpa2_pmk(pass, ssid)
+    let use_sae: bool = scan.bss.akm_sae
+    // WPA2 derives PMK with PBKDF2 before RX; WPA3-SAe derives it in SAE auth.
+    let pmk: [u8; 32] = if use_sae { [0u8; 32] } else { wpa2_pmk(pass, ssid) }
+    let pwe: SaePwe = if use_sae {
+        match sae_derive_pwe(pass, WIFI_STA_MAC, scan.bss.bssid) {
+            Option.Some(p) => p,
+            Option.None => { res.stage = 16u32; return res },
+        }
+    } else {
+        SaePwe { x_be: [0u8; 32], y_be: [0u8; 32] }
+    }
     let snonce: [u8; 32] = [0u8; 32]
-    let rv = std.sys.Random.bytes(32u64) ?? Vec.filled<u8>(0u64, 0u8)
-    if rv.len() < 32u64 { res.stage = 12u32; return res }
-    let qi: u64 = 0u64
-    while qi < 32u64 { snonce[qi] = rv[qi]; qi += 1u64 }
+    if !wifi_random32(mut snonce) { res.stage = 12u32; return res }
     let inp = esp32c6.c6_phy_chan_input(phy, scan.bss.channel)
     if !esp32c6.c6_rom_chip_v7_set_chan(inp, ble_delay_us, 100_000u64) { res.stage = 4u32; return res }
     esp32c6.c6_wifi_set_mac_addr(WIFI_STA_MAC)
     esp32c6.c6_wifi_rx_start()
-    let auth: [u8; 64] = [0u8; 64]
-    let alen = wifi_build_auth_req(scan.bss.bssid, mut auth[0..64u64])
     let auth_ok: bool = false
-    let tries: u32 = 0u32
-    while tries < 3u32 && !auth_ok {
-        let sent = esp32c6.c6_wifi_tx_rated(auth[0..alen], tx_rate)
-        res.tx_ok = sent
-        if sent {
-            match wifi_wait_resp(1u32, scan.bss.bssid, 300u64 * 1000u64 * 16u64) {
-                Option.Some(st) => {
-                    if st == 0u16 { auth_ok = true }
-                    else { res.status = st; res.stage = 5u32; esp32c6.c6_wifi_rx_stop(); return res }
+    if use_sae {
+        let tries: u32 = 0u32
+        while tries < 3u32 && !auth_ok {
+            let rand_be: [u8; 32] = [0u8; 32]
+            let mask_be: [u8; 32] = [0u8; 32]
+            if !wifi_random32(mut rand_be) || !wifi_random32(mut mask_be) {
+                res.stage = 12u32; esp32c6.c6_wifi_rx_stop(); return res
+            }
+            let pwe_try = SaePwe { x_be: pwe.x_be, y_be: pwe.y_be }
+            match sae_start(move pwe_try, rand_be, mask_be) {
+                Option.Some(sae) => {
+                    let commit: [u8; 160] = [0u8; 160]
+                    let clen = sae_build_commit_frame(scan.bss.bssid, WIFI_STA_MAC, sae.own, mut commit)
+                    if clen == 128u64 {
+                        let sent = esp32c6.c6_wifi_tx_rated(commit[0..clen], tx_rate)
+                        res.tx_ok = sent
+                        if sent {
+                            match wifi_wait_sae_commit(scan.bss.bssid, 800u64 * 1000u64 * 16u64) {
+                                Option.Some(peer) => {
+                                    if sae_process_peer(mut sae, move peer) {
+                                        let h = sae_own_confirm(sae, 1u16)
+                                        let cf: [u8; 160] = [0u8; 160]
+                                        let flen = sae_build_confirm_frame(scan.bss.bssid, WIFI_STA_MAC, 1u16, h, mut cf)
+                                        if flen == 64u64 {
+                                            let sent_c = esp32c6.c6_wifi_tx_rated(cf[0..flen], tx_rate)
+                                            res.tx_ok = sent_c
+                                            if sent_c {
+                                                match wifi_wait_sae_confirm(scan.bss.bssid, 500u64 * 1000u64 * 16u64) {
+                                                    Option.Some(cm) => {
+                                                        // The AP's send-confirm value (1 on ESP-IDF AP, 2 on some APs) is bound into the confirmed hash.
+                                                        if sae_check_confirm(sae, cm) {
+                                                            pmk = sae.pmk
+                                                            auth_ok = true
+                                                        }
+                                                    },
+                                                    Option.None => (),
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                Option.None => (),
+                            }
+                        }
+                    }
                 },
                 Option.None => (),
             }
+            tries += 1u32
         }
-        tries += 1u32
+    } else {
+        let auth: [u8; 64] = [0u8; 64]
+        let alen = wifi_build_auth_req(scan.bss.bssid, mut auth[0..64u64])
+        let tries: u32 = 0u32
+        while tries < 3u32 && !auth_ok {
+            let sent = esp32c6.c6_wifi_tx_rated(auth[0..alen], tx_rate)
+            res.tx_ok = sent
+            if sent {
+                match wifi_wait_resp(1u32, scan.bss.bssid, 300u64 * 1000u64 * 16u64) {
+                    Option.Some(st) => {
+                        if st == 0u16 { auth_ok = true }
+                        else { res.status = st; res.stage = 5u32; esp32c6.c6_wifi_rx_stop(); return res }
+                    },
+                    Option.None => (),
+                }
+            }
+            tries += 1u32
+        }
     }
     res.auth_ok = auth_ok
     if !auth_ok { res.stage = 6u32; esp32c6.c6_wifi_rx_stop(); return res }
     res.stage = 7u32
     let assoc: [u8; 128] = [0u8; 128]
-    let nlen = wifi_build_assoc_req(scan.bss.bssid, ssid, true, mut assoc[0..128u64])
+    let nlen = if use_sae {
+        wifi_build_assoc_req_wpa3(scan.bss.bssid, ssid, mut assoc[0..128u64])
+    } else {
+        wifi_build_assoc_req(scan.bss.bssid, ssid, true, mut assoc[0..128u64])
+    }
     if nlen == 0u64 { res.stage = 7u32; esp32c6.c6_wifi_rx_stop(); return res }
     let assoc_ok: bool = false
     let atries: u32 = 0u32
@@ -252,14 +352,19 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
             match wpa2_eapol_info(eapol[0..elen], elen) {
                 Option.Some(iv) => {
                     let v: u16 = iv
-                    if (v & 7u16) == 2u16 && (v & WPA2_INFO_ACK) != 0u16 &&
+                    let kdv_ok: bool = if use_sae { (v & 7u16) == 0u16 } else { (v & 7u16) == 2u16 }
+                    if kdv_ok && (v & WPA2_INFO_ACK) != 0u16 &&
                         (v & (WPA2_INFO_PAIRWISE | WPA2_INFO_HAS_MIC | 0x400u16 | 0x800u16)) == WPA2_INFO_PAIRWISE {
                         esp32c6.c6_wifi_rx_start()
                         ble_delay_us(10000u32)
                         wpa2_eapol_nonce(eapol[0..elen], mut anonce)
                         wpa2_eapol_replay(eapol[0..elen], mut replay)
-                        wpa2_ptk(pmk, scan.bss.bssid, WIFI_STA_MAC, anonce, snonce, mut ptk)
-                        let m2len = wpa2_build_m2(ptk[0..16u64], replay, snonce, mut m2)
+                        if use_sae {
+                            wpa2_ptk_sae(pmk, scan.bss.bssid, WIFI_STA_MAC, anonce, snonce, mut ptk)
+                        } else {
+                            wpa2_ptk(pmk, scan.bss.bssid, WIFI_STA_MAC, anonce, snonce, mut ptk)
+                        }
+                        let m2len = if use_sae { wpa2_build_m2_sae(ptk[0..16u64], replay, snonce, mut m2) } else { wpa2_build_m2(ptk[0..16u64], replay, snonce, mut m2) }
                         let wlen = wpa2_wrap_eapol(1u16, scan.bss.bssid, m2[0..m2len], mut wire)
                         if m2len > 0u64 && wlen > 0u64 {
                             res.tx_ok = esp32c6.c6_wifi_tx_rated(wire[0..wlen], tx_rate)
@@ -281,20 +386,26 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
             match wpa2_eapol_info(eapol[0..elen], elen) {
                 Option.Some(iv) => {
                     let v: u16 = iv
+                    let kdv_ok: bool = if use_sae { (v & 7u16) == 0u16 } else { (v & 7u16) == 2u16 }
                     if (v & (WPA2_INFO_PAIRWISE | WPA2_INFO_ACK | WPA2_INFO_HAS_MIC | WPA2_INFO_SECURE)) ==
                         (WPA2_INFO_PAIRWISE | WPA2_INFO_ACK | WPA2_INFO_HAS_MIC | WPA2_INFO_SECURE) {
                         // A bad-MIC frame (spoof or corrupt) is ignored; keep
                         // listening for the authentic M3 until the timeout.
-                        if wpa2_eapol_mic_ok(ptk[0..16u64], eapol[0..elen], elen) {
+                        let mic_ok = if use_sae {
+                            wpa2_eapol_mic_ok_sae(ptk[0..16u64], eapol[0..elen], elen)
+                        } else {
+                            wpa2_eapol_mic_ok(ptk[0..16u64], eapol[0..elen], elen)
+                        }
+                        if mic_ok {
                             wpa2_eapol_replay(eapol[0..elen], mut replay)
-                            let m4len = wpa2_build_m4(ptk[0..16u64], replay, mut m4)
+                            let m4len = if use_sae { wpa2_build_m4_sae(ptk[0..16u64], replay, mut m4) } else { wpa2_build_m4(ptk[0..16u64], replay, mut m4) }
                             let wlen = wpa2_wrap_eapol(2u16, scan.bss.bssid, m4[0..m4len], mut wire)
                             if m4len > 0u64 && wlen > 0u64 {
                                 res.tx_ok = esp32c6.c6_wifi_tx_rated(wire[0..wlen], tx_rate)
                                 m3_ok = res.tx_ok
                             }
                         }
-                    } else if (v & 7u16) == 2u16 && (v & WPA2_INFO_ACK) != 0u16 &&
+                    } else if kdv_ok && (v & WPA2_INFO_ACK) != 0u16 &&
                         (v & (WPA2_INFO_PAIRWISE | WPA2_INFO_HAS_MIC | 0x400u16 | 0x800u16)) == WPA2_INFO_PAIRWISE {
                         // AP retransmitted M1: resend M2 only for the same
                         // ANonce. A changed ANonce is ignored so a spoofed M1
@@ -309,7 +420,7 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
                         }
                         if same {
                             wpa2_eapol_replay(eapol[0..elen], mut replay)
-                            let m2len = wpa2_build_m2(ptk[0..16u64], replay, snonce, mut m2)
+                            let m2len = if use_sae { wpa2_build_m2_sae(ptk[0..16u64], replay, snonce, mut m2) } else { wpa2_build_m2(ptk[0..16u64], replay, snonce, mut m2) }
                             let wlen = wpa2_wrap_eapol(1u16, scan.bss.bssid, m2[0..m2len], mut wire)
                             if m2len > 0u64 && wlen > 0u64 { res.tx_ok = esp32c6.c6_wifi_tx_rated(wire[0..wlen], tx_rate) }
                         }
@@ -1244,7 +1355,7 @@ priv fn dispatch(s: State, l: VerifyLayout, phy: esp32c6.PhyParam) -> State need
                 out.wifi_pass[0..out.wifi_pass_len.to_u64()], out.wifi_pass_len)
             out = apply_wifi_connect(out, cr.connected)
             put("wifi connect ok="); put(if cr.connected { "1" } else { "0" })
-            put(" backend="); put(if cr.connected { if out.wifi_pass_len != 0u32 { "c6-wpa2-psk" } else { "c6-open" } } else if out.wifi_pass_len != 0u32 { "c6-wpa2-fail" } else { "c6-open-fail" })
+            put(" backend="); put(if cr.connected { if cr.rsn_sae { "c6-wpa3-sae" } else if out.wifi_pass_len != 0u32 { "c6-wpa2-psk" } else { "c6-open" } } else if cr.rsn_sae { "c6-wpa3-fail" } else if out.wifi_pass_len != 0u32 { "c6-wpa2-fail" } else { "c6-open-fail" })
             put(" stage="); put_u64(cr.stage.to_u64())
             put(" auth="); put(if cr.auth_ok { "1" } else { "0" })
             put(" assoc="); put(if cr.assoc_ok { "1" } else { "0" })
@@ -1741,9 +1852,14 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         let sl: u64 = cmd.y.to_u64()
         let ps: u64 = cmd.down.to_u64() / 1000u64
         let pl: u64 = cmd.down.to_u64() % 1000u64
+        if ss > len || sl > len - ss || ps > len || pl > len - ps {
+            put("err bad_cred\r\n")
+            return st
+        }
         let cr = wifi_connect_c6(phy, line[ss..ss + sl], sl.to_u32(), line[ps..ps + pl], pl.to_u32())
         let out = apply_wifi_connect(st, cr.connected)
         put("ack wificonnect ok="); put(if cr.connected { "1" } else { "0" })
+        put(" backend="); put(if cr.connected { if cr.rsn_sae { "c6-wpa3-sae" } else if pl != 0u64 { "c6-wpa2-psk" } else { "c6-open" } } else if cr.rsn_sae { "c6-wpa3-fail" } else if pl != 0u64 { "c6-wpa2-fail" } else { "c6-open-fail" })
         put(" stage="); put_u64(cr.stage.to_u64())
         put(" auth="); put(if cr.auth_ok { "1" } else { "0" })
         put(" assoc="); put(if cr.assoc_ok { "1" } else { "0" })
@@ -2217,4 +2333,19 @@ test "uart command parser handles touch tap status and rejects bad lines" {
     assert parse_uart_command(wrapx[0..14u64], 14u64).kind == 0u32
     let wrapd: [u8; 16] = ['T', ' ', '1', ' ', '2', ' ', '4', '2', '9', '4', '9', '6', '7', '2', '9', '7']
     assert parse_uart_command(wrapd[0..16u64], 16u64).kind == 0u32
+}
+
+priv layer Random.Fail: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let _ = n
+        fail std.os.Errno { code: 5i32 }
+    }
+}
+
+test "wifi_random32 returns false when Random fails" {
+    provide { Random.Fail } {
+        let out: [u8; 32] = [0u8; 32]
+        assert !wifi_random32(mut out)
+        assert out[0] == 0u8 && out[31] == 0u8
+    }
 }

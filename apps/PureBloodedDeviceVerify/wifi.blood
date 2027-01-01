@@ -352,6 +352,15 @@ pub fn wifi_build_auth_req(bssid: [u8; 6], mut out: [u8]) -> u64 {
 /// to `bssid`. Only these rates are advertised so the AP replies at a rate
 /// the C6 receiver can decode without vendor rate control.
 pub fn wifi_build_assoc_req(bssid: [u8; 6], ssid: [u8], secure: bool, mut out: [u8]) -> u64 {
+    wifi_build_assoc_req_rsn(bssid, ssid, secure, WPA2_RSNE, mut out)
+}
+
+/// Builds an association request for WPA3-SAE (WPA3 RSNE: AKM 8, MFPC+MFPR).
+pub fn wifi_build_assoc_req_wpa3(bssid: [u8; 6], ssid: [u8], mut out: [u8]) -> u64 {
+    wifi_build_assoc_req_rsn(bssid, ssid, true, WPA3_RSNE, mut out)
+}
+
+priv fn wifi_build_assoc_req_rsn(bssid: [u8; 6], ssid: [u8], secure: bool, rsne: [u8; 22], mut out: [u8]) -> u64 {
     if ssid.len() > 32u64 { return 0u64 }
     let extra: u64 = if secure { 22u64 } else { 0u64 }
     let rate_bytes: u64 = 6u64
@@ -391,7 +400,7 @@ pub fn wifi_build_assoc_req(bssid: [u8; 6], ssid: [u8], secure: bool, mut out: [
     out[r + 7u64] = 0x96u8
     if secure {
         let k2: u64 = 0u64
-        while k2 < 22u64 { out[r + 8u64 + k2] = WPA2_RSNE[k2]; k2 += 1u64 }
+        while k2 < 22u64 { out[r + 8u64 + k2] = rsne[k2]; k2 += 1u64 }
     }
     total
 }
@@ -434,6 +443,11 @@ test "Wi-Fi open auth and association request builders and response parsers" {
     assert assoc[30u64] == 'a' && assoc[33u64] == 0x01u8 && assoc[37u64] == 0x82u8 && assoc[40u64] == 0x96u8
     let sec: [u8; 96] = [0u8; 96]
     assert wifi_build_assoc_req(bssid, ssid[0..3u64], true, mut sec[0..96u64]) == 63u64
+    let sae_assoc: [u8; 96] = [0u8; 96]
+    assert wifi_build_assoc_req_wpa3(bssid, ssid[0..3u64], mut sae_assoc[0..96u64]) == 63u64
+    // WPA3 RSNE AKM selector is 00-0F-AC:8 and RSN caps 0xC000.
+    assert sae_assoc[57u64] == 0x00u8 && sae_assoc[58u64] == 0x0Fu8 && sae_assoc[59u64] == 0xACu8
+    assert sae_assoc[60u64] == 8u8 && sae_assoc[61u64] == 0xC0u8 && sae_assoc[62u64] == 0x00u8
     assert sec[24u64] == 0x11u8 && sec[25u64] == 0x00u8 && sec[41u64] == 0x30u8 && sec[42u64] == 20u8
     let resp: [u8; 64] = [0u8; 64]
     resp[0u64] = 0xB0u8

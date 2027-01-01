@@ -244,7 +244,7 @@ pub fn wpa2_prf_48(key: [u8], label: [u8], data: [u8], mut out: [u8; 48]) requir
 }
 
 /// Derives PTK (48 bytes) for WPA2-PSK from PMK, AA/SPA and ANonce/SNonce.
-pub fn wpa2_ptk(pmk: [u8; 32], aa: [u8; 6], spa: [u8; 6], anonce: [u8; 32], snonce: [u8; 32], mut out: [u8; 48]) {
+priv fn wpa2_ptk_data(aa: [u8; 6], spa: [u8; 6], anonce: [u8; 32], snonce: [u8; 32]) -> [u8; 76] {
     let data: [u8; 76] = [0u8; 76]
     let a_less: bool = {
         let i: u64 = 0u64
@@ -280,9 +280,133 @@ pub fn wpa2_ptk(pmk: [u8; 32], aa: [u8; 6], spa: [u8; 6], anonce: [u8; 32], snon
         data[44u64 + j] = if n_less { snonce[j] } else { anonce[j] }
         j += 1u64
     }
+    data
+}
+
+/// Derives PTK (48 bytes) for WPA2-PSK from PMK, AA/SPA and ANonce/SNonce.
+pub fn wpa2_ptk(pmk: [u8; 32], aa: [u8; 6], spa: [u8; 6], anonce: [u8; 32], snonce: [u8; 32], mut out: [u8; 48]) {
+    let data: [u8; 76] = wpa2_ptk_data(aa, spa, anonce, snonce)
     let label: [u8; 22] = ['P', 'a', 'i', 'r', 'w', 'i', 's', 'e', ' ', 'k', 'e', 'y', ' ',
         'e', 'x', 'p', 'a', 'n', 's', 'i', 'o', 'n']
     wpa2_prf_48(pmk[0..32u64], label[0..22u64], data[0..76u64], mut out)
+}
+
+/// IEEE 802.11-2012 11.6.1.7.2 SHA-256 PRF/KDF: HMAC-SHA256(key,
+/// LE16(counter) || label || data || LE16(out_bits)), 48 bytes (two blocks).
+pub fn wpa2_prf_48_sha256(key: [u8], label: [u8], data: [u8], mut out: [u8; 48]) requires label.len() + data.len() + 6u64 <= 128u64 {
+    let gen: u16 = 1u16
+    let pos: u64 = 0u64
+    while pos < 48u64 {
+        let msg: [u8; 128] = [0u8; 128]
+        let n: u64 = 2u64 + label.len() + data.len() + 2u64
+        msg[0u64] = (gen & 0xFFu16).to_u8()
+        msg[1u64] = ((gen >> 8u16) & 0xFFu16).to_u8()
+        let i: u64 = 0u64
+        while i < label.len() { msg[2u64 + i] = label[i]; i += 1u64 }
+        let d: u64 = 0u64
+        while d < data.len() { msg[2u64 + label.len() + d] = data[d]; d += 1u64 }
+        let bits: u16 = 384u16
+        msg[2u64 + label.len() + data.len()] = (bits & 0xFFu16).to_u8()
+        msg[3u64 + label.len() + data.len()] = ((bits >> 8u16) & 0xFFu16).to_u8()
+        let h: [u8; 32] = std.crypto.hmac_sha256(key, msg[0..n])
+        let take: u64 = if 48u64 - pos < 32u64 { 48u64 - pos } else { 32u64 }
+        let j: u64 = 0u64
+        while j < take { out[pos + j] = h[j]; j += 1u64 }
+        pos += take
+        gen += 1u16
+    }
+}
+
+/// WPA3-SAE PTK derivation (SHA-256 PRF, 32-byte PMK from SAE).
+pub fn wpa2_ptk_sae(pmk: [u8; 32], aa: [u8; 6], spa: [u8; 6], anonce: [u8; 32], snonce: [u8; 32], mut out: [u8; 48]) {
+    let data: [u8; 76] = wpa2_ptk_data(aa, spa, anonce, snonce)
+    let label: [u8; 22] = ['P', 'a', 'i', 'r', 'w', 'i', 's', 'e', ' ', 'k', 'e', 'y', ' ',
+        'e', 'x', 'p', 'a', 'n', 's', 'i', 'o', 'n']
+    wpa2_prf_48_sha256(pmk[0..32u64], label[0..22u64], data[0..76u64], mut out)
+}
+
+/// Sets the AKM-defined key descriptor version (0) for SAE EAPOL frames.
+pub const WPA2_INFO_AKM_DEFINED: u16 = 0u16
+
+/// WPA3-SAE EAPOL M2: KDV 0, WPA3 RSNE, AES-128-CMAC MIC.
+pub fn wpa2_build_m2_sae(kck: [u8], replay: [u8; 8], snonce: [u8; 32], mut out: [u8; 128]) -> u64 {
+    if kck.len() < 16u64 { return 0u64 }
+    let len: u64 = 99u64 + 22u64
+    let i: u64 = 0u64
+    while i < len { out[i] = 0u8; i += 1u64 }
+    out[0u64] = 1u8
+    out[1u64] = 3u8
+    out[2u64] = (((len - 4u64) >> 8u64) & 0xFFu64).to_u8()
+    out[3u64] = ((len - 4u64) & 0xFFu64).to_u8()
+    out[4u64] = 2u8
+    let info: u16 = WPA2_INFO_AKM_DEFINED | WPA2_INFO_PAIRWISE | WPA2_INFO_HAS_MIC
+    out[WPA2_EAPOL_INFO] = ((info.to_u32() >> 8u32) & 0xFFu32).to_u8()
+    out[WPA2_EAPOL_INFO + 1u64] = (info.to_u32() & 0xFFu32).to_u8()
+    out[WPA2_EAPOL_KEYLEN] = 0u8
+    out[WPA2_EAPOL_KEYLEN + 1u64] = 0u8
+    let k: u64 = 0u64
+    while k < 8u64 { out[WPA2_EAPOL_REPLAY + k] = replay[k]; k += 1u64 }
+    let n: u64 = 0u64
+    while n < 32u64 { out[WPA2_EAPOL_NONCE + n] = snonce[n]; n += 1u64 }
+    let d: u64 = 0u64
+    while d < 22u64 { out[WPA2_EAPOL_DATA + d] = WPA3_RSNE[d]; d += 1u64 }
+    out[WPA2_EAPOL_DLEN] = 0u8
+    out[WPA2_EAPOL_DLEN + 1u64] = 22u8
+    let key: [u8; 16] = [0u8; 16]
+    let q: u64 = 0u64
+    while q < 16u64 { key[q] = kck[q]; q += 1u64 }
+    let m = aes_cmac(key, out[0..len])
+    q = 0u64
+    while q < 16u64 { out[WPA2_EAPOL_MIC + q] = m[q]; q += 1u64 }
+    len
+}
+
+/// WPA3-SAE EAPOL M4: KDV 0, secure, AES-128-CMAC MIC.
+pub fn wpa2_build_m4_sae(kck: [u8], replay: [u8; 8], mut out: [u8; 128]) -> u64 {
+    if kck.len() < 16u64 { return 0u64 }
+    let len: u64 = 99u64
+    let i: u64 = 0u64
+    while i < len { out[i] = 0u8; i += 1u64 }
+    out[0u64] = 1u8
+    out[1u64] = 3u8
+    out[2u64] = (((len - 4u64) >> 8u64) & 0xFFu64).to_u8()
+    out[3u64] = ((len - 4u64) & 0xFFu64).to_u8()
+    out[4u64] = 2u8
+    let info: u16 = WPA2_INFO_AKM_DEFINED | WPA2_INFO_PAIRWISE | WPA2_INFO_HAS_MIC | WPA2_INFO_SECURE
+    out[WPA2_EAPOL_INFO] = ((info.to_u32() >> 8u32) & 0xFFu32).to_u8()
+    out[WPA2_EAPOL_INFO + 1u64] = (info.to_u32() & 0xFFu32).to_u8()
+    let k: u64 = 0u64
+    while k < 8u64 { out[WPA2_EAPOL_REPLAY + k] = replay[k]; k += 1u64 }
+    let key: [u8; 16] = [0u8; 16]
+    let q: u64 = 0u64
+    while q < 16u64 { key[q] = kck[q]; q += 1u64 }
+    let m = aes_cmac(key, out[0..len])
+    q = 0u64
+    while q < 16u64 { out[WPA2_EAPOL_MIC + q] = m[q]; q += 1u64 }
+    len
+}
+
+/// Verifies a WPA3-SAE EAPOL-Key MIC (AES-128-CMAC over the declared body).
+pub fn wpa2_eapol_mic_ok_sae(kck: [u8], e: [u8], len: u64) -> bool {
+    if kck.len() < 16u64 || len < 99u64 || e.len() < len || len > 512u64 { return false }
+    let whole = wpa2_eapol_whole(e[0..len], len)
+    if whole < 99u64 || whole > 512u64 { return false }
+    let c: [u8; 512] = [0u8; 512]
+    let i: u64 = 0u64
+    while i < whole { c[i] = e[i]; i += 1u64 }
+    let z: u64 = 0u64
+    while z < 16u64 { c[WPA2_EAPOL_MIC + z] = 0u8; z += 1u64 }
+    let key: [u8; 16] = [0u8; 16]
+    let k: u64 = 0u64
+    while k < 16u64 { key[k] = kck[k]; k += 1u64 }
+    let m = aes_cmac(key, c[0..whole])
+    let diff: u8 = 0u8
+    let q: u64 = 0u64
+    while q < 16u64 {
+        diff = diff | (m[q] ^ e[WPA2_EAPOL_MIC + q])
+        q += 1u64
+    }
+    diff == 0u8
 }
 
 /// EAPOL-Key frame including the 4-byte EAPOL header; MIC is computed with
@@ -588,4 +712,26 @@ test "WPA2 extract rejects malformed frames and MIC ignores trailing bytes" {
     wpa2_ptk(pmk, WIFI_STA_MAC, bssid, snonce, anonce, mut p2)
     let k: u64 = 0u64
     while k < 48u64 { assert p1[k] == p2[k]; k += 1u64 }
+}
+
+test "WPA3-SAE PTK uses SHA-256 PRF and EAPOL M2/M4 use AES-CMAC" {
+    let pmk: [u8; 32] = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]
+    let aa: [u8; 6] = [0x84u8,0xC7u8,0xBBu8,0x60u8,0x2Au8,0x39u8]
+    let spa: [u8; 6] = [0xC6u8,0,0,0,0,6u8]
+    let an: [u8; 32] = [0x11u8; 32]
+    let sn: [u8; 32] = [0x22u8; 32]
+    let ptk: [u8; 48] = [0u8; 48]
+    wpa2_ptk_sae(pmk, aa, spa, an, sn, mut ptk)
+    assert ptk[0] == 0x47u8 && ptk[1] == 0x6Au8 && ptk[46] == 0x27u8 && ptk[47] == 0x3Du8
+    let kck: [u8; 16] = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]
+    let replay: [u8; 8] = [0,0,0,0,0,0,0,1]
+    let m2: [u8; 128] = [0u8; 128]
+    let n = wpa2_build_m2_sae(kck[0..16u64], replay, sn, mut m2)
+    assert n == 121u64 && m2[5] == 0x01u8 && m2[6] == 0x08u8
+    assert wpa2_eapol_mic_ok_sae(kck[0..16u64], m2[0..n], n)
+    assert !wpa2_eapol_mic_ok(kck[0..16u64], m2[0..n], n)
+    let m4: [u8; 128] = [0u8; 128]
+    let n4 = wpa2_build_m4_sae(kck[0..16u64], replay, mut m4)
+    assert n4 == 99u64 && m4[5] == 0x03u8 && m4[6] == 0x08u8
+    assert wpa2_eapol_mic_ok_sae(kck[0..16u64], m4[0..n4], n4)
 }

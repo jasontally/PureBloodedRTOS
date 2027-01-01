@@ -42,17 +42,21 @@ Current milestone:
     RF PHY front-end enable (`esp_phy_enable`) is
     not ported yet, so this is not claimed as over-the-air success and the
     screen stays `NO RADIO`.
-  - Wi-Fi scan frame prep (`wifi.blood`): builds a broadcast 802.11 probe
-    request (wildcard SSID, basic rates, DS channel) and FCS; `SCAN` logs
-    `pdu=1 len=43 ch=6 crc=<crc>` before reporting backend=missing.
+  - Wi-Fi (`wifi.blood`, `wpa2.blood`, `wpa3_sae.blood`): raw C6 probe/scan
+    and UART `C <ssid> <password>` connect. WPA3-SAE (hunting-and-pecking
+    P-256, PMF-required RSNE, commit/confirm auth, SHA-256 PTK, AES-128-CMAC
+    EAPOL MIC) is used when the BSS advertises SAE AKM; otherwise WPA2-PSK
+    (PBKDF2 PMK, HMAC-SHA1 4-way) is used. Hardware-validated against an
+    ESP32-S3 WPA3-SAE/PMF-required SoftAP (`C6WPA3`):
+    `ack wificonnect ok=1 backend=c6-wpa3-sae stage=9 auth=1 assoc=1 wpa2=1
+    ... psk=0 sae=1 mfpc=1 mfpr=1`, and WPA2 ATT357 still connects with
+    `backend=c6-wpa2-psk`.
   - Radio bring-up: boot enables the modem/PHY power+clock domains
     (`c6_modem_phy_enable`) and runs the pure-Blood BT baseband v2 init
     (`c6_bt_bb_v2_init`), reporting `bt_bb_init=1 bb2008=... bb2018=...`.
     Boot also runs the pure-Blood BLE MAC TX event path and reports
     `ble_mac_tx=1`; the over-the-air RF front-end enable is not ported yet.
-    Wi-Fi scan/connect and BLE pair are not implemented yet: live
-    SCAN/CONNECT/PAIR log `ok=0 backend=missing`, ADV logs
-    `backend=mac-event`, and the screen displays `NO RADIO`; no success is
+    BLE pairing and over-air RF front-end remain unimplemented; no success is
     faked.
   - Registration screen: 5 targets; each tap logs target, touch coordinate,
     pixel error, max error, and final pass/fail against 40 px tolerance.
