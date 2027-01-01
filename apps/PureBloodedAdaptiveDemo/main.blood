@@ -112,30 +112,40 @@ priv fn demo_task(_arg: u32) {
             put("unexpected panel "); put_u64(w.to_u64()); put("x"); put_u64(h.to_u64()); put("\r\n")
             return
         }
-        let fit = blooddemocore.fit_for(w, h)
+        let caps = blooddemocore.Capabilities {
+            width: w, height: h, cpu_mhz: 160u32, dual_core: false,
+            has_psram: false, has_fpu: false, has_simd: false,
+        }
+        // Low-detail panels use the integer 1:1 fit (native row copy, no
+        // per-pixel scaling); higher tiers keep the scaled centered fit.
+        let native_fit: bool = blooddemocore.detail_for(caps) is .Low
+        let fit = if native_fit { blooddemocore.fit_native_for(w, h) } else { blooddemocore.fit_for(w, h) }
         put("fit="); put_u64(fit.dst_w.to_u64()); put(" off="); put_u64(fit.dst_x.to_u64())
-        put(","); put_u64(fit.dst_y.to_u64()); put("\r\n")
+        put(","); put_u64(fit.dst_y.to_u64())
+        put(" native="); put_u64(if native_fit { 1u64 } else { 0u64 }); put("\r\n")
         let fb = std.Vec.filled<u32>(CORE_FB_WORDS, 0u32)
         // Low-memory device: pass an empty background cache; the core
         // re-renders the static sky each frame instead of restoring it.
         let bg: Vec<u32> = []
         let st = std.Vec.filled<i32>(CORE_ST_WORDS, 0i32)
-        let caps = blooddemocore.Capabilities {
-            width: w, height: h, cpu_mhz: 160u32, dual_core: false,
-            has_psram: false, has_fpu: false, has_simd: false,
-        }
         let d = blooddemocore.apply_device(mut st, caps)
         put("detail="); put_u64(d.to_u64()); put("\r\n")
         st[blooddemocore.P_MV] = 4100
         st[blooddemocore.P_RTC] = 12 * 3600 + 34 * 60
         let tracker = bsp.TouchTracker.new(w.to_i32() - 1i32, h.to_i32() - 1i32)
-        let row_words: [u32; 224] = [0u32; 224]
         let src_cols: [u16; 448] = [0u16; 448]
-        blooddemocore.build_source_columns(fit, mut src_cols[0..w.to_u64()])
+        if !native_fit { blooddemocore.build_source_columns(fit, mut src_cols[0..w.to_u64()]) }
         let out_words: u64 = (w / 2u32).to_u64()
         let row_bytes: u64 = w.to_u64() * 2u64
+        let dma_bytes: u64 = DMA_BATCH_ROWS.to_u64() * row_bytes
+        let dma_map = std.mem.MemoryMap.empty()
+        if !std.mem.MemoryMap.add(mut dma_map, DMA_ROW_ADDR, dma_bytes) {
+            put("dma map failed\r\n"); return
+        }
         let frame: u32 = 0u32
         let touch_err_logged = false
+        let mode_prev: i32 = -1i32
+        let last_ns: u64 = runtime.now_ns()
         let sim_present: bool = false
         let sim_down: u32 = 0u32
         let sim_x: i32 = 0i32
@@ -143,6 +153,11 @@ priv fn demo_task(_arg: u32) {
         let sim_line: [u8; 32] = [0u8; 32]
         let sim_len: u64 = 0u64
         let sim_discard: bool = false
+        provide { std.mem.AddressedMemory.Regions(move dma_map), runtime.Memory.Live } {
+        let Some(dma_mem) = runtime.Memory.open(DMA_ROW_ADDR, dma_bytes, 16u64) else {
+            put("dma open failed\r\n"); return
+        }
+        let dma_words = dma_mem.u32_slice()
         while true {
             let sim_reading: bool = true
             while sim_reading {
@@ -201,21 +216,36 @@ priv fn demo_task(_arg: u32) {
                 }
             }
             let _ = blooddemocore.touch_step(mut st, raw_x, raw_y, raw_down, fit)
+            let now_ns = runtime.now_ns()
+            let dt_ns = if now_ns > last_ns { now_ns - last_ns } else { 0u64 }
+            last_ns = now_ns
+            let dt_q8_u = (dt_ns * 256u64) / 16_666_667u64
+            st[blooddemocore.P_DT_Q8] = if dt_q8_u < 64u64 { 64i32 } else if dt_q8_u > 2048u64 { 2048i32 } else { dt_q8_u.to_i32() }
             let t0 = runtime.now_ns()
             st[blooddemocore.P_FPS] = 0
             // Split render: part 0 updates state and paints the upper canvas;
             // part 1 paints the water/hud lower half and returns the frame hash.
             let _ = blooddemocore.frame_impl(mut fb, mut st, mut bg, 0u32)
             let hash = blooddemocore.frame_impl(mut fb, mut st, mut bg, 1u32)
-            let y: u32 = 0u32
-            while y < h {
-                let n = if y + DMA_BATCH_ROWS <= h { DMA_BATCH_ROWS } else { h - y }
+            // Low-power display cadence: only the 360x360 content rows change
+            // every frame. Rows above the core (static title band) and outside
+            // the 1:1 fit (always black) are resent only on the first frame and
+            // when the mode changes.
+            let mode_now: i32 = st[blooddemocore.P_MODE]
+            let full_redraw: bool = !native_fit || frame == 0u32 || mode_now != mode_prev
+            mode_prev = mode_now
+            let y_first: u32 = if full_redraw { 0u32 } else { fit.dst_y + blooddemocore.TITLE_BAND_ROWS }
+            let y_limit: u32 = if full_redraw { h } else { fit.dst_y + fit.dst_h }
+            let y: u32 = y_first
+            while y < y_limit {
+                let n = if y + DMA_BATCH_ROWS <= y_limit { DMA_BATCH_ROWS } else { y_limit - y }
                 let r: u32 = 0u32
                 while r < n {
-                    blooddemocore.fill_display_words(fb, y + r, fit, src_cols[0..w.to_u64()], mut row_words[0..out_words])
-                    let word_base = DMA_ROW_ADDR + r.to_u64() * row_bytes
-                    for wx in 0..out_words {
-                        soc.reg_write32(word_base + wx * 4u64, row_words[wx])
+                    let row_off = r.to_u64() * out_words
+                    if native_fit {
+                        blooddemocore.fill_display_words_native(fb, y + r, fit, mut dma_words[row_off..row_off + out_words])
+                    } else {
+                        blooddemocore.fill_display_words(fb, y + r, fit, src_cols[0..w.to_u64()], mut dma_words[row_off..row_off + out_words])
                     }
                     r += 1u32
                 }
@@ -234,6 +264,7 @@ priv fn demo_task(_arg: u32) {
             frame += 1u32
             // Let idle run the cooperative C6 tick poll before the next frame.
             purebloodedrtos.delay(1u32)
+        }
         }
     }
 }

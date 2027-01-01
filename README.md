@@ -38,7 +38,11 @@ driven by touch injection over USB-Serial/JTAG (the dark circles mark touches).
 ![Blood demo on ESP32-S3 and ESP32-C6](assets/blood-demo-s3-c6.gif)
 
 Taps above the waterline drop drips, taps below create ripples, drags stir the
-pool, and a stationary long press starts Ichor Skimmer on both boards.
+pool, and a stationary long press starts Ichor Skimmer on both boards. An
+ambient hint (`HIDDEN GAME: HOLD TO PLAY`) advertises the hidden game. The game
+runs on elapsed time rather than frame count, and low-power devices such as the
+C6 render the 1:1 360×360 canvas with reduced sky/water detail (no per-pixel
+scaling, static rows skipped), cutting its frame time by roughly a third.
 
 **DeviceVerify** — the hardware verification image on both boards:
 
@@ -165,6 +169,8 @@ for the ranked roadmap and exact probe commands):
 | `qemu-system-riscv64 -M k230` | `riscv64imafdc` | 22-check single-hart | ELF via `-bios` at boot ROM target `0x08000000` (M-mode, no OpenSBI/DTB), ns16550 UART0 `0x91400000`, PLIC `0xF00000000` source 16, ACLINT `0xF04000000` 10 MHz |
 | `qemu-system-riscv64 -M milkv-duo` | `riscv64imafdc` | 22-check single-hart | 64 MiB RAM `0x80000000`, DesignWare UART0 `0x04140000` stride 4, PLIC `0x70000000` source 44, ACLINT `0x74000000` 10 MHz |
 | `qemu-system-riscv64 -M riscv-server-ref` | `riscv64imafdc` | 21-check single-hart | ACLINT mtimer `0x02000000` (mtimecmp `+0`, mtime `+0x7FF8`), NS16550 `0x10000000`; no PLIC (IRQ check skipped) |
+| `qemu-system-riscv64 -M tt-atlantis` | `riscv64imafdc` | 21-check single-hart | Boot at `0x0` via `-bios -smp 1`, ACLINT `0xa2180000` (mtime `+0`, mtimecmp `+0x8000`, 1 GHz), UART1 `0xd4110000` stride 4; no PLIC |
+| `qemu-system-riscv64 -M xiangshan-kunminghu` | `riscv64imafdc` | 21-check single-hart | Boot at `0x80000000` via `-bios`, ACLINT `0x38000000` (1 MHz), serial `0x310b0000` stride 4; no PLIC |
 
 Probes live under `apps/Qemu*Probe/` and share the console/task-check logic in
 `apps/QemuRiscvProbeKit/`. No other boards, ESP32 variants, or QEMU machines are claimed.

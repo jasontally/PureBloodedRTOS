@@ -2,39 +2,35 @@
 
 # PureBloodedAdaptiveDemo
 
-Device-agnostic PureBlooded demo layout/state/render core, first running on the
-Waveshare ESP32-C6-Touch-AMOLED-1.8 (368x448 CO5300/CST820). The current row
-buffer supports panel widths up to 448 px and even panel heights; other panels
-fail after board init with a clear message instead of trapping. Audio is wired
-through the board package and stays silent by default (DAC volume 0, amplifier
-off).
+ESP32-C6 board/wiring entry for the shared Ichor Skimmer / Crimson Synth core
+(`apps/blood-esp32-demo/core`, package `blooddemocore`). The same core runs on
+the round ESP32-S3 board; this entry supplies the C6 board package, the
+low-power capability profile, and the C6 display/clock wiring.
 
-- `layout.blood`: computes all geometry from the panel width/height
-  (`layout_for(360, 360)` and `layout_for(368, 448)` both fit without overlap).
-- `state.blood`: pure input state machine and deterministic synthetic touch
-  event shim (`sim_event`) for testing without physical touch.
-- `render.blood`: RGB565 row renderer for header/footer, touch buttons, animated
-  water band, and touch ripple.
-- `main.blood`: C6 live-layer wiring over the `waveshare_esp32c6_touch_amoled_1_8`
-  board package; uses `bsp.Display.width()/height()` at runtime, polls
-  `bsp.Touch`, runs the touch simulation shim once at boot, and draws in
-  two-row batches (CO5300 needs a window of at least two rows) with
-  `bsp.Display.draw_rows` (polled SPI2; board init configures I2S0/ES8311 at
-  volume 0 with the amplifier off).
+The C6 is the low-detail device profile: single core, 160 MHz, no FPU, SIMD, or
+PSRAM. What that changes:
 
-Hardware verified on ESP32-C6 V2:
+- **1:1 canvas:** `fit_native_for` centers the 360×360 core unscaled in the
+  368×448 panel (4 px black side margins, 44 px top/bottom). Rows are copied
+  directly with `fill_display_words_native` instead of per-pixel scaling.
+- **Reduced detail:** half-horizontal-resolution sky rows and quarter-vertical-
+  resolution water strips; optional particle pools are halved (`quality.blood`).
+- **Static-row skip:** the core title band and the black margins are sent to the
+  panel only on the first frame or on an ambient/game mode change; per-frame DMA
+  covers only the changing content rows.
+- **DMA without per-word register writes:** the 16-row batch buffer lives at
+  `C6_DISPLAY_DMA_BASE + 0x100` and is written through a capability-checked
+  `std.mem.OwnedMemory` slice; `bsp.Display.draw_rows_dma` sends each batch.
+- **Real-time game pacing:** the shared game simulation advances by elapsed
+  time (`P_DT_Q8`), not frame count, so Ichor Skimmer speed, jumps, obstacle
+  spacing, crash pause and the idle timeout match the S3. The ambient
+  `HIDDEN GAME: HOLD TO PLAY` pill is drawn by the shared core.
 
-```text
-=== PUREBLOODED ADAPTIVE DEMO ===
-screen=368x448 compact=0
-play=(15,353,161,52)
-reset=(191,353,161,52)
-sim_down frame=4
-sim_down frame=6
-sim_done play_count=2
-```
-
-`blood-dev test`: 4/4 passed, `check` ok, `lint` 0.
+Measured on the C6 V2 board: ambient frame time dropped from ~113–117 ms
+(~8.5 fps) to ~70–78 ms (~13–15 fps) after these adaptations; in-game frames
+are ~75–95 ms. Touch injection for recording/tests uses the UART command
+`T <x> <y> <down>` in 368×448 panel coordinates (echoes `SIM x y d`; latched
+until reset).
 
 ## Stack layers
 

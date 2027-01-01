@@ -701,10 +701,10 @@ pub const P_GAME_BEST: u64 = GAME_OFF + 5u64
 const G_BONUS: u64 = GAME_OFF + 6u64    // points from collected motes
 const G_SPAWN: u64 = GAME_OFF + 7u64    // Q8 px until next obstacle spawn
 const G_MSPAWN: u64 = GAME_OFF + 8u64   // Q8 px until next mote spawn
-const G_IDLE: u64 = GAME_OFF + 9u64     // frames since last press while game active
-const G_CRASH: u64 = GAME_OFF + 10u64   // frames left in crash pause (0 = playing)
+const G_IDLE: u64 = GAME_OFF + 9u64     // Q8 1/60 s ticks since last press while game active
+const G_CRASH: u64 = GAME_OFF + 10u64   // Q8 1/60 s ticks left in crash pause (0 = playing)
 const G_INIT: u64 = GAME_OFF + 11u64    // 1 = game state initialized
-const G_JBUF: u64 = GAME_OFF + 12u64    // buffered jump frames
+const G_JBUF: u64 = GAME_OFF + 12u64    // buffered jump time, Q8 1/60 s ticks
 const G_HIT: u64 = GAME_OFF + 13u64     // mote collect flash timer
 const G_JUMPS: u64 = GAME_OFF + 14u64   // jumps made this run (hides hint)
 const G_OB_OFF: u64 = GAME_OFF + 16u64  // 3 obstacles x 4 words
@@ -715,7 +715,16 @@ const G_MOTE_COUNT: u32 = 4u32
 const GAME_X: i32 = 94
 const GAME_JUMP_VY: i32 = 1500
 const GAME_GRAVITY: i32 = 60
-const GAME_IDLE_LIMIT: i32 = 700        // ~10 s at 70 fps
+const GAME_BASE_SPEED: i32 = 400        // Q8 px per 1/60 s tick
+const GAME_SPEED_CAP: i32 = 680
+const GAME_SPEED_RAMP_DIV: i32 = 25
+const GAME_IDLE_LIMIT: i32 = 720 << 8   // 12 s of no touch, Q8 1/60 s ticks
+// Time base for the simulation, set by each board entry from its clock:
+// elapsed frame time in Q8 units of 1/60 s. Zero/unset defaults to 1 tick so
+// host tests and single-step callers keep deterministic one-tick frames.
+pub const P_DT_Q8: u64 = 699u64
+/// Core rows 0..69 are the static sky/title band (redrawn only on mode change).
+pub const TITLE_BAND_ROWS: u32 = 70u32
 const MOTE_OFF: u64 = 704
 const MOTE_COUNT: u64 = 20
 const DRIP_OFF: u64 = 816
@@ -1787,15 +1796,26 @@ priv fn game_clear_slots(mut st: [i32]) requires st.len() >= ST_WORDS {
 
 @overflow(wrap)
 @inline(always)
+priv fn dt_ticks(st: [i32]) -> i32 {
+    if st.len() <= P_DT_Q8 { return 256 }
+    let v = st[(P_DT_Q8) & 8191u64]
+    if v <= 0 { return 256 }
+    if v < 64 { return 64 }
+    if v > 2048 { return 2048 }
+    v
+}
+
+@overflow(wrap)
+@inline(always)
 priv fn game_start(mut st: [i32]) requires st.len() >= ST_WORDS {
     st[(G_INIT) & 8191u64] = 1
     st[(G_Y) & 8191u64] = 0
     st[(G_VY) & 8191u64] = 0
     st[(G_DIST) & 8191u64] = 0
-    st[(G_SPEED) & 8191u64] = 330
+    st[(G_SPEED) & 8191u64] = GAME_BASE_SPEED
     st[(P_GAME_SCORE) & 8191u64] = 0
     st[(G_BONUS) & 8191u64] = 0
-    st[(G_SPAWN) & 8191u64] = 75 << 8
+    st[(G_SPAWN) & 8191u64] = 60 << 8
     st[(G_MSPAWN) & 8191u64] = 55 << 8
     st[(G_IDLE) & 8191u64] = 0
     st[(G_CRASH) & 8191u64] = 0
@@ -1813,7 +1833,7 @@ priv fn game_clear(mut st: [i32]) requires st.len() >= ST_WORDS {
     st[(G_Y) & 8191u64] = 0
     st[(G_VY) & 8191u64] = 0
     st[(G_DIST) & 8191u64] = 0
-    st[(G_SPEED) & 8191u64] = 330
+    st[(G_SPEED) & 8191u64] = GAME_BASE_SPEED
     st[(P_GAME_SCORE) & 8191u64] = 0
     st[(G_BONUS) & 8191u64] = 0
     st[(G_SPAWN) & 8191u64] = 0
@@ -1842,7 +1862,7 @@ priv fn game_jump(mut st: [i32]) requires st.len() >= ST_WORDS {
 @overflow(wrap)
 @inline(always)
 priv fn game_crash(mut st: [i32]) requires st.len() >= ST_WORDS {
-    st[(G_CRASH) & 8191u64] = 48
+    st[(G_CRASH) & 8191u64] = 48 << 8
     if st[(P_GAME_SCORE) & 8191u64] > st[(P_GAME_BEST) & 8191u64] { st[(P_GAME_BEST) & 8191u64] = st[(P_GAME_SCORE) & 8191u64] }
     st[(G_Y) & 8191u64] = 0
     st[(G_VY) & 8191u64] = 0
@@ -1880,7 +1900,12 @@ priv fn game_update(mut st: [i32], frame: u32, down: u32, pressed: bool) require
     let _ = frame
     if st[(P_MODE) & 8191u64] == 0 { return }
     if st[(G_INIT) & 8191u64] == 0 { game_start(mut st) }
-    if down != 0u32 { st[(G_IDLE) & 8191u64] = 0 } else { st[(G_IDLE) & 8191u64] = st[(G_IDLE) & 8191u64] + 1 }
+    // Real-time step: dt is elapsed 1/60 s ticks in Q8 (usually ~1 on S3,
+    // ~3-4 on the low-power C6 cadence). Clamped so one frame cannot skip a
+    // collision window (narrowest window is 28 px wide, max step ~21 px).
+    let dt = dt_ticks(st)
+    let dtf: u64 = dt.to_u64()
+    if down != 0u32 { st[(G_IDLE) & 8191u64] = 0 } else { st[(G_IDLE) & 8191u64] = st[(G_IDLE) & 8191u64] + dt }
     if st[(G_IDLE) & 8191u64] >= GAME_IDLE_LIMIT {
         game_clear(mut st)
         st[(P_MODE) & 8191u64] = 0
@@ -1888,23 +1913,26 @@ priv fn game_update(mut st: [i32], frame: u32, down: u32, pressed: bool) require
     }
     if st[(G_CRASH) & 8191u64] > 0 {
         // Crash pause: taps are intentionally ignored (no jump buffer carry).
-        st[(G_CRASH) & 8191u64] = st[(G_CRASH) & 8191u64] - 1
-        if st[(G_CRASH) & 8191u64] == 0 { game_respawn(mut st) }
+        st[(G_CRASH) & 8191u64] = st[(G_CRASH) & 8191u64] - dt
+        if st[(G_CRASH) & 8191u64] <= 0 {
+            st[(G_CRASH) & 8191u64] = 0
+            game_respawn(mut st)
+        }
         return
     }
     if pressed {
         if st[(G_Y) & 8191u64] <= 0 && st[(G_VY) & 8191u64] <= 0 {
             game_jump(mut st)
         } else {
-            st[(G_JBUF) & 8191u64] = 7
+            st[(G_JBUF) & 8191u64] = 7 << 8
         }
     }
     // Jump physics (Q8): y = height above the surface, vy positive upward.
     let y = st[(G_Y) & 8191u64]
     let vy = st[(G_VY) & 8191u64]
     if y > 0 || vy > 0 {
-        y += vy
-        vy -= GAME_GRAVITY
+        y += (vy.to_i64() * dtf.to_i64() >> 8i64).to_i32()
+        vy -= (GAME_GRAVITY.to_i64() * dtf.to_i64() >> 8i64).to_i32()
         if y <= 0 {
             y = 0
             vy = 0
@@ -1915,22 +1943,25 @@ priv fn game_update(mut st: [i32], frame: u32, down: u32, pressed: bool) require
     if y == 0 && st[(G_JBUF) & 8191u64] > 0 {
         game_jump(mut st)
     } else if st[(G_JBUF) & 8191u64] > 0 {
-        st[(G_JBUF) & 8191u64] = st[(G_JBUF) & 8191u64] - 1
+        st[(G_JBUF) & 8191u64] = st[(G_JBUF) & 8191u64] - dt
+        if st[(G_JBUF) & 8191u64] < 0 { st[(G_JBUF) & 8191u64] = 0 }
     }
 
-    let dist = st[(G_DIST) & 8191u64] + st[(G_SPEED) & 8191u64]
+    let step = (st[(G_SPEED) & 8191u64].to_i64() * dtf.to_i64() >> 8i64).to_i32()
+    let dist = st[(G_DIST) & 8191u64] + step
     st[(G_DIST) & 8191u64] = dist
     let marched = dist >> 8
-    let target = 330 + clamp_i32(marched / 40, 0, 200)
+    let target = GAME_BASE_SPEED + clamp_i32(marched / GAME_SPEED_RAMP_DIV, 0, GAME_SPEED_CAP - GAME_BASE_SPEED)
     if target > st[(G_SPEED) & 8191u64] { st[(G_SPEED) & 8191u64] = target }
     let speed = st[(G_SPEED) & 8191u64]
+    let mv_step = (speed.to_i64() * dtf.to_i64() >> 8i64).to_i32()
     let score = marched / 4 + st[(G_BONUS) & 8191u64]
     st[(P_GAME_SCORE) & 8191u64] = score
     if score > st[(P_GAME_BEST) & 8191u64] { st[(P_GAME_BEST) & 8191u64] = score }
     if st[(G_HIT) & 8191u64] > 0 { st[(G_HIT) & 8191u64] = st[(G_HIT) & 8191u64] - 1 }
 
     // Spawn obstacles off the right edge, spaced by distance.
-    st[(G_SPAWN) & 8191u64] = st[(G_SPAWN) & 8191u64] - speed
+    st[(G_SPAWN) & 8191u64] = st[(G_SPAWN) & 8191u64] - mv_step
     if st[(G_SPAWN) & 8191u64] <= 0 {
         let r = rand(mut st)
         let slot: i32 = -1
@@ -1947,14 +1978,14 @@ priv fn game_update(mut st: [i32], frame: u32, down: u32, pressed: bool) require
             st[(b + 1u64) & 8191u64] = typ
             st[(b + 2u64) & 8191u64] = h
             st[(b + 3u64) & 8191u64] = r & 0xFFFF
-            st[(G_SPAWN) & 8191u64] = (100 + ((r >> 20) & 64)) << 8
+            st[(G_SPAWN) & 8191u64] = (130 + ((r >> 20) & 64)) << 8
         } else {
             st[(G_SPAWN) & 8191u64] = 20 << 8
         }
     }
 
     // Spawn floating collectible motes at jump-reachable heights.
-    st[(G_MSPAWN) & 8191u64] = st[(G_MSPAWN) & 8191u64] - speed
+    st[(G_MSPAWN) & 8191u64] = st[(G_MSPAWN) & 8191u64] - mv_step
     if st[(G_MSPAWN) & 8191u64] <= 0 {
         let r = rand(mut st)
         let slot: i32 = -1
@@ -1985,7 +2016,7 @@ priv fn game_update(mut st: [i32], frame: u32, down: u32, pressed: bool) require
     for i in 0..G_OB_COUNT {
         let b = G_OB_OFF + i.to_u64() * G_OB_STRIDE
         if st[(b) & 8191u64] != 0 {
-            let xm = st[(b) & 8191u64] - speed
+            let xm = st[(b) & 8191u64] - mv_step
             // 0 is the empty-slot sentinel; step a live obstacle past it.
             let x = if xm == 0 { -1 } else { xm }
             st[(b) & 8191u64] = x
@@ -2009,7 +2040,7 @@ priv fn game_update(mut st: [i32], frame: u32, down: u32, pressed: bool) require
     for i in 0..G_MOTE_COUNT {
         let b = G_MOTE_OFF + i.to_u64() * 2u64
         if st[(b) & 8191u64] != 0 {
-            let xm = st[(b) & 8191u64] - speed
+            let xm = st[(b) & 8191u64] - mv_step
             let x = if xm == 0 { -1 } else { xm }
             st[(b) & 8191u64] = x
             if x < (-16 << 8) {
@@ -2562,6 +2593,7 @@ priv fn render_top(mut fb: [u32], st: [i32], mode: u32) requires st.len() >= ST_
 @overflow(wrap)
 @inline(always)
 priv fn render_bg_part(mut fb: [u32], st: [i32], mode: u32, part: u32) requires st.len() >= ST_WORDS {
+    let low_sky: bool = detail_level(st).raw() >= 2i32
     if part == 0u32 {
         // Top half: sky rows 70..179, eclipse rows 79..179, ornament rules.
         for yh in 35u32..90u32 {
@@ -2569,7 +2601,8 @@ priv fn render_bg_part(mut fb: [u32], st: [i32], mode: u32, part: u32) requires 
             let dy = py - MOON_Y
             let dy2 = dy * dy
             let row0 = (yh * 360u32).to_u64()
-            for xh in 0..180u32 {
+            let xh: u32 = 0u32
+            while xh < 180u32 {
                 let px = (xh * 2u32 + 1u32).to_i32()
                 let dx = px - MOON_X
                 let idx = (((dx * dx + dy2) >> 5) + (((xh * 3u32 + yh * 5u32) & 1u32).to_i32())) & 2047
@@ -2578,6 +2611,11 @@ priv fn render_bg_part(mut fb: [u32], st: [i32], mode: u32, part: u32) requires 
                 let o = row0 + xh.to_u64()
                 fb[o] = pair
                 fb[o + 180u64] = pair
+                if low_sky && xh + 1u32 < 180u32 {
+                    fb[o + 1u64] = pair
+                    fb[o + 181u64] = pair
+                }
+                xh += if low_sky { 2u32 } else { 1u32 }
             }
         }
         for yy in 79i32..180i32 {
@@ -2604,7 +2642,8 @@ priv fn render_bg_part(mut fb: [u32], st: [i32], mode: u32, part: u32) requires 
             let dy = py - MOON_Y
             let dy2 = dy * dy
             let row0 = (yh * 360u32).to_u64()
-            for xh in 0..180u32 {
+            let xh: u32 = 0u32
+            while xh < 180u32 {
                 let px = (xh * 2u32 + 1u32).to_i32()
                 let dx = px - MOON_X
                 let idx = (((dx * dx + dy2) >> 5) + (((xh * 3u32 + yh * 5u32) & 1u32).to_i32())) & 2047
@@ -2613,6 +2652,11 @@ priv fn render_bg_part(mut fb: [u32], st: [i32], mode: u32, part: u32) requires 
                 let o = row0 + xh.to_u64()
                 fb[o] = pair
                 fb[o + 180u64] = pair
+                if low_sky && xh + 1u32 < 180u32 {
+                    fb[o + 1u64] = pair
+                    fb[o + 181u64] = pair
+                }
+                xh += if low_sky { 2u32 } else { 1u32 }
             }
         }
         for yy in 180i32..194i32 {
@@ -3288,6 +3332,59 @@ priv fn draw_hud(mut fb: [u32], st: [i32], fps: u32, mv: u32, rtc: u32, mode: u3
     draw_mic_meter(mut fb, st, mode)
 }
 
+// 2x-scaled HUD glyph for the ambient discovery hint: uses the existing
+// integer HUD_MASKS (no new rodata on the tight S3 image and no soft-float on
+// the C6).
+priv fn draw_hint_char(mut fb: [u32], slot: u32, px: i32, py: i32, color: u32) {
+    let base = slot.to_u64() * 63u64
+    for iy in 0..9u32 {
+        let y0 = py + (iy * 2u32).to_i32()
+        let mrow = base + (iy * 7u32).to_u64()
+        for ix in 0..7u32 {
+            let a = HUD_MASKS[mrow + ix.to_u64()].to_i32()
+            if a > 2 {
+                let x0 = px + (ix * 2u32).to_i32()
+                for dy in 0..2u32 {
+                    let yy = y0 + dy.to_i32()
+                    if yy < 0 || yy >= 360 { continue }
+                    let row = yy.to_u32() * 360u32
+                    for dx in 0..2u32 {
+                        let xx = x0 + dx.to_i32()
+                        if xx >= 0 && xx < 360 { blend_or_put(mut fb, row + xx.to_u32(), color, a) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_hint_text(mut fb: [u32], text: [u8], yi: i32, color: u32) {
+    let advq: i32 = 2740
+    let wq = text.len.to_i32() * advq - 700
+    let mutxq = 180 * 256 - wq / 2
+    for i in 0..text.len {
+        let ch = text[i]
+        if ch != ' ' {
+            let s = glyph_slot(ch)
+            if s >= 0 { draw_hint_char(mut fb, s.to_u32(), (mutxq >> 8), yi, color) }
+        }
+        mutxq += advq
+    }
+}
+
+/// Ambient-mode discovery hint for the hidden Ichor Skimmer game.
+priv fn draw_ambient_hint(mut fb: [u32], st: [i32]) requires st.len() >= ST_WORDS {
+    if st[(P_VOL_OVERLAY) & 8191u64] > 0 { return }
+    let pill: u32 = rgb565(20, 10, 16)
+    let pair = pill | (pill << 16u32)
+    for yy in 278u32..305u32 {
+        let row0 = yy * 180u32
+        for w in 18u32..162u32 { fb[(row0 + w).to_u64()] = pair }
+    }
+    let gold: u32 = rgb565(250, 224, 170)
+    draw_hint_text(mut fb, "HIDDEN GAME: HOLD TO PLAY", 281, gold)
+}
+
 // ---------------------------------------------------------------------------
 // Volume overlay (BOOT button volume up/down feedback)
 // ---------------------------------------------------------------------------
@@ -3457,9 +3554,9 @@ priv fn render_water(mut fb: [u32], st: [i32], frame: u32, tx: i32, ty: i32, dow
         let wrote_prev: bool = false
         for _yi in 0u32..42u32 {
             let active: bool = py + 1 >= sy
-            if low_detail && (_yi & 1u32) == 1u32 && wrote_prev {
-                // Low-power tier: reuse the previous 4-row strip instead of
-                // recomputing it, halving vertical water resolution (and cost).
+            if low_detail && (_yi & 3u32) != 0u32 && wrote_prev {
+                // Low-power tier: reuse the previous 4-row strip for 3 of every 4
+                // strips, giving quarter vertical water resolution (and cost).
                 let o = row0 + xh.to_u64()
                 fb[o] = fb[o - 720u64]
                 fb[o + 1u64] = fb[o - 719u64]
@@ -3662,6 +3759,7 @@ pub fn frame_impl(mut fb: [u32], mut st: [i32], mut bg: [u32], part: u32) -> u32
     draw_splashes(mut fb, mut st, 1u32)
     draw_motes(mut fb, mut st, frame, 1u32)
     if st[(P_MODE) & 8191u64] != 0 { draw_game(mut fb, st, frame) }
+    if mode == 0u32 { draw_ambient_hint(mut fb, st) }
     draw_hud(mut fb, st, fps, mv, rtc, mode)
     if st[(P_VOL_OVERLAY) & 8191u64] > 0 { draw_volume_overlay(mut fb, st, mode) }
     hash
@@ -4511,7 +4609,7 @@ test "ichor skimmer: tap jumps, obstacle crashes, motes score, idle reverts" {
     assert st[G_CRASH] > 0
     assert st[P_RIPPLE_EVENT] > r0
     assert st[P_GAME_BEST] >= 50
-    for f in 82..133u32 {
+    for f in 82..130u32 {
         st[P_FRAME] = f.to_i32()
         let _ = ichor_frame(mut fb, mut st, mut bg, 0u32)
     }
@@ -4523,7 +4621,7 @@ test "ichor skimmer: tap jumps, obstacle crashes, motes score, idle reverts" {
     st[G_INIT] = 1
     st[G_SPEED] = 330
     st[G_CRASH] = 0
-    st[G_IDLE] = GAME_IDLE_LIMIT - 2
+    st[G_IDLE] = GAME_IDLE_LIMIT - 2 * 256
     st[P_PREVDOWN] = 0
     st[P_DOWN] = 0
     st[P_FRAME] = 146
@@ -4549,21 +4647,21 @@ test "ichor skimmer jump apex, jump buffer and speed ramp" {
     st[G_MSPAWN] = 1000000
     st[G_OB_OFF] = 0
     st[G_MOTE_OFF] = 0
-    // Speed ramps from the 330 base toward the 530 cap with distance.
+    // Speed ramps from the 400 base toward the 680 cap with distance.
     st[G_DIST] = 2800 << 8
-    st[G_SPEED] = 330
+    st[G_SPEED] = GAME_BASE_SPEED
     st[P_DOWN] = 0
     st[P_PREVDOWN] = 0
     st[P_FRAME] = 1
     let _ = ichor_frame(mut fb, mut st, mut bg, 0u32)
-    assert st[G_SPEED] >= 400
-    assert st[G_SPEED] <= 530
+    assert st[G_SPEED] >= 450
+    assert st[G_SPEED] <= GAME_SPEED_CAP
     // Jump starts on tap, reaches ~73-76 px apex, and lands cleanly.
     st[G_Y] = 0
     st[G_VY] = 0
     st[G_JBUF] = 0
     st[G_JUMPS] = 0
-    st[G_SPEED] = 330
+    st[G_SPEED] = GAME_BASE_SPEED
     st[P_DOWN] = 1
     st[P_PREVDOWN] = 0
     st[P_FRAME] = 2
@@ -4819,4 +4917,60 @@ test "low detail reuses water strips and differs from high detail" {
     let h_low = ichor_frame(mut fb_l, mut st_l, mut bg_l, 1u32)
     assert h_high != 0u32 && h_low != 0u32
     assert h_high != h_low
+}
+
+test "ambient hint renders only in ambient mode and respects volume overlay" {
+    let fb = std.Vec.filled<u32>(64800, 0)
+    let st = std.Vec.filled<i32>(ST_WORDS, 0)
+    draw_ambient_hint(mut fb, st)
+    let lit: u32 = 0
+    for yy in 278..305u32 {
+        for xx in 36..324u32 {
+            if fb[((yy * 360u32 + xx) >> 1).to_u64()] != 0 { lit += 1 }
+        }
+    }
+    assert lit > 600u32
+    let fb2 = std.Vec.filled<u32>(64800, 0)
+    st[P_VOL_OVERLAY] = 1
+    draw_ambient_hint(mut fb2, st)
+    let lit2: u32 = 0
+    for yy in 278..305u32 {
+        for xx in 36..324u32 {
+            if fb2[((yy * 360u32 + xx) >> 1).to_u64()] != 0 { lit2 += 1 }
+        }
+    }
+    assert lit2 == 0u32
+}
+
+test "game simulation scales with elapsed time ticks" {
+    let fb = std.Vec.filled<u32>(64800, 0)
+    let st = std.Vec.filled<i32>(ST_WORDS, 0)
+    let bg = std.Vec.filled<u32>(BG_WORDS, 0)
+    ichor_palette(mut st)
+    st[P_MODE] = 1
+    st[P_FRAME] = 0
+    let _ = ichor_frame(mut fb, mut st, mut bg, 0u32)
+    st[G_SPAWN] = 1000000
+    st[G_MSPAWN] = 1000000
+    st[G_OB_OFF] = 0
+    st[G_MOTE_OFF] = 0
+    st[P_DOWN] = 0
+    st[P_PREVDOWN] = 0
+    // One frame of 2 ticks moves twice as far as one frame of 1 tick.
+    st[P_DT_Q8] = 256
+    st[P_FRAME] = 1
+    let _ = ichor_frame(mut fb, mut st, mut bg, 0u32)
+    let d1 = st[G_DIST]
+    st[P_FRAME] = 2
+    let _ = ichor_frame(mut fb, mut st, mut bg, 0u32)
+    let step1 = st[G_DIST] - d1
+    st[P_DT_Q8] = 512
+    st[P_FRAME] = 3
+    let _ = ichor_frame(mut fb, mut st, mut bg, 0u32)
+    assert st[G_DIST] - d1 - step1 == step1 * 2
+    // Clamp: absurd frame times are limited to 8 ticks and zero defaults to 1.
+    st[P_DT_Q8] = 100000
+    assert dt_ticks(st) == 2048
+    st[P_DT_Q8] = 0
+    assert dt_ticks(st) == 256
 }

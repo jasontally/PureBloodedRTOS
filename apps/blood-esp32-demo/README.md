@@ -44,7 +44,10 @@ asynchronous display DMA, and dirty-tile background restore.
   - In ambient demo mode, tap **above** the waterline to drop a drip; tap **below**
     the waterline to make a ripple/plop; drag below the surface to stir the liquid.
   - Press and hold **stationary** for ~0.7 s on the screen to start **Ichor Skimmer**.
+    An ambient pill (`HIDDEN GAME: HOLD TO PLAY`) advertises the hidden game.
 - **Ichor Skimmer (side-scroller game):**
+  - Simulation advances on elapsed time (`P_DT_Q8`), so speed, jumps, obstacle
+    spacing and crash pause match across frame rates.
   - Tap anywhere to jump the ivory blood-drop skimmer.
   - Jump over luminous ripple crests, bubble clusters, and splash columns.
   - Collect floating motes for bonus points.

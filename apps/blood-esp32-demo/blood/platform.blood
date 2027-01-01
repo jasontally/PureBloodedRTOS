@@ -530,6 +530,7 @@ const P_APP_HASH: u64 = APP_BASE + 17u64
 const P_APP_MV: u64 = APP_BASE + 18u64
 const P_APP_RTC: u64 = APP_BASE + 19u64
 const P_APP_SHOWN_FPS: u64 = APP_BASE + 20u64
+const P_APP_LAST_US: u64 = APP_BASE + 21u64
 
 /// ESP32-S3-Touch-LCD-1.85C capability profile: full detail (PSRAM,
 /// FPU, SIMD and dual-core 240 MHz).
@@ -585,6 +586,7 @@ pub fn app_init(mut vis: [i32], tz: [u8], epoch_utc: u32) -> i32 needs { Bsp } {
     vis[P_APP_MV] = 0
     vis[P_APP_RTC] = 0
     vis[P_APP_SHOWN_FPS] = 0
+    vis[P_APP_LAST_US] = Bsp.now_us().to_i32()
     rtc_init_impl(epoch_utc)
 }
 
@@ -604,6 +606,12 @@ priv fn idle_step(idle: i32, dim: i32, active: bool) -> [i32; 2] {
 pub fn app_step(mut fb: [u32], mut vis: [i32], mut bg: [u32]) -> u32 needs { Bsp } {
     if fb.len() < 64800 || vis.len() < APP_WORDS || bg.len() < blooddemocore.BG_WORDS { return 0u32 }
     let tt0 = Bsp.now_us()
+    // Real-time step for the shared game simulation, Q8 1/60 s ticks.
+    let dt_raw = tt0 - vis[P_APP_LAST_US].to_u32()
+    let dt_us = if dt_raw > 250000u32 { 250000u32 } else if dt_raw < 4000u32 { 4000u32 } else { dt_raw }
+    vis[P_APP_LAST_US] = tt0.to_i32()
+    let dt_q8 = ((dt_us.to_u64() * 15360u64) / 1_000_000u64).to_i32()
+    vis[blooddemocore.P_DT_Q8] = if dt_q8 < 64i32 { 64i32 } else if dt_q8 > 2048i32 { 2048i32 } else { dt_q8 }
     let tout: [i32; 3] = [0i32, 180i32, 180i32]
     let raw_down = touch_poll(mut tout)
     let raw_x = if raw_down != 0 { tout[1] } else { 180 }

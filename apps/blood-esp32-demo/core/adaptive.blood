@@ -60,6 +60,20 @@ priv fn core_pixel(fb: [u32], row_base: u64, sx: u32) -> u32 {
     if (sx & 1u32) == 0u32 { c & 0xFFFFu32 } else { (c >> 16u32) & 0xFFFFu32 }
 }
 
+/// Integer 1:1 fit used on low-power panels that are at least as large as the
+/// 360x360 core canvas: the core is centered unscaled (black borders on the
+/// remaining pixels) so the display path can copy rows directly without the
+/// per-pixel scaling loop. Falls back to `fit_for` on smaller panels.
+pub fn fit_native_for(w: u32, h: u32) -> Fit {
+    if w < CORE_W || h < CORE_H { return fit_for(w, h) }
+    Fit {
+        panel_w: w, panel_h: h,
+        dst_x: (w - CORE_W) / 2u32, dst_y: (h - CORE_H) / 2u32,
+        dst_w: CORE_W, dst_h: CORE_H,
+        step_q16: 65536u64,
+    }
+}
+
 /// Precomputes each panel column's source core x once per fit (0xFFFF for
 /// black border columns), hoisting the Q16 mapping out of the per-row loop.
 pub fn build_source_columns(fit: Fit, mut cols: [u16]) {
@@ -96,6 +110,31 @@ pub fn fill_display_words(fb: [u32], y: u32, fit: Fit, cols: [u16], mut out: [u3
         let p0: u32 = if s0 == 0xFFFFu16 { 0u32 } else { core_pixel(fb, row_base, s0.to_u32()) }
         let p1: u32 = if s1 == 0xFFFFu16 { 0u32 } else { core_pixel(fb, row_base, s1.to_u32()) }
         out[wx.to_u64()] = p0 | (p1 << 16u32)
+    }
+}
+
+/// Fast display-row fill for a native 1:1 fit: copy the core row words
+/// verbatim at the even word offset `dst_x / 2` and zero every word outside it
+/// (side borders), or zero the whole row when `y` is outside the fit. Requires
+/// an even `dst_x`, `dst_w == 360`, `dst_h == 360`; otherwise the row is zeroed
+/// (callers use `fill_display_words` for scaled fits). Works on a reused row
+/// buffer: no word from a previous row survives.
+pub fn fill_display_words_native(fb: [u32], y: u32, fit: Fit, mut out: [u32]) {
+    let n: u64 = out.len()
+    if (fit.dst_x & 1u32) != 0u32 || fit.dst_w != CORE_W || fit.dst_h != CORE_H || y < fit.dst_y || y >= fit.dst_y + fit.dst_h {
+        for i in 0..out.len() { out[i] = 0u32 }
+        return
+    }
+    let row_base: u64 = (y - fit.dst_y).to_u64() * 180u64
+    let left: u64 = (fit.dst_x / 2u32).to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        if i >= left && i < left + 180u64 {
+            out[i] = fb[row_base + (i - left)]
+        } else {
+            out[i] = 0u32
+        }
+        i += 1u64
     }
 }
 
@@ -243,4 +282,27 @@ test "apply_device resets master volume to zero" {
         has_psram: true, has_fpu: true, has_simd: true,
     })
     assert st[blooddemocore.P_VOL_LEVEL] == 0i32
+}
+
+test "native fit centers 360x360 unscaled and row fill copies core words" {
+    let f = fit_native_for(368u32, 448u32)
+    assert f.dst_w == 360u32 && f.dst_h == 360u32
+    assert f.dst_x == 4u32 && f.dst_y == 44u32 && f.step_q16 == 65536u64
+    let fb = std.Vec.filled<u32>(64800u64, 0u32)
+    for i in 0..180u64 { fb[i] = (0x1000u32 + i.to_u32()) }
+    let row = [0u32; 184]
+    fill_display_words_native(fb, 44u32, f, mut row[0..184u64])
+    assert row[0] == 0u32 && row[1] == 0u32
+    assert row[2] == 0x1000u32 && row[181] == 0x1000u32 + 179u32
+    assert row[182] == 0u32 && row[183] == 0u32
+    let border = [9u32; 184]
+    fill_display_words_native(fb, 43u32, f, mut border[0..184u64])
+    assert border[0] == 0u32 && border[90] == 0u32 && border[183] == 0u32
+    // A reused row buffer must not keep stale edge words from a previous row.
+    let stale = [7u32; 184]
+    fill_display_words_native(fb, 44u32, f, mut stale[0..184u64])
+    assert stale[0] == 0u32 && stale[1] == 0u32 && stale[182] == 0u32 && stale[183] == 0u32
+    assert stale[2] == 0x1000u32 && stale[181] == 0x1000u32 + 179u32
+    assert fit_touch_x(4i32, f) == 0i32 && fit_touch_x(363i32, f) == 359i32
+    assert fit_touch_y(44i32, f) == 0i32 && fit_touch_y(403i32, f) == 359i32
 }
