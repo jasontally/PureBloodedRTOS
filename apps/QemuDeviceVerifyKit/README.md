@@ -26,7 +26,7 @@ Other QEMU machines have no modelled wired NIC and report `eth nic=0`.
 blood build --target riscv64imac --linker-script apps/QemuDeviceVerifyKit/qemu_dma.ld \
     apps/QemuDeviceVerify -o /tmp/qemu-deviceverify.elf
 ruby -run -e httpd . -p 8080   # any HTTP server on port 8080 works
-timeout 20 qemu-system-riscv64 -M virt -bios none -nographic \
+timeout 20 qemu-system-riscv64 -M virt -bios none -nographic -monitor none \
     -kernel /tmp/qemu-deviceverify.elf \
     -netdev user,id=net0 -device virtio-net-device,netdev=net0
 ```
@@ -38,7 +38,7 @@ For RV32 use `--target riscv32imac` and `qemu-system-riscv32`.
 ```sh
 blood build --target riscv64imac --linker-script apps/QemuDeviceVerifyKit/qemu_dma.ld \
     apps/QemuSifiveUDeviceVerify -o /tmp/qemu-sifiveu-deviceverify.elf
-timeout 20 qemu-system-riscv64 -M sifive_u -bios none -nographic \
+timeout 20 qemu-system-riscv64 -M sifive_u -bios none -nographic -monitor none \
     -kernel /tmp/qemu-sifiveu-deviceverify.elf -cpu sifive-u54 \
     -nic user,model=cadence_gem
 ```

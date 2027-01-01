@@ -34,12 +34,15 @@ Workspace {
         "apps/QemuRiscvServerRefProbe",
         "apps/QemuTtAtlantisProbe",
         "apps/QemuXiangshanKunminghuProbe",
+        "apps/QemuShaktiCProbe",
         "apps/QemuDeviceVerifyKit",
         "apps/QemuDeviceVerify",
         "apps/QemuSifiveUDeviceVerify",
         "apps/QemuDemoKit",
         "apps/QemuBloodDemo",
         "apps/QemuSifiveUBloodDemo",
+        "apps/QemuShaktiCDeviceVerify",
+        "apps/QemuShaktiCBloodDemo",
     ]
     toolchain: "0.0.29"
 }

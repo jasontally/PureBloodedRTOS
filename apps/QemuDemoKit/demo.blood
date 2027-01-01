@@ -161,7 +161,10 @@ priv fn demo_task(machine: std.port.Machine) {
         let frame: u32 = 0u32
         let last_ns: u64 = runtime.now_ns()
         put("\x1b[2J\x1b[H\x1b[0m")
-        put("QEMU Blood demo on "); put(if machine is std.port.Machine.SifiveU { "sifive_u" } else { "qemu-virt" })
+        put("QEMU Blood demo on ")
+        if machine is std.port.Machine.SifiveU { put("sifive_u") }
+        else if machine is std.port.Machine.ShaktiC { put("shakti_c") }
+        else { put("qemu-virt") }
         put(" (UART terminal, detail="); put_u32(detail); put(")\r\n")
         while true {
             let more: bool = true

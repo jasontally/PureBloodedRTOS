@@ -476,6 +476,8 @@ priv fn controller(_arg: u32) {
         put("SKIP PLIC external interrupt (no PLIC on QEMU tt-atlantis)\r\n")
     } else if machine is std.port.Machine.XiangshanKunminghu {
         put("SKIP PLIC external interrupt (no PLIC on QEMU xiangshan-kunminghu)\r\n")
+    } else if machine is std.port.Machine.ShaktiC {
+        put("SKIP PLIC external interrupt (no wired PLIC source on QEMU shakti_c)\r\n")
     } else {
         let sifive = qemu.is_sifive_machine()
         let opentitan = qemu.is_opentitan_machine()

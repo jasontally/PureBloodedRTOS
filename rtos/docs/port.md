@@ -32,7 +32,11 @@ path (ACLINT mtimer `0x02000000`, no PLIC, NS16550 `0x10000000`, 10 MHz); see
 `apps/QemuRiscvServerRefProbe/`. QEMU `tt-atlantis` and `xiangshan-kunminghu` select
 `.TtAtlantis` and `.XiangshanKunminghu` on the RV64 path (ACLINT at `0xa2180000` 1 GHz /
 `0x38000000` 1 MHz, stride-4 UART at `0xd4110000` / `0x310b0000`, no PLIC); see
-`apps/QemuTtAtlantisProbe/` and `apps/QemuXiangshanKunminghuProbe/`. QEMU UART
+`apps/QemuTtAtlantisProbe/` and `apps/QemuXiangshanKunminghuProbe/`. QEMU
+`shakti_c` selects `.ShaktiC` on the RV64 default ACLINT/PLIC path (ACLINT
+`0x02000000` at 10 MHz, PLIC `0x0c000000`, Shakti UART `0x00011300`, boot ELF
+at `0x80000000` via `-bios`; PLIC has no wired source so the IRQ check is
+skipped); see `apps/QemuShaktiCProbe/`. QEMU UART
 console/RX, machine time (`std.port.qemu_time_now`/`qemu_time_hz`), seeded
 random, and wired NICs live in `chips/qemu`; DeviceVerify and Blood demo
 entries for QEMU `virt` (RV64/RV32) and `sifive_u` (RV64) are under

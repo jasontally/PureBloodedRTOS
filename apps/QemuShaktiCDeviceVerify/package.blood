@@ -1,0 +1,9 @@
+Package {
+    name: "qemushakticdeviceverify"
+    version: "0.1.0"
+    entry: "qemushakticdeviceverify.main"
+    deps: [
+        Dep { name: "qemudeviceverifykit" }
+    ]
+    caps: []
+}

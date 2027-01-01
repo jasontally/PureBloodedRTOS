@@ -5,8 +5,8 @@ the compiler `std.port` machine table:
 
 - `qemu.Mmio.Live`: `soc.Mmio` over `std.hw`.
 - `qemu.Uart` / `qemu.Console.Uart`: NS16550 (byte and 4-byte stride), SiFive
-  UART, OpenTitan ibex-uart, and spike HTIF output; RX is available on the MMIO
-  UARTs and is output-only on spike.
+  UART, OpenTitan ibex-uart, Shakti UART (`0x00011300`), and spike HTIF output;
+  RX is available on the MMIO UARTs and is output-only on spike.
 - `qemu.Time.Live`: `runtime.Time` over the selected machine timer
   (`std.port.qemu_time_now` / `qemu_time_hz`).
 - `qemu.Random.Seeded`: SplitMix64 bytes seeded by the machine timer and a call

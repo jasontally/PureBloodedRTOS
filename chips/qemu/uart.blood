@@ -15,6 +15,7 @@ pub const K230_UART0_BASE: u64 = 0x9140_0000u64
 pub const MILKV_DUO_UART0_BASE: u64 = 0x0414_0000u64
 pub const TT_ATLANTIS_UART1_BASE: u64 = 0xD411_0000u64
 pub const XIANGSHAN_SERIAL_BASE: u64 = 0x310B_0000u64
+pub const SHAKTI_C_UART_BASE: u64 = 0x0001_1300u64
 
 pub fn is_sifive_machine() -> bool { is_sifive() }
 
@@ -43,6 +44,10 @@ priv fn is_tt_atlantis() -> bool {
 
 priv fn is_xiangshan_kunminghu() -> bool {
     std.port.current_machine() is std.port.Machine.XiangshanKunminghu
+}
+
+pub fn is_shakti_c_machine() -> bool {
+    std.port.current_machine() is std.port.Machine.ShaktiC
 }
 
 /// K230, milkv-duo, tt-atlantis and xiangshan-kunminghu share the 4-byte-stride
@@ -101,6 +106,8 @@ pub fn sifive_ie_write(value: u32) {
 pub fn uart_irq_ie_write(value: u32) {
     if is_ns16550_stride4() {
         std.hw.mmio_write32(ns16550_stride4_base() + 4u64, value)
+    } else if is_shakti_c_machine() {
+        std.hw.mmio_write32(SHAKTI_C_UART_BASE + 0x18u64, value)
     } else if is_opentitan() {
         std.hw.mmio_write32(OPENTITAN_UART_BASE + 4u64, value)
     } else if is_microchip_icicle() {
@@ -122,6 +129,12 @@ pub fn uart_irq_trigger() {
 pub fn tx_byte(b: u8) {
     if is_spike() {
         htif_putc(b)
+        return
+    }
+    if is_shakti_c_machine() {
+        // Shakti UART: TX at +0x04, STATUS at +0x0C; TX_FULL is bit 1.
+        while (std.hw.mmio_read32(SHAKTI_C_UART_BASE + 0x0Cu64) & 2u32) != 0u32 { }
+        std.hw.mmio_write32(SHAKTI_C_UART_BASE + 0x04u64, b.to_u32())
         return
     }
     if is_opentitan() {
@@ -157,6 +170,13 @@ pub fn tx_byte(b: u8) {
 /// machine has an output-only HTIF console (spike).
 pub fn rx_byte() -> Option<u8> {
     if is_spike() { return Option<u8>.None }
+    if is_shakti_c_machine() {
+        // STATUS.RX_NOT_EMPTY is bit 2; RX at +0x08 clears it.
+        if (std.hw.mmio_read32(SHAKTI_C_UART_BASE + 0x0Cu64) & 4u32) != 0u32 {
+            return Option<u8>.Some((std.hw.mmio_read32(SHAKTI_C_UART_BASE + 0x08u64) & 0xFFu32).to_u8())
+        }
+        return Option<u8>.None
+    }
     if is_opentitan() {
         // STATUS.RXFULL is bit 1; RDATA is at +0x18.
         if (std.hw.mmio_read32(OPENTITAN_UART_BASE + 0x14u64) & (1u32 << 1u32)) != 0u32 {
@@ -250,7 +270,7 @@ pub fn finish(code: u32) {
         || m is std.port.Machine.MicrochipIcicle || m is std.port.Machine.Opentitan
         || m is std.port.Machine.K230 || m is std.port.Machine.MilkvDuo
         || m is std.port.Machine.RiscvServerRef || m is std.port.Machine.TtAtlantis
-        || m is std.port.Machine.XiangshanKunminghu {
+        || m is std.port.Machine.XiangshanKunminghu || m is std.port.Machine.ShaktiC {
         while true { std.port.halt() }
     }
     std.hw.mmio_write32(FINISHER, if code == 0u32 { 0x5555u32 } else { (code << 16u32) | 0x3333u32 })

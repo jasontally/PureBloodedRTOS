@@ -79,12 +79,20 @@ difference; every difference is documented in
   `apps/QemuMicrochipIcicleProbe/`, `apps/QemuSpikeProbe/`,
   `apps/QemuOpentitanProbe/`, `apps/QemuK230Probe/`, `apps/QemuMilkvDuoProbe/`,
   `apps/QemuRiscvServerRefProbe/`, `apps/QemuTtAtlantisProbe/`,
-  `apps/QemuXiangshanKunminghuProbe/`, and `docs/qemu-riscv-platforms.md`.
-  Platform expansion stops at rank 11; `shakti_c` is not planned (QEMU deprecated).
-  QEMU `virt` (RV64/RV32) and `sifive_u` (RV64) also run UART DeviceVerify
-  images (`apps/QemuDeviceVerify/`, `apps/QemuSifiveUDeviceVerify/`) with wired
-  Ethernet checks over virtio-net legacy virtio-mmio or Cadence GEM, and UART
-  Blood demo entries (`apps/QemuBloodDemo/`, `apps/QemuSifiveUBloodDemo/`).
+  `apps/QemuXiangshanKunminghuProbe/`, `apps/QemuShaktiCProbe/`, and
+  `docs/qemu-riscv-platforms.md`.
+- **QEMU verified (shakti_c):** `qemu-system-riscv64 -M shakti_c` with
+  `riscv64imac` and `-bios <elf>`: 21-check probe passes (boot at `0x80000000`
+  via ROM `0x1000`, Shakti UART `0x00011300`, ACLINT `0x02000000` at 10 MHz,
+  PLIC `0x0c000000` with no wired source so the PLIC IRQ check is skipped) via
+  `std.port.select_machine(.ShaktiC)`. QEMU marks `shakti_c` deprecated and
+  unmaintained, and it has no wired NIC model.
+  QEMU `virt` (RV64/RV32), `sifive_u` (RV64), and `shakti_c` (RV64 UART-only)
+  also run UART DeviceVerify images (`apps/QemuDeviceVerify/`,
+  `apps/QemuSifiveUDeviceVerify/`, `apps/QemuShaktiCDeviceVerify/`) with wired
+  Ethernet checks over virtio-net legacy virtio-mmio or Cadence GEM on
+  virt/sifive_u, and UART Blood demo entries (`apps/QemuBloodDemo/`,
+  `apps/QemuSifiveUBloodDemo/`, `apps/QemuShaktiCBloodDemo/`).
 - Kernel tests run on the host. On ESP32-S3, the port, SMP scheduling, tick,
   interrupts, queues, notifications, timers, and context switching are
   verified on hardware. On ESP32-C6, the direct-switch port with the

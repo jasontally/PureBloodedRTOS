@@ -70,14 +70,16 @@ and how latency and touch-to-response numbers are measured. Where a path is not
 ported yet (S3 radio, S3 IMU), it says so instead of reporting a false success.
 
 On QEMU RISC-V targets, `QemuDeviceVerify` (virt RV64/RV32) and
-`QemuSifiveUDeviceVerify` (sifive_u RV64) run the same RTOS tick and pure
-network-codec self-tests plus wired-Ethernet DHCP/ARP/ICMP/DNS/TCP/HTTP checks
-over UART, and report `display=0 touch=0 audio=0 mic=0 wifi=0 ble=0` because
-QEMU models no panel, touch, audio, Wi-Fi, or BLE hardware. `QemuBloodDemo`
-(virt RV64/RV32) and `QemuSifiveUBloodDemo` (sifive_u RV64) run the shared
-`blooddemocore` demo in an ANSI truecolor half-block terminal renderer over
-UART, with `T`/`P` touch injection. Wired Ethernet uses virtio-net over legacy
-virtio-mmio on `virt` and the built-in Cadence GEM on `sifive_u`.
+`QemuSifiveUDeviceVerify` (sifive_u RV64), and `QemuShaktiCDeviceVerify`
+(shakti_c RV64, UART-only) run the same RTOS tick and pure network-codec
+self-tests plus wired-Ethernet DHCP/ARP/ICMP/DNS/TCP/HTTP checks over UART, and
+report `display=0 touch=0 audio=0 mic=0 wifi=0 ble=0` because QEMU models no
+panel, touch, audio, Wi-Fi, or BLE hardware. `QemuBloodDemo` (virt
+RV64/RV32), `QemuSifiveUBloodDemo` (sifive_u RV64), and `QemuShaktiCBloodDemo`
+(shakti_c RV64) run the shared `blooddemocore` demo in an ANSI truecolor
+half-block terminal renderer over UART, with `T`/`P` touch injection. Wired
+Ethernet uses virtio-net over legacy virtio-mmio on `virt` and the built-in
+Cadence GEM on `sifive_u`; shakti_c has no modelled wired NIC.
 
 ## Packages
 
@@ -97,8 +99,8 @@ virtio-mmio on `virt` and the built-in Cadence GEM on `sifive_u`.
 | `apps/PureBloodedDeviceVerify/` | `purebloodeddeviceverify` | Shared hardware verification UI, checks, and UART parser for DeviceVerify images |
 | `apps/PureBloodedDeviceVerifyS3/` | `purebloodeddeviceverifys3` | ESP32-S3 DeviceVerify baseline (display/touch/audio/PSRAM/RTC/battery/ULP-RISC-V/UART; radios pending) |
 | `apps/PureBloodedAdaptiveDemo/` | `purebloodedadaptivedemo` | ESP32-C6 board/wiring entry for the shared adaptive demo over 368×448 |
-| `apps/QemuDeviceVerifyKit/`, `apps/QemuDeviceVerify/`, `apps/QemuSifiveUDeviceVerify/` | `qemudeviceverifykit`, `qemudeviceverify`, `qemusifiveudeviceverify` | QEMU RISC-V DeviceVerify over UART with wired-Ethernet checks |
-| `apps/QemuDemoKit/`, `apps/QemuBloodDemo/`, `apps/QemuSifiveUBloodDemo/` | `qemudemo`, `qemublooddemo`, `qemusifiveublooddemo` | QEMU RISC-V Blood demo over UART terminal rendering with touch injection |
+| `apps/QemuDeviceVerifyKit/`, `apps/QemuDeviceVerify/`, `apps/QemuSifiveUDeviceVerify/`, `apps/QemuShaktiCDeviceVerify/` | `qemudeviceverifykit`, `qemudeviceverify`, `qemusifiveudeviceverify`, `qemushakticdeviceverify` | QEMU RISC-V DeviceVerify over UART with wired-Ethernet checks (virt/sifive_u) |
+| `apps/QemuDemoKit/`, `apps/QemuBloodDemo/`, `apps/QemuSifiveUBloodDemo/`, `apps/QemuShaktiCBloodDemo/` | `qemudemo`, `qemublooddemo`, `qemusifiveublooddemo`, `qemushakticblooddemo` | QEMU RISC-V Blood demo over UART terminal rendering with touch injection |
 
 Component READMEs live beside their packages.
 
@@ -189,14 +191,15 @@ for the ranked roadmap and exact probe commands):
 | `qemu-system-riscv64 -M riscv-server-ref` | `riscv64imafdc` | 21-check single-hart | ACLINT mtimer `0x02000000` (mtimecmp `+0`, mtime `+0x7FF8`), NS16550 `0x10000000`; no PLIC (IRQ check skipped) |
 | `qemu-system-riscv64 -M tt-atlantis` | `riscv64imafdc` | 21-check single-hart | Boot at `0x0` via `-bios -smp 1`, ACLINT `0xa2180000` (mtime `+0`, mtimecmp `+0x8000`, 1 GHz), UART1 `0xd4110000` stride 4; no PLIC |
 | `qemu-system-riscv64 -M xiangshan-kunminghu` | `riscv64imafdc` | 21-check single-hart | Boot at `0x80000000` via `-bios`, ACLINT `0x38000000` (1 MHz), serial `0x310b0000` stride 4; no PLIC |
+| `qemu-system-riscv64 -M shakti_c` | `riscv64imac` | 21-check single-hart | QEMU marks deprecated; `-bios` ELF at `0x80000000`, Shakti UART `0x00011300`, ACLINT `0x02000000` 10 MHz, PLIC no wired source (IRQ check skipped); UART DeviceVerify/Demo |
 
 Probes live under `apps/Qemu*Probe/` and share the console/task-check logic in
 `apps/QemuRiscvProbeKit/`. QEMU machine console/UART, timer, and wired-NIC code
-lives in `chips/qemu/`; `QemuDeviceVerify`/`QemuSifiveUDeviceVerify` and
-`QemuBloodDemo`/`QemuSifiveUBloodDemo` are documented in their app READMEs.
-No other boards, ESP32 variants, or QEMU machines are claimed. QEMU targets
-have UARTs and, on `virt`/`sifive_u`, wired Ethernet; they do not model a
-display, touch controller, audio codec, Wi-Fi, or BLE.
+lives in `chips/qemu/`; `QemuDeviceVerify`/`QemuSifiveUDeviceVerify`/`QemuShaktiCDeviceVerify` and
+`QemuBloodDemo`/`QemuSifiveUBloodDemo`/`QemuShaktiCBloodDemo` are documented in
+their app READMEs. No other boards, ESP32 variants, or QEMU machines are
+claimed. QEMU targets have UARTs and, on `virt`/`sifive_u`, wired Ethernet;
+they do not model a display, touch controller, audio codec, Wi-Fi, or BLE.
 
 ## License
 

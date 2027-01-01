@@ -1,0 +1,5 @@
+namespace qemushakticdeviceverify
+
+pub fn main() -> u8 {
+    return qemudeviceverifykit.run(.ShaktiC)
+}

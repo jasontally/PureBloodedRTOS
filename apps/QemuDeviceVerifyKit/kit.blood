@@ -48,6 +48,7 @@ priv fn machine_name(m: std.port.Machine) -> str {
         .RiscvServerRef => "riscv-server-ref",
         .TtAtlantis => "tt-atlantis",
         .XiangshanKunminghu => "xiangshan-kunminghu",
+        .ShaktiC => "shakti_c",
     }
 }
 

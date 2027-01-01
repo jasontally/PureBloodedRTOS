@@ -20,9 +20,11 @@ Audio synthesis state still runs in the shared core, but no audio is played.
 
 ```sh
 blood build --target riscv64imac apps/QemuBloodDemo -o /tmp/qemu-blooddemo.elf
-timeout 20 qemu-system-riscv64 -M virt -bios none -nographic -kernel /tmp/qemu-blooddemo.elf
+timeout 20 qemu-system-riscv64 -M virt -bios none -nographic -monitor none -kernel /tmp/qemu-blooddemo.elf
 ```
 
 For RV32 use `--target riscv32imac` and `qemu-system-riscv32`. For sifive_u use
 `apps/QemuSifiveUBloodDemo` with `--target riscv64imac` and
-`-M sifive_u -cpu sifive-u54`. Type `H` or `T 180 150 1` in the terminal.
+`-M sifive_u -cpu sifive-u54`. For shakti_c use `apps/QemuShaktiCBloodDemo` with
+`--target riscv64imac` and `-M shakti_c -bios /tmp/qemu-shakti-blooddemo.elf` (add `-monitor none` for UART input)
+(QEMU marks the machine deprecated). Type `H` or `T 180 150 1` in the terminal.

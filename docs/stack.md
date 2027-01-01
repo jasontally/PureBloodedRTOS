@@ -4,7 +4,7 @@ Source of truth: the `package.blood` manifests in this workspace. The layered di
 
 ![PureBloodedRTOS package dependencies](../assets/stack.svg)
 
-46 workspace packages, 117 direct build dependencies.
+49 workspace packages, 120 direct build dependencies.
 
 ## Workspace layout
 
@@ -71,10 +71,10 @@ APPS
                        runtime, soc, audio, pcf85063
   qemudeviceverifykit
                     -> purebloodedrtos, qemu, soc, runtime, net
-  qemudeviceverify / qemusifiveudeviceverify
+  qemudeviceverify / qemusifiveudeviceverify / qemushakticdeviceverify
                     -> qemudeviceverifykit
   qemudemo          -> purebloodedrtos, blooddemocore, qemu, soc, runtime
-  qemublooddemo / qemusifiveublooddemo
+  qemublooddemo / qemusifiveublooddemo / qemushakticblooddemo
                     -> qemudemo
   Qemu*Probe / QemuRiscvProbeKit
                     -> purebloodedrtos, qemu/QemuRiscvProbeKit
@@ -88,8 +88,8 @@ APPS
 - `purebloodedadaptivedemo` (`apps/PureBloodedAdaptiveDemo`) -> `purebloodedrtos`, `blooddemocore`, `bsp`, `waveshare_esp32c6_touch_amoled_1_8`, `esp32c6`, `drivers`, `runtime`, `soc`.
 - `purebloodeddeviceverify` (`apps/PureBloodedDeviceVerify`) -> `purebloodedrtos`, `bsp`, `waveshare_esp32c6_touch_amoled_1_8`, `esp32c6`, `drivers`, `runtime`, `soc`, `net`, `audio`, `pcf85063`, `flac`.
 - `purebloodeddeviceverifys3` (`apps/PureBloodedDeviceVerifyS3`) -> `purebloodedrtos`, `purebloodeddeviceverify`, `bsp`, `waveshare_esp32s3_touch_lcd_1_85c`, `esp32s3`, `drivers`, `runtime`, `soc`, `audio`, `pcf85063`.
-- `qemudeviceverifykit` (`apps/QemuDeviceVerifyKit`) -> `purebloodedrtos`, `qemu`, `soc`, `runtime`, `net`; thin `qemudeviceverify` and `qemusifiveudeviceverify` entries depend on the kit.
-- `qemudemo` (`apps/QemuDemoKit`) -> `purebloodedrtos`, `blooddemocore`, `qemu`, `soc`, `runtime`; thin `qemublooddemo` and `qemusifiveublooddemo` entries depend on the kit.
+- `qemudeviceverifykit` (`apps/QemuDeviceVerifyKit`) -> `purebloodedrtos`, `qemu`, `soc`, `runtime`, `net`; thin `qemudeviceverify`, `qemusifiveudeviceverify`, and `qemushakticdeviceverify` entries depend on the kit.
+- `qemudemo` (`apps/QemuDemoKit`) -> `purebloodedrtos`, `blooddemocore`, `qemu`, `soc`, `runtime`; thin `qemublooddemo`, `qemusifiveublooddemo`, and `qemushakticblooddemo` entries depend on the kit.
 - QEMU probe packages (`apps/Qemu*Probe`) depend on `qemuriscvprobekit` (and `qemu` through it).
 
 ## Dependency rules
