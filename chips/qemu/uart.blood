@@ -1,6 +1,7 @@
 /// QEMU RISC-V machine console/UART driver selected by `std.port.current_machine()`.
-/// Supports NS16550 (byte and 4-byte stride), SiFive UART, OpenTitan ibex-uart, and
-/// spike HTIF output. HTIF input is not implemented (spike console is output-only).
+/// Supports NS16550 (byte and 4-byte stride), SiFive UART, OpenTitan ibex-uart,
+/// Shakti UART, and spike HTIF output. HTIF input is not implemented (spike console
+/// is output-only).
 namespace qemu
 
 pub const UART_THR: u64 = 0x1000_0000u64

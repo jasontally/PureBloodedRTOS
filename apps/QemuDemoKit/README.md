@@ -25,6 +25,12 @@ timeout 20 qemu-system-riscv64 -M virt -bios none -nographic -monitor none -kern
 
 For RV32 use `--target riscv32imac` and `qemu-system-riscv32`. For sifive_u use
 `apps/QemuSifiveUBloodDemo` with `--target riscv64imac` and
-`-M sifive_u -cpu sifive-u54`. For shakti_c use `apps/QemuShaktiCBloodDemo` with
-`--target riscv64imac` and `-M shakti_c -bios /tmp/qemu-shakti-blooddemo.elf` (add `-monitor none` for UART input)
-(QEMU marks the machine deprecated). Type `H` or `T 180 150 1` in the terminal.
+`-M sifive_u -cpu sifive-u54`. For shakti_c use `apps/QemuShaktiCBloodDemo`:
+
+```sh
+blood build --target riscv64imac apps/QemuShaktiCBloodDemo -o /tmp/qemu-shakti-blooddemo.elf
+timeout 20 qemu-system-riscv64 -M shakti_c -nographic -monitor none \
+    -bios /tmp/qemu-shakti-blooddemo.elf
+```
+
+QEMU marks shakti_c deprecated. Type `H` or `T 180 150 1` in the terminal.

@@ -1,11 +1,11 @@
 # QEMU RISC-V DeviceVerify kit
 
 Shared implementation for the QEMU RISC-V DeviceVerify images
-(`apps/QemuDeviceVerify`, `apps/QemuSifiveUDeviceVerify`). It runs the
-PureBloodedRTOS 1000 Hz tick check, the pure `net` codec self-tests, and wired
-Ethernet checks (DHCPv4 lease, netif apply, gateway ARP, ICMP echo, DNS A query,
-TCP handshake, and HTTP/1.0 GET to the gateway), then serves a UART command
-loop:
+(`apps/QemuDeviceVerify`, `apps/QemuSifiveUDeviceVerify`, and the UART-only
+`apps/QemuShaktiCDeviceVerify`). It runs the PureBloodedRTOS 1000 Hz tick
+check, the pure `net` codec self-tests, and wired Ethernet checks (DHCPv4 lease,
+netif apply, gateway ARP, ICMP echo, DNS A query, TCP handshake, and HTTP/1.0
+GET to the gateway), then serves a UART command loop:
 
 - `H` help
 - `S` status
