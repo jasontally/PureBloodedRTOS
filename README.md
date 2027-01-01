@@ -4,6 +4,8 @@ A pure-Blood embedded stack: the FreeRTOS-compatible kernel, platform packages, 
 
 This repository is the monorepo for the PureBlooded components. The Blood compiler target work lives in the [jasontally/blood](https://github.com/jasontally/blood) fork (`pureblooded-target` for ESP32-S3, `riscv-port` for ESP32-C6).
 
+> **Pre-alpha warning:** Like upstream [Blood](https://github.com/anomalyco/blood), PureBloodedRTOS is pre-alpha software under active development. This project tracks Blood closely and will rebase onto newer Blood versions frequently. Expect breaking changes between rebases, including ABI or interface changes, especially when Blood begins providing a standard-library or first-party package that replaces something implemented here. Pin exact revisions (the workspace toolchain version in `workspace.blood` and `package.lock`) for reproducible builds and expect to port code when rebasing.
+
 ## Packages
 
 | Path | Package(s) | What it does |
