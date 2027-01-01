@@ -26,7 +26,46 @@ contains:
 
 ESP32-S3 DeviceVerify radio checks (Wi-Fi and BLE) are still pending; display, touch, microphone, MP3 tone, PSRAM, RTC, battery, and ULP-RISC-V checks are hardware-validated.
 
-## Screenshots
+## See it running
+
+Two physical boards side by side — ESP32-S3 Touch-LCD-1.85C V2 (left, round
+360×360) and ESP32-C6 Touch-AMOLED-1.8 (right, 368×448) — recorded from the
+camera, perspective-corrected to straight-on views, masked to the devices, and
+driven by touch injection over USB-Serial/JTAG (the dark circles mark touches).
+
+**Blood demo** — Ichor Skimmer / Crimson Synth on both boards:
+
+![Blood demo on ESP32-S3 and ESP32-C6](assets/blood-demo-s3-c6.gif)
+
+Taps above the waterline drop drips, taps below create ripples, drags stir the
+pool, and a stationary long press starts Ichor Skimmer on both boards.
+
+**DeviceVerify** — the hardware verification image on both boards:
+
+![DeviceVerify on ESP32-S3 and ESP32-C6](assets/deviceverify-s3-c6.gif)
+
+The clip walks through microphone capture, the synthetic touch check, the
+5-point registration test, the C6 Wi-Fi setup and BLE pairing screens, and the
+motion check (live IMU on C6; no IMU present on S3).
+
+### What DeviceVerify is, and why we keep it
+
+`PureBloodedDeviceVerify` (C6) and `PureBloodedDeviceVerifyS3` (S3 baseline) are
+the stack's pure-Blood hardware verification images. Each boots a board and
+exercises its hardware through the same driver, BSP, runtime, and RTOS layers
+the demos use: display and touch, synthetic and manual 5-point touch
+registration, microphone capture, the frequency-sweep tone, RTC and battery, and
+the chip-specific features (PSRAM and ULP-RISC-V on S3; Wi-Fi, BLE pairing,
+802.15.4/Thread bring-up, PMIC, LP core, and live IMU readings on C6).
+It exists because board bring-up, compiler rebases, and stack changes need one
+repeatable "is this board healthy?" check that is independent of any one demo
+and does not need a person to drive it: the same image accepts UART commands
+(`P <x> <y>` tap, `T <x> <y> <down>` press/release, `S` status, `H` help,
+`C <ssid> <password>` Wi-Fi connect), which is how the GIF above was recorded
+and how latency and touch-to-response numbers are measured. Where a path is not
+ported yet (S3 radio, S3 IMU), it says so instead of reporting a false success.
+
+The stills below complement the GIFs:
 
 ESP32-C6 Touch-AMOLED-1.8 — Ichor Skimmer / Crimson Synth framebuffer capture
 (360×360 core canvas, scaled at runtime to the 368×448 panel):

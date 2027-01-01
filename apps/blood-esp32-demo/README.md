@@ -2,6 +2,8 @@
 
 # Blood — ESP32-S3 demo
 
+![Blood demo on ESP32-S3 and ESP32-C6](../../assets/blood-demo-s3-c6.gif)
+
 A Blood-language demo and game for the **Waveshare ESP32-S3-Touch-LCD-1.85C V2**
 (round 360×360 touch display, ES8311 speaker output, ES7210 dual microphones).
 

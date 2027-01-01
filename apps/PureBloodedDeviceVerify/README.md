@@ -2,6 +2,16 @@
 
 # PureBloodedDeviceVerify
 
+![DeviceVerify on ESP32-S3 and ESP32-C6](../../assets/deviceverify-s3-c6.gif)
+
+This is the stack's hardware verification image. It boots a board and exercises
+its hardware through the same driver, BSP, runtime, and RTOS layers the demos
+use, so bring-up, compiler rebases, and board changes have one repeatable "is
+this board healthy?" check that is independent of any one demo. It can be driven
+entirely over USB-Serial/JTAG (`P x y`, `T x y down`, `H`, `S`, `C ssid pass`),
+which is how the touch indicators in the clip above were recorded. Paths that
+are not ported yet report `ok=0` rather than a false success.
+
 Cross-device hardware verification image for the PureBlooded board family,
 first running on the Waveshare ESP32-C6-Touch-AMOLED-1.8 (368x448 CO5300/CST820).
 

@@ -353,10 +353,88 @@ priv fn audio_task_entry(_arg: u32) {
     }
 }
 
-priv fn game_task_body() needs { runtime.Console, Bsp } {
+// Host touch injection over USB-Serial-JTAG: `T <x> <y> <down>` in 360x360
+// canvas coordinates (down=1 press, down=0 release). Used for recording and
+// for deterministic input tests without a finger on the CST816.
+priv fn sim_uart_skip(line: [u8], len: u64, i0: u64) -> u64 {
+    let i: u64 = i0
+    while i < len && line[i] == ' ' { i += 1u64 }
+    i
+}
+
+priv fn sim_uart_num(line: [u8], len: u64, i0: u64) -> (i32, u64, bool) {
+    let v: u64 = 0u64
+    let i: u64 = i0
+    let start: u64 = i
+    let over: bool = false
+    while i < len {
+        let c: u8 = line[i]
+        if c < '0' || c > '9' { break }
+        if v > 65535u64 {
+            over = true
+        } else {
+            v = v * 10u64 + (c - '0').to_u64()
+            if v > 65535u64 { over = true }
+        }
+        i += 1u64
+    }
+    (v.to_i32(), i, i > start && !over)
+}
+
+priv fn sim_uart_apply(line: [u8], len: u64) needs { soc.Mmio } {
+    if len < 5u64 || line[0] != 'T' { return }
+    let i0 = sim_uart_skip(line, len, 1u64)
+    let (x, i1, ok1) = sim_uart_num(line, len, i0)
+    let i2 = sim_uart_skip(line, len, i1)
+    let (y, i3, ok2) = sim_uart_num(line, len, i2)
+    let i4 = sim_uart_skip(line, len, i3)
+    let (d, i5, ok3) = sim_uart_num(line, len, i4)
+    if !ok1 || !ok2 || !ok3 || i5 != len || d > 1i32 { return }
+    if x < 0i32 || x > 359i32 || y < 0i32 || y > 359i32 { return }
+    sim_touch_set(x, y, d.to_u32())
+    serial_write_str("SIM ")
+    serial_write_u64(x.to_u64())
+    serial_write_str(" ")
+    serial_write_u64(y.to_u64())
+    serial_write_str(" ")
+    serial_write_u64(d.to_u64())
+    serial_write_str("\n")
+}
+
+priv fn game_task_body() needs { runtime.Console, Bsp, soc.Mmio } {
     let mid = mem_root_id()
     let last_log: i32 = -1i32
+    let sim_line: [u8; 32] = [0u8; 32]
+    let sim_len: u64 = 0u64
+    let sim_discard: bool = false
     while true {
+        // Nonblocking USB-Serial-JTAG line assembly for touch injection.
+        let sim_reading: bool = true
+        while sim_reading {
+            match esp32s3.usb_serial_jtag_try_read_byte() {
+                Option.Some(b) => {
+                    if b == '\r' {
+                        ()
+                    } else if b == '\n' {
+                        if sim_discard {
+                            sim_discard = false
+                        } else if sim_len > 0u64 {
+                            sim_uart_apply(sim_line[0..sim_len], sim_len)
+                        }
+                        sim_len = 0u64
+                    } else if sim_discard {
+                        ()
+                    } else if sim_len < 32u64 {
+                        sim_line[sim_len] = b
+                        sim_len += 1u64
+                    } else {
+                        sim_len = 0u64
+                        sim_discard = true
+                    }
+                }
+                Option.None => { sim_reading = false }
+            }
+        }
         let ev = std.port.with_root<MemSlices, u32>(mid, |mut m| -> u32 {
             let fb = m.fb_mem.u32_slice()
             let vis = m.vis_mem.i32_slice()

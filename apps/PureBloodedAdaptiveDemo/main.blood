@@ -22,6 +22,67 @@ priv fn put_u64(v: u64) needs { soc.Mmio } {
     esp32c6.usb_serial_jtag_write_u64(v)
 }
 
+@derive(Copy)
+priv struct SimTouch {
+    present: bool
+    down: u32
+    x: i32
+    y: i32
+}
+
+priv fn sim_uart_skip(line: [u8], len: u64, i0: u64) -> u64 {
+    let i: u64 = i0
+    while i < len && line[i] == ' ' { i += 1u64 }
+    i
+}
+
+priv fn sim_uart_num(line: [u8], len: u64, i0: u64) -> (i32, u64, bool) {
+    let v: u64 = 0u64
+    let i: u64 = i0
+    let start: u64 = i
+    let over: bool = false
+    while i < len {
+        let c: u8 = line[i]
+        if c < '0' || c > '9' { break }
+        if v > 65535u64 {
+            over = true
+        } else {
+            v = v * 10u64 + (c - '0').to_u64()
+            if v > 65535u64 { over = true }
+        }
+        i += 1u64
+    }
+    (v.to_i32(), i, i > start && !over)
+}
+
+// Host touch injection over USB-Serial-JTAG: `T <x> <y> <down>` in panel
+// coordinates (368x448; down=1 press, down=0 release). Once a T command has
+// been received, simulated state overrides the CST820 hardware touch input
+// for the rest of the run (latched until reset; no release command).
+priv fn sim_uart_apply(line: [u8], len: u64, mut out: SimTouch) -> SimTouch needs { soc.Mmio } {
+    if len < 5u64 || line[0] != 'T' { return out }
+    let i0 = sim_uart_skip(line, len, 1u64)
+    let (x, i1, ok1) = sim_uart_num(line, len, i0)
+    let i2 = sim_uart_skip(line, len, i1)
+    let (y, i3, ok2) = sim_uart_num(line, len, i2)
+    let i4 = sim_uart_skip(line, len, i3)
+    let (d, i5, ok3) = sim_uart_num(line, len, i4)
+    if !ok1 || !ok2 || !ok3 || i5 != len || d > 1i32 { return out }
+    if x < 0i32 || x > 367i32 || y < 0i32 || y > 447i32 { return out }
+    out.present = true
+    out.down = d.to_u32()
+    out.x = x
+    out.y = y
+    put("SIM ")
+    put_u64(x.to_u64())
+    put(" ")
+    put_u64(y.to_u64())
+    put(" ")
+    put_u64(d.to_u64())
+    put("\r\n")
+    out
+}
+
 pub fn main() -> u8 {
     let cfg = purebloodedrtos.Config { number_of_cores: 1u32, enable_timers: false }
     purebloodedrtos.init(cfg)
@@ -75,25 +136,69 @@ priv fn demo_task(_arg: u32) {
         let row_bytes: u64 = w.to_u64() * 2u64
         let frame: u32 = 0u32
         let touch_err_logged = false
+        let sim_present: bool = false
+        let sim_down: u32 = 0u32
+        let sim_x: i32 = 0i32
+        let sim_y: i32 = 0i32
+        let sim_line: [u8; 32] = [0u8; 32]
+        let sim_len: u64 = 0u64
+        let sim_discard: bool = false
         while true {
+            let sim_reading: bool = true
+            while sim_reading {
+                match esp32c6.usb_serial_jtag_try_read_byte() {
+                    Option.Some(b) => {
+                        if b == '\r' {
+                            ()
+                        } else if b == '\n' {
+                            if sim_discard {
+                                sim_discard = false
+                            } else if sim_len > 0u64 {
+                                let cur = SimTouch { present: sim_present, down: sim_down, x: sim_x, y: sim_y }
+                                let nxt = sim_uart_apply(sim_line[0..sim_len], sim_len, mut cur)
+                                sim_present = nxt.present
+                                sim_down = nxt.down
+                                sim_x = nxt.x
+                                sim_y = nxt.y
+                            }
+                            sim_len = 0u64
+                        } else if sim_discard {
+                            ()
+                        } else if sim_len < 32u64 {
+                            sim_line[sim_len] = b
+                            sim_len += 1u64
+                        } else {
+                            sim_len = 0u64
+                            sim_discard = true
+                        }
+                    }
+                    Option.None => { sim_reading = false }
+                }
+            }
             let raw_down: u32 = 0u32
             let raw_x: i32 = 0i32
             let raw_y: i32 = 0i32
-            let tev = try { bsp.Touch.poll(mut tracker)? } catch {
-                bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => {
-                    if !touch_err_logged { put("touch poll error\r\n"); touch_err_logged = true }
-                    Option<bsp.TouchEvent>.None
-                }
-            }
-            match tev {
-                Option.Some(ev) => {
-                    match ev.phase {
-                        bsp.TouchPhase.Down => { raw_down = 1u32; raw_x = ev.point.x; raw_y = ev.point.y }
-                        bsp.TouchPhase.Move => { raw_down = 1u32; raw_x = ev.point.x; raw_y = ev.point.y }
-                        bsp.TouchPhase.Up => ()
+            if sim_present {
+                raw_down = sim_down
+                raw_x = sim_x
+                raw_y = sim_y
+            } else {
+                let tev = try { bsp.Touch.poll(mut tracker)? } catch {
+                    bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => {
+                        if !touch_err_logged { put("touch poll error\r\n"); touch_err_logged = true }
+                        Option<bsp.TouchEvent>.None
                     }
                 }
-                Option.None => ()
+                match tev {
+                    Option.Some(ev) => {
+                        match ev.phase {
+                            bsp.TouchPhase.Down => { raw_down = 1u32; raw_x = ev.point.x; raw_y = ev.point.y }
+                            bsp.TouchPhase.Move => { raw_down = 1u32; raw_x = ev.point.x; raw_y = ev.point.y }
+                            bsp.TouchPhase.Up => ()
+                        }
+                    }
+                    Option.None => ()
+                }
             }
             let _ = blooddemocore.touch_step(mut st, raw_x, raw_y, raw_down, fit)
             let t0 = runtime.now_ns()

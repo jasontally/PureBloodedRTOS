@@ -102,6 +102,32 @@ pub fn display_reset() -> i32 needs { Bsp } {
 // CST816 capacitive touch over the generic I2C transport.
 // ---------------------------------------------------------------------------
 
+// Synthetic touch state for host-driven touch injection over UART (recording
+// and interactive tests). When a SimTouch root exists, touch_poll is fully
+// overridden by it (both down and up) for the rest of the run (until reset)
+// and the CST816 is not read.
+@derive(Copy)
+pub struct SimTouch {
+    pub down: u32
+    pub x: i32
+    pub y: i32
+}
+
+pub fn sim_touch_set(x: i32, y: i32, down: u32) {
+    match std.port.find_root<SimTouch>() {
+        .Some(id) => {
+            std.port.with_root<SimTouch, ()>(id, |mut s| {
+                s.down = down
+                s.x = x
+                s.y = y
+            })
+        }
+        .None => {
+            let _ = std.port.set_root<SimTouch>(SimTouch { down: down, x: x, y: y })
+        }
+    }
+}
+
 // Reads [down, x, y] into out and returns down.
 @overflow(wrap)
 @inline(always)
@@ -110,6 +136,16 @@ pub fn touch_poll(mut out: [i32]) -> i32 needs { Bsp } {
     out[0] = 0
     out[1] = 180
     out[2] = 180
+    match std.port.find_root<SimTouch>() {
+        .Some(id) => {
+            let d = std.port.with_root<SimTouch, u32>(id, |s| -> u32 { s.down })
+            out[1] = std.port.with_root<SimTouch, i32>(id, |s| -> i32 { s.x })
+            out[2] = std.port.with_root<SimTouch, i32>(id, |s| -> i32 { s.y })
+            if d != 0u32 { out[0] = 1; return 1 }
+            return 0
+        }
+        .None => ()
+    }
     let d: [u8; 6] = [0u8; 6]
     if Bsp.i2c_read(0x15u8, 0x01u8, mut d) != 0 { return 0 }
     if d[1] == 0u8 { return 0 }

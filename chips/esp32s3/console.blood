@@ -105,6 +105,16 @@ pub fn usb_serial_jtag_try_write_byte(value: u8) -> bool needs { soc.Mmio } {
     drivers.usb_serial_jtag_try_write(soc.USB_SERIAL_JTAG_BASE, value)
 }
 
+/// True when the USB-Serial-JTAG RX FIFO has a byte waiting.
+pub fn usb_serial_jtag_rx_ready() -> bool needs { soc.Mmio } {
+    drivers.usb_serial_jtag_rx_ready(soc.USB_SERIAL_JTAG_BASE)
+}
+
+/// Nonblocking RX read from the USB-Serial-JTAG FIFO.
+pub fn usb_serial_jtag_try_read_byte() -> Option<u8> needs { soc.Mmio } {
+    drivers.usb_serial_jtag_try_read(soc.USB_SERIAL_JTAG_BASE)
+}
+
 /// Flushes queued USB-Serial-JTAG TX bytes to the host.
 pub fn usb_serial_jtag_flush() needs { soc.Mmio } {
     drivers.usb_serial_jtag_flush(soc.USB_SERIAL_JTAG_BASE)
