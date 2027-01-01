@@ -16,6 +16,7 @@ Workspace {
         "apps/blood-esp32-demo/core",
         "apps/blood-esp32-demo/blood",
         "apps/PureBloodedDeviceVerify",
+        "apps/PureBloodedDeviceVerifyS3",
         "apps/PureBloodedAdaptiveDemo",
         "apps/QemuRiscv64Probe",
     ]

@@ -1,0 +1,354 @@
+/// Pure-Blood ESP32-S3 DeviceVerify wiring. Reuses the shared verification
+/// state machine, renderer, touch shim, and UART parser from
+/// `purebloodeddeviceverify`; this package supplies the S3 board layers and
+/// reports unsupported radios honestly.
+namespace purebloodeddeviceverifys3
+
+const DISPLAY_BATCH_ROWS: u32 = 2u32
+
+priv fn put(s: str) needs { soc.Mmio } {
+    esp32s3.usb_serial_jtag_write_bytes(s)
+}
+
+priv fn put_u64(v: u64) needs { soc.Mmio } {
+    esp32s3.usb_serial_jtag_write_u64(v)
+}
+
+priv fn screen_code(s: purebloodeddeviceverify.Screen) -> u64 {
+    match s {
+        .Menu => 0u64,
+        .Registration => 1u64,
+        .Wifi => 2u64,
+        .Ble => 3u64,
+        .Motion => 4u64,
+    }
+}
+
+priv fn draw_screen(l: purebloodeddeviceverify.VerifyLayout, s: purebloodeddeviceverify.State) needs { bsp.Display } fails { bsp.BoardError } {
+    let rb: u64 = l.width.to_u64() * 2u64
+    // Two-row window buffer; ST77916 accepts row windows >= 1 row and the
+    // panel width is 360, so 2 * 360 * 2 = 1440 bytes fits 1792.
+    let buf: [u8; 1792] = [0u8; 1792]
+    let y: u32 = 0u32
+    while y < l.height {
+        let n: u32 = if y + DISPLAY_BATCH_ROWS <= l.height { DISPLAY_BATCH_ROWS } else { l.height - y }
+        let i: u32 = 0u32
+        while i < n {
+            let off: u64 = i.to_u64() * rb
+            purebloodeddeviceverify.render_row(l, s, y + i, mut buf[off..off + rb])
+            i += 1u32
+        }
+        let bytes: u64 = n.to_u64() * rb
+        bsp.Display.draw_rows(y, y + n, buf[0..bytes])?
+        y += n
+    }
+}
+
+priv fn safe_draw(l: purebloodeddeviceverify.VerifyLayout, s: purebloodeddeviceverify.State) -> bool needs { bsp.Display } {
+    try { draw_screen(l, s)?; true } catch {
+        bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+    }
+}
+
+priv fn dispatch(s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.VerifyLayout) -> purebloodeddeviceverify.State needs { soc.Mmio } {
+    let action = s.pending
+    let out = purebloodeddeviceverify.clear_action(s)
+    match action {
+        .None => ()
+        .Mic => {
+            out = purebloodeddeviceverify.apply_mic_result(out, false, 0u32, 0u32, 0u64)
+            put("mic runs="); put_u64(out.mic_runs.to_u64())
+            put(" peak=0 nonzero=0 sumsq=0 ok=0 backend=missing\r\n")
+        }
+        .Tone => {
+            out = purebloodeddeviceverify.apply_tone_done(out, false)
+            put("tone runs="); put_u64(out.tone_runs.to_u64())
+            put(" ok=0 silent_restored=1 backend=missing\r\n")
+        }
+        .TouchSim => {
+            let hits = purebloodeddeviceverify.sim_touch_check(l)
+            out = purebloodeddeviceverify.apply_touch_sim(out, hits)
+            put("touch_sim runs="); put_u64(out.touch_sim_runs.to_u64())
+            put(" hits="); put_u64(hits.to_u64())
+            put(" ok="); put(if out.touch_sim_ok { "1" } else { "0" })
+            put("\r\n")
+        }
+        .RegisterStart => {
+            out = purebloodeddeviceverify.start_registration(out)
+            put("reg_start points="); put_u64(purebloodeddeviceverify.REG_POINTS.to_u64())
+            put(" tol="); put_u64(purebloodeddeviceverify.REG_TOL.to_u64())
+            put("\r\n")
+        }
+        .RegTap => {
+            let idx: u32 = out.reg_index
+            let x: i32 = out.last_x
+            let y: i32 = out.last_y
+            let t = purebloodeddeviceverify.reg_target(l, idx)
+            out = purebloodeddeviceverify.apply_reg_tap(out, l, x, y)
+            put("reg point="); put_u64((idx + 1u32).to_u64())
+            put(" target=("); put_u64(t.x.to_u64()); put(","); put_u64(t.y.to_u64())
+            put(") touch=("); put_u64(x.to_u64()); put(","); put_u64(y.to_u64())
+            put(") err="); put_u64(out.reg_last_err.to_u64())
+            put(" max="); put_u64(out.reg_max_err.to_u64())
+            put("\r\n")
+            if out.reg_index >= purebloodeddeviceverify.REG_POINTS {
+                put("reg_done taps="); put_u64(out.reg_taps.to_u64())
+                put(" max="); put_u64(out.reg_max_err.to_u64())
+                put(" ok="); put(if out.reg_ok { "1" } else { "0" })
+                put("\r\n")
+            }
+        }
+        .Back => {
+            out = purebloodeddeviceverify.back_to_menu(out)
+            put("back_to_menu\r\n")
+        }
+        .WifiOpen => {
+            out = purebloodeddeviceverify.open_wifi(out)
+            put("wifi_open ssid_len="); put_u64(out.wifi_ssid_len.to_u64())
+            put(" pass_len="); put_u64(out.wifi_pass_len.to_u64())
+            put("\r\n")
+        }
+        .BleOpen => {
+            out = purebloodeddeviceverify.open_ble(out)
+            put("ble_open pairs="); put_u64(out.ble_pairs.to_u64())
+            put("\r\n")
+        }
+        .WifiScan => {
+            out = purebloodeddeviceverify.apply_wifi_scan(out, false)
+            put("wifi scan ok=0 backend=missing scans="); put_u64(out.wifi_scans.to_u64()); put("\r\n")
+        }
+        .WifiConnect => {
+            out = purebloodeddeviceverify.apply_wifi_connect(out, false)
+            put("wifi connect ok=0 backend=missing attempts="); put_u64(out.wifi_attempts.to_u64()); put("\r\n")
+        }
+        .BleAdv => {
+            out = purebloodeddeviceverify.apply_ble_advertise(out, false)
+            put("ble adv ok=0 backend=missing\r\n")
+        }
+        .BlePair => {
+            out = purebloodeddeviceverify.apply_ble_pair(out, false, 0u32)
+            put("ble pair ok=0 backend=missing pairs="); put_u64(out.ble_pairs.to_u64()); put("\r\n")
+        }
+        .MotionOpen => {
+            out = purebloodeddeviceverify.open_motion(out)
+            out.motion_runs += 1u32
+            out.motion_ok = false
+            out.motion_error = true
+            out.dirty = true
+            put("motion ok=0 backend=missing\r\n")
+        }
+    }
+    out
+}
+
+priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.VerifyLayout) -> purebloodeddeviceverify.State needs { bsp.Display, soc.Mmio, runtime.Time } {
+    let cmd = purebloodeddeviceverify.parse_uart_command(line, len)
+    let st = s
+    let t0: u64 = if rx_t0 == 0u64 { runtime.now_ns() } else { rx_t0 }
+    if cmd.kind == 0u32 {
+        put("err bad_cmd\r\n")
+        return st
+    }
+    if cmd.kind == 4u32 {
+        put("ack help cmd=touch|tap|status|help backend=s3-partial\r\n")
+        return st
+    }
+    if cmd.kind == 3u32 {
+        let us: u64 = (runtime.now_ns() - t0) / 1000u64
+        put("ack status screen="); put_u64(screen_code(st.screen))
+        put(" frame="); put_u64(st.frame.to_u64())
+        put(" us="); put_u64(us); put("\r\n")
+        return st
+    }
+    if cmd.kind != 1u32 && cmd.kind != 2u32 {
+        put("ack cmd="); put_u64(cmd.kind.to_u64()); put(" ok=0 backend=missing\r\n")
+        return st
+    }
+    if cmd.x < 0i32 || cmd.y < 0i32 || cmd.x >= l.width.to_i32() || cmd.y >= l.height.to_i32() {
+        put("err bad_touch\r\n")
+        return st
+    }
+    if cmd.kind == 1u32 && cmd.down > 1u32 {
+        put("err bad_down\r\n")
+        return st
+    }
+    let out = st
+    if cmd.kind == 1u32 {
+        let input = if cmd.down == 1u32 {
+            purebloodeddeviceverify.InputEvent.Down { x: cmd.x, y: cmd.y }
+        } else {
+            purebloodeddeviceverify.InputEvent.Up { x: cmd.x, y: cmd.y }
+        }
+        out = purebloodeddeviceverify.step(out, input, l)
+        out = dispatch(out, l)
+    } else {
+        out = purebloodeddeviceverify.step(out, purebloodeddeviceverify.InputEvent.Down { x: cmd.x, y: cmd.y }, l)
+        out = dispatch(out, l)
+        out = purebloodeddeviceverify.step(out, purebloodeddeviceverify.InputEvent.Up { x: cmd.x, y: cmd.y }, l)
+        out = dispatch(out, l)
+    }
+    let draw_us: u64 = 0u64
+    if out.dirty {
+        let d0 = runtime.now_ns()
+        let drawn = safe_draw(l, out)
+        let d1 = runtime.now_ns()
+        draw_us = (d1 - d0) / 1000u64
+        if drawn { out = purebloodeddeviceverify.mark_clean(out) } else { put("draw failed\r\n") }
+    }
+    let us: u64 = (runtime.now_ns() - t0) / 1000u64
+    if cmd.kind == 1u32 {
+        put("ack touch x="); put_u64(cmd.x.to_u64())
+        put(" y="); put_u64(cmd.y.to_u64())
+        put(" down="); put_u64(cmd.down.to_u64())
+    } else {
+        put("ack tap x="); put_u64(cmd.x.to_u64())
+        put(" y="); put_u64(cmd.y.to_u64())
+    }
+    put(" us="); put_u64(us)
+    put(" draw_us="); put_u64(draw_us)
+    put("\r\n")
+    out
+}
+
+pub fn main() -> u8 {
+    // Direct disable clears the RTC watchdog before bring-up; disable_watchdogs
+    // then stops the timer-group watchdogs once the S3 peripherals are up.
+    esp32s3.disable_watchdogs_direct()
+    provide { esp32s3.Mmio.Live } {
+        let _ = esp32s3.bring_up_default_peripherals()
+        if !esp32s3.usb_serial_jtag_init() { return 1u8 }
+        esp32s3.disable_watchdogs()
+        if !esp32s3.configure_cpu_clock_240() { return 1u8 }
+        purebloodedrtos.init(purebloodedrtos.Config {
+            enable_timers: false
+            number_of_cores: 2u32
+            tick_rate_hz: 1000u32
+        })
+        let verify = purebloodedrtos.spawn("verify", 4096u32, 2u32, 0u32, 0i32, verify_task)
+        if verify == 0u32 { return 1u8 }
+        purebloodedrtos.start(1000u32)
+        0u8
+    }
+}
+
+priv fn verify_task(_arg: u32) {
+    provide {
+        esp32s3.Mmio.Live,
+        esp32s3.Cpu.Live,
+        esp32s3.Time.Live,
+        drivers.Gpio.Esp32,
+        drivers.I2c.Esp32,
+        drivers.Spi.Esp32,
+        drivers.LcdPanel.Esp32,
+        drivers.Ledc.Esp32,
+        drivers.I2s.Esp32,
+        waveshare_esp32s3_touch_lcd_1_85c.Display,
+        waveshare_esp32s3_touch_lcd_1_85c.Touch,
+        waveshare_esp32s3_touch_lcd_1_85c.Audio,
+        waveshare_esp32s3_touch_lcd_1_85c.Backlight,
+        waveshare_esp32s3_touch_lcd_1_85c.Board,
+    } {
+        put("\r\n=== DEVICE VERIFY ===\r\n")
+        let board_ok = try { bsp.Board.init()?; true } catch {
+            bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+        }
+        if !board_ok { put("board init failed\r\n"); return }
+        // Board init enables the S3 amplifier; keep the verification image
+        // silent until a tone test is explicitly enabled on this board.
+        let amp_ok = try { bsp.Audio.set_amplifier(false)?; true } catch {
+            bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+        }
+        let w: u32 = bsp.Display.width()
+        let h: u32 = bsp.Display.height()
+        if w < 200u32 || h < 200u32 || w > 448u32 || (h % 2u32) != 0u32 {
+            put("panel unsupported: width 200..448 and even height >= 200\r\n")
+            return
+        }
+        if !amp_ok { put("amp_off failed\r\n"); return }
+        put("board=s3 amp_off=1")
+        put(" screen="); put_u64(w.to_u64()); put("x"); put_u64(h.to_u64()); put("\r\n")
+        let l = purebloodeddeviceverify.layout_for(w, h)
+        let st = purebloodeddeviceverify.initial()
+        let drawn_boot = safe_draw(l, st)
+        if !drawn_boot { put("draw failed\r\n") }
+        put("silent=1\r\n")
+        let tracker = bsp.TouchTracker.new(w.to_i32() - 1i32, h.to_i32() - 1i32)
+        let touch_err_logged = false
+        let line: [u8; 48] = [0u8; 48]
+        let line_len: u64 = 0u64
+        let rx_t0: u64 = 0u64
+        let discarding: bool = false
+        let state = if drawn_boot { purebloodeddeviceverify.mark_clean(st) } else { st }
+        while true {
+            state = purebloodeddeviceverify.step(state, purebloodeddeviceverify.InputEvent.Tick, l)
+            let tev = try { bsp.Touch.poll(mut tracker)? } catch {
+                bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => {
+                    if !touch_err_logged { put("touch error\r\n"); touch_err_logged = true }
+                    Option<bsp.TouchEvent>.None
+                }
+            }
+            match tev {
+                Option.Some(ev) => {
+                    let input = match ev.phase {
+                        bsp.TouchPhase.Down => purebloodeddeviceverify.InputEvent.Down { x: ev.point.x, y: ev.point.y }
+                        bsp.TouchPhase.Move => purebloodeddeviceverify.InputEvent.Move { x: ev.point.x, y: ev.point.y }
+                        bsp.TouchPhase.Up => purebloodeddeviceverify.InputEvent.Up { x: ev.point.x, y: ev.point.y }
+                    }
+                    state = purebloodeddeviceverify.step(state, input, l)
+                    state = dispatch(state, l)
+                }
+                Option.None => ()
+            }
+            let reading: bool = true
+            while reading {
+                match drivers.usb_serial_jtag_try_read(soc.USB_SERIAL_JTAG_BASE) {
+                    Option.Some(b) => {
+                        if b == '\r' {
+                            ()
+                        } else if b == '\n' {
+                            if discarding {
+                                discarding = false
+                            } else if line_len > 0u64 {
+                                state = handle_uart(line[0..line_len], line_len, rx_t0, state, l)
+                            }
+                            line_len = 0u64
+                            rx_t0 = 0u64
+                        } else if discarding {
+                            ()
+                        } else if line_len < 48u64 {
+                            if line_len == 0u64 { rx_t0 = runtime.now_ns() }
+                            line[line_len] = b
+                            line_len += 1u64
+                        } else {
+                            line_len = 0u64
+                            rx_t0 = 0u64
+                            discarding = true
+                            put("err line_long\r\n")
+                        }
+                    }
+                    Option.None => { reading = false }
+                }
+            }
+            if state.dirty {
+                if safe_draw(l, state) {
+                    state = purebloodeddeviceverify.mark_clean(state)
+                } else {
+                    put("draw failed\r\n")
+                }
+            }
+            purebloodedrtos.delay(1u32)
+        }
+    }
+}
+
+test "S3 DeviceVerify 360x360 tile centers match validated hardware taps" {
+    let l = purebloodeddeviceverify.layout_for(360u32, 360u32)
+    let touch = purebloodeddeviceverify.tile_center(l.touch)
+    let reg = purebloodeddeviceverify.tile_center(l.register)
+    let back = purebloodeddeviceverify.tile_center(l.back)
+    let mic = purebloodeddeviceverify.tile_center(l.mic)
+    assert touch.x == 93i32 && touch.y == 117i32
+    assert reg.x == 265i32 && reg.y == 117i32
+    assert back.x == 180i32 && back.y == 322i32
+    assert mic.x == 93i32 && mic.y == 78i32
+}

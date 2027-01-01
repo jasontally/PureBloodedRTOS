@@ -1,0 +1,16 @@
+Package {
+    name: "purebloodeddeviceverifys3"
+    version: "0.1.0"
+    entry: "purebloodeddeviceverifys3.main"
+    deps: [
+        Dep { name: "purebloodedrtos", caps: [.Stdio] }
+        Dep { name: "purebloodeddeviceverify", caps: [.Stdio] }
+        Dep { name: "bsp" }
+        Dep { name: "waveshare_esp32s3_touch_lcd_1_85c" }
+        Dep { name: "esp32s3" }
+        Dep { name: "drivers" }
+        Dep { name: "runtime" }
+        Dep { name: "soc" }
+    ]
+    caps: [.Stdio]
+}
