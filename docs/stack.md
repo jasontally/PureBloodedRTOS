@@ -4,7 +4,7 @@ Source of truth: the `package.blood` manifests in this workspace. The layered di
 
 ![PureBloodedRTOS package dependencies](../assets/stack.svg)
 
-24 packages, 53 build dependencies.
+25 packages, 55 build dependencies.
 
 ## Workspace layout
 
@@ -41,6 +41,8 @@ BSP
   cst816            -> bsp, drivers
   st77916           -> drivers, runtime
   es8311            -> drivers, runtime
+  es7210            -> drivers, runtime
+  pcf85063          -> drivers
 
 BOARDS
   waveshare_esp32s3_touch_lcd_1_85c
@@ -60,11 +62,11 @@ APPS
                        runtime, soc
   purebloodeddeviceverify
                     -> purebloodedrtos, bsp, waveshare_esp32c6_touch_amoled_1_8,
-                       esp32c6, drivers, runtime, soc, net, flac, audio
+                       esp32c6, drivers, runtime, soc, net, flac, audio, pcf85063
   purebloodeddeviceverifys3
                     -> purebloodedrtos, purebloodeddeviceverify, bsp,
                        waveshare_esp32s3_touch_lcd_1_85c, esp32s3, drivers,
-                       runtime, soc, audio
+                       runtime, soc, audio, pcf85063
 ```
 
 `blood-esp32-demo` (S3) and `PureBloodedAdaptiveDemo` (C6) are separate board/wiring entries over one adaptive source (`blooddemocore`, including its shared fit/touch/UI additions). DeviceVerify keeps separate C6 and S3 board images.
@@ -73,8 +75,8 @@ APPS
 
 - `blooddemo` (`apps/blood-esp32-demo/blood`) -> `blooddemocore`, `waveshare_esp32s3_touch_lcd_1_85c`, `bsp`, `drivers`, `runtime`, `soc`, `boot`, `esp32s3`, `purebloodedrtos`.
 - `purebloodedadaptivedemo` (`apps/PureBloodedAdaptiveDemo`) -> `purebloodedrtos`, `blooddemocore`, `bsp`, `waveshare_esp32c6_touch_amoled_1_8`, `esp32c6`, `drivers`, `runtime`, `soc`.
-- `purebloodeddeviceverify` (`apps/PureBloodedDeviceVerify`) -> `purebloodedrtos`, `bsp`, `waveshare_esp32c6_touch_amoled_1_8`, `esp32c6`, `drivers`, `runtime`, `soc`, `net`, `audio`, `flac`.
-- `purebloodeddeviceverifys3` (`apps/PureBloodedDeviceVerifyS3`) -> `purebloodedrtos`, `purebloodeddeviceverify`, `bsp`, `waveshare_esp32s3_touch_lcd_1_85c`, `esp32s3`, `drivers`, `runtime`, `soc`, `audio`.
+- `purebloodeddeviceverify` (`apps/PureBloodedDeviceVerify`) -> `purebloodedrtos`, `bsp`, `waveshare_esp32c6_touch_amoled_1_8`, `esp32c6`, `drivers`, `runtime`, `soc`, `net`, `audio`, `pcf85063`, `flac`.
+- `purebloodeddeviceverifys3` (`apps/PureBloodedDeviceVerifyS3`) -> `purebloodedrtos`, `purebloodeddeviceverify`, `bsp`, `waveshare_esp32s3_touch_lcd_1_85c`, `esp32s3`, `drivers`, `runtime`, `soc`, `audio`, `pcf85063`.
 
 ## Dependency rules
 

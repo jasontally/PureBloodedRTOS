@@ -1,0 +1,8 @@
+Package {
+    name: "pcf85063"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "drivers" }
+    ]
+    caps: []
+}

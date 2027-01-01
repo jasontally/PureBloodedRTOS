@@ -58,7 +58,7 @@ Component READMEs live beside their packages.
 
 ![PureBloodedRTOS package dependencies](assets/stack.svg)
 
-The stack above is ordered from applications to silicon using the workspace `package.blood` dependencies: 24 packages and 53 build dependencies. The exact direct-edge list is in [docs/stack.md](docs/stack.md).
+The stack above is ordered from applications to silicon using the workspace `package.blood` dependencies: 25 packages and 55 build dependencies. The exact direct-edge list is in [docs/stack.md](docs/stack.md).
 
 ```text
 APPS

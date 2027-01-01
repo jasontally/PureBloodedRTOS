@@ -261,7 +261,22 @@ priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|help backend=s3-partial\r\n")
+        put("ack help cmd=touch|tap|status|rtc|help backend=s3-partial\r\n")
+        return st
+    }
+    if cmd.kind == 18u32 {
+        match pcf85063.self_test(pcf85063.Config { port: waveshare_esp32s3_touch_lcd_1_85c.I2C_PORT, addr: waveshare_esp32s3_touch_lcd_1_85c.ADDR_PCF85063 }) {
+            Option.Some(t) => {
+                put("ack rtc ok=1 year="); put_u64(t.year.to_u64())
+                put(" month="); put_u64(t.month.to_u64())
+                put(" day="); put_u64(t.day.to_u64())
+                put(" hour="); put_u64(t.hour.to_u64())
+                put(" min="); put_u64(t.minute.to_u64())
+                put(" sec="); put_u64(t.second.to_u64())
+                put("\r\n")
+            },
+            Option.None => { put("ack rtc ok=0\r\n") },
+        }
         return st
     }
     if cmd.kind == 3u32 {
@@ -386,6 +401,18 @@ priv fn verify_task(_arg: u32) {
         }
         put("board=s3 amp_off=1 i2s48="); put(if audio_ok { "1" } else { "0" })
         put(" screen="); put_u64(w.to_u64()); put("x"); put_u64(h.to_u64()); put("\r\n")
+        match pcf85063.self_test(pcf85063.Config { port: waveshare_esp32s3_touch_lcd_1_85c.I2C_PORT, addr: waveshare_esp32s3_touch_lcd_1_85c.ADDR_PCF85063 }) {
+            Option.Some(t) => {
+                put("rtc=1 year="); put_u64(t.year.to_u64())
+                put(" month="); put_u64(t.month.to_u64())
+                put(" day="); put_u64(t.day.to_u64())
+                put(" hour="); put_u64(t.hour.to_u64())
+                put(" min="); put_u64(t.minute.to_u64())
+                put(" sec="); put_u64(t.second.to_u64())
+                put("\r\n")
+            },
+            Option.None => { put("rtc=0\r\n") },
+        }
         let l = purebloodeddeviceverify.layout_for(w, h)
         let st = purebloodeddeviceverify.initial()
         let drawn_boot = safe_draw(l, st)

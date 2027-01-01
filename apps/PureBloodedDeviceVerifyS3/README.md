@@ -29,8 +29,12 @@ is synthesized on-device because the S3 target's fixed 32 KiB static Blood
 heap cannot hold the ~30 KiB stack used by the MP3 decoder; the shared package
 still carries the MP3 sweep for the C6 image.
 
-UART (USB-Serial-JTAG, 115200 8N1): `H` help, `S` status, `T <x> <y> <down>`,
-`P <x> <y>` simulated tap.
+RTC check: PCF85063 is written with 2027-01-01 12:34:56 weekday 5 and read
+back at boot and on UART `K` (`rtc=1 year=2027 month=1 day=1 hour=12 min=34
+sec=56`, `ack rtc ok=1 ...`).
+
+UART (USB-Serial-JTAG, 115200 8N1): `H` help, `S` status, `K` RTC self-test,
+`T <x> <y> <down>`, `P <x> <y>` simulated tap.
 
 Not yet ported on S3: Wi-Fi, BLE, motion sensor, and LP core. Those tiles or
 commands log `ok=0 backend=missing`; no success is reported without hardware

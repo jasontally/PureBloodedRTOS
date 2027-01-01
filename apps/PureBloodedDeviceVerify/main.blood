@@ -1549,6 +1549,10 @@ pub fn parse_uart_command(line: [u8], len: u64) -> UartCommand {
         if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
         return UartCommand { kind: 4u32, x: 0i32, y: 0i32, down: 0u32 }
     }
+    if op == 'K' {
+        if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
+        return UartCommand { kind: 18u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
     if op == 'Z' {
         if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
         return UartCommand { kind: 6u32, x: 0i32, y: 0i32, down: 0u32 }
@@ -1663,7 +1667,22 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|lp|thread|thread_radio|thread_loop|thread_c6_loop|thread_udp|coex|txpwr|blepwr|wifimode|basicscan|wifirates|wificonnect|help\r\n")
+        put("ack help cmd=touch|tap|status|rtc|lp|thread|thread_radio|thread_loop|thread_c6_loop|thread_udp|coex|txpwr|blepwr|wifimode|basicscan|wifirates|wificonnect|help\r\n")
+        return st
+    }
+    if cmd.kind == 18u32 {
+        match pcf85063.self_test(pcf85063.Config { port: waveshare_esp32c6_touch_amoled_1_8.I2C_PORT, addr: waveshare_esp32c6_touch_amoled_1_8.ADDR_PCF85063 }) {
+            Option.Some(t) => {
+                put("ack rtc ok=1 year="); put_u64(t.year.to_u64())
+                put(" month="); put_u64(t.month.to_u64())
+                put(" day="); put_u64(t.day.to_u64())
+                put(" hour="); put_u64(t.hour.to_u64())
+                put(" min="); put_u64(t.minute.to_u64())
+                put(" sec="); put_u64(t.second.to_u64())
+                put("\r\n")
+            },
+            Option.None => { put("ack rtc ok=0\r\n") },
+        }
         return st
     }
     if cmd.kind == 5u32 {
@@ -2113,6 +2132,18 @@ priv fn verify_task(_arg: u32) {
         put(" ok="); put(if st.touch_sim_ok { "1" } else { "0" })
         put("\r\n")
         put("silent=1\r\n")
+        match pcf85063.self_test(pcf85063.Config { port: waveshare_esp32c6_touch_amoled_1_8.I2C_PORT, addr: waveshare_esp32c6_touch_amoled_1_8.ADDR_PCF85063 }) {
+            Option.Some(t) => {
+                put("rtc=1 year="); put_u64(t.year.to_u64())
+                put(" month="); put_u64(t.month.to_u64())
+                put(" day="); put_u64(t.day.to_u64())
+                put(" hour="); put_u64(t.hour.to_u64())
+                put(" min="); put_u64(t.minute.to_u64())
+                put(" sec="); put_u64(t.second.to_u64())
+                put("\r\n")
+            },
+            Option.None => { put("rtc=0\r\n") },
+        }
         let flac_ok: bool = try {
             let au = flac.decode(sweep_flac(), 150_000u64)?
             au.format.sample_rate == 48000u32 && au.format.channels == 1u8 && au.pcm_le.len() == 86_400u64
@@ -2269,6 +2300,8 @@ test "uart command parser handles touch tap status and rejects bad lines" {
     let t: [u8; 11] = ['T', ' ', '1', '2', '3', ' ', '4', '5', '6', ' ', '1']
     let c = parse_uart_command(t[0..11u64], 11u64)
     assert c.kind == 1u32 && c.x == 123i32 && c.y == 456i32 && c.down == 1u32
+    let k: [u8; 1] = ['K']
+    assert parse_uart_command(k[0..1u64], 1u64).kind == 18u32
     let p: [u8; 5] = ['P', ' ', '7', ' ', '9']
     let c2 = parse_uart_command(p[0..5u64], 5u64)
     assert c2.kind == 2u32 && c2.x == 7i32 && c2.y == 9i32
