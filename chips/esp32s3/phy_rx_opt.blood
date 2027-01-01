@@ -1,0 +1,163 @@
+/// ESP32-S3 RX AGC/11b option register helpers from libphy `phy_reg.o`:
+/// `rx_agc_reg_opt` and `rx_11b_opt`.
+namespace esp32s3
+
+/// `rx_agc_reg_opt`: updates 0x6001C1B0, 0x6001C068, 0x6001C05C, and
+/// 0x6001C134 in the libphy register-optimization sequence.
+pub fn s3_phy_rx_agc_reg_opt() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6001_C1B0u64)
+    soc.reg_write32(0x6001_C1B0u64, (a & 0xF01F_FFFFu32) | 0x0400_0000u32)
+    soc.reg_write32(0x6001_C068u64, 0x0000_0404u32)
+    let b: u32 = soc.reg_read32(0x6001_C05Cu64)
+    soc.reg_write32(0x6001_C05Cu64, (b & 0xFFF8_0000u32) | 0x0000_4E20u32)
+    let c: u32 = soc.reg_read32(0x6001_C134u64)
+    soc.reg_write32(0x6001_C134u64, (c & 0xFFFF_F000u32) | 0x0000_0A60u32)
+    let d: u32 = soc.reg_read32(0x6001_C134u64)
+    soc.reg_write32(0x6001_C134u64, (d & 0xF8FF_FFFFu32) | 0x0500_0000u32)
+    soc.reg_fence()
+}
+
+/// `rx_11b_opt(enable)`: programs 0x6001C044, 0x6001C124, 0x6001C804,
+/// 0x6001C104 according to enable, ORs 0x00020000 into 0x60026010, then calls
+/// `rx_agc_reg_opt`.
+pub fn s3_phy_rx_11b_opt(enable: bool) needs { soc.Mmio } {
+    let c044: u32 = soc.reg_read32(0x6001_C044u64)
+    let c124: u32 = soc.reg_read32(0x6001_C124u64)
+    if enable {
+        soc.reg_write32(0x6001_C044u64, c044 | 0x003F_0000u32)
+        let a1: u32 = soc.reg_read32(0x6001_C044u64)
+        soc.reg_write32(0x6001_C044u64, (a1 & 0xFFFF_C0FFu32) | 0x0000_2100u32)
+        soc.reg_write32(0x6001_C124u64, (c124 & 0xFFFF_03FFu32) | 0x0000_8400u32)
+        let b1: u32 = soc.reg_read32(0x6001_C124u64)
+        soc.reg_write32(0x6001_C124u64, (b1 & 0xFFFF_FFF0u32) | 3u32)
+        let c804: u32 = soc.reg_read32(0x6001_C804u64)
+        soc.reg_write32(0x6001_C804u64, (c804 & 0xFFFF_0FFFu32) | 0x0000_9000u32)
+        let c104: u32 = soc.reg_read32(0x6001_C104u64)
+        soc.reg_write32(0x6001_C104u64, (c104 & 0xFFFF_FE00u32) | 0x0000_01E2u32)
+    } else {
+        soc.reg_write32(0x6001_C044u64, (c044 & 0xFFC0_FFFFu32) | 0x003E_0000u32)
+        let a1: u32 = soc.reg_read32(0x6001_C044u64)
+        soc.reg_write32(0x6001_C044u64, (a1 & 0xFFFF_C0FFu32) | 0x0000_1800u32)
+        soc.reg_write32(0x6001_C124u64, (c124 & 0xFFFF_03FFu32) | 0x0000_6000u32)
+        let b1: u32 = soc.reg_read32(0x6001_C124u64)
+        soc.reg_write32(0x6001_C124u64, (b1 & 0xFFFF_FFF0u32) | 4u32)
+        let c804: u32 = soc.reg_read32(0x6001_C804u64)
+        soc.reg_write32(0x6001_C804u64, (c804 & 0xFFFF_0FFFu32) | 0x0000_6000u32)
+        let c104: u32 = soc.reg_read32(0x6001_C104u64)
+        soc.reg_write32(0x6001_C104u64, (c104 & 0xFFFF_FE00u32) | 0x0000_01C8u32)
+    }
+    let sys: u32 = soc.reg_read32(0x6002_6010u64)
+    soc.reg_write32(0x6002_6010u64, sys | 0x0002_0000u32)
+    s3_phy_rx_agc_reg_opt()
+    soc.reg_fence()
+}
+
+@derive(Copy)
+priv struct RxOptMockState {
+    regs: [u32; 9],
+}
+
+priv fn rx_opt_idx(addr: u64) -> u64 {
+    if addr == 0x6001_C1B0u64 { 0u64 }
+    else if addr == 0x6001_C068u64 { 1u64 }
+    else if addr == 0x6001_C05Cu64 { 2u64 }
+    else if addr == 0x6001_C134u64 { 3u64 }
+    else if addr == 0x6001_C044u64 { 4u64 }
+    else if addr == 0x6001_C124u64 { 5u64 }
+    else if addr == 0x6001_C804u64 { 6u64 }
+    else if addr == 0x6001_C104u64 { 7u64 }
+    else if addr == 0x6002_6010u64 { 8u64 }
+    else { assert false; 0u64 }
+}
+
+priv service RxOptMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+}
+
+priv layer RxOptMockMmio: soc.Mmio, RxOptMock {
+    let state: std.sync.Shared<std.sync.Mutex<RxOptMockState>> =
+        std.sync.Shared.new_mutex<RxOptMockState>(RxOptMockState { regs: [0u32; 9] })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RxOptMockState, u32>(state, |mut s: RxOptMockState| -> u32 {
+            s.regs[rx_opt_idx(addr)]
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RxOptMockState, ()>(state, |mut s: RxOptMockState| {
+            s.regs[rx_opt_idx(addr)] = value
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RxOptMockState, ()>(state, |mut s: RxOptMockState| {
+            s.regs = [0u32; 9]
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<RxOptMockState, ()>(state, |mut s: RxOptMockState| {
+            s.regs[rx_opt_idx(addr)] = v
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RxOptMockState, u32>(state, |mut s: RxOptMockState| -> u32 {
+            s.regs[rx_opt_idx(addr)]
+        })
+    }
+}
+
+test "S3 PHY rx_agc_reg_opt and rx_11b_opt register sequences" {
+    provide { RxOptMockMmio } {
+        RxOptMock.reset()
+        s3_phy_rx_agc_reg_opt()
+        assert RxOptMock.get(0x6001_C1B0u64) == 0x0400_0000u32
+        assert RxOptMock.get(0x6001_C068u64) == 0x0000_0404u32
+        assert RxOptMock.get(0x6001_C05Cu64) == 0x0000_4E20u32
+        assert RxOptMock.get(0x6001_C134u64) == 0x0500_0A60u32
+        RxOptMock.reset()
+        RxOptMock.set(0x6001_C1B0u64, 0xFFFF_FFFFu32)
+        RxOptMock.set(0x6001_C05Cu64, 0xFFFF_FFFFu32)
+        RxOptMock.set(0x6001_C134u64, 0xFFFF_FFFFu32)
+        s3_phy_rx_agc_reg_opt()
+        assert RxOptMock.get(0x6001_C1B0u64) == 0xF41F_FFFFu32
+        assert RxOptMock.get(0x6001_C05Cu64) == 0xFFF8_4E20u32
+        assert RxOptMock.get(0x6001_C134u64) == 0xFDFF_FA60u32
+        RxOptMock.reset()
+        s3_phy_rx_11b_opt(true)
+        assert RxOptMock.get(0x6001_C044u64) == 0x003F_2100u32
+        assert RxOptMock.get(0x6001_C124u64) == 0x0000_8403u32
+        assert RxOptMock.get(0x6001_C804u64) == 0x0000_9000u32
+        assert RxOptMock.get(0x6001_C104u64) == 0x0000_01E2u32
+        assert RxOptMock.get(0x6002_6010u64) == 0x0002_0000u32
+        assert RxOptMock.get(0x6001_C068u64) == 0x0000_0404u32
+        RxOptMock.reset()
+        s3_phy_rx_11b_opt(false)
+        assert RxOptMock.get(0x6001_C044u64) == 0x003E_1800u32
+        assert RxOptMock.get(0x6001_C124u64) == 0x0000_6004u32
+        assert RxOptMock.get(0x6001_C804u64) == 0x0000_6000u32
+        assert RxOptMock.get(0x6001_C104u64) == 0x0000_01C8u32
+        assert RxOptMock.get(0x6002_6010u64) == 0x0002_0000u32
+        assert RxOptMock.get(0x6001_C068u64) == 0x0000_0404u32
+        RxOptMock.reset()
+        RxOptMock.set(0x6001_C044u64, 0xFFFF_FFFFu32)
+        RxOptMock.set(0x6001_C124u64, 0xFFFF_FFFFu32)
+        RxOptMock.set(0x6001_C804u64, 0xFFFF_FFFFu32)
+        RxOptMock.set(0x6001_C104u64, 0xFFFF_FFFFu32)
+        s3_phy_rx_11b_opt(true)
+        assert RxOptMock.get(0x6001_C044u64) == 0xFFFF_E1FFu32
+        assert RxOptMock.get(0x6001_C124u64) == 0xFFFF_87F3u32
+        assert RxOptMock.get(0x6001_C804u64) == 0xFFFF_9FFFu32
+        assert RxOptMock.get(0x6001_C104u64) == 0xFFFF_FFE2u32
+        RxOptMock.reset()
+        RxOptMock.set(0x6001_C044u64, 0xFFFF_FFFFu32)
+        RxOptMock.set(0x6001_C124u64, 0xFFFF_FFFFu32)
+        RxOptMock.set(0x6001_C804u64, 0xFFFF_FFFFu32)
+        RxOptMock.set(0x6001_C104u64, 0xFFFF_FFFFu32)
+        s3_phy_rx_11b_opt(false)
+        assert RxOptMock.get(0x6001_C044u64) == 0xFFFE_D8FFu32
+        assert RxOptMock.get(0x6001_C124u64) == 0xFFFF_63F4u32
+        assert RxOptMock.get(0x6001_C804u64) == 0xFFFF_6FFFu32
+        assert RxOptMock.get(0x6001_C104u64) == 0xFFFF_FFC8u32
+    }
+}
