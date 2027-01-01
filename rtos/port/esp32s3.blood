@@ -9,5 +9,5 @@ namespace purebloodedrtos
 /// ESP32-S3 is dual-core (PRO + APP CPU); core 1 starts through start_secondary.
 pub const PORT_DUAL_CORE: bool = true
 
-/// FreeRTOS StackType_t is 32 bits wide on Xtensa LX7.
-pub const PORT_STACK_WORD_BYTES: u32 = 4u32
+// StackType_t width is a runtime target fact in `port/common.blood`
+// (`port_stack_word_bytes`: 4 on Xtensa/RV32, 8 on RV64).

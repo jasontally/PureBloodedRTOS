@@ -1,10 +1,11 @@
-// ESP32-C6 target facts for the shared RTOS port: single-core direct-switch
-// target. Tick delivery is a SYSTIMER target0 interrupt routed through PLIC
-// CPU line 2 by std.port.tick_timer_start; no cooperative polling is used.
+// Single-core direct-switch target facts shared by ESP32-C6 (PortMode 1) and
+// QEMU virt RV64 (PortMode 2). Tick delivery: ESP32-C6 uses a SYSTIMER target0
+// interrupt routed through PLIC CPU line 2; QEMU virt uses the CLINT machine
+// timer (std.port.tick_timer_start); both preempt at ISR exit, no polling.
 namespace purebloodedrtos
 
-/// True on Xtensa syscall-switch targets (ESP32-S3 dual core); false on
-/// direct-switch targets (ESP32-C6 single core).
+/// True on Xtensa syscall-switch targets (ESP32-S3 dual core, PortMode 0);
+/// false on direct-switch targets (ESP32-C6 RV32 and QEMU virt RV64).
 pub fn port_dual_core() -> bool {
     std.target.special_read(.PortMode) == 0u32
 }

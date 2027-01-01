@@ -16,6 +16,7 @@ Workspace {
         "apps/blood-esp32-demo/blood",
         "apps/PureBloodedDeviceVerify",
         "apps/PureBloodedAdaptiveDemo",
+        "apps/QemuRiscv64Probe",
     ]
     toolchain: "0.0.29"
 }

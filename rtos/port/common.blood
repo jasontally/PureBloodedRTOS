@@ -63,15 +63,20 @@ priv fn ensure_context_slots(mut st: RtosState, id: u32) {
     }
 }
 
-// FreeRTOS stack depths are in StackType_t words (PORT_STACK_WORD_BYTES per
-// target); std.port.context_create takes stack bytes, enforces a 1024-byte
-// minimum, and rounds the size up to 16-byte alignment internally. The ceiling
-// below is a defensive clamp for internal config callers; public `spawn`
+// FreeRTOS stack depths are in StackType_t words (8 bytes on 64-bit RV64,
+// 4 bytes on Xtensa/RV32; std.target PortMode 2 = RV64). std.port.context_create
+// takes stack bytes and rounds the size up to 16-byte alignment internally. The
+// ceiling below is a defensive clamp for internal config callers; public `spawn`
 // rejects a depth whose byte size exceeds it before creating a kernel task.
 priv const MAX_STACK_BYTES: u32 = 0xFFFF_FFF0u32
 
+/// StackType_t width in bytes: 8 on RV64 (`PortMode == 2`), 4 on Xtensa/RV32.
+pub fn port_stack_word_bytes() -> u32 {
+    if std.target.special_read(.PortMode) == 2u32 { 8u32 } else { 4u32 }
+}
+
 priv fn stack_bytes(requested: u32) -> u32 {
-    let bytes = requested.to_u64() * PORT_STACK_WORD_BYTES.to_u64()
+    let bytes = requested.to_u64() * port_stack_word_bytes().to_u64()
     if bytes < 1024u64 {
         1024u32
     } else if bytes > MAX_STACK_BYTES.to_u64() {
@@ -218,7 +223,7 @@ pub fn refresh_stack_high_water() {
                                 .None => 0u32,
                             }
                             st.kernel.task_set_stack_bounds((i + 1u64).to_u32(),
-                                base.to_u64(), (base + size).to_u64(), unused / 4u32)
+                                base, base + size.to_u64(), unused / port_stack_word_bytes())
                         },
                         .None => (),
                     }
@@ -733,7 +738,7 @@ pub fn start_secondary() -> bool {
 
 pub fn spawn(name: str, stack_depth: u32, priority: u32, param: u32,
         core_id: i32, entry: fn(u32) -> ()) -> u32 {
-    if stack_depth.to_u64() * PORT_STACK_WORD_BYTES.to_u64() > MAX_STACK_BYTES.to_u64() { return 0u32 }
+    if stack_depth.to_u64() * port_stack_word_bytes().to_u64() > MAX_STACK_BYTES.to_u64() { return 0u32 }
     let irq = std.port.interrupt_save()
     port_lock()
     let (id, next) = borrow_rtos(|mut st| -> (u32, Option<std.port.ContextId>) {
