@@ -19,9 +19,9 @@ contains:
 | `adaptivedemo.bin` | ESP32-C6 Touch-AMOLED-1.8 | Ichor Skimmer / Crimson Synth adaptive demo, silent by default |
 | `deviceverify.bin` | ESP32-C6 Touch-AMOLED-1.8 | DeviceVerify UART image |
 | `blooddemo-s3.bin` | ESP32-S3 Touch-LCD-1.85C V2 | Blood demo / Ichor Skimmer / Crimson Synth, silent by default |
-| `deviceverify-s3.bin` | ESP32-S3 Touch-LCD-1.85C V2 | DeviceVerify baseline: display, touch, mic, tone, UART; radios pending |
+| `deviceverify-s3.bin` | ESP32-S3 Touch-LCD-1.85C V2 | DeviceVerify baseline: display, touch, mic, MP3 tone, PSRAM, RTC, battery, ULP-RISC-V, UART; radios pending |
 
-ESP32-S3 DeviceVerify radio/mic/tone checks are still pending.
+ESP32-S3 DeviceVerify radio checks (Wi-Fi and BLE) are still pending; display, touch, microphone, MP3 tone, PSRAM, RTC, battery, and ULP-RISC-V checks are hardware-validated.
 
 ## Screenshots
 
@@ -48,8 +48,8 @@ ESP32-S3 Touch-LCD-1.85C V2 — device photo of the Ichor Skimmer demo:
 | `chips/esp32c6/` | `esp32c6` | ESP32-C6 live bindings: MMIO, console, GPIO/I2C/SPI/I2S/GDMA, SYSTIMER, CO5300 AMOLED, CST820 touch, AXP2101 PMIC, PHY/RF/BLE |
 | `bsp/` | `bsp`, `components/*`, `boards/*` | Generic board services, reusable device components, board packages (round 360×360 ESP32-S3 LCD, tall 368×448 ESP32-C6 AMOLED) |
 | `apps/blood-esp32-demo/` | `blooddemo`, `blooddemocore` | ESP32-S3 board/wiring entry and shared demo core (fit, scaling, touch/UI, silent volume 0): Crimson Eclipse, Crimson Synth, Ichor Skimmer |
-| `apps/PureBloodedDeviceVerify/` | `purebloodeddeviceverify` | Six-check hardware verification image for the board family |
-| `apps/PureBloodedDeviceVerifyS3/` | `purebloodeddeviceverifys3` | ESP32-S3 DeviceVerify baseline (display/touch/audio/UART; radios pending) |
+| `apps/PureBloodedDeviceVerify/` | `purebloodeddeviceverify` | Shared hardware verification UI, checks, and UART parser for DeviceVerify images |
+| `apps/PureBloodedDeviceVerifyS3/` | `purebloodeddeviceverifys3` | ESP32-S3 DeviceVerify baseline (display/touch/audio/PSRAM/RTC/battery/ULP-RISC-V/UART; radios pending) |
 | `apps/PureBloodedAdaptiveDemo/` | `purebloodedadaptivedemo` | ESP32-C6 board/wiring entry for the shared adaptive demo over 368×448 |
 
 Component READMEs live beside their packages.

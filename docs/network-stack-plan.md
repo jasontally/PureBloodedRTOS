@@ -214,9 +214,16 @@ receive offload, and any vendor-specific frame aggregation.
 - No device `std.sys.Random` provider exists yet (needed for TLS and protocol
   randomization); milestone 2 owns the device layer and C6 TRNG binding.
 - C6 Wi-Fi MAC receive ring, TX slot 0, and pure-Blood PHY channel switch are
-  ported; DeviceVerify scan and open-system auth/association are hardware-proven
-  over air. WPA2-PSK/CCMP, DHCP/netif integration, and `net.wifi` remain open.
-- BLE MAC event path with full PHY bring-up
-  and over-air advertising is verified. IPv4/UDP loopback core exists; IPv6,
-  ICMPv6/NDP, TCP/netif/`std.sys.Net`, 6LoWPAN, Thread, and the C6 IEEE
-  802.15.4 radio/MAC driver have no implementation yet.
+  ported; DeviceVerify scan, open-system auth/association, WPA2-PSK/CCMP, and
+  WPA3-SAE/PMF connect are hardware-validated over air with the S3 SoftAP as
+  peer. C6 raw TX works on CCK rates only; forced OFDM TX sets the MAC rate and
+  reports TX_DONE on both stock ESP-IDF and Blood but emits no on-air frame
+  (blocked on a second C6 board or known-good OFDM capture, see
+  `apps/PureBloodedDeviceVerify/docs/reviews/c6-ofdm-reference-investigation.txt`).
+  C6 DHCP/netif integration and the `net.wifi` service remain open.
+- BLE MAC event path with full PHY bring-up, over-air advertising, and
+  LE Secure Connections pairing plus GATT read/write/status are verified on
+  C6. S3 Wi-Fi and BLE drivers have no implementation yet. IPv4/UDP loopback
+  core exists; full IPv6/ICMPv6/NDP, TCP, device `std.sys.Net`/`std.sys.Poll`/
+  `std.sys.Random` providers, Thread MLE peer validation (blocked on a second
+  802.15.4 peer), and the S3 radio backends remain open.
