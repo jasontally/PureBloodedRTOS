@@ -77,6 +77,16 @@ pub fn s3_rom_pbus_xpd_rx_off(max_polls: u64) -> bool needs { soc.Mmio } {
     s3_rom_pbus_force_test(1u8, 2u8, 0u16, max_polls)
 }
 
+/// `rom_pbus_xpd_rx_on(value)`: force_test(4,1,0), (5,1,0), (0,1,0x184),
+/// (1,1,0x189), (1,2,value).
+pub fn s3_rom_pbus_xpd_rx_on(value: u16, max_polls: u64) -> bool needs { soc.Mmio } {
+    if !s3_rom_pbus_force_test(4u8, 1u8, 0u16, max_polls) { return false }
+    if !s3_rom_pbus_force_test(5u8, 1u8, 0u16, max_polls) { return false }
+    if !s3_rom_pbus_force_test(0u8, 1u8, 0x0184u16, max_polls) { return false }
+    if !s3_rom_pbus_force_test(1u8, 1u8, 0x0189u16, max_polls) { return false }
+    s3_rom_pbus_force_test(1u8, 2u8, value, max_polls)
+}
+
 /// `rom_pbus_xpd_tx_off`: force_test(4,1,0), (5,1,0), (1,1,0), (1,2,0), (0,1,0).
 pub fn s3_rom_pbus_xpd_tx_off(max_polls: u64) -> bool needs { soc.Mmio } {
     if !s3_rom_pbus_force_test(4u8, 1u8, 0u16, max_polls) { return false }
@@ -196,6 +206,12 @@ test "S3 ROM pbus force_test, force_mode, debug/work, xpd off, set_dco" {
         RomPbusMock.reset()
         assert s3_rom_pbus_xpd_rx_off(4u64)
         assert RomPbusMock.get_addr(0x6000_6104u64) == 0x10004u32
+        RomPbusMock.reset()
+        assert s3_rom_pbus_xpd_rx_on(0x1234u16, 4u64)
+        assert RomPbusMock.get_addr(0x6000_6104u64) == 0x0001_8D04u32
+        RomPbusMock.reset()
+        RomPbusMock.set_addr(0x6000_6110u64, 0x8000_0000u32)
+        assert !s3_rom_pbus_xpd_rx_on(0x1234u16, 3u64)
         RomPbusMock.reset()
         assert s3_rom_pbus_xpd_tx_off(4u64)
         assert RomPbusMock.get_addr(0x6000_6104u64) == 0x8000u32
