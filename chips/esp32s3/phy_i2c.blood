@@ -187,6 +187,21 @@ pub fn s3_phy_i2c_init2_block67(f: S3PhyI2cInit2Fields, max_polls: u64) -> bool 
     s3_phy_i2c_write_reg(b, 56u32, 255u32, max_polls)
 }
 
+/// `bias_reg_set(enable)` from libphy phy_i2c.o: two block 0x6A writes.
+/// enable=false -> reg0=119, reg1=119; enable=true -> reg0=252 and
+/// reg1=127 when phy_param[0x20D]==1 else 124.
+pub fn s3_phy_i2c_bias_reg_set(enable: bool, p20d_is_one: bool, max_polls: u64) -> bool needs { soc.Mmio } {
+    let b: u32 = 0x6Au32
+    if enable {
+        if !s3_phy_i2c_write_reg(b, 0u32, 252u32, max_polls) { return false }
+        let v1: u32 = if p20d_is_one { 127u32 } else { 124u32 }
+        return s3_phy_i2c_write_reg(b, 1u32, v1, max_polls)
+    } else {
+        if !s3_phy_i2c_write_reg(b, 0u32, 119u32, max_polls) { return false }
+        return s3_phy_i2c_write_reg(b, 1u32, 119u32, max_polls)
+    }
+}
+
 /// `phy_i2c_init2` writes block 0x67 reg 28 from phy_param[0x16D], so it is a
 /// documented analog config register. Probe read -> write inverted bit0 ->
 /// read -> restore original -> read. Once the first write is attempted, the
@@ -308,7 +323,7 @@ priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
     }
 }
 
-test "PHY I2C init2 block 0x67 write order and early exit in fake MMIO" {
+test "PHY I2C init2 and bias write order in fake MMIO" {
     provide { PhyI2cMockMmio } {
         PhyI2cMock.reset()
         let f = S3PhyI2cInit2Fields {
@@ -337,6 +352,27 @@ test "PHY I2C init2 block 0x67 write order and early exit in fake MMIO" {
         PhyI2cMock.reset()
         PhyI2cMock.set_fail_at(2u32)
         assert !s3_phy_i2c_init2_block67(f, 4u64)
+        assert PhyI2cMock.write_count() == 2u32
+    }
+
+    provide { PhyI2cMockMmio } {
+        PhyI2cMock.reset()
+        assert s3_phy_i2c_bias_reg_set(true, true, 4u64)
+        assert PhyI2cMock.write_count() == 2u32
+        assert PhyI2cMock.reg(0u32) == 252u32 && PhyI2cMock.reg(1u32) == 127u32
+        PhyI2cMock.reset()
+        assert s3_phy_i2c_bias_reg_set(true, false, 4u64)
+        assert PhyI2cMock.reg(0u32) == 252u32 && PhyI2cMock.reg(1u32) == 124u32
+        PhyI2cMock.reset()
+        assert s3_phy_i2c_bias_reg_set(false, true, 4u64)
+        assert PhyI2cMock.reg(0u32) == 119u32 && PhyI2cMock.reg(1u32) == 119u32
+        PhyI2cMock.reset()
+        PhyI2cMock.set_fail_at(1u32)
+        assert !s3_phy_i2c_bias_reg_set(true, true, 4u64)
+        assert PhyI2cMock.write_count() == 1u32
+        PhyI2cMock.reset()
+        PhyI2cMock.set_fail_at(2u32)
+        assert !s3_phy_i2c_bias_reg_set(true, true, 4u64)
         assert PhyI2cMock.write_count() == 2u32
     }
 }
