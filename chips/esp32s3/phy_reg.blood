@@ -1,9 +1,9 @@
 /// ESP32-S3 PHY register helpers from libphy `phy_reg.o`: `ram_bb_reg_init`,
 /// `rom_phy_bbpll_cal`, wifi AGC disable/enable/sat-gain, `phy_close_pa`,
 /// `phy_fft_scale_force`, `phy_rx_sense_set`, `tx_state_set`, `rom_bt_filter_reg`,
-/// `ram_wifi_tx_dig_gain_reg`, `rom_bt_tx_dig_gain`, and
-/// `rom_set_tx_dig_gain`. The wider register/calibration init chain remains to
-/// be ported.
+/// `ram_wifi_tx_dig_gain_reg`, `rom_bt_tx_dig_gain`, `rom_set_tx_dig_gain`,
+/// `rom_phy_ant_init`, `rom_phy_dig_reg_backup`, and `rom_agc_reg_init`. The
+/// wider register/calibration init chain remains to be ported.
 namespace esp32s3
 
 pub const S3_PHY_BB_REG_CC48: u64 = 0x6001_CC48u64
@@ -183,6 +183,64 @@ pub fn s3_phy_rom_set_tx_dig_gain(enable: bool, gain: u8) needs { soc.Mmio } {
     soc.reg_fence()
 }
 
+/// `rom_phy_ant_init`: AND 0x6001C11C with 0xFFFFE800, set 0x6001C030 to
+/// (old & 0xFFFC07FF) | 0x1A000, set 0x6001C120 to
+/// (old & 0x00FF00FF) | 0x1E001E00.
+pub fn s3_phy_rom_phy_ant_init() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6001_C11Cu64)
+    soc.reg_write32(0x6001_C11Cu64, a & 0xFFFF_E800u32)
+    let b: u32 = soc.reg_read32(0x6001_C030u64)
+    soc.reg_write32(0x6001_C030u64, (b & 0xFFFC_07FFu32) | 0x0001_A000u32)
+    let c: u32 = soc.reg_read32(0x6001_C120u64)
+    soc.reg_write32(0x6001_C120u64, (c & 0x00FF_00FFu32) | 0x1E00_1E00u32)
+    soc.reg_fence()
+}
+
+/// `rom_phy_dig_reg_backup(enable, regs)`: when enable is true reads 21 PHY
+/// registers into regs; when false writes regs back. Returns false if regs has
+/// fewer than 21 entries. Returns true on success (libphy returns 21).
+pub fn s3_phy_rom_phy_dig_reg_backup(enable: bool, mut regs: [u32]) -> bool needs { soc.Mmio } {
+    if regs.len() < 21u64 { return false }
+    let addrs: [u64; 21] = [
+        0x6001_CD0Cu64, 0x6001_CC0Cu64, 0x6001_CD08u64, 0x6001_CD04u64,
+        0x6001_C074u64, 0x6001_C11Cu64, 0x6000_60B0u64, 0x6000_60B4u64,
+        0x6000_60B8u64, 0x6000_60BCu64, 0x6001_C860u64, 0x6001_C87Cu64,
+        0x6001_C02Cu64, 0x6001_C018u64, 0x6001_C01Cu64, 0x6001_C010u64,
+        0x6001_C014u64, 0x6001_C044u64, 0x6001_C108u64, 0x6001_C0CCu64,
+        0x6001_C124u64,
+    ]
+    let i: u64 = 0u64
+    while i < 21u64 {
+        if enable {
+            regs[i] = soc.reg_read32(addrs[i])
+        } else {
+            soc.reg_write32(addrs[i], regs[i])
+        }
+        i += 1u64
+    }
+    soc.reg_fence()
+    true
+}
+
+/// `rom_agc_reg_init(agc_gain, agc_avg)`: programs AGC gain fields in
+/// 0x6001C13C, 0x6001C094, 0x6001C0A4, 0x6001C02C (and clears its bit23), and
+/// 0x6001C05C with the libphy masks and constants.
+pub fn s3_phy_rom_agc_reg_init(agc_gain: u8, agc_avg: u8) needs { soc.Mmio } {
+    let g: u32 = agc_gain.to_u32()
+    let g3: u32 = (g.wrapping_sub(3u32)) & 0x7Fu32
+    let a: u32 = soc.reg_read32(0x6001_C13Cu64)
+    soc.reg_write32(0x6001_C13Cu64, (a & 0xFE03_FFFFu32) | (g3 << 18u32))
+    let b: u32 = soc.reg_read32(0x6001_C094u64)
+    soc.reg_write32(0x6001_C094u64, (b & 0xFFFF_FE03u32) | (g3 << 2u32))
+    soc.reg_write32(0x6001_C0A4u64, (agc_avg.to_u32() << 15u32) | 0x0000_2346u32)
+    let c: u32 = soc.reg_read32(0x6001_C02Cu64)
+    let c2: u32 = (c & 0x007F_80FFu32) | 0x3280_0000u32 | ((g << 8u32) & 0xCD00_7F00u32)
+    soc.reg_write32(0x6001_C02Cu64, c2 & 0xFF7F_FFFFu32)
+    let d: u32 = soc.reg_read32(0x6001_C05Cu64)
+    soc.reg_write32(0x6001_C05Cu64, (d & 0xFFF8_0000u32) | 0x0000_0BB8u32)
+    soc.reg_fence()
+}
+
 /// `tx_state_set(value)`: update 0x600060B0/B4/B8/BC state fields from the
 /// low bits of value per the libphy masks and reset bits6:7 of 0x600060BC.
 pub fn s3_phy_tx_state_set(value: u8) needs { soc.Mmio } {
@@ -199,7 +257,7 @@ pub fn s3_phy_tx_state_set(value: u8) needs { soc.Mmio } {
 }
 
 priv struct PhyRegMockState {
-    regs: [u32; 31],
+    regs: [u32; 49],
 }
 
 priv fn phy_reg_mock_idx(addr: u64) -> u64 {
@@ -235,6 +293,24 @@ priv fn phy_reg_mock_idx(addr: u64) -> u64 {
         0x6000_6020u64 => 28u64,
         0x6000_6000u64 => 29u64,
         0x6000_6088u64 => 30u64,
+        0x6001_C11Cu64 => 31u64,
+        0x6001_C030u64 => 32u64,
+        0x6001_C120u64 => 33u64,
+        0x6001_C13Cu64 => 34u64,
+        0x6001_C094u64 => 35u64,
+        0x6001_C0A4u64 => 36u64,
+        0x6001_C02Cu64 => 37u64,
+        0x6001_C05Cu64 => 38u64,
+        0x6001_CD0Cu64 => 39u64,
+        0x6001_CC0Cu64 => 40u64,
+        0x6001_CD08u64 => 41u64,
+        0x6001_CD04u64 => 42u64,
+        0x6001_C074u64 => 43u64,
+        0x6001_C860u64 => 44u64,
+        0x6001_C87Cu64 => 45u64,
+        0x6001_C018u64 => 46u64,
+        0x6001_C0CCu64 => 47u64,
+        0x6001_C124u64 => 48u64,
         _ => { assert false; 0u64 },
     }
 }
@@ -247,7 +323,7 @@ priv service PhyRegMock {
 
 priv layer PhyRegMockMmio: soc.Mmio, PhyRegMock {
     let state: std.sync.Shared<std.sync.Mutex<PhyRegMockState>> =
-        std.sync.Shared.new_mutex<PhyRegMockState>(PhyRegMockState { regs: [0u32; 31] })
+        std.sync.Shared.new_mutex<PhyRegMockState>(PhyRegMockState { regs: [0u32; 49] })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PhyRegMockState, u32>(state, |mut s: PhyRegMockState| -> u32 {
             s.regs[phy_reg_mock_idx(addr)]
@@ -261,7 +337,7 @@ priv layer PhyRegMockMmio: soc.Mmio, PhyRegMock {
     fn fence() {}
     fn reset() {
         std.sync.Shared.with_mutex<PhyRegMockState, ()>(state, |mut s: PhyRegMockState| {
-            s.regs = [0u32; 31]
+            s.regs = [0u32; 49]
         })
     }
     fn set(addr: u64, v: u32) {
@@ -389,5 +465,59 @@ test "S3 PHY agc sat gain, bt filter, tx dig gain, set tx dig gain" {
         s3_phy_rom_set_tx_dig_gain(false, 0x3Au8)
         assert PhyRegMock.get(0x6000_6000u64) == 0x0400_0000u32
         assert PhyRegMock.get(0x6000_6088u64) == 0xFFFF_00FFu32
+    }
+}
+
+test "S3 PHY rom_phy_ant_init, dig_reg_backup, agc_reg_init" {
+    provide { PhyRegMockMmio } {
+        PhyRegMock.reset()
+        PhyRegMock.set(0x6001_C11Cu64, 0xFFFF_FFFFu32)
+        PhyRegMock.set(0x6001_C030u64, 0xFFFF_FFFFu32)
+        PhyRegMock.set(0x6001_C120u64, 0xFFFF_FFFFu32)
+        s3_phy_rom_phy_ant_init()
+        assert PhyRegMock.get(0x6001_C11Cu64) == 0xFFFF_E800u32
+        assert PhyRegMock.get(0x6001_C030u64) == 0xFFFD_A7FFu32
+        assert PhyRegMock.get(0x6001_C120u64) == 0x1EFF_1EFFu32
+        PhyRegMock.reset()
+        let save: [u32; 21] = [0u32; 21]
+        let addrs: [u64; 21] = [
+            0x6001_CD0Cu64, 0x6001_CC0Cu64, 0x6001_CD08u64, 0x6001_CD04u64,
+            0x6001_C074u64, 0x6001_C11Cu64, 0x6000_60B0u64, 0x6000_60B4u64,
+            0x6000_60B8u64, 0x6000_60BCu64, 0x6001_C860u64, 0x6001_C87Cu64,
+            0x6001_C02Cu64, 0x6001_C018u64, 0x6001_C01Cu64, 0x6001_C010u64,
+            0x6001_C014u64, 0x6001_C044u64, 0x6001_C108u64, 0x6001_C0CCu64,
+            0x6001_C124u64,
+        ]
+        let i: u64 = 0u64
+        while i < 21u64 {
+            PhyRegMock.set(addrs[i], (i.to_u32() + 1u32) * 3u32)
+            i += 1u64
+        }
+        assert s3_phy_rom_phy_dig_reg_backup(true, mut save[0..21u64])
+        let j: u64 = 0u64
+        while j < 21u64 {
+            assert save[j] == (j.to_u32() + 1u32) * 3u32
+            j += 1u64
+        }
+        PhyRegMock.reset()
+        assert s3_phy_rom_phy_dig_reg_backup(false, mut save[0..21u64])
+        let k: u64 = 0u64
+        while k < 21u64 {
+            assert PhyRegMock.get(addrs[k]) == (k.to_u32() + 1u32) * 3u32
+            k += 1u64
+        }
+        let short: [u32; 20] = [0u32; 20]
+        assert !s3_phy_rom_phy_dig_reg_backup(true, mut short[0..20u64])
+        PhyRegMock.reset()
+        PhyRegMock.set(0x6001_C13Cu64, 0xFFFF_FFFFu32)
+        PhyRegMock.set(0x6001_C094u64, 0xFFFF_FFFFu32)
+        PhyRegMock.set(0x6001_C02Cu64, 0xFFFF_FFFFu32)
+        PhyRegMock.set(0x6001_C05Cu64, 0xFFFF_FFFFu32)
+        s3_phy_rom_agc_reg_init(5u8, 7u8)
+        assert PhyRegMock.get(0x6001_C13Cu64) == 0xFE0B_FFFFu32
+        assert PhyRegMock.get(0x6001_C094u64) == 0xFFFF_FE0Bu32
+        assert PhyRegMock.get(0x6001_C0A4u64) == 0x0003_A346u32
+        assert PhyRegMock.get(0x6001_C02Cu64) == 0x327F_85FFu32
+        assert PhyRegMock.get(0x6001_C05Cu64) == 0xFFF8_0BB8u32
     }
 }
