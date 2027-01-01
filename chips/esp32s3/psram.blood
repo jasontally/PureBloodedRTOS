@@ -72,8 +72,10 @@ pub fn psram_has_mapping() -> bool needs { soc.Mmio } {
     pages > 0u64
 }
 
-/// Hardware presence probe: writes/reads a test word through an existing PSRAM
-/// mapping if one exists (safe after psram_init). Returns false when unmapped.
+/// Hardware presence probe: writes/reads one test word at `base` through an
+/// existing PSRAM mapping if one exists (safe after psram_init). Returns false
+/// when unmapped. A true result proves only the first page is reachable, not
+/// the full PSRAM capacity.
 @section(".iram1.text")
 pub fn psram_probe_mapped(base: u64) -> bool needs { soc.Mmio } {
     let Some(first) = psram_vaddr_index(base) else { return false }

@@ -13,7 +13,8 @@ Validated on hardware:
 === DEVICE VERIFY ===
 board=s3 devices=31 touch_id=181 button=1 imu=0 amp_off=1 i2s48=1 screen=360x360
 rtc=1 year=2027 month=1 day=1 hour=12 min=34 sec=56
-battery mv=8316
+psram=1 pages=128
+battery mv=8313
 mp3=1
 silent=1
 H -> ack help cmd=touch|tap|status|rtc|battery|input|help backend=s3-partial
@@ -45,6 +46,11 @@ rather than a percentage).
 
 UART (USB-Serial-JTAG, 115200 8N1): `H` help, `S` status, `K` RTC self-test,
 `A` battery ADC, `G` live BOOT button + raw CST816 touch sample, `T <x> <y> <down>`, `P <x> <y>` simulated tap.
+
+PSRAM check: initializes and maps the 8 MiB octal PSRAM at 0x3D000000 and
+probes the mapped window; boot logs `psram=1 pages=128` only on success
+(`pages` is the mapped 128 x 64 KiB pages; failure logs `psram=0` and no
+pages). The probe proves the first page is reachable, not full capacity.
 
 Board scan also logs the CST816 chip ID (`touch_id=181` = 0xB5) and BOOT
 button GPIO0 idle level (`button=1`, released high; 0 pressed; `err` on GPIO failure).

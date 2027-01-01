@@ -501,6 +501,13 @@ priv fn verify_task(_arg: u32) {
         let st = purebloodeddeviceverify.initial()
         let drawn_boot = safe_draw(l, st)
         if !drawn_boot { put("draw failed\r\n") }
+        let psram_ok: bool = esp32s3.psram_init_and_map(esp32s3.PSRAM_VADDR_BASE, esp32s3.PSRAM_DEFAULT_PAGES) &&
+            esp32s3.psram_probe_mapped(esp32s3.PSRAM_VADDR_BASE)
+        if psram_ok {
+            put("psram=1 pages="); put_u64(esp32s3.PSRAM_DEFAULT_PAGES); put("\r\n")
+        } else {
+            put("psram=0\r\n")
+        }
         let batt_mv = waveshare_esp32s3_touch_lcd_1_85c.battery_read_mv()
         put("battery mv="); put_u64(batt_mv.to_u64()); put("\r\n")
         let mp3_ok: bool = match audio.summarize_mp3(purebloodeddeviceverify.SWEEP_MP3[0..purebloodeddeviceverify.SWEEP_MP3_LEN]) {
