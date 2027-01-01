@@ -1,0 +1,209 @@
+/// ESP32-S3 ROM PBUS helpers ported from the ROM ELF: `rom_pbus_force_test`,
+/// `rom_pbus_force_mode`, `rom_pbus_debugmode`, `rom_pbus_workmode`,
+/// `rom_pbus_xpd_rx_off`, `rom_pbus_xpd_tx_off`, and `rom_pbus_set_dco`.
+namespace esp32s3
+
+/// `rom_pbus_force_test(idx, field, value, max_polls)`: writes the PBUS test
+/// word to 0x60006104, waits until 0x60006110 bit31 clears (bounded by
+/// max_polls), then clears bit1 of 0x60006104. Returns false on poll timeout.
+pub fn s3_rom_pbus_force_test(idx: u8, field: u8, value: u16, max_polls: u64) -> bool needs { soc.Mmio } {
+    let w: u32 = ((value.to_u32() << 6u32) | (idx.to_u32() << 2u32) |
+        (field.to_u32() << 15u32)) & 0x0001_FFFCu32
+    let old: u32 = soc.reg_read32(0x6000_6104u64)
+    soc.reg_write32(0x6000_6104u64, (old & 0xFFFE_0001u32) | 0x0000_0002u32 | w)
+    let polls: u64 = 0u64
+    let ok: bool = false
+    while polls < max_polls {
+        if (soc.reg_read32(0x6000_6110u64) & 0x8000_0000u32) == 0u32 {
+            ok = true
+            break
+        }
+        polls += 1u64
+    }
+    if !ok { return false }
+    let cur: u32 = soc.reg_read32(0x6000_6104u64)
+    soc.reg_write32(0x6000_6104u64, cur & 0xFFFF_FFFDu32)
+    soc.reg_fence()
+    true
+}
+
+/// `rom_pbus_force_mode(debug, delay)` from ROM 0x40035964: when debug is true
+/// and SYSCON 0x6002600C bit1 is clear, clears 0x6000610C bit27, then sets
+/// 0x60006104 bit0. When debug is false clears bit0, sets 0x6000610C bit27,
+/// and when SYSCON bit1 is set runs the 0x6001C02C top-level pulse with
+/// delay(1)/delay(2).
+pub fn s3_rom_pbus_force_mode(debug: bool, delay: fn(u32) -> ()) needs { soc.Mmio } {
+    if debug {
+        if (soc.reg_read32(S3_SYSCON_REG_0C) & 2u32) == 0u32 {
+            let a: u32 = soc.reg_read32(0x6000_610Cu64)
+            soc.reg_write32(0x6000_610Cu64, a & 0xF7FF_FFFFu32)
+        }
+        let b: u32 = soc.reg_read32(0x6000_6104u64)
+        soc.reg_write32(0x6000_6104u64, b | 1u32)
+        soc.reg_fence()
+        return
+    }
+    let c: u32 = soc.reg_read32(0x6000_6104u64)
+    soc.reg_write32(0x6000_6104u64, c & 0xFFFF_FFFEu32)
+    let d: u32 = soc.reg_read32(0x6000_610Cu64)
+    soc.reg_write32(0x6000_610Cu64, d | 0x0800_0000u32)
+    if (soc.reg_read32(S3_SYSCON_REG_0C) & 2u32) != 0u32 {
+        delay(1u32)
+        let e: u32 = soc.reg_read32(S3_PHY_PBUS_TOP_REG)
+        soc.reg_write32(S3_PHY_PBUS_TOP_REG, (e & 0x00FF_FFFFu32) | 0x3200_0000u32)
+        let f: u32 = soc.reg_read32(S3_PHY_PBUS_TOP_REG)
+        soc.reg_write32(S3_PHY_PBUS_TOP_REG, f | 0x0080_0000u32)
+        delay(2u32)
+        let g: u32 = soc.reg_read32(S3_PHY_PBUS_TOP_REG)
+        soc.reg_write32(S3_PHY_PBUS_TOP_REG, g & 0xFF7F_FFFFu32)
+    }
+    soc.reg_fence()
+}
+
+/// `rom_pbus_debugmode`: force_mode(true).
+pub fn s3_rom_pbus_debugmode(delay: fn(u32) -> ()) needs { soc.Mmio } {
+    s3_rom_pbus_force_mode(true, delay)
+}
+
+/// `rom_pbus_workmode`: force_mode(false).
+pub fn s3_rom_pbus_workmode(delay: fn(u32) -> ()) needs { soc.Mmio } {
+    s3_rom_pbus_force_mode(false, delay)
+}
+
+/// `rom_pbus_xpd_rx_off`: force_test(0,1,0), (1,1,0), (1,2,0).
+pub fn s3_rom_pbus_xpd_rx_off(max_polls: u64) -> bool needs { soc.Mmio } {
+    if !s3_rom_pbus_force_test(0u8, 1u8, 0u16, max_polls) { return false }
+    if !s3_rom_pbus_force_test(1u8, 1u8, 0u16, max_polls) { return false }
+    s3_rom_pbus_force_test(1u8, 2u8, 0u16, max_polls)
+}
+
+/// `rom_pbus_xpd_tx_off`: force_test(4,1,0), (5,1,0), (1,1,0), (1,2,0), (0,1,0).
+pub fn s3_rom_pbus_xpd_tx_off(max_polls: u64) -> bool needs { soc.Mmio } {
+    if !s3_rom_pbus_force_test(4u8, 1u8, 0u16, max_polls) { return false }
+    if !s3_rom_pbus_force_test(5u8, 1u8, 0u16, max_polls) { return false }
+    if !s3_rom_pbus_force_test(1u8, 1u8, 0u16, max_polls) { return false }
+    if !s3_rom_pbus_force_test(1u8, 2u8, 0u16, max_polls) { return false }
+    s3_rom_pbus_force_test(0u8, 1u8, 0u16, max_polls)
+}
+
+/// `rom_pbus_set_dco(data)`: force_test(2,1,data[0]), (3,1,data[1]),
+/// (2,2,data[2]), (3,2,data[3]). Returns false if data has fewer than 4 u16s.
+pub fn s3_rom_pbus_set_dco(data: [u16], max_polls: u64) -> bool needs { soc.Mmio } {
+    if data.len() < 4u64 { return false }
+    if !s3_rom_pbus_force_test(2u8, 1u8, data[0u64], max_polls) { return false }
+    if !s3_rom_pbus_force_test(3u8, 1u8, data[1u64], max_polls) { return false }
+    if !s3_rom_pbus_force_test(2u8, 2u8, data[2u64], max_polls) { return false }
+    s3_rom_pbus_force_test(3u8, 2u8, data[3u64], max_polls)
+}
+
+@derive(Copy)
+priv struct RomPbusMockState {
+    r6104: u32,
+    r6110: u32,
+    r610c: u32,
+    r_sys: u32,
+    r_top: u32,
+}
+
+priv service RomPbusMock {
+    fn reset()
+    fn set_addr(addr: u64, v: u32)
+    fn get_addr(addr: u64) -> u32
+}
+
+priv fn rom_pbus_mock_idx(addr: u64) -> u64 {
+    match addr {
+        0x6000_6104u64 => 0u64,
+        0x6000_6110u64 => 1u64,
+        0x6000_610Cu64 => 2u64,
+        S3_SYSCON_REG_0C => 3u64,
+        S3_PHY_PBUS_TOP_REG => 4u64,
+        _ => { assert false; 0u64 },
+    }
+}
+
+priv layer RomPbusMockMmio: soc.Mmio, RomPbusMock {
+    let state: std.sync.Shared<std.sync.Mutex<RomPbusMockState>> =
+        std.sync.Shared.new_mutex<RomPbusMockState>(RomPbusMockState {
+            r6104: 0u32, r6110: 0u32, r610c: 0u32, r_sys: 0u32, r_top: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RomPbusMockState, u32>(state, |mut s: RomPbusMockState| -> u32 {
+            let i = rom_pbus_mock_idx(addr)
+            if i == 0u64 { s.r6104 } else if i == 1u64 { s.r6110 }
+            else if i == 2u64 { s.r610c } else if i == 3u64 { s.r_sys } else { s.r_top }
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RomPbusMockState, ()>(state, |mut s: RomPbusMockState| {
+            let i = rom_pbus_mock_idx(addr)
+            if i == 0u64 { s.r6104 = value } else if i == 1u64 { s.r6110 = value }
+            else if i == 2u64 { s.r610c = value } else if i == 3u64 { s.r_sys = value }
+            else { s.r_top = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RomPbusMockState, ()>(state, |mut s: RomPbusMockState| {
+            s.r6104 = 0u32; s.r6110 = 0u32; s.r610c = 0u32; s.r_sys = 0u32; s.r_top = 0u32
+        })
+    }
+    fn set_addr(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<RomPbusMockState, ()>(state, |mut s: RomPbusMockState| {
+            let i = rom_pbus_mock_idx(addr)
+            if i == 0u64 { s.r6104 = v } else if i == 1u64 { s.r6110 = v }
+            else if i == 2u64 { s.r610c = v } else if i == 3u64 { s.r_sys = v }
+            else { s.r_top = v }
+        })
+    }
+    fn get_addr(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RomPbusMockState, u32>(state, |mut s: RomPbusMockState| -> u32 {
+            let i = rom_pbus_mock_idx(addr)
+            if i == 0u64 { s.r6104 } else if i == 1u64 { s.r6110 }
+            else if i == 2u64 { s.r610c } else if i == 3u64 { s.r_sys } else { s.r_top }
+        })
+    }
+}
+
+priv fn rom_pbus_no_delay(_us: u32) {}
+
+test "S3 ROM pbus force_test, force_mode, debug/work, xpd off, set_dco" {
+    provide { RomPbusMockMmio } {
+        RomPbusMock.reset()
+        RomPbusMock.set_addr(0x6000_6104u64, 0xFFFF_FFFFu32)
+        assert s3_rom_pbus_force_test(4u8, 1u8, 0u16, 4u64)
+        assert RomPbusMock.get_addr(0x6000_6104u64) == 0xFFFE_8011u32
+        RomPbusMock.reset()
+        RomPbusMock.set_addr(0x6000_6110u64, 0x8000_0000u32)
+        assert !s3_rom_pbus_force_test(4u8, 1u8, 0u16, 3u64)
+        RomPbusMock.reset()
+        RomPbusMock.set_addr(0x6000_610Cu64, 0xFFFF_FFFFu32)
+        s3_rom_pbus_debugmode(rom_pbus_no_delay)
+        assert RomPbusMock.get_addr(0x6000_610Cu64) == 0xF7FF_FFFFu32
+        assert RomPbusMock.get_addr(0x6000_6104u64) == 1u32
+        RomPbusMock.reset()
+        RomPbusMock.set_addr(S3_SYSCON_REG_0C, 2u32)
+        RomPbusMock.set_addr(0x6000_610Cu64, 0xFFFF_FFFFu32)
+        s3_rom_pbus_debugmode(rom_pbus_no_delay)
+        assert RomPbusMock.get_addr(0x6000_610Cu64) == 0xFFFF_FFFFu32
+        RomPbusMock.reset()
+        RomPbusMock.set_addr(S3_SYSCON_REG_0C, 2u32)
+        RomPbusMock.set_addr(S3_PHY_PBUS_TOP_REG, 0xFF80_ABCDu32)
+        s3_rom_pbus_workmode(rom_pbus_no_delay)
+        assert RomPbusMock.get_addr(0x6000_6104u64) == 0u32
+        assert RomPbusMock.get_addr(0x6000_610Cu64) == 0x0800_0000u32
+        assert RomPbusMock.get_addr(S3_PHY_PBUS_TOP_REG) == 0x3200_ABCDu32
+        RomPbusMock.reset()
+        assert s3_rom_pbus_xpd_rx_off(4u64)
+        assert RomPbusMock.get_addr(0x6000_6104u64) == 0x10004u32
+        RomPbusMock.reset()
+        assert s3_rom_pbus_xpd_tx_off(4u64)
+        assert RomPbusMock.get_addr(0x6000_6104u64) == 0x8000u32
+        RomPbusMock.reset()
+        let d: [u16; 4] = [0x1111u16, 0x2222u16, 0x3333u16, 0x4444u16]
+        assert s3_rom_pbus_set_dco(d[0..4u64], 4u64)
+        assert RomPbusMock.get_addr(0x6000_6104u64) == 0x0001_110Cu32
+        let short: [u16; 3] = [0u16, 0u16, 0u16]
+        assert !s3_rom_pbus_set_dco(short[0..3u64], 4u64)
+    }
+}
