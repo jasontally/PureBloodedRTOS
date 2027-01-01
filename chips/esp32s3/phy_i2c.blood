@@ -86,6 +86,7 @@ pub fn s3_phy_i2c_read_reg(host_id: u32, reg_addr: u32, max_polls: u64) -> Optio
 
 /// `rom_i2c_writeReg_Mask` read-modify-write value (same formula as the ROM
 /// helper: width=(msb-lsb+1)&31, 5-bit shifts, result truncated to 8 bits).
+/// Ceiling: 8-bit fields only; width multiple of 32 yields an empty field.
 pub fn s3_phy_i2c_mask_value(old: u32, msb: u32, lsb: u32, value: u32) -> u32 {
     let width: u32 = msb.wrapping_sub(lsb).wrapping_add(1u32) & 31u32
     let field: u32 = ((1u32 << width).wrapping_sub(1u32)) << (lsb & 31u32)
@@ -114,6 +115,76 @@ pub fn s3_phy_i2c_data(p20d_is_one: bool) -> [u8; 20] {
         240u8, 2u8, 63u8, 168u8, 243u8, 148u8, 68u8, 38u8,
     ]
     d
+}
+
+
+/// Parameters read by the direct-write part of libphy `phy_i2c_init2`
+/// (phy_param[0x167..0x16E]).
+@derive(Copy, Eq, Show)
+pub struct S3PhyI2cInit2Fields {
+    pub p167: u8,
+    pub p168: u8,
+    pub p169: u8,
+    pub p16a: u8,
+    pub p16b: u8,
+    pub p16c: u8,
+    pub p16d: u8,
+    pub p16e: u8,
+}
+
+pub fn s3_phy_i2c_init2_fields_zero() -> S3PhyI2cInit2Fields {
+    S3PhyI2cInit2Fields {
+        p167: 0u8, p168: 0u8, p169: 0u8, p16a: 0u8,
+        p16b: 0u8, p16c: 0u8, p16d: 0u8, p16e: 0u8,
+    }
+}
+
+/// Value written to block 0x67 reg 29 by phy_i2c_init2:
+/// max((p16d - 10) as 16-bit wrapped, 5) matching the ROM's 16-bit
+/// subtract/unsigned-max/low-byte sequence.
+pub fn s3_phy_i2c_init2_reg29(p16d: u8) -> u8 {
+    let t: u32 = p16d.to_u32().wrapping_sub(10u32) & 0xFFFFu32
+    let m: u32 = if t > 5u32 { t } else { 5u32 }
+    (m & 0xFFu32).to_u8()
+}
+
+/// First, direct-write stage of libphy `phy_i2c_init2`: fixed block 0x67
+/// register values followed by calibration-byte writes from `f`, then the
+/// fixed 255 write to reg 56 (disassembly 0x21c, after the field writes).
+/// Returns false on the first failed write (libphy continues; Blood exits
+/// early). Ceiling: the trailing masked/0x62 writes of phy_i2c_init2 are not
+/// ported yet.
+pub fn s3_phy_i2c_init2_block67(f: S3PhyI2cInit2Fields, max_polls: u64) -> bool needs { soc.Mmio } {
+    let b: u32 = 0x67u32
+    if !s3_phy_i2c_write_reg(b, 36u32, 72u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 40u32, 72u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 37u32, 8u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 41u32, 8u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 44u32, 136u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 48u32, 136u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 45u32, 136u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 49u32, 136u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 52u32, 17u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 53u32, 17u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 54u32, 0u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 55u32, 0u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 4u32, f.p167.to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 5u32, f.p167.to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 12u32, f.p168.to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 13u32, f.p168.to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 6u32, f.p169.to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 7u32, f.p169.to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 14u32, f.p16a.to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 15u32, f.p16a.to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 20u32, f.p16b.to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 21u32, f.p16b.to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 28u32, f.p16d.to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 29u32, s3_phy_i2c_init2_reg29(f.p16d).to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 22u32, f.p16c.to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 23u32, f.p16c.to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 30u32, f.p16e.to_u32(), max_polls) { return false }
+    if !s3_phy_i2c_write_reg(b, 31u32, f.p16e.to_u32(), max_polls) { return false }
+    s3_phy_i2c_write_reg(b, 56u32, 255u32, max_polls)
 }
 
 /// `phy_i2c_init2` writes block 0x67 reg 28 from phy_param[0x16D], so it is a
@@ -165,4 +236,107 @@ test "S3 PHY I2C host selection and command words" {
     assert a[19u64] == 38u8
     let b = s3_phy_i2c_data(false)
     assert b[2u64] == 8u8 && b[3u64] == 164u8 && b[0u64] == 27u8
+    assert s3_phy_i2c_init2_reg29(0x20u8) == 0x16u8
+    assert s3_phy_i2c_init2_reg29(10u8) == 5u8
+    assert s3_phy_i2c_init2_reg29(12u8) == 5u8
+    assert s3_phy_i2c_init2_reg29(8u8) == 0xFEu8
+    let z = s3_phy_i2c_init2_fields_zero()
+    assert z.p167 == 0u8 && z.p16e == 0u8
+}
+
+priv struct PhyI2cMockState {
+    conf2: u32,
+    regs: [u32; 64],
+    write_count: u32,
+    fail_at: u32,
+}
+
+priv service PhyI2cMock {
+    fn reset()
+    fn set_fail_at(n: u32)
+    fn write_count() -> u32
+    fn reg(reg: u32) -> u32
+}
+
+priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
+    let state: std.sync.Shared<std.sync.Mutex<PhyI2cMockState>> =
+        std.sync.Shared.new_mutex<PhyI2cMockState>(PhyI2cMockState { conf2: 0u32, regs: [0u32; 64], write_count: 0u32, fail_at: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 {
+            if addr == S3_PHY_I2C_CONF2_REG { return s.conf2 }
+            if addr == S3_PHY_I2C_BASE || addr == S3_PHY_I2C_BASE + 4u64 {
+                if s.fail_at != 0u32 && s.write_count >= s.fail_at { return S3_PHY_I2C_BUSY_BIT }
+                return 0u32
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PhyI2cMockState, ()>(state, |mut s: PhyI2cMockState| {
+            if addr == S3_PHY_I2C_CONF2_REG {
+                s.conf2 = value
+            } else if addr == S3_PHY_I2C_BASE || addr == S3_PHY_I2C_BASE + 4u64 {
+                s.write_count += 1u32
+                if (value & 0x0500_0000u32) == 0x0500_0000u32 {
+                    let reg: u32 = (value >> 8u32) & 0xFFu32
+                    let data: u32 = (value >> 16u32) & 0xFFu32
+                    if reg < 64u32 { s.regs[reg.to_u64()] = data }
+                }
+            }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PhyI2cMockState, ()>(state, |mut s: PhyI2cMockState| {
+            s.conf2 = 0u32
+            s.regs = [0u32; 64]
+            s.write_count = 0u32
+            s.fail_at = 0u32
+        })
+    }
+    fn set_fail_at(n: u32) {
+        std.sync.Shared.with_mutex<PhyI2cMockState, ()>(state, |mut s: PhyI2cMockState| { s.fail_at = n })
+    }
+    fn write_count() -> u32 {
+        std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 { s.write_count })
+    }
+    fn reg(reg: u32) -> u32 {
+        std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 {
+            if reg >= 64u32 { return 0u32 }
+            s.regs[reg.to_u64()]
+        })
+    }
+}
+
+test "PHY I2C init2 block 0x67 write order and early exit in fake MMIO" {
+    provide { PhyI2cMockMmio } {
+        PhyI2cMock.reset()
+        let f = S3PhyI2cInit2Fields {
+            p167: 1u8, p168: 2u8, p169: 3u8, p16a: 4u8,
+            p16b: 5u8, p16c: 6u8, p16d: 0x20u8, p16e: 7u8,
+        }
+        assert s3_phy_i2c_init2_block67(f, 8u64)
+        assert PhyI2cMock.write_count() == 29u32
+        assert PhyI2cMock.reg(36u32) == 72u32 && PhyI2cMock.reg(40u32) == 72u32
+        assert PhyI2cMock.reg(37u32) == 8u32 && PhyI2cMock.reg(41u32) == 8u32
+        assert PhyI2cMock.reg(44u32) == 136u32 && PhyI2cMock.reg(48u32) == 136u32
+        assert PhyI2cMock.reg(45u32) == 136u32 && PhyI2cMock.reg(49u32) == 136u32
+        assert PhyI2cMock.reg(52u32) == 17u32 && PhyI2cMock.reg(53u32) == 17u32
+        assert PhyI2cMock.reg(54u32) == 0u32 && PhyI2cMock.reg(55u32) == 0u32
+        assert PhyI2cMock.reg(4u32) == 1u32 && PhyI2cMock.reg(5u32) == 1u32
+        assert PhyI2cMock.reg(12u32) == 2u32 && PhyI2cMock.reg(13u32) == 2u32
+        assert PhyI2cMock.reg(6u32) == 3u32 && PhyI2cMock.reg(7u32) == 3u32
+        assert PhyI2cMock.reg(14u32) == 4u32 && PhyI2cMock.reg(15u32) == 4u32
+        assert PhyI2cMock.reg(20u32) == 5u32 && PhyI2cMock.reg(21u32) == 5u32
+        assert PhyI2cMock.reg(28u32) == 0x20u32 && PhyI2cMock.reg(29u32) == 0x16u32
+        assert PhyI2cMock.reg(22u32) == 6u32 && PhyI2cMock.reg(23u32) == 6u32
+        assert PhyI2cMock.reg(30u32) == 7u32 && PhyI2cMock.reg(31u32) == 7u32
+        assert PhyI2cMock.reg(56u32) == 255u32
+        assert PhyI2cMock.reg(28u32) == 0x20u32
+        // Early exit after two command writes: second write's completion wait times out.
+        PhyI2cMock.reset()
+        PhyI2cMock.set_fail_at(2u32)
+        assert !s3_phy_i2c_init2_block67(f, 4u64)
+        assert PhyI2cMock.write_count() == 2u32
+    }
 }
