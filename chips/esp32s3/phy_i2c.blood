@@ -1,6 +1,7 @@
 /// ESP32-S3 PHY analog-I2C primitives from libphy `phy_i2c.o`:
 /// `ram_get_i2c_hostid` master selection and CONF2 preamble, command words,
-/// busy polling, and a read-only register probe. This is the first I2C slice of the S3 PHY port; the full
+/// busy polling, and a documented-init-register read/write/readback probe.
+/// This is the first I2C slice of the S3 PHY port; the full
 /// `phy_i2c_init1/init2` analog register sequences are still to be ported.
 namespace esp32s3
 
@@ -113,6 +114,22 @@ pub fn s3_phy_i2c_data(p20d_is_one: bool) -> [u8; 20] {
         240u8, 2u8, 63u8, 168u8, 243u8, 148u8, 68u8, 38u8,
     ]
     d
+}
+
+/// `phy_i2c_init2` writes block 0x67 reg 28 from phy_param[0x16D], so it is a
+/// documented analog config register. Probe read -> write inverted bit0 ->
+/// read -> restore original -> read. Once the first write is attempted, the
+/// restore write is attempted on every exit path; returns true only if both
+/// the probe value and restored original read back exactly. Note: this writes
+/// the analog register on hardware (bit 0 is briefly flipped, then restored).
+pub fn s3_phy_i2c_rw_probe() -> bool needs { soc.Mmio } {
+    let orig = s3_phy_i2c_read_reg(0x67u32, 0x1Cu32, 1000u64) ?? return false
+    let probe_val: u32 = orig ^ 1u32
+    let wrote = s3_phy_i2c_write_reg(0x67u32, 0x1Cu32, probe_val, 1000u64)
+    let v1 = s3_phy_i2c_read_reg(0x67u32, 0x1Cu32, 1000u64)
+    let restored = s3_phy_i2c_write_reg(0x67u32, 0x1Cu32, orig, 1000u64)
+    let v2 = s3_phy_i2c_read_reg(0x67u32, 0x1Cu32, 1000u64)
+    wrote && restored && v1 == Option<u32>.Some(probe_val) && v2 == Option<u32>.Some(orig)
 }
 
 /// Read-only probe on block 0x6B register 0: no analog register is written.

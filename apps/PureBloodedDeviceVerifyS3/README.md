@@ -19,7 +19,7 @@ lp_core=1 lp_counter=1285
 mp3=1 pcm=46080
 silent=1
 H -> ack help cmd=touch|tap|status|rtc|battery|input|lp|radio|help backend=s3-partial
-R -> ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=0 iso=128 clk=4294764479 rst=0 mac=132:199:187:96:42:56 i2c=1 i2c_r=1 reg=0
+R -> ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=0 iso=128 clk=4294764479 rst=0 mac=132:199:187:96:42:56 i2c=1 i2c_r=1 reg=0 i2c_rw=1
 S -> ack status screen=0 frame=...
 P 93 117 -> touch_sim runs=1 hits=2 ok=1 (TOUCH tile)
 P 265 117 -> reg_start points=5 tol=40 (REG tile)
@@ -57,16 +57,18 @@ RTC_CNTL WIFI_FORCE_PD/FORCE_ISO, pulse the SYSCON modem reset field while the
 common clock is on, then enable common/PHY/RNG clocks and release BT
 baseband/MAC/LP resets). UART `R` replays it and verifies the register state:
 `ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=0 iso=128
-clk=4294764479 rst=0 mac=132:199:187:96:42:56 i2c=1 i2c_r=1 reg=0` (decimal bytes of the
+clk=4294764479 rst=0 mac=132:199:187:96:42:56 i2c=1 i2c_r=1 reg=0 i2c_rw=1` (decimal bytes of the
 factory base MAC 84:c7:bb:60:2a:38, read by `chips/esp32s3/efuse.blood` from
 the S3 MAC_0/MAC_1 eFuse words; the same file derives the IDF default
 STA/AP/BT/ETH offsets +0/+1/+2/+3 for future interface setup).
 `chips/esp32s3/phy_i2c.blood` begins the PHY port with the libphy
 `ram_get_i2c_hostid` host selection, CONF2 preamble, analog-I2C command words,
-busy polling, and a read-only register probe; `R` applies and verifies the
-CONF2 preamble (`i2c=1`, with a read-modify-write side effect on CONF2
-`0x6000E048` on every access) and reads block 0x6B register 0 without writing
-any analog register (`i2c_r=1 reg=<value>`). This is
+busy polling, read/write/readback on a documented init register, and a
+read-only probe; `R` applies and verifies the CONF2 preamble (`i2c=1`, with a
+read-modify-write side effect on CONF2 `0x6000E048` on every access), reads
+block 0x6B register 0 (`i2c_r=1 reg=<value>`), and on block 0x67 register 28
+(`phy_i2c_init2`'s calibration register) reads, writes inverted bit 0, verifies
+the new value, restores the original, and verifies the restore (`i2c_rw=1`). This is
 only the clock/power, MAC, and analog-I2C foundation:
 PHY calibration/init and the Wi-Fi/BLE MAC/controller paths are not ported yet.
 
