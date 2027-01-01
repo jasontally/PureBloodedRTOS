@@ -60,9 +60,16 @@ standalone use.
   controller only after a GPIO interrupt edge or while a touch is active
   (`was_down`), so idle polling does not generate I2C traffic.
 - `Audio`: configures GPIO15 amplifier control low, runs ES8311 init, verifies
-  chip ID `(0x83, 0x11)`, configures I2S1 TX (32 kHz, 16-bit data in 32-bit
-  slots, MCLK 256x, pins 2/48/38/47/39), and enables the amplifier.
-  `set_amplifier` toggles GPIO15.
+  chip ID `(0x83, 0x11)`, runs ES7210 dual-mic ADC init (verifies ID
+  `(0x72, 0x10)` and power-on reg `0x41`), configures I2S1 TX and RX (32 kHz,
+  16-bit data in 32-bit slots, MCLK 256x, pins 2/48/38/47/39), and enables the
+  amplifier. `set_amplifier` toggles GPIO15. Board helpers mirror the C6 audio
+  surface: `audio_play`, `audio_capture`, `audio_set_volume`, `audio_set_mute`,
+  `audio_set_microphone_gain`; `audio_i2s_config_rate(rate)` builds a config
+  for callers that need 48 kHz (DeviceVerify's sweep). I2S DMA uses 8 KiB per
+  direction at `AUDIO_DMA_BASE = 0x3FC8_C000`; an app linker script must
+  reserve that 16 KiB window before `.rodata` (see
+  `apps/PureBloodedDeviceVerifyS3/linker.ld`).
 - `Backlight`: configures LEDC timer 0 / channel 0 on GPIO5 for 5 kHz, 13-bit
   duty, and applies `bsp.backlight_duty(percent)`.
 - `Board`: calls `Display.init`, `Touch.init`, `Audio.init`, `Backlight.init`,
@@ -97,9 +104,9 @@ bus-level error/NACK) is reported as an absent device (bit clear).
   touch state machine (down/move/up, coordinate clamp, collapsed tap) matches
   the legacy task.
 - Delays use `runtime.Time`; there are no delay shims.
-- The audio service configures codec, amplifier, and I2S TX; DMA playback stays
-  with the platform `drivers.I2s` service because pure Blood has no
-  address-of-slice operation for DMA descriptors.
+- The audio service configures codec, amplifier, and I2S TX/RX; DMA transfers
+  use the platform `drivers.I2s` service with a fixed internal-SRAM window
+  because pure Blood has no address-of-slice operation for DMA descriptors.
 
 ## Tests
 

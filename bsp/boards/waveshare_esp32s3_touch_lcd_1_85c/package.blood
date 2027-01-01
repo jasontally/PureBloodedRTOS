@@ -7,10 +7,9 @@ Package {
         Dep { name: "cst816" }
         Dep { name: "st77916" }
         Dep { name: "es8311" }
+        Dep { name: "es7210" }
         Dep { name: "drivers" }
         Dep { name: "runtime" }
-    ]
-    test_deps: [
         Dep { name: "soc" }
     ]
     caps: []

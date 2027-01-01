@@ -50,20 +50,131 @@ priv fn safe_draw(l: purebloodeddeviceverify.VerifyLayout, s: purebloodeddevicev
     }
 }
 
-priv fn dispatch(s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.VerifyLayout) -> purebloodeddeviceverify.State needs { soc.Mmio } {
+
+priv fn amp(on: bool) -> bool needs { bsp.Audio } {
+    try { bsp.Audio.set_amplifier(on)?; true } catch {
+        bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+    }
+}
+
+priv fn set_volume(percent: u32) -> bool needs { drivers.I2c } {
+    try { waveshare_esp32s3_touch_lcd_1_85c.audio_set_volume(percent)?; true } catch {
+        bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+    }
+}
+
+priv fn set_mute(mute: bool) -> bool needs { drivers.I2c } {
+    try { waveshare_esp32s3_touch_lcd_1_85c.audio_set_mute(mute)?; true } catch {
+        bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+    }
+}
+
+priv fn play_chunk(samples: [i16]) -> bool needs { drivers.I2s } {
+    try { waveshare_esp32s3_touch_lcd_1_85c.audio_play(samples)?; true } catch {
+        bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+    }
+}
+
+priv fn capture_and_measure(mut samples: [i16]) -> purebloodeddeviceverify.MicMetrics needs { drivers.I2s, soc.Mmio, runtime.Time } {
+    let captured = try { waveshare_esp32s3_touch_lcd_1_85c.audio_capture(mut samples)?; true } catch {
+        bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => false,
+    }
+    if !captured {
+        purebloodeddeviceverify.MicMetrics { peak: 0u32, nonzero: 0u32, sumsq: 0u64, ok: false }
+    } else {
+        purebloodeddeviceverify.mic_metrics(samples)
+    }
+}
+
+/// Tone test for S3: plays a 100 Hz..16 kHz log-spaced sine sweep (48
+/// chunks x 510 stereo frames, 48 kHz) at volume 50 with the amplifier on and
+/// always restores mute + volume 0 + amplifier off. The S3 target's fixed
+/// 32 KiB static Blood heap cannot hold the ~30 KiB stack needed by
+/// `audio.decode_mp3_to_pcm`, so the S3 sweep is synthesized directly; the
+/// embedded MP3 sweep remains available to the C6 image and to a future S3
+/// runtime with a larger heap/PSRAM-backed decoder stack.
+priv fn sweep_freqs() -> [u32; 48] {
+    [100u32, 111u32, 124u32, 138u32, 154u32, 172u32, 191u32, 213u32, 237u32, 264u32, 294u32, 328u32, 365u32, 407u32, 453u32, 505u32, 563u32, 627u32, 698u32, 778u32, 867u32, 966u32, 1076u32, 1198u32, 1335u32, 1487u32, 1657u32, 1846u32, 2056u32, 2291u32, 2552u32, 2843u32, 3167u32, 3528u32, 3931u32, 4379u32, 4878u32, 5434u32, 6054u32, 6745u32, 7514u32, 8370u32, 9325u32, 10388u32, 11573u32, 12892u32, 14362u32, 16000u32]
+}
+
+priv fn run_tone() -> (bool, bool) needs { bsp.Audio, drivers.I2c, drivers.I2s, runtime.Time } {
+    let samples: [i16; 1020] = [0i16; 1020]
+    let table: [i16; 64] = [
+        0i16, 1176i16, 2341i16, 3483i16, 4592i16, 5657i16, 6667i16, 7613i16,
+        8485i16, 9276i16, 9978i16, 10583i16, 11087i16, 11483i16, 11769i16, 11942i16,
+        12000i16, 11942i16, 11769i16, 11483i16, 11087i16, 10583i16, 9978i16, 9276i16,
+        8485i16, 7613i16, 6667i16, 5657i16, 4592i16, 3483i16, 2341i16, 1176i16,
+        0i16, -1176i16, -2341i16, -3483i16, -4592i16, -5657i16, -6667i16, -7613i16,
+        -8485i16, -9276i16, -9978i16, -10583i16, -11087i16, -11483i16, -11769i16, -11942i16,
+        -12000i16, -11942i16, -11769i16, -11483i16, -11087i16, -10583i16, -9978i16, -9276i16,
+        -8485i16, -7613i16, -6667i16, -5657i16, -4592i16, -3483i16, -2341i16, -1176i16,
+    ]
+    let freqs = sweep_freqs()
+    let ok: bool = false
+    let unmuted = set_mute(false)
+    let volume = set_volume(50u32)
+    let amp_ok = if unmuted && volume { amp(true) } else { false }
+    ok = amp_ok
+    if amp_ok {
+        runtime.delay_ms(150u64)
+        let phase: u32 = 0u32
+        let ci: u64 = 0u64
+        while ci < 48u64 && ok {
+            // 64-entry table: increment = freq * 64 / 48000 in Q16.
+            let inc: u32 = (freqs[ci].to_u64() * 64u64 * 65536u64 / 48000u64).to_u32()
+            let f: u64 = 0u64
+            while f < 510u64 {
+                phase = (phase + inc) & 0x003F_FFFFu32
+                let v: i16 = table[((phase >> 16u32) & 63u32).to_u64()]
+                samples[f * 2u64] = v
+                samples[f * 2u64 + 1u64] = v
+                f += 1u64
+            }
+            if !play_chunk(samples) { ok = false }
+            ci += 1u64
+        }
+    }
+    let amp_off = amp(false)
+    let volume_zero = set_volume(0u32)
+    let muted = set_mute(true)
+    (ok, amp_off && volume_zero && muted)
+}
+
+priv fn dispatch(s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.VerifyLayout, audio_ok: bool) -> purebloodeddeviceverify.State needs { bsp.Audio, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio } {
     let action = s.pending
     let out = purebloodeddeviceverify.clear_action(s)
     match action {
         .None => ()
         .Mic => {
-            out = purebloodeddeviceverify.apply_mic_result(out, false, 0u32, 0u32, 0u64)
+            if audio_ok {
+                let samples: [i16; 2046] = [0i16; 2046]
+                let m = capture_and_measure(mut samples)
+                out = purebloodeddeviceverify.apply_mic_result(out, m.ok, m.peak, m.nonzero, m.sumsq)
+            } else {
+                out = purebloodeddeviceverify.apply_mic_result(out, false, 0u32, 0u32, 0u64)
+            }
             put("mic runs="); put_u64(out.mic_runs.to_u64())
-            put(" peak=0 nonzero=0 sumsq=0 ok=0 backend=missing\r\n")
+            put(" peak="); put_u64(out.mic_peak.to_u64())
+            put(" nonzero="); put_u64(out.mic_nonzero.to_u64())
+            put(" sumsq="); put_u64(out.mic_sumsq)
+            put(" ok="); put(if out.mic_ok { "1" } else { "0" })
+            put(" backend="); put(if audio_ok { "s3-es7210" } else { "missing" })
+            put("\r\n")
         }
         .Tone => {
-            out = purebloodeddeviceverify.apply_tone_done(out, false)
+            let tone_ok: bool = false
+            let restored: bool = true
+            if audio_ok {
+                let (o, r) = run_tone()
+                tone_ok = o
+                restored = r
+            }
+            out = purebloodeddeviceverify.apply_tone_done(out, tone_ok)
             put("tone runs="); put_u64(out.tone_runs.to_u64())
-            put(" ok=0 silent_restored=1 backend=missing\r\n")
+            put(" ok="); put(if tone_ok { "1" } else { "0" })
+            put(" silent_restored="); put(if restored { "1" } else { "0" })
+            put(" backend="); put(if audio_ok { "s3-es8311" } else { "missing" })
+            put("\r\n")
         }
         .TouchSim => {
             let hits = purebloodeddeviceverify.sim_touch_check(l)
@@ -141,7 +252,7 @@ priv fn dispatch(s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.Ve
     out
 }
 
-priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.VerifyLayout) -> purebloodeddeviceverify.State needs { bsp.Display, soc.Mmio, runtime.Time } {
+priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.VerifyLayout, audio_ok: bool) -> purebloodeddeviceverify.State needs { bsp.Audio, bsp.Display, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio } {
     let cmd = purebloodeddeviceverify.parse_uart_command(line, len)
     let st = s
     let t0: u64 = if rx_t0 == 0u64 { runtime.now_ns() } else { rx_t0 }
@@ -180,12 +291,12 @@ priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify
             purebloodeddeviceverify.InputEvent.Up { x: cmd.x, y: cmd.y }
         }
         out = purebloodeddeviceverify.step(out, input, l)
-        out = dispatch(out, l)
+        out = dispatch(out, l, audio_ok)
     } else {
         out = purebloodeddeviceverify.step(out, purebloodeddeviceverify.InputEvent.Down { x: cmd.x, y: cmd.y }, l)
-        out = dispatch(out, l)
+        out = dispatch(out, l, audio_ok)
         out = purebloodeddeviceverify.step(out, purebloodeddeviceverify.InputEvent.Up { x: cmd.x, y: cmd.y }, l)
-        out = dispatch(out, l)
+        out = dispatch(out, l, audio_ok)
     }
     let draw_us: u64 = 0u64
     if out.dirty {
@@ -265,7 +376,15 @@ priv fn verify_task(_arg: u32) {
             return
         }
         if !amp_ok { put("amp_off failed\r\n"); return }
-        put("board=s3 amp_off=1")
+        let cfg48 = waveshare_esp32s3_touch_lcd_1_85c.audio_i2s_config_rate(48_000u32)
+        let audio_ok = try {
+            drivers.I2s.configure_tx(cfg48)?
+            drivers.I2s.configure_rx(cfg48)?
+            true
+        } catch {
+            drivers.I2sError.InvalidPort { .. } | drivers.I2sError.InvalidPin { .. } | drivers.I2sError.InvalidConfig | drivers.I2sError.InvalidBuffer | drivers.I2sError.Timeout => false
+        }
+        put("board=s3 amp_off=1 i2s48="); put(if audio_ok { "1" } else { "0" })
         put(" screen="); put_u64(w.to_u64()); put("x"); put_u64(h.to_u64()); put("\r\n")
         let l = purebloodeddeviceverify.layout_for(w, h)
         let st = purebloodeddeviceverify.initial()
@@ -295,7 +414,7 @@ priv fn verify_task(_arg: u32) {
                         bsp.TouchPhase.Up => purebloodeddeviceverify.InputEvent.Up { x: ev.point.x, y: ev.point.y }
                     }
                     state = purebloodeddeviceverify.step(state, input, l)
-                    state = dispatch(state, l)
+                    state = dispatch(state, l, audio_ok)
                 }
                 Option.None => ()
             }
@@ -309,7 +428,7 @@ priv fn verify_task(_arg: u32) {
                             if discarding {
                                 discarding = false
                             } else if line_len > 0u64 {
-                                state = handle_uart(line[0..line_len], line_len, rx_t0, state, l)
+                                state = handle_uart(line[0..line_len], line_len, rx_t0, state, l, audio_ok)
                             }
                             line_len = 0u64
                             rx_t0 = 0u64

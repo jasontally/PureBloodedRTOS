@@ -1,0 +1,9 @@
+Package {
+    name: "es7210"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "drivers" }
+        Dep { name: "runtime" }
+    ]
+    caps: []
+}

@@ -1,6 +1,7 @@
 /* ESP32-S3 DeviceVerify flash-XIP linker layout without the demo's reserved
    framebuffer and DMA window. IRAM vectors/startup alias DRAM 0x3FC88000..
-   0x3FC8C000; rodata/data/bss follow at 0x3FC8C000, with a 24 KiB main stack
+   0x3FC8C000; a 16 KiB I2S DMA window sits at 0x3FC8C000, rodata/data/bss
+   follow at 0x3FC90000, with a 24 KiB main stack
    reserve at the top and task stacks from the static heap. */
 OUTPUT_ARCH(xtensa)
 ENTRY(_start)
@@ -13,7 +14,9 @@ SECTIONS {
   .irom.text : ALIGN(4) { *(.literal .literal.* .text .text.*) } > IROM
   /* IRAM at 0x40378000 aliases DRAM from 0x3FC88000; reserve 16 KiB for it. */
   .dram.iam_alias (NOLOAD) : { . = ORIGIN(DRAM); . = . + 0x4000; } > DRAM
-  .dram.high (NOLOAD) : { . = 0x3FC8C000; } > DRAM
+  /* 16 KiB I2S1 TX/RX DMA windows: 8 KiB per direction (descriptor + data). */
+  .audio_dma (NOLOAD) : { . = 0x3FC8C000; . = . + 0x4000; } > DRAM
+  .dram.high (NOLOAD) : { . = 0x3FC90000; } > DRAM
   .rodata : ALIGN(4) { *(.srodata .srodata.*) *(.rodata .rodata.*) } > DRAM
   .tdata : ALIGN(8) { __tdata_start = .; *(.tdata .tdata.*) __tdata_end = .; } > DRAM
   __tdata_load = LOADADDR(.tdata);

@@ -131,6 +131,17 @@ pub fn i2s_dma_buffer(base: u64, size: u64) -> Option<I2sDmaBuffer> {
     .Some(I2sDmaBuffer { desc_addr: base, data_addr: base + 16u64, bytes: bytes })
 }
 
+/// Reads one interleaved 16-bit sample from a captured I2S RX DMA buffer
+/// where each 32-bit word holds two little-endian samples.
+pub fn i2s_read_i16(addr: u64, index: u64) -> i16 needs { soc.Mmio } {
+    let word = soc.reg_read32(addr + (index / 2u64) * 4u64)
+    if (index & 1u64) == 0u64 {
+        (word & 0xFFFFu32).to_u16().to_i16()
+    } else {
+        ((word >> 16u32) & 0xFFFFu32).to_u16().to_i16()
+    }
+}
+
 priv fn i2s_ring_ok(desc_addr: u64, data_addr: u64, desc_count: u8, buf_bytes: u32) -> bool {
     if (desc_addr % 4u64) != 0u64 || (data_addr % 4u64) != 0u64 { return false }
     if desc_count == 0u8 || desc_count > I2S_TX_RING_MAX_DESCS { return false }
@@ -590,10 +601,21 @@ pub layer I2s.Esp32: I2s needs { soc.Mmio } {
         }
         if cfg.port == I2S_PORT_0 {
             soc.periph_clk_enable(.I2s0)
-            soc.periph_reset_pulse(.I2s0)
         } else {
             soc.periph_clk_enable(.I2s1)
-            soc.periph_reset_pulse(.I2s1)
+        }
+        // configure_tx owns the shared I2S peripheral reset. Reset here only
+        // when TX has not been started yet (TX_CONF.START is set by
+        // configure_tx and cleared by the peripheral reset), otherwise a
+        // full-duplex TX setup or reconfiguration would be wiped.
+        let tx_configured: bool =
+            (soc.reg_read32(i2s_reg(cfg.port, REG_TX_CONF)) & CONF_START) != 0u32
+        if !tx_configured {
+            if cfg.port == I2S_PORT_0 {
+                soc.periph_reset_pulse(.I2s0)
+            } else {
+                soc.periph_reset_pulse(.I2s1)
+            }
         }
         let rx_clkm_base: u32 = CLKM_CLK_ACTIVE | CLKM_CLK_EN | CLKM_MCLK_SEL_RX
         soc.reg_write32(i2s_reg(cfg.port, REG_RX_CLKM_CONF), rx_clkm_base | 2u32)
@@ -693,6 +715,9 @@ pub layer I2s.Esp32: I2s needs { soc.Mmio } {
         let link: u64 = gdma_in_reg(ch, GDMA_LINK)
         soc.reg_write32(link, (buf.desc_addr & 0x000F_FFFFu64).to_u32())
         soc.reg_set_bits(link, 1u32 << 22u32)
+        // stop_rx clears I2S RX_CONF.START; re-arm the receiver for every
+        // capture so repeated microphone reads work.
+        soc.reg_set_bits(i2s_reg(port, REG_RX_CONF), CONF_START)
     }
 
     fn rx_done(port: u8) -> bool {

@@ -861,6 +861,8 @@ test "board init brings up display, touch, audio, and backlight" {
 
         I2cControl.set_reg(0x18u8, 0xFDu8, 0x83u8)
         I2cControl.set_reg(0x18u8, 0xFEu8, 0x11u8)
+        I2cControl.set_reg(0x40u8, 0x3Du8, 0x72u8)
+        I2cControl.set_reg(0x40u8, 0x3Eu8, 0x10u8)
         I2cControl.set_reg(0x18u8, 0x06u8, 0xFFu8)
         I2cControl.set_reg(0x18u8, 0x31u8, 0xFFu8)
 
@@ -1091,6 +1093,8 @@ test "audio init validates codec id and amplifier toggles" {
 
         I2cControl.set_reg(0x18u8, 0xFDu8, 0x83u8)
         I2cControl.set_reg(0x18u8, 0xFEu8, 0x11u8)
+        I2cControl.set_reg(0x40u8, 0x3Du8, 0x72u8)
+        I2cControl.set_reg(0x40u8, 0x3Eu8, 0x10u8)
         I2cControl.set_reg(0x18u8, 0x06u8, 0xFFu8)
         I2cControl.set_reg(0x18u8, 0x31u8, 0xFFu8)
         bsp.Audio.init()?

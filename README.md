@@ -19,7 +19,7 @@ contains:
 | `adaptivedemo.bin` | ESP32-C6 Touch-AMOLED-1.8 | Ichor Skimmer / Crimson Synth adaptive demo, silent by default |
 | `deviceverify.bin` | ESP32-C6 Touch-AMOLED-1.8 | DeviceVerify UART image |
 | `blooddemo-s3.bin` | ESP32-S3 Touch-LCD-1.85C V2 | Blood demo / Ichor Skimmer / Crimson Synth, silent by default |
-| `deviceverify-s3.bin` | ESP32-S3 Touch-LCD-1.85C V2 | DeviceVerify baseline: display, touch, UART; radios pending |
+| `deviceverify-s3.bin` | ESP32-S3 Touch-LCD-1.85C V2 | DeviceVerify baseline: display, touch, mic, tone, UART; radios pending |
 
 ESP32-S3 DeviceVerify radio/mic/tone checks are still pending.
 
@@ -49,7 +49,7 @@ ESP32-S3 Touch-LCD-1.85C V2 — device photo of the Ichor Skimmer demo:
 | `bsp/` | `bsp`, `components/*`, `boards/*` | Generic board services, reusable device components, board packages (round 360×360 ESP32-S3 LCD, tall 368×448 ESP32-C6 AMOLED) |
 | `apps/blood-esp32-demo/` | `blooddemo`, `blooddemocore` | ESP32-S3 demo and game: Crimson Eclipse, Crimson Synth, Ichor Skimmer (to converge with AdaptiveDemo into one demo app) |
 | `apps/PureBloodedDeviceVerify/` | `purebloodeddeviceverify` | Six-check hardware verification image for the board family |
-| `apps/PureBloodedDeviceVerifyS3/` | `purebloodeddeviceverifys3` | ESP32-S3 DeviceVerify baseline (display/touch/UART; radios pending) |
+| `apps/PureBloodedDeviceVerifyS3/` | `purebloodeddeviceverifys3` | ESP32-S3 DeviceVerify baseline (display/touch/audio/UART; radios pending) |
 | `apps/PureBloodedAdaptiveDemo/` | `purebloodedadaptivedemo` | Device-agnostic demo layout for 360×360 and 368×448 panels (to converge with blood-esp32-demo) |
 
 Component READMEs live beside their packages.

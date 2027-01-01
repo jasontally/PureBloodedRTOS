@@ -11,22 +11,30 @@ Validated on hardware:
 
 ```text
 === DEVICE VERIFY ===
-board=s3 amp_off=1 screen=360x360
+board=s3 amp_off=1 i2s48=1 screen=360x360
 silent=1
 H -> ack help cmd=touch|tap|status|help backend=s3-partial
 S -> ack status screen=0 frame=...
-P 93 120 -> touch_sim runs=1 hits=2 ok=1 (TOUCH tile)
-P 265 120 -> reg_start points=5 tol=40 (REG tile)
+P 93 117 -> touch_sim runs=1 hits=2 ok=1 (TOUCH tile)
+P 265 117 -> reg_start points=5 tol=40 (REG tile)
 P 180 322 -> back_to_menu
-P 93 78 -> mic runs=1 ... ok=0 backend=missing
+P 93 78 -> mic runs=1 peak=32713 nonzero=1526 sumsq=... ok=1 backend=s3-es7210
+P 265 78 -> tone runs=1 ok=1 silent_restored=1 backend=s3-es8311
 ```
+
+Microphone capture uses the ES7210 dual-mic ADC on I2S1 RX (48 kHz) and the
+tone tile plays a 100 Hz..16 kHz log-spaced sine sweep through ES8311 at
+volume 50, then always restores mute, volume 0, and amplifier off. The sweep
+is synthesized on-device because the S3 target's fixed 32 KiB static Blood
+heap cannot hold the ~30 KiB stack used by the MP3 decoder; the shared package
+still carries the MP3 sweep for the C6 image.
 
 UART (USB-Serial-JTAG, 115200 8N1): `H` help, `S` status, `T <x> <y> <down>`,
 `P <x> <y>` simulated tap.
 
-Not yet ported on S3: microphone capture (ES7210), tone playback with the
-FLAC sweep, Wi-Fi, BLE, motion sensor, and LP core. Those tiles or commands log
-`ok=0 backend=missing`; no success is reported without hardware evidence.
+Not yet ported on S3: Wi-Fi, BLE, motion sensor, and LP core. Those tiles or
+commands log `ok=0 backend=missing`; no success is reported without hardware
+evidence.
 
 Build:
 

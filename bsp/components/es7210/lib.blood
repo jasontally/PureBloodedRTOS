@@ -1,0 +1,88 @@
+/// Reusable ES7210 dual-microphone ADC component.
+///
+/// Register sequence from the working ESP32-S3 board bring-up: 16-bit I2S
+/// slave, non-TDM ADC1/ADC2 on SDOUT1, MIC1 bias + 36 dB, 256Fs MCLK ratio.
+/// All I2C failures propagate as `Error.I2c`; a wrong chip ID or a power-on
+/// register that does not read back as 0x41 is `Error.Device`.
+namespace es7210
+
+/// Default 7-bit I2C address.
+pub const DEFAULT_ADDR: u8 = 0x40u8
+
+/// Chip identification registers (ID1=0x72, ID0=0x10 on an ES7210).
+pub const REG_CHIP_ID1: u8 = 0x3Du8
+pub const REG_CHIP_ID0: u8 = 0x3Eu8
+
+/// I2C port and address selection.
+@derive(Copy, Eq, Show)
+pub struct Config {
+    pub port: u8 = 0u8
+    pub addr: u8 = DEFAULT_ADDR
+}
+
+/// ES7210 component failures.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    I2c
+    Device
+}
+
+priv fn read_reg(cfg: Config, reg: u8) -> u8 needs { drivers.I2c } fails { Error } {
+    try { drivers.read_reg(cfg.port, cfg.addr, reg)? } catch { _ => fail .I2c }
+}
+
+priv fn write_reg(cfg: Config, reg: u8, value: u8) needs { drivers.I2c } fails { Error } {
+    try { drivers.write_reg(cfg.port, cfg.addr, reg, value)? } catch { _ => fail .I2c }
+}
+
+/// Reads the chip identification registers `0x3D` and `0x3E`.
+pub fn read_id(cfg: Config) -> (u8, u8) needs { drivers.I2c } fails { Error } {
+    let id1: u8 = read_reg(cfg, REG_CHIP_ID1)?
+    let id0: u8 = read_reg(cfg, REG_CHIP_ID0)?
+    (id1, id0)
+}
+
+/// Runs the ES7210 microphone ADC initialization sequence and verifies the
+/// chip ID and the final power-on register value.
+pub fn init(cfg: Config) needs { drivers.I2c, runtime.Time } fails { Error } {
+    write_reg(cfg, 0x00u8, 0xFFu8)?
+    runtime.delay_ms(10u64)
+    write_reg(cfg, 0x00u8, 0x32u8)?
+    write_reg(cfg, 0x09u8, 0x30u8)?
+    write_reg(cfg, 0x0Au8, 0x30u8)?
+    write_reg(cfg, 0x23u8, 0x2Au8)?
+    write_reg(cfg, 0x22u8, 0x0Au8)?
+    write_reg(cfg, 0x21u8, 0x2Au8)?
+    write_reg(cfg, 0x20u8, 0x0Au8)?
+    write_reg(cfg, 0x11u8, 0x60u8)? // 16-bit, I2S
+    write_reg(cfg, 0x12u8, 0x00u8)? // non-TDM: ADC12 on SDOUT1
+    write_reg(cfg, 0x40u8, 0xC3u8)?
+    write_reg(cfg, 0x41u8, 0x70u8)? // mic bias 2.87 V
+    write_reg(cfg, 0x42u8, 0x70u8)?
+    write_reg(cfg, 0x43u8, 0x1Du8)? // MIC1 + 36 dB
+    write_reg(cfg, 0x44u8, 0x1Du8)?
+    write_reg(cfg, 0x45u8, 0x1Du8)?
+    write_reg(cfg, 0x46u8, 0x1Du8)?
+    write_reg(cfg, 0x47u8, 0x08u8)?
+    write_reg(cfg, 0x48u8, 0x08u8)?
+    write_reg(cfg, 0x49u8, 0x08u8)?
+    write_reg(cfg, 0x4Au8, 0x08u8)?
+    write_reg(cfg, 0x06u8, 0x04u8)?
+    write_reg(cfg, 0x4Bu8, 0x0Fu8)?
+    write_reg(cfg, 0x4Cu8, 0x0Fu8)?
+    // 256Fs MCLK/LRCK divider ratios (shared for 8.192 MHz/32 kHz and
+    // 12.288 MHz/48 kHz).
+    write_reg(cfg, 0x07u8, 0x20u8)?
+    write_reg(cfg, 0x02u8, 0xC1u8)?
+    write_reg(cfg, 0x04u8, 0x01u8)?
+    write_reg(cfg, 0x05u8, 0x00u8)?
+    write_reg(cfg, 0x00u8, 0x71u8)?
+    write_reg(cfg, 0x00u8, 0x41u8)?
+    write_reg(cfg, 0x1Bu8, 0xBFu8)? // ADC digital gain 0 dB
+    write_reg(cfg, 0x1Cu8, 0xBFu8)?
+    write_reg(cfg, 0x1Du8, 0xBFu8)?
+    write_reg(cfg, 0x1Eu8, 0xBFu8)?
+    let (id1, id0) = read_id(cfg)?
+    if id1 != 0x72u8 || id0 != 0x10u8 { fail .Device }
+    if read_reg(cfg, 0x00u8)? != 0x41u8 { fail .Device }
+}
