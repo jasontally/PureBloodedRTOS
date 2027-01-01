@@ -237,8 +237,11 @@ priv fn s1_b(_arg: u32) {
 
 priv fn dyn(seed: i32) -> i32 {
     if is_microchip_icicle() {
-        // Microchip MMUART0 RBR at +0 (4-byte stride); keep the low byte.
-        return seed + (std.hw.mmio_read32(MICROCHIP_UART0_BASE) & 0xFFu32).to_i32()
+        // Microchip MMUART0 RBR at +0 (4-byte stride): mix in only a present byte.
+        if (std.hw.mmio_read32(MICROCHIP_UART0_BASE + 0x14u64) & 1u32) != 0u32 {
+            return seed + (std.hw.mmio_read32(MICROCHIP_UART0_BASE) & 0xFFu32).to_i32()
+        }
+        return seed
     }
     if is_sifive() {
         // SiFive UART RXDATA (+4); an empty FIFO reads 0x80000000, so keep the low byte.

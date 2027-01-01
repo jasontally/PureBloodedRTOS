@@ -17,7 +17,7 @@ same `PortMode == 3` RV32 runtime path with `select_machine(.SifiveE)` (32.768 k
 CLINT timebase, PLIC source 3 UART0, XIP flash `0x20400000` with 16 KiB DTIM
 `0x80000000`); see `apps/QemuSifiveEProbe/`. QEMU `microchip-icicle-kit` selects
 `.MicrochipIcicle` on the RV64 path (1 MHz CLINT, MMUART0 `0x20000000` 16550 stride 4 on
-PLIC source 90; the RV64 IRQ table holds 192 sources per hart); see
+PLIC source 90; `std.port` allocates 192 RV64 IRQ slots per hart); see
 `apps/QemuMicrochipIcicleProbe/`. A new target adds its
 own description file and kernel/port fixes, not a copy of the port. `blood check` and `blood lint` pass
 with `port/` loaded, and `blood build --target esp32s3` builds both ELF and
