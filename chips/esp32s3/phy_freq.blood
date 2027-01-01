@@ -1,0 +1,106 @@
+/// ESP32-S3 PHY frequency-set control bits from libphy `phy_hw_freq.o`:
+/// `phy_freq_module_resetn`, `ram_phy_en_hw_set_freq`, and
+/// `ram_phy_dis_hw_set_freq`. Full channel/PLL frequency tables and
+/// calibration remain to be ported.
+namespace esp32s3
+
+pub const S3_PHY_FREQ_RESETN_REG: u64 = 0x6000_E130u64
+pub const S3_PHY_FREQ_CTRL_REG: u64 = 0x6000_E0C4u64
+pub const S3_PHY_FREQ_RESETN_BIT: u32 = 1u32 << 17u32
+pub const S3_PHY_FREQ_HW_SET_BIT: u32 = 1u32 << 25u32
+
+/// `phy_freq_module_resetn`: clear RESETN bit17 then set it on 0x6000E130.
+pub fn s3_phy_freq_module_resetn() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(S3_PHY_FREQ_RESETN_REG)
+    soc.reg_write32(S3_PHY_FREQ_RESETN_REG, a & ~S3_PHY_FREQ_RESETN_BIT)
+    let b: u32 = soc.reg_read32(S3_PHY_FREQ_RESETN_REG)
+    soc.reg_write32(S3_PHY_FREQ_RESETN_REG, b | S3_PHY_FREQ_RESETN_BIT)
+    soc.reg_fence()
+}
+
+/// `ram_phy_en_hw_set_freq`: clear bit25 on 0x6000E0C4.
+pub fn s3_phy_en_hw_set_freq() needs { soc.Mmio } {
+    let v: u32 = soc.reg_read32(S3_PHY_FREQ_CTRL_REG)
+    soc.reg_write32(S3_PHY_FREQ_CTRL_REG, v & ~S3_PHY_FREQ_HW_SET_BIT)
+    soc.reg_fence()
+}
+
+/// `ram_phy_dis_hw_set_freq`: set bit25 on 0x6000E0C4 then delay 2 us
+/// (libphy calls ets_delay_us(2)).
+pub fn s3_phy_dis_hw_set_freq(delay_us: fn(u32) -> ()) needs { soc.Mmio } {
+    let v: u32 = soc.reg_read32(S3_PHY_FREQ_CTRL_REG)
+    soc.reg_write32(S3_PHY_FREQ_CTRL_REG, v | S3_PHY_FREQ_HW_SET_BIT)
+    soc.reg_fence()
+    delay_us(2u32)
+}
+
+priv fn freq_no_delay(_us: u32) {}
+
+@derive(Copy)
+priv struct PhyFreqMockState {
+    r_e130: u32,
+    r_e0c4: u32,
+}
+
+priv service PhyFreqMock {
+    fn reset()
+    fn set(resetn: u32, ctrl: u32)
+    fn resetn() -> u32
+    fn ctrl() -> u32
+}
+
+priv layer PhyFreqMockMmio: soc.Mmio, PhyFreqMock {
+    let state: std.sync.Shared<std.sync.Mutex<PhyFreqMockState>> =
+        std.sync.Shared.new_mutex<PhyFreqMockState>(PhyFreqMockState { r_e130: 0u32, r_e0c4: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PhyFreqMockState, u32>(state, |mut s: PhyFreqMockState| -> u32 {
+            if addr == S3_PHY_FREQ_RESETN_REG { return s.r_e130 }
+            if addr == S3_PHY_FREQ_CTRL_REG { return s.r_e0c4 }
+            assert false
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PhyFreqMockState, ()>(state, |mut s: PhyFreqMockState| {
+            if addr == S3_PHY_FREQ_RESETN_REG {
+                s.r_e130 = value
+            } else if addr == S3_PHY_FREQ_CTRL_REG {
+                s.r_e0c4 = value
+            } else {
+                assert false
+            }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PhyFreqMockState, ()>(state, |mut s: PhyFreqMockState| {
+            s.r_e130 = 0u32
+            s.r_e0c4 = 0u32
+        })
+    }
+    fn set(resetn: u32, ctrl: u32) {
+        std.sync.Shared.with_mutex<PhyFreqMockState, ()>(state, |mut s: PhyFreqMockState| {
+            s.r_e130 = resetn
+            s.r_e0c4 = ctrl
+        })
+    }
+    fn resetn() -> u32 {
+        std.sync.Shared.with_mutex<PhyFreqMockState, u32>(state, |mut s: PhyFreqMockState| -> u32 { s.r_e130 })
+    }
+    fn ctrl() -> u32 {
+        std.sync.Shared.with_mutex<PhyFreqMockState, u32>(state, |mut s: PhyFreqMockState| -> u32 { s.r_e0c4 })
+    }
+}
+
+test "S3 PHY freq resetn and hw-set control bits" {
+    provide { PhyFreqMockMmio } {
+        PhyFreqMock.reset()
+        PhyFreqMock.set(0x0000_0001u32, 0x0000_0001u32)
+        s3_phy_freq_module_resetn()
+        assert PhyFreqMock.resetn() == 0x0002_0001u32
+        s3_phy_dis_hw_set_freq(freq_no_delay)
+        assert PhyFreqMock.ctrl() == 0x0200_0001u32
+        s3_phy_en_hw_set_freq()
+        assert PhyFreqMock.ctrl() == 0x0000_0001u32
+    }
+}
