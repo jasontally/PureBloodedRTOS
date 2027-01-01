@@ -12,8 +12,10 @@ pub const S3_PHY_I2C_CONF2_FIELD_MASK: u32 = 0x0001_FFF0u32
 pub const S3_PHY_I2C_BUSY_BIT: u32 = 0x0200_0000u32
 
 /// `ram_get_i2c_hostid`: returns 1 for host ids 0x62..0x6b in mask 0x227
-/// (0x62, 0x63, 0x64, 0x67, 0x6b), else 0. The ROM also updates CONF2 in the
-/// same routine; read_reg applies that preamble on every access.
+/// (0x62, 0x63, 0x64, 0x67, 0x6b), else 0. Both values are valid master
+/// selectors: 1 maps to command register 0x6000E004 and 0 to 0x6000E000
+/// (for example libphy i2c_bbpll_set uses host 0x66 -> master 0). The ROM
+/// also updates CONF2 in the same routine; read_reg applies that preamble.
 pub fn s3_phy_i2c_hostid(host_id: u32) -> u32 {
     let idx: u32 = host_id.wrapping_sub(0x62u32) & 0xFFu32
     if idx > 9u32 { return 0u32 }
@@ -81,6 +83,38 @@ pub fn s3_phy_i2c_read_reg(host_id: u32, reg_addr: u32, max_polls: u64) -> Optio
     Option<u32>.Some((soc.reg_read32(addr) >> 16u32) & 0xFFu32)
 }
 
+/// `rom_i2c_writeReg_Mask` read-modify-write value (same formula as the ROM
+/// helper: width=(msb-lsb+1)&31, 5-bit shifts, result truncated to 8 bits).
+pub fn s3_phy_i2c_mask_value(old: u32, msb: u32, lsb: u32, value: u32) -> u32 {
+    let width: u32 = msb.wrapping_sub(lsb).wrapping_add(1u32) & 31u32
+    let field: u32 = ((1u32 << width).wrapping_sub(1u32)) << (lsb & 31u32)
+    ((old & ~field) | ((value << (lsb & 31u32)) & field)) & 0xFFu32
+}
+
+/// Analog-I2C write: CONF2 preamble, bounded ready wait, write command, wait.
+/// Not used by the read-only probe; kept for the upcoming PHY init sequences.
+pub fn s3_phy_i2c_write_reg(host_id: u32, reg_addr: u32, value: u32, max_polls: u64) -> bool needs { soc.Mmio } {
+    s3_phy_i2c_conf2_prepare()
+    let addr = s3_phy_i2c_master_addr(host_id)
+    if !s3_phy_i2c_wait_ready(addr, max_polls) { return false }
+    soc.reg_write32(addr, s3_phy_i2c_write_cmd(host_id, reg_addr, value))
+    s3_phy_i2c_wait_ready(addr, max_polls)
+}
+
+/// `phy_get_i2c_data` default bytes for phy_param[189..209] (20 bytes) from
+/// S3 libphy phy_i2c.o. The two conditional bytes depend on phy_param[0x20D]
+/// being 1: p[191]=7, p[192]=148 when true, else 8 and 164.
+pub fn s3_phy_i2c_data(p20d_is_one: bool) -> [u8; 20] {
+    let d: [u8; 20] = [
+        27u8, 119u8,
+        if p20d_is_one { 7u8 } else { 8u8 },
+        if p20d_is_one { 148u8 } else { 164u8 },
+        10u8, 8u8, 95u8, 10u8, 116u8, 5u8, 127u8, 0u8,
+        240u8, 2u8, 63u8, 168u8, 243u8, 148u8, 68u8, 38u8,
+    ]
+    d
+}
+
 /// Read-only probe on block 0x6B register 0: no analog register is written.
 pub fn s3_phy_i2c_read_probe() -> Option<u32> needs { soc.Mmio } {
     s3_phy_i2c_read_reg(0x6Bu32, 0u32, 1000u64)
@@ -107,4 +141,11 @@ test "S3 PHY I2C host selection and command words" {
     assert s3_phy_i2c_conf2_field_ok(0x0001_FE00u32)
     assert !s3_phy_i2c_conf2_field_ok(0x0001_FC00u32)
     assert !s3_phy_i2c_conf2_field_ok(0xFFFF_FFFFu32)
+    assert s3_phy_i2c_mask_value(0xFFu32, 3u32, 2u32, 2u32) == 0xFBu32
+    assert s3_phy_i2c_mask_value(0x00u32, 7u32, 4u32, 0xCu32) == 0xC0u32
+    let a = s3_phy_i2c_data(true)
+    assert a[0u64] == 27u8 && a[1u64] == 119u8 && a[2u64] == 7u8 && a[3u64] == 148u8
+    assert a[19u64] == 38u8
+    let b = s3_phy_i2c_data(false)
+    assert b[2u64] == 8u8 && b[3u64] == 164u8 && b[0u64] == 27u8
 }
