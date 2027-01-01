@@ -17,9 +17,9 @@ repository path/revision (tag the release for stability).
   and ESP32-C6 (single-core 32-bit RISC-V, RV32IMAC) on the Waveshare
   ESP32-C6-Touch-AMOLED-1.8 (V2) board via
   [PureBloodedESP32C6](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32c6).
-- `net` and `audio` are pure-Blood packages shared across ESP32 and QEMU
-  builds; `radio` holds chip-neutral PHY helpers used by the ESP32-S3 and
-  ESP32-C6 live layers.
+- `net` is shared across ESP32 and QEMU builds; `audio` is used by the ESP32
+  DeviceVerify apps; `radio` holds chip-neutral PHY helpers used by the
+  ESP32-S3 and ESP32-C6 live layers.
 - The packages are host-testable with fake `soc.Mmio` and service layers.
 
 ## Packages
