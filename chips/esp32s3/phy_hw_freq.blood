@@ -1,5 +1,6 @@
 /// ESP32-S3 PHY frequency table code from libphy `phy_hw_freq.o`:
-/// `freq_get_i2c_data`, `freq_i2c_write_set`, and `freq_i2c_data_write`.
+/// `get_rf_freq_init`, `freq_get_i2c_data`, `freq_i2c_write_set`, and
+/// `freq_i2c_data_write`.
 namespace esp32s3
 
 pub const S3_FREQ_TABLE_MAX: u64 = 20u64
@@ -43,6 +44,62 @@ priv fn freq_pair_reg(pair: u32) -> u64 {
         8u32 => 0x6000_E10Cu64,
         _ => 0x6000_E110u64,
     }
+}
+
+priv fn hw_freq_no_delay(_us: u32) {}
+
+/// `get_rf_freq_init(p, delay)` from libphy phy_hw_freq.o: if
+/// `phy_param[0x120]` bit5 is already set, returns true. Otherwise writes
+/// PLL cap 200, programs block 0x62 reg2 bit7/bit0..3 from reg6 bits3:0,
+/// measures PLL caps at 0x985/0x960/0x9A0 frequencies, then fills all 85
+/// frequency memory entries via rfpll_set_freq + wr_rf_freq_mem with a
+/// saturating cap interpolation. Sets flag bit5 and clears
+/// `phy_param[0xE2]` (16-bit) on success. Returns false on I2C failure
+/// (stricter than libphy, which ignores some failures).
+pub fn s3_phy_get_rf_freq_init(mut p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if (s3_phy_param_get32(p, 0x120u64) & 0x20u32) != 0u32 { return true }
+    if !s3_phy_write_pll_cap(200u16, max_polls) { return false }
+    if !s3_phy_i2c_write_reg_mask(0x62u32, 2u32, 7u32, 7u32, 0u32, max_polls) { return false }
+    let band: u8 = s3_phy_param_get8(p, 0xF3u64)
+    if !s3_phy_set_rfpll_freq(band, 0x985u16, 0u16, delay, max_polls) { return false }
+    let raw6: u32 = s3_phy_i2c_read_reg(0x62u32, 6u32, max_polls) ?? return false
+    let field6: u32 = radio.phy_i2c_field(raw6, 3u32, 0u32)
+    if !s3_phy_i2c_write_reg_mask(0x62u32, 2u32, 3u32, 0u32, field6, max_polls) { return false }
+    if !s3_phy_i2c_write_reg_mask(0x62u32, 2u32, 7u32, 7u32, 1u32, max_polls) { return false }
+    if !s3_phy_set_rfpll_freq(band, 0x960u16, 0u16, delay, max_polls) { return false }
+    let cap_a: u16 = s3_phy_read_pll_cap(max_polls) ?? return false
+    if !s3_phy_set_rfpll_freq(band, 0x9A0u16, 0u16, delay, max_polls) { return false }
+    let cap_b: u16 = s3_phy_read_pll_cap(max_polls) ?? return false
+    let cap_a_raw: i32 = cap_a.to_i32()
+    let cap_a_s: i32 = if cap_a_raw >= 32768i32 { cap_a_raw - 65536i32 } else { cap_a_raw }
+    let cap_b_raw: i32 = cap_b.to_i32()
+    let cap_b_s: i32 = if cap_b_raw >= 32768i32 { cap_b_raw - 65536i32 } else { cap_b_raw }
+    let diff: i32 = cap_b_s - cap_a_s
+    let a6: u32 = (field6 | 0x80u32) & 0xFFu32
+    let acc: i32 = 0i32
+    let i: u32 = 0u32
+    while i < 85u32 {
+        let out: [u8; 3] = [0u8; 3]
+        if !s3_phy_rfpll_set_freq((0x960u32 + i).to_u16(), band, 0u16, mut out) { return false }
+        let adj: i32 = if acc >= 0i32 { acc } else { acc + 63i32 }
+        let div: i32 = adj >> 6i32
+        let raw_val: i32 = cap_a_s + div
+        let raw16: u32 = raw_val.to_u32() & 0xFFFFu32
+        let sv: i32 = if raw16 >= 0x8000u32 { raw16.to_i32() - 65536i32 } else { raw16.to_i32() }
+        let sat: i32 = if sv < 0i32 { 0i32 } else if sv > 0x1FFi32 { 0x1FFi32 } else { sv }
+        let sat_u: u32 = sat.to_u32()
+        let hi: u32 = (((sat_u >> 8u32) << 4u32) | a6) & 0xFFu32
+        let word0: u32 = (hi << 8u32) | (sat_u & 0xFFu32)
+        let word1: u32 = (out[0u64].to_u32() << 16u32) |
+            (out[1u64].to_u32() << 8u32) | out[2u64].to_u32()
+        let words: [u32; 3] = [word0, word1, 0u32]
+        s3_phy_wr_rf_freq_mem(i.to_u8(), words)
+        acc = acc + diff
+        i += 1u32
+    }
+    s3_phy_param_set32(mut p, 0x120u64, s3_phy_param_get32(p, 0x120u64) | 0x20u32)
+    s3_phy_param_set16(mut p, 0xE2u64, 0u16)
+    true
 }
 
 /// `freq_get_i2c_data(tables, count)` side effects and row generation from
@@ -357,5 +414,28 @@ test "S3 PHY freq_get_i2c_data and freq_i2c_data_write" {
         assert FreqWriteMock.get(0x6000_E164u64) == 0x0000_0001u32
         assert FreqWriteMock.get(0x6000_E0D8u64) == 0x0162_0063u32
         assert FreqWriteMock.get(0x6000_E0DCu64) == 0x0063_0262u32
+    }
+}
+
+test "S3 PHY get_rf_freq_init writes frequency memory and flags" {
+    provide { FreqWriteMockMmio } {
+        FreqWriteMock.reset()
+        FreqWriteMock.set_i2c(0x62u32, 5u32, 0x10u8)
+        FreqWriteMock.set_i2c(0x62u32, 6u32, 0x05u8)
+        FreqWriteMock.set_i2c(0x62u32, 7u32, 0x02u8)
+        FreqWriteMock.set_i2c(0x62u32, 12u32, 0x00u8)
+        let p = s3_phy_param_default()
+        s3_phy_param_set16(mut p, 0xE2u64, 0xBEEFu16)
+        assert s3_phy_get_rf_freq_init(mut p, hw_freq_no_delay, 8u64)
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x20u32) == 0x20u32
+        assert s3_phy_param_get16(p, 0xE2u64) == 0u16
+        assert (FreqWriteMock.get(0x6000_E0C4u64) & 0xFFu32) == 0xFEu32
+        assert FreqWriteMock.get(0x6000_E148u64) == 0u32
+        assert FreqWriteMock.get(0x6000_E164u64) == 0u32
+        FreqWriteMock.reset()
+        let p2 = s3_phy_param_default()
+        s3_phy_param_set32(mut p2, 0x120u64, 0x20u32)
+        assert s3_phy_get_rf_freq_init(mut p2, hw_freq_no_delay, 8u64)
+        assert (FreqWriteMock.get(0x6000_E0C4u64) & 0xFFu32) == 0u32
     }
 }
