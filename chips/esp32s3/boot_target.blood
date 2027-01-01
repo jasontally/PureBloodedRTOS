@@ -17,10 +17,10 @@ pub fn enter_application_with_stack(entry_addr: u32, stack_top: u32)
     requires stack_top >= 0x3FC8_8000u32 && stack_top <= 0x3FD0_0000u32
         && (stack_top & 15u32) == 0u32
 {
-    let sp: u32 = std.target.context_prepare(stack_top, entry_addr, 0u32, 0u32)
+    let sp: u64 = std.target.context_prepare(stack_top.to_u64(), entry_addr.to_u64(), 0u64, 0u64)
     // The word below the start frame is unused scratch for the never-restored save slot.
     let saved: u32 = std.port.interrupt_save()
-    std.target.context_switch(sp - 4u32, sp)
+    std.target.context_switch(sp - 4u64, sp)
     std.port.interrupt_restore(saved)
     std.port.halt()
 }
