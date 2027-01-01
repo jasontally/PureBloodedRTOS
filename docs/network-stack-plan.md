@@ -221,9 +221,12 @@ receive offload, and any vendor-specific frame aggregation.
   (blocked on a second C6 board or known-good OFDM capture, see
   `apps/PureBloodedDeviceVerify/docs/reviews/c6-ofdm-reference-investigation.txt`).
   C6 DHCPv4 now runs over the validated CCMP data path (net.ccmp + c6_dhcp)
-  and is hardware-validated on ATT357; the `dns=` field is the lease option,
-  not a DNS query test. Applying the lease through netif, DNS queries,
-  ARP/TCP/socket/HTTP traffic over air, and the `net.wifi` service remain open.
+  and is hardware-validated on ATT357. The lease is applied through
+  `net.netif`, and over-air ARP resolution, ICMP echo, a DNS A query
+  (`net.dns`), and a TCP SYN/SYN-ACK/ACK handshake to the gateway HTTP port
+  are hardware-validated on the same link (`netif=1 arp=1 ping=1 dnsq=1
+  tcp=1`). TCP payload/HTTP transfer, the socket/`std.sys.Net` device layer,
+  and the `net.wifi` service remain open.
 - BLE MAC event path with full PHY bring-up, over-air advertising, and
   LE Secure Connections pairing plus GATT read/write/status are verified on
   C6. S3 Wi-Fi and BLE drivers have no implementation yet. IPv4/UDP loopback

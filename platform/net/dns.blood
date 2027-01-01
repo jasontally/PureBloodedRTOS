@@ -1,0 +1,215 @@
+/// Pure-Blood DNS query builder and A-record reply parser (RFC 1035) for
+/// device verification. Replies must match the transaction ID and the
+/// question name sent. Ceiling: only INET A answers, no CNAME chasing; returns
+/// the first A record in the answer section.
+namespace net
+
+pub const DNS_HEADER_LEN: u64 = 12u64
+pub const DNS_TYPE_A: u16 = 1u16
+pub const DNS_CLASS_IN: u16 = 1u16
+pub const DNS_FLAG_QR: u16 = 0x8000u16
+pub const DNS_FLAG_RD: u16 = 0x0100u16
+pub const DNS_RCODE_MASK: u16 = 0x000Fu16
+pub const DNS_MAX_WIRE_NAME: u64 = 255u64
+
+@derive(Copy, Eq, Show)
+pub struct DnsName {
+    pub wire_len: u64,
+    pub next: u64,
+}
+
+/// Encoded wire length (labels + terminating zero) for a dotted ASCII name;
+/// 0 if empty, invalid, or longer than the 255-byte DNS wire limit.
+priv fn dns_wire_len(name: [u8]) -> u64 {
+    if name.len() == 0u64 || name.len() + 2u64 > DNS_MAX_WIRE_NAME { return 0u64 }
+    let i: u64 = 0u64
+    let label: u64 = 0u64
+    while i < name.len() {
+        let b = name[i]
+        if b == '.' {
+            if label == 0u64 || label > 63u64 { return 0u64 }
+            label = 0u64
+        } else {
+            if b >= 128u8 { return 0u64 }
+            label += 1u64
+            if label > 63u64 { return 0u64 }
+        }
+        i += 1u64
+    }
+    if label == 0u64 { return 0u64 }
+    name.len() + 2u64
+}
+
+/// Writes dotted ASCII `name` as DNS wire labels into `out` at offset 0.
+priv fn dns_encode_name(name: [u8], mut out: [u8]) -> Option<u64> {
+    let total = dns_wire_len(name)
+    if total == 0u64 || out.len() < total { return .None }
+    let i: u64 = 0u64
+    let start: u64 = 0u64
+    let k: u64 = 0u64
+    while k <= name.len() {
+        if k == name.len() || name[k] == '.' {
+            let llen: u64 = k - start
+            out[i] = llen.to_u8()
+            i += 1u64
+            let j: u64 = 0u64
+            while j < llen { out[i] = name[start + j]; i += 1u64; j += 1u64 }
+            start = k + 1u64
+        }
+        k += 1u64
+    }
+    out[i] = 0u8
+    Option<u64>.Some(total)
+}
+
+/// Builds a recursive INET A query for dotted ASCII `name` into `out`.
+/// Returns total DNS message length or None on invalid name/short buffer.
+pub fn build_dns_query_a(id: u16, name: [u8], mut out: [u8]) -> Option<u64> {
+    let wire_len = dns_wire_len(name)
+    if wire_len == 0u64 { return .None }
+    let total: u64 = DNS_HEADER_LEN + wire_len + 4u64
+    if out.len() < total { return .None }
+    for i in 0..DNS_HEADER_LEN { out[i] = 0u8 }
+    write_be16(mut out, 0u64, id)
+    write_be16(mut out, 2u64, DNS_FLAG_RD)
+    write_be16(mut out, 4u64, 1u16)
+    let n = dns_encode_name(name, mut out[DNS_HEADER_LEN..DNS_HEADER_LEN + wire_len]) ?? 0u64
+    if n != wire_len { return .None }
+    let q: u64 = DNS_HEADER_LEN + wire_len
+    write_be16(mut out, q, DNS_TYPE_A)
+    write_be16(mut out, q + 2u64, DNS_CLASS_IN)
+    .Some(total)
+}
+
+/// Reads a DNS name (labels or compression pointers) at `start`, writing the
+/// expanded wire form to `out`, and returns its length (`wire_len`) plus the
+/// offset just after the name in the original stream (`next`).
+priv fn dns_read_name(data: [u8], start: u64, mut out: [u8; 255]) -> Option<DnsName> {
+    let off: u64 = start
+    let next: u64 = 0u64
+    let jumped: bool = false
+    let out_len: u64 = 0u64
+    let steps: u64 = 0u64
+    while steps < 128u64 {
+        if off >= data.len() { return .None }
+        let b = data[off]
+        if b == 0u8 {
+            if !jumped { next = off + 1u64 }
+            if out_len >= out.len() { return .None }
+            out[out_len] = 0u8
+            return Option<DnsName>.Some(DnsName { wire_len: out_len + 1u64, next: next })
+        }
+        if (b & 0xC0u8) == 0xC0u8 {
+            if off + 1u64 >= data.len() { return .None }
+            if !jumped {
+                next = off + 2u64
+                jumped = true
+            }
+            let ptr: u64 = ((b & 0x3Fu8).to_u64() << 8u64) | data[off + 1u64].to_u64()
+            if ptr >= data.len() || ptr == off { return .None }
+            off = ptr
+            steps += 1u64
+            continue
+        }
+        if (b & 0xC0u8) != 0u8 { return .None }
+        let llen: u64 = b.to_u64()
+        if llen > 63u64 || off + 1u64 + llen > data.len() { return .None }
+        if out_len + 1u64 + llen > out.len() { return .None }
+        out[out_len] = b
+        out_len += 1u64
+        let j: u64 = 0u64
+        while j < llen { out[out_len] = data[off + 1u64 + j]; out_len += 1u64; j += 1u64 }
+        off = off + 1u64 + llen
+        steps += 1u64
+    }
+    .None
+}
+
+priv fn dns_skip_name(data: [u8], off: u64) -> Option<u64> {
+    let tmp: [u8; 255] = [0u8; 255]
+    let r = dns_read_name(data, off, mut tmp) ?? return .None
+    Option<u64>.Some(r.next)
+}
+
+priv fn dns_wire_eq(a: [u8], alen: u64, b: [u8], blen: u64) -> bool {
+    if alen != blen { return false }
+    let i: u64 = 0u64
+    while i < alen {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Parses a DNS response for `want_id` and `want_name`, requiring QR set,
+/// RCODE 0, and a question whose name matches `want_name`. Returns the first
+/// INET A answer IPv4 address.
+pub fn parse_dns_a_reply(data: [u8], want_id: u16, want_name: [u8]) -> Option<u32> {
+    if data.len() < DNS_HEADER_LEN { return .None }
+    if read_be16(data, 0u64) != want_id { return .None }
+    let flags = read_be16(data, 2u64)
+    if (flags & DNS_FLAG_QR) == 0u16 || (flags & DNS_RCODE_MASK) != 0u16 { return .None }
+    let qd = read_be16(data, 4u64)
+    let an = read_be16(data, 6u64)
+    if qd == 0u16 || an == 0u16 { return .None }
+    let want_wire: [u8; 255] = [0u8; 255]
+    let want_len = dns_encode_name(want_name, mut want_wire[0..DNS_MAX_WIRE_NAME]) ?? return .None
+    let off: u64 = DNS_HEADER_LEN
+    let got: [u8; 255] = [0u8; 255]
+    let qn = dns_read_name(data, off, mut got) ?? return .None
+    if !dns_wire_eq(got[0..qn.wire_len], qn.wire_len, want_wire[0..want_len], want_len) { return .None }
+    if qn.next + 4u64 > data.len() { return .None }
+    if read_be16(data, qn.next) != DNS_TYPE_A || read_be16(data, qn.next + 2u64) != DNS_CLASS_IN { return .None }
+    off = qn.next + 4u64
+    let q: u64 = 1u64
+    while q < qd.to_u64() {
+        off = dns_skip_name(data, off) ?? return .None
+        if off + 4u64 > data.len() { return .None }
+        off += 4u64
+        q += 1u64
+    }
+    let r: u64 = 0u64
+    while r < an.to_u64() {
+        off = dns_skip_name(data, off) ?? return .None
+        if off + 10u64 > data.len() { return .None }
+        let rtype = read_be16(data, off)
+        let rclass = read_be16(data, off + 2u64)
+        let rdlen: u64 = read_be16(data, off + 8u64).to_u64()
+        off += 10u64
+        if off + rdlen > data.len() { return .None }
+        if rtype == DNS_TYPE_A && rclass == DNS_CLASS_IN {
+            if rdlen != 4u64 { return .None }
+            return Option<u32>.Some(read_be32(data, off))
+        }
+        off += rdlen
+        r += 1u64
+    }
+    .None
+}
+
+test "DNS query encode and A reply parse with question match" {
+    let name: [u8; 11] = ['e','x','a','m','p','l','e','.','c','o','m']
+    let q: [u8; 64] = [0u8; 64]
+    let n = build_dns_query_a(0x1234u16, name, mut q) ?? 0u64
+    assert n == 29u64 && q[0u64] == 0x12u8 && q[1u64] == 0x34u8 && q[2u64] == 0x01u8
+    assert q[12u64] == 7u8 && q[13u64] == 'e' && q[19u64] == 'e' && q[20u64] == 3u8 && q[21u64] == 'c' && q[24u64] == 0u8
+    assert q[25u64] == 0u8 && q[26u64] == 1u8 && q[28u64] == 1u8
+    // Synthetic response: header + question + pointer answer 93.184.216.34.
+    let r: [u8; 64] = [0u8; 64]
+    let rh: [u8; 12] = [0x12u8,0x34u8,0x81u8,0x80u8,0,1,0,1,0,0,0,0]
+    for i in 0..12u64 { r[i] = rh[i] }
+    for i in 0..17u64 { r[12u64 + i] = q[12u64 + i] }
+    let a: u64 = 29u64
+    let ans: [u8; 16] = [0xC0u8,0x0Cu8,0,1,0,1,0,0,0,60,0,4,93u8,184u8,216u8,34u8]
+    for i in 0..16u64 { r[a + i] = ans[i] }
+    assert parse_dns_a_reply(r[0..45u64], 0x1234u16, name) == Option<u32>.Some(0x5DB8_D822u32)
+    assert parse_dns_a_reply(r[0..45u64], 0x1235u16, name) == Option<u32>.None
+    let other: [u8; 11] = ['e','x','a','m','p','l','e','.','o','r','g']
+    assert parse_dns_a_reply(r[0..45u64], 0x1234u16, other) == Option<u32>.None
+    r[3u64] = 0x83u8
+    assert parse_dns_a_reply(r[0..45u64], 0x1234u16, name) == Option<u32>.None
+    assert parse_dns_a_reply(r[0..44u64], 0x1234u16, name) == Option<u32>.None
+    let long_name: [u8; 254] = ['a'; 254]
+    let lq: [u8; 320] = [0u8; 320]
+    assert build_dns_query_a(1u16, long_name[0..254u64], mut lq[0..320u64]) == Option<u64>.None
+}

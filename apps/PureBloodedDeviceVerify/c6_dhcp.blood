@@ -23,12 +23,16 @@ pub struct WifiDhcpResult {
     pub ack_rx: bool,
     pub tx_frames: u32,
     pub rx_data: u32,
+    pub tx_pn: u64,
+    pub rx_pn: u64,
+    pub seq: u16,
 }
 
 pub fn wifi_dhcp_empty() -> WifiDhcpResult {
     WifiDhcpResult {
         ok: false, stage: 0u32, ip: 0u32, subnet: 0u32, gateway: 0u32, dns: 0u32, lease: 0u32,
         offer_rx: false, ack_rx: false, tx_frames: 0u32, rx_data: 0u32,
+        tx_pn: 1u64, rx_pn: 0u64, seq: 1u16,
     }
 }
 
@@ -255,6 +259,9 @@ pub fn wifi_dhcp_c6(bssid: [u8; 6], mac: [u8; 6], tk: [u8; 16], tx_rate: u32)
         atries += 1u32
     }
     res.rx_data = rx_state[1u64].to_u32()
+    res.tx_pn = pn
+    res.rx_pn = rx_state[0u64]
+    res.seq = seq
     esp32c6.c6_wifi_rx_stop()
     if !res.ok { res.stage = 27u32 }
     res

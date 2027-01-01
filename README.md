@@ -11,6 +11,9 @@ This repository is the monorepo for the PureBlooded components. The Blood compil
 Prebuilt flash images are attached to GitHub releases:
 [PureBloodedRTOS releases](https://github.com/jasontally/PureBloodedRTOS/releases).
 
+Release stage gates — including the `tear` fuzz campaign required before beta
+and production releases — are defined in [docs/releasing.md](docs/releasing.md).
+
 Current pre-release: [`c6-alpha-20270101`](https://github.com/jasontally/PureBloodedRTOS/releases/tag/c6-alpha-20270101)
 contains:
 
@@ -43,7 +46,7 @@ ESP32-S3 Touch-LCD-1.85C V2 — device photo of the Ichor Skimmer demo:
 | `platform/runtime/` | `runtime` | startup, heap/PSRAM, panic, TLS/atomics, IRQ dispatch, clock/tick, capability-checked fixed memory, std adapters |
 | `platform/drivers/` | `drivers` | Driver service interfaces and ESP32-S3 implementations: GPIO, I2C, SPI, LCD, I2S, LEDC, ADC, timers, USB-Serial/JTAG |
 | `platform/boot/` | `boot` | Second-stage bootloader, flash/partition/image format and loading, recovery |
-| `platform/net/` | `net` | Pure network protocol codecs: Ethernet/ARP, IPv4/IPv6, ICMP, UDP, 6LoWPAN |
+| `platform/net/` | `net` | Pure network protocol codecs: Ethernet/ARP, IPv4/IPv6, ICMP, UDP, TCP, DHCPv4/v6, DNS, AES-CCM/CCMP, 6LoWPAN |
 | `chips/esp32s3/` | `esp32s3` | ESP32-S3 live bindings: MMIO, CPU, time, console, interrupts, flash, boot target, PSRAM, startup |
 | `chips/esp32c6/` | `esp32c6` | ESP32-C6 live bindings: MMIO, console, GPIO/I2C/SPI/I2S/GDMA, SYSTIMER, CO5300 AMOLED, CST820 touch, AXP2101 PMIC, PHY/RF/BLE |
 | `bsp/` | `bsp`, `components/*`, `boards/*` | Generic board services, reusable device components, board packages (round 360×360 ESP32-S3 LCD, tall 368×448 ESP32-C6 AMOLED) |

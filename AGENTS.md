@@ -18,6 +18,7 @@ Do not edit files under `.blood/` or `target/`.
 - Workspace members are listed in `workspace.blood`; dependencies between packages are local `Dep { name: "package" }`. Do not add Git URL/path pins for packages inside this repo.
 - Multiple sessions may share this repo. Never run `git add -A`, `git reset`, `git clean`, or rewrite shared root files. Stage only your package paths; pull/rebase before pushing.
 - Record architecture reviews in the relevant package's `docs/reviews/arch-review-N.md`; run `blood check`, `blood lint`, and `blood test` at the end.
+- Release stage gates and the `tear` fuzz requirement for beta/release live in `docs/releasing.md`; do not cut beta or release without its evidence.
 
 ## Target builds
 

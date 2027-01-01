@@ -455,6 +455,20 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
         res.dhcp_lease = dh.lease
         res.dhcp_tx = dh.tx_frames
         res.dhcp_rx = dh.rx_data
+        if dh.ok {
+            let state: [u64; 5] = [dh.tx_pn, dh.rx_pn, dh.seq.to_u64(), 0u64, 0u64]
+            let nr = wifi_net_checks_c6(scan.bss.bssid, WIFI_STA_MAC, tk, tx_rate,
+                mut state, dh.ip, dh.subnet, dh.gateway, dh.dns)
+            res.netif_ok = nr.netif_ok
+            res.netif_prefix = nr.netif_prefix
+            res.arp_ok = nr.arp_ok
+            res.ping_ok = nr.ping_ok
+            res.dns_ok = nr.dns_ok
+            res.dns_ip = nr.dns_ip
+            res.tcp_ok = nr.tcp_ok
+            res.net_tx = nr.tx_frames
+            res.net_rx = nr.rx_frames
+        }
     }
     res
 }
@@ -1434,6 +1448,15 @@ priv fn dispatch(s: State, l: VerifyLayout, phy: esp32c6.PhyParam) -> State need
                 put(" gw="); put_ip(cr.dhcp_gateway)
                 put(" dns="); put_ip(cr.dhcp_dns)
                 put(" lease="); put_u64(cr.dhcp_lease.to_u64())
+                put(" netif="); put(if cr.netif_ok { "1" } else { "0" })
+                put(" prefix="); put_u64(cr.netif_prefix.to_u64())
+                put(" arp="); put(if cr.arp_ok { "1" } else { "0" })
+                put(" ping="); put(if cr.ping_ok { "1" } else { "0" })
+                put(" dnsq="); put(if cr.dns_ok { "1" } else { "0" })
+                if cr.dns_ok { put(" dns_ip="); put_ip(cr.dns_ip) }
+                put(" tcp="); put(if cr.tcp_ok { "1" } else { "0" })
+                put(" net_tx="); put_u64(cr.net_tx.to_u64())
+                put(" net_rx="); put_u64(cr.net_rx.to_u64())
             }
             put(" tries="); put_u64(out.wifi_attempts.to_u64())
             put("\r\n")
@@ -2019,6 +2042,15 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
             put(" gw="); put_ip(cr.dhcp_gateway)
             put(" dns="); put_ip(cr.dhcp_dns)
             put(" lease="); put_u64(cr.dhcp_lease.to_u64())
+            put(" netif="); put(if cr.netif_ok { "1" } else { "0" })
+            put(" prefix="); put_u64(cr.netif_prefix.to_u64())
+            put(" arp="); put(if cr.arp_ok { "1" } else { "0" })
+            put(" ping="); put(if cr.ping_ok { "1" } else { "0" })
+            put(" dnsq="); put(if cr.dns_ok { "1" } else { "0" })
+            if cr.dns_ok { put(" dns_ip="); put_ip(cr.dns_ip) }
+            put(" tcp="); put(if cr.tcp_ok { "1" } else { "0" })
+            put(" net_tx="); put_u64(cr.net_tx.to_u64())
+            put(" net_rx="); put_u64(cr.net_rx.to_u64())
         }
         put(" attempts="); put_u64(out.wifi_attempts.to_u64())
         put("\r\n")

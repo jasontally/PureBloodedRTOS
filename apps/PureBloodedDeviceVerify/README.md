@@ -62,9 +62,16 @@ Current milestone:
     `ack wificonnect ok=1 backend=c6-wpa2-psk stage=9 auth=1 assoc=1 wpa2=1
     status=0 tx=1 ch=1 ... ssid=ATT357 ssid_len=6 dhcp=1 dhcp_stage=26
     dhcp_tx=2 dhcp_rx=2 ip=192.168.1.106 subnet=255.255.255.0
-    gw=192.168.1.1 dns=192.168.1.1 lease=43200 attempts=1`. WPA3-SAE still
-    associates with `backend=c6-wpa3-sae`; DHCP over WPA3 uses the same CCMP
-    path and has not been separately recorded yet.
+    gw=192.168.1.1 dns=192.168.1.1 lease=43200 ... attempts=1` (the same ack
+    line continues with the net fields below). After DHCP the
+    lease is applied through `net.netif` and the same CCMP link runs ARP
+    resolution for the gateway, an ICMP echo request/reply, a DNS A query
+    (`example.com` via the DHCP DNS server, `net.dns`), and a TCP
+    SYN/SYN-ACK/ACK connect to the gateway HTTP port. Hardware-validated on
+    ATT357: `netif=1 prefix=24 arp=1 ping=1 dnsq=1 dns_ip=172.66.147.243
+    tcp=1 net_tx=5 net_rx=4`. WPA3-SAE still associates with
+    `backend=c6-wpa3-sae`; DHCP and later over-air checks over WPA3 use the
+    same CCMP path and have not been separately recorded yet.
   - Radio bring-up: boot enables the modem/PHY power+clock domains
     (`c6_modem_phy_enable`) and runs the pure-Blood BT baseband v2 init
     (`c6_bt_bb_v2_init`), reporting `bt_bb_init=1 bb2008=... bb2018=...`.

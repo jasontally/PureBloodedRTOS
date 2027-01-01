@@ -484,7 +484,7 @@ pub fn wifi_ssid_eq(a: [u8; 32], b: [u8], n: u32) -> bool {
     true
 }
 
-@derive(Eq, Copy, Show)
+@derive(Eq, Show)
 pub struct WifiConnectResult {
     pub connected: bool,
     pub stage: u32,
@@ -510,6 +510,15 @@ pub struct WifiConnectResult {
     pub dhcp_lease: u32,
     pub dhcp_tx: u32,
     pub dhcp_rx: u32,
+    pub netif_ok: bool,
+    pub netif_prefix: u8,
+    pub arp_ok: bool,
+    pub ping_ok: bool,
+    pub dns_ok: bool,
+    pub dns_ip: u32,
+    pub tcp_ok: bool,
+    pub net_tx: u32,
+    pub net_rx: u32,
 }
 
 pub fn wifi_connect_empty() -> WifiConnectResult {
@@ -521,5 +530,7 @@ pub fn wifi_connect_empty() -> WifiConnectResult {
         dhcp_ok: false, dhcp_stage: 0u32, dhcp_ip: 0u32, dhcp_subnet: 0u32,
         dhcp_gateway: 0u32, dhcp_dns: 0u32, dhcp_lease: 0u32,
         dhcp_tx: 0u32, dhcp_rx: 0u32,
+        netif_ok: false, netif_prefix: 0u8, arp_ok: false, ping_ok: false,
+        dns_ok: false, dns_ip: 0u32, tcp_ok: false, net_tx: 0u32, net_rx: 0u32,
     }
 }
