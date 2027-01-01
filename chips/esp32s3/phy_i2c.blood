@@ -1,4 +1,5 @@
-/// ESP32-S3 PHY analog-I2C primitives from libphy `phy_i2c.o`:
+/// ESP32-S3 PHY analog-I2C primitives from libphy `phy_i2c.o` and
+/// `phy_reg.o` (open_i2c_xpd / wifi_enable_set):
 /// `ram_get_i2c_hostid` master selection and CONF2 preamble, command words,
 /// busy polling, and a documented-init-register read/write/readback probe.
 /// This is the first I2C slice of the S3 PHY port; `phy_i2c_init2` is ported
@@ -13,6 +14,9 @@ pub const S3_PHY_I2C_CONF2_OR: u32 = 0x0001_FE00u32
 pub const S3_PHY_I2C_CONF2_FIELD_MASK: u32 = 0x0001_FFF0u32
 pub const S3_PHY_I2C_BUSY_BIT: u32 = 0x0200_0000u32
 pub const S3_PHY_I2C_RESET_CMD: u32 = 0x0400_0000u32
+pub const S3_RTC_CNTL_OPTIONS0_REG: u64 = 0x6000_8000u64
+pub const S3_RTC_CNTL_ANA_CONF_REG: u64 = 0x6000_8034u64
+pub const S3_SYSCON_REG_0C: u64 = 0x6002_600Cu64
 
 /// `ram_get_i2c_hostid`: returns 1 for host ids 0x62..0x6b in mask 0x227
 /// (0x62, 0x63, 0x64, 0x67, 0x6b), else 0. Both values are valid master
@@ -245,6 +249,26 @@ pub fn s3_phy_i2c_init2(f: S3PhyI2cInit2Fields, max_polls: u64) -> bool needs { 
     s3_phy_i2c_init2_tail(max_polls)
 }
 
+/// `rom_open_i2c_xpd` from libphy phy_reg.o: OR 0xF8000000 into RTC_CNTL
+/// ANA_CONF (0x60008034) and bit7 (0x80) into RTC_CNTL OPTIONS0
+/// (0x60008000).
+pub fn s3_phy_open_i2c_xpd() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(S3_RTC_CNTL_ANA_CONF_REG)
+    soc.reg_write32(S3_RTC_CNTL_ANA_CONF_REG, a | 0xF800_0000u32)
+    let o: u32 = soc.reg_read32(S3_RTC_CNTL_OPTIONS0_REG)
+    soc.reg_write32(S3_RTC_CNTL_OPTIONS0_REG, o | 0x80u32)
+    soc.reg_fence()
+}
+
+/// `phy_wifi_enable_set(enable)` from libphy phy_reg.o: set or clear bit1
+/// of SYSCON 0x6002600C.
+pub fn s3_phy_wifi_enable_set(enable: bool) needs { soc.Mmio } {
+    let v: u32 = soc.reg_read32(S3_SYSCON_REG_0C)
+    let nv: u32 = if enable { v | 2u32 } else { v & ~2u32 }
+    soc.reg_write32(S3_SYSCON_REG_0C, nv)
+    soc.reg_fence()
+}
+
 /// `ram_i2c_master_reset` from libphy phy_basic.o: for each of the two I2C
 /// masters (0x6000E000 / 0x6000E004), if busy bit 25 is set, write the read
 /// command word 0x04000000 and wait for busy to clear. Returns false if a
@@ -369,6 +393,9 @@ priv struct PhyI2cMockState {
     fail_at: u32,
     busy0: bool,
     busy1: bool,
+    r_ana: u32,
+    r_opt: u32,
+    r_sys: u32,
 }
 
 priv service PhyI2cMock {
@@ -379,14 +406,23 @@ priv service PhyI2cMock {
     fn reg62(reg: u32) -> u32
     fn set_reg(reg: u32, value: u32)
     fn set_busy(master: u32)
+    fn set_sys(v: u32)
+    fn set_ana(v: u32)
+    fn set_opt(v: u32)
+    fn sys() -> u32
+    fn ana() -> u32
+    fn opt() -> u32
 }
 
 priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
     let state: std.sync.Shared<std.sync.Mutex<PhyI2cMockState>> =
-        std.sync.Shared.new_mutex<PhyI2cMockState>(PhyI2cMockState { conf2: 0u32, regs: [0u32; 64], regs62: [0u32; 64], last_cmd: 0u32, write_count: 0u32, fail_at: 0u32, busy0: false, busy1: false })
+        std.sync.Shared.new_mutex<PhyI2cMockState>(PhyI2cMockState { conf2: 0u32, regs: [0u32; 64], regs62: [0u32; 64], last_cmd: 0u32, write_count: 0u32, fail_at: 0u32, busy0: false, busy1: false, r_ana: 0u32, r_opt: 0u32, r_sys: 0u32 })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 {
             if addr == S3_PHY_I2C_CONF2_REG { return s.conf2 }
+            if addr == S3_RTC_CNTL_ANA_CONF_REG { return s.r_ana }
+            if addr == S3_RTC_CNTL_OPTIONS0_REG { return s.r_opt }
+            if addr == S3_SYSCON_REG_0C { return s.r_sys }
             if addr == S3_PHY_I2C_BASE || addr == S3_PHY_I2C_BASE + 4u64 {
                 if addr == S3_PHY_I2C_BASE && s.busy0 { return S3_PHY_I2C_BUSY_BIT }
                 if addr == S3_PHY_I2C_BASE + 4u64 && s.busy1 { return S3_PHY_I2C_BUSY_BIT }
@@ -408,6 +444,12 @@ priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
         std.sync.Shared.with_mutex<PhyI2cMockState, ()>(state, |mut s: PhyI2cMockState| {
             if addr == S3_PHY_I2C_CONF2_REG {
                 s.conf2 = value
+            } else if addr == S3_RTC_CNTL_ANA_CONF_REG {
+                s.r_ana = value
+            } else if addr == S3_RTC_CNTL_OPTIONS0_REG {
+                s.r_opt = value
+            } else if addr == S3_SYSCON_REG_0C {
+                s.r_sys = value
             } else if addr == S3_PHY_I2C_BASE || addr == S3_PHY_I2C_BASE + 4u64 {
                 s.write_count += 1u32
                 if value == S3_PHY_I2C_RESET_CMD {
@@ -436,6 +478,9 @@ priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
             s.fail_at = 0u32
             s.busy0 = false
             s.busy1 = false
+            s.r_ana = 0u32
+            s.r_opt = 0u32
+            s.r_sys = 0u32
         })
     }
     fn set_fail_at(n: u32) {
@@ -465,6 +510,24 @@ priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
         std.sync.Shared.with_mutex<PhyI2cMockState, ()>(state, |mut s: PhyI2cMockState| {
             if master == 0u32 { s.busy0 = true } else { s.busy1 = true }
         })
+    }
+    fn set_sys(v: u32) {
+        std.sync.Shared.with_mutex<PhyI2cMockState, ()>(state, |mut s: PhyI2cMockState| { s.r_sys = v })
+    }
+    fn set_ana(v: u32) {
+        std.sync.Shared.with_mutex<PhyI2cMockState, ()>(state, |mut s: PhyI2cMockState| { s.r_ana = v })
+    }
+    fn set_opt(v: u32) {
+        std.sync.Shared.with_mutex<PhyI2cMockState, ()>(state, |mut s: PhyI2cMockState| { s.r_opt = v })
+    }
+    fn sys() -> u32 {
+        std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 { s.r_sys })
+    }
+    fn ana() -> u32 {
+        std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 { s.r_ana })
+    }
+    fn opt() -> u32 {
+        std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 { s.r_opt })
     }
 }
 
@@ -588,5 +651,18 @@ test "PHY I2C init2 and bias write order in fake MMIO" {
         PhyI2cMock.reset()
         assert s3_phy_i2c_master_reset(8u64)
         assert PhyI2cMock.write_count() == 0u32
+    }
+    provide { PhyI2cMockMmio } {
+        PhyI2cMock.reset()
+        PhyI2cMock.set_ana(0x0000_0005u32)
+        PhyI2cMock.set_opt(0x10u32)
+        s3_phy_open_i2c_xpd()
+        assert PhyI2cMock.ana() == 0xF800_0005u32 && PhyI2cMock.opt() == 0x90u32
+        PhyI2cMock.reset()
+        PhyI2cMock.set_sys(0xF0u32)
+        s3_phy_wifi_enable_set(true)
+        assert PhyI2cMock.sys() == 0xF2u32
+        s3_phy_wifi_enable_set(false)
+        assert PhyI2cMock.sys() == 0xF0u32
     }
 }
