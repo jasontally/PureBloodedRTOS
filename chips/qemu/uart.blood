@@ -158,8 +158,8 @@ pub fn tx_byte(b: u8) {
 pub fn rx_byte() -> Option<u8> {
     if is_spike() { return Option<u8>.None }
     if is_opentitan() {
-        // STATUS.RXFULL is bit 4; RDATA is at +0x18.
-        if (std.hw.mmio_read32(OPENTITAN_UART_BASE + 0x14u64) & (1u32 << 4u32)) != 0u32 {
+        // STATUS.RXFULL is bit 1; RDATA is at +0x18.
+        if (std.hw.mmio_read32(OPENTITAN_UART_BASE + 0x14u64) & (1u32 << 1u32)) != 0u32 {
             return Option<u8>.Some((std.hw.mmio_read32(OPENTITAN_UART_BASE + 0x18u64) & 0xFFu32).to_u8())
         }
         return Option<u8>.None
@@ -260,6 +260,6 @@ pub fn finish(code: u32) {
 /// `runtime.Console` over the current QEMU machine UART.
 pub layer Console.Uart: runtime.Console {
     fn write(text: str) { put(text) }
-    fn write_line(text: str) { put(text); put("\n") }
+    fn write_line(text: str) { put(text); put("\r\n") }
     fn write_u64(value: u64) { put_u64(value) }
 }

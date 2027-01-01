@@ -112,6 +112,8 @@ priv fn parse_line(line: [u8], len: u64, mut sim: SimInput) {
         let (y, i3, ok2) = parse_num(line, len, i2)
         if !ok1 || !ok2 { return }
         if op == 'P' {
+            let i_end = skip_spaces(line, len, i3)
+            if i_end != len { return }
             sim.present = true
             sim.x = x
             sim.y = y

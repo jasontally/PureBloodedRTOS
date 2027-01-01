@@ -87,18 +87,20 @@ priv fn run_eth_checks(port: u16) needs { net.Nic, std.sys.Clock, std.sys.Random
     put("\r\n")
 }
 
-priv fn parse_port(line: [u8], len: u64) -> u16 {
+priv fn parse_port(line: [u8], len: u64) -> Option<u16> {
     let i: u64 = 1u64
     while i < len && line[i] == ' ' { i += 1u64 }
-    if i >= len { return DEFAULT_HTTP_PORT }
+    if i >= len { return Option<u16>.Some(DEFAULT_HTTP_PORT) }
     let v: u64 = 0u64
     let start: u64 = i
     while i < len && line[i] >= '0' && line[i] <= '9' {
         if v <= 6553u64 { v = v * 10u64 + (line[i] - '0').to_u64() }
         i += 1u64
     }
-    if i == start || v == 0u64 || v > 65535u64 { return DEFAULT_HTTP_PORT }
-    v.to_u16()
+    let j: u64 = i
+    while j < len && line[j] == ' ' { i += 1u64; j += 1u64 }
+    if i == start || v == 0u64 || v > 65535u64 || j != len { return Option<u16>.None }
+    Option<u16>.Some(v.to_u16())
 }
 
 priv fn handle_line(line: [u8], len: u64, machine: std.port.Machine) needs { net.Nic, std.sys.Clock, std.sys.Random } {
@@ -110,9 +112,13 @@ priv fn handle_line(line: [u8], len: u64, machine: std.port.Machine) needs { net
         run_self_tests()
         put("ack selftest ok=1\r\n")
     } else if op == 'N' || op == 'n' {
-        let port = parse_port(line, len)
-        put("ack net port="); put_u64(port.to_u64()); put("\r\n")
-        run_eth_checks(port)
+        match parse_port(line, len) {
+            Option.Some(port) => {
+                put("ack net port="); put_u64(port.to_u64()); put("\r\n")
+                run_eth_checks(port)
+            },
+            Option.None => put("err port\r\n"),
+        }
     } else if op == 'S' || op == 's' {
         put("ack status machine="); put(machine_name(machine))
         put(" tick="); put_u64(purebloodedrtos.tick_hz().to_u64())
@@ -195,10 +201,11 @@ pub fn run(machine: std.port.Machine) -> u8 {
         min_stack_size: 256u32,
     }
     purebloodedrtos.init(cfg)
-    let task = purebloodedrtos.spawn("verify", 4096u32, 2u32, 0u32, 0i32, verify_task_entry)
-    if task == 0u32 { return 1u8 }
-    // Store the machine for the task entry through a root value.
+    // Publish the machine root before start() runs the task; spawn only records the task.
     let _ = std.port.set_root<MachineRoot>(MachineRoot { machine: machine })
+    // 6144 words (24 KiB on RV32, 48 KiB on RV64) covers nested Ethernet frame buffers.
+    let task = purebloodedrtos.spawn("verify", 6144u32, 2u32, 0u32, 0i32, verify_task_entry)
+    if task == 0u32 { return 1u8 }
     purebloodedrtos.start(1000u32)
     0u8
 }
@@ -211,7 +218,10 @@ priv struct MachineRoot {
 priv fn verify_task_entry(_arg: u32) {
     let m = match std.port.find_root<MachineRoot>() {
         Option.Some(id) => std.port.with_root<MachineRoot, std.port.Machine>(id, |r| -> std.port.Machine { r.machine }),
-        Option.None => std.port.Machine.QemuVirt,
+        Option.None => {
+            put("err missing machine root\r\n")
+            std.port.Machine.QemuVirt
+        },
     }
     verify_task(m)
 }

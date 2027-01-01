@@ -18,6 +18,10 @@ pub fn eth_link_state_new() -> EthLinkState {
     EthLinkState { tx_frames: 0u32, rx_frames: 0u32 }
 }
 
+/// Result of a wired-Ethernet verification run. `stage` is a progress marker
+/// (1 NIC init, 2 link, 3 DHCP, 4 netif, 5 ARP, 6/7 ping/DNS, 8 TCP/HTTP
+/// start, 36/37/40 final); the boolean fields, not `stage`, are the pass/fail
+/// results, except that `stage=40` also means HTTP passed.
 @derive(Copy, Eq, Show)
 pub struct EthCheckResult {
     pub nic_ok: bool,
@@ -215,7 +219,9 @@ pub fn eth_dhcp(mac: [u8; 6], mut st: EthLinkState) -> Option<DhcpView> needs { 
         }
         match eth_wait_dhcp_reply(xid, mac, DHCP_MSG_ACK, mut st) {
             Option.Some(v) => {
-                if v.yiaddr == offer.yiaddr { return Option<DhcpView>.Some(v) }
+                if v.yiaddr == offer.yiaddr && v.has_server_id && v.server_id == server_id {
+                    return Option<DhcpView>.Some(v)
+                }
             },
             Option.None => (),
         }
@@ -385,7 +391,7 @@ pub fn eth_http_probe(local_ip: u32, local_mac: [u8; 6], peer_ip: u32, peer_mac:
                                 let toff: u64 = eth.payload_offset + ip.header_len
                                 let end: u64 = eth.payload_offset + ip.header_len + ip.payload_len
                                 if ip.protocol == IPV4_PROTO_TCP && ip.src == peer_ip && ip.dst == local_ip
-                                    && end <= len && tcp_checksum_ipv4(ip.src, ip.dst, buf[toff..end]) == 0u16 {
+                                    && end <= len && toff <= end && tcp_checksum_ipv4(ip.src, ip.dst, buf[toff..end]) == 0u16 {
                                     match parse_tcp(buf[toff..end]) {
                                         Option.Some(t) => {
                                             if t.src_port == peer_port && t.dst_port == src_port
@@ -438,11 +444,12 @@ pub fn eth_http_probe(local_ip: u32, local_mac: [u8; 6], peer_ip: u32, peer_mac:
                             let toff: u64 = eth.payload_offset + ip.header_len
                             let end: u64 = eth.payload_offset + ip.header_len + ip.payload_len
                             if ip.protocol == IPV4_PROTO_TCP && ip.src == peer_ip && ip.dst == local_ip
-                                && end <= len && tcp_checksum_ipv4(ip.src, ip.dst, buf[toff..end]) == 0u16 {
+                                && end <= len && toff <= end && tcp_checksum_ipv4(ip.src, ip.dst, buf[toff..end]) == 0u16 {
                                 match parse_tcp(buf[toff..end]) {
                                     Option.Some(t) => {
                                         if t.src_port == peer_port && t.dst_port == src_port
-                                            && (t.flags & TCP_FLAG_ACK) != 0u8 && t.payload_len >= 5u64 {
+                                            && (t.flags & TCP_FLAG_ACK) != 0u8 && t.ack == also_seq
+                                            && t.payload_len >= 5u64 {
                                             let ds: u64 = toff + t.payload_offset
                                             if ds + t.payload_len <= end
                                                 && buf[ds] == 'H' && buf[ds + 1u64] == 'T' && buf[ds + 2u64] == 'T'

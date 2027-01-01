@@ -25,7 +25,7 @@ Other QEMU machines have no modelled wired NIC and report `eth nic=0`.
 ```sh
 blood build --target riscv64imac --linker-script apps/QemuDeviceVerifyKit/qemu_dma.ld \
     apps/QemuDeviceVerify -o /tmp/qemu-deviceverify.elf
-ruby -run -e httpd . -p 8080   # host HTTP server for the HTTP check (or any server)
+ruby -run -e httpd . -p 8080   # any HTTP server on port 8080 works
 timeout 20 qemu-system-riscv64 -M virt -bios none -nographic \
     -kernel /tmp/qemu-deviceverify.elf \
     -netdev user,id=net0 -device virtio-net-device,netdev=net0
@@ -49,6 +49,9 @@ Expected wired-network line (host HTTP server listening on port 8080):
 eth nic=1 link=1 mac=52:54:00:12:34:56 dhcp=1 ip=10.0.2.15 prefix=24 gw=10.0.2.2 dns=10.0.2.3 lease=86400 netif=1 arp=1 ping=1 dnsq=1 dns_ip=... tcp=1 http=1 tx=... rx=... stage=40
 ```
 
-Without a NIC argument, `eth nic=0 ... stage=1` is printed and the rest of the
-checks still run. The `qemu_dma.ld` script reserves 64 KiB at
+`stage` is a progress marker (1 NIC init, 2 link, 3 DHCP, 4 netif, 5 ARP,
+6/7 ping/DNS, 8 TCP/HTTP start, 36/37/40 final); the pass/fail results are the
+`dhcp`, `netif`, `arp`, `ping`, `dnsq`, `tcp`, and `http` fields. Without a NIC
+argument, `eth nic=0 ... stage=1` is printed and the rest of the checks still
+run. The `qemu_dma.ld` script reserves 64 KiB at
 `0x81000000..0x81010000` so the heap cannot overlap the NIC rings.
