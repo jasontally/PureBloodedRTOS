@@ -1,0 +1,142 @@
+/// ESP32-S3 ROM power-detector init helpers from the ROM ELF:
+/// `rom_pwdet_sar2_init`, `rom_en_pwdet`, and `rom_tx_pwctrl_bg_init`.
+namespace esp32s3
+
+/// `rom_pwdet_sar2_init` at ROM 0x40036470: programs SAR2/PWDET control bits in
+/// 0x60008834, 0x60008830, 0x6000E060, and 0x6000E05C.
+pub fn s3_rom_pwdet_sar2_init() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6000_8834u64)
+    soc.reg_write32(0x6000_8834u64, a & 0x7FFF_FFFFu32)
+    let b: u32 = soc.reg_read32(0x6000_8830u64)
+    soc.reg_write32(0x6000_8830u64, b | 0x8000_0000u32)
+    let b1: u32 = soc.reg_read32(0x6000_8830u64)
+    soc.reg_write32(0x6000_8830u64, b1 & 0x8007_FFFFu32)
+    let c: u32 = soc.reg_read32(0x6000_E060u64)
+    soc.reg_write32(0x6000_E060u64, c | 0x0000_0018u32)
+    let c1: u32 = soc.reg_read32(0x6000_E060u64)
+    soc.reg_write32(0x6000_E060u64, c1 & 0xFFFF_FFDFu32)
+    let d: u32 = soc.reg_read32(0x6000_E05Cu64)
+    soc.reg_write32(0x6000_E05Cu64, (d & 0xFFFF_0000u32) | 0x0000_016Au32)
+    let a1: u32 = soc.reg_read32(0x6000_8834u64)
+    soc.reg_write32(0x6000_8834u64, (a1 & 0x8FFF_FFFFu32) | 0x4000_0000u32)
+    soc.reg_fence()
+}
+
+/// `rom_en_pwdet` at ROM 0x40036508: clears PWDET bits in 0x6000E05C,
+/// clears bit0 of 0x6000E050, sets bit7 of 0x60006048, sets bits7..6 of
+/// 0x6000E050, then calls `rom_pwdet_sar2_init`.
+pub fn s3_rom_en_pwdet() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6000_E05Cu64)
+    soc.reg_write32(0x6000_E05Cu64, a & 0xFF7F_FFFFu32)
+    let a1: u32 = soc.reg_read32(0x6000_E05Cu64)
+    soc.reg_write32(0x6000_E05Cu64, a1 & 0xFFDF_FFFFu32)
+    let b: u32 = soc.reg_read32(0x6000_E050u64)
+    soc.reg_write32(0x6000_E050u64, b & 0xFFFF_FFFEu32)
+    let c: u32 = soc.reg_read32(0x6000_6048u64)
+    soc.reg_write32(0x6000_6048u64, c | 0x0000_0080u32)
+    let d: u32 = soc.reg_read32(0x6000_E050u64)
+    soc.reg_write32(0x6000_E050u64, d | 0x0000_00C0u32)
+    s3_rom_pwdet_sar2_init()
+    soc.reg_fence()
+}
+
+/// `rom_tx_pwctrl_bg_init` at ROM 0x40036BC8: calls `rom_en_pwdet`, then sets
+/// bit1 of 0x6000E060.
+pub fn s3_rom_tx_pwctrl_bg_init() needs { soc.Mmio } {
+    s3_rom_en_pwdet()
+    let a: u32 = soc.reg_read32(0x6000_E060u64)
+    soc.reg_write32(0x6000_E060u64, a | 2u32)
+    soc.reg_fence()
+}
+
+@derive(Copy)
+priv struct RomPwdetMockState {
+    regs: [u32; 6],
+}
+
+priv fn rom_pwdet_mock_idx(addr: u64) -> u64 {
+    match addr {
+        0x6000_8834u64 => 0u64,
+        0x6000_8830u64 => 1u64,
+        0x6000_E060u64 => 2u64,
+        0x6000_E05Cu64 => 3u64,
+        0x6000_E050u64 => 4u64,
+        0x6000_6048u64 => 5u64,
+        _ => { assert false; 0u64 },
+    }
+}
+
+priv service RomPwdetMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+}
+
+priv layer RomPwdetMockMmio: soc.Mmio, RomPwdetMock {
+    let state: std.sync.Shared<std.sync.Mutex<RomPwdetMockState>> =
+        std.sync.Shared.new_mutex<RomPwdetMockState>(RomPwdetMockState { regs: [0u32; 6] })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RomPwdetMockState, u32>(state, |mut s: RomPwdetMockState| -> u32 {
+            s.regs[rom_pwdet_mock_idx(addr)]
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RomPwdetMockState, ()>(state, |mut s: RomPwdetMockState| {
+            s.regs[rom_pwdet_mock_idx(addr)] = value
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RomPwdetMockState, ()>(state, |mut s: RomPwdetMockState| {
+            s.regs = [0u32; 6]
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<RomPwdetMockState, ()>(state, |mut s: RomPwdetMockState| {
+            s.regs[rom_pwdet_mock_idx(addr)] = v
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RomPwdetMockState, u32>(state, |mut s: RomPwdetMockState| -> u32 {
+            s.regs[rom_pwdet_mock_idx(addr)]
+        })
+    }
+}
+
+test "S3 ROM pwdet_sar2_init, en_pwdet, tx_pwctrl_bg_init sequences" {
+    provide { RomPwdetMockMmio } {
+        RomPwdetMock.reset()
+        RomPwdetMock.set(0x6000_8834u64, 0xFFFF_FFFFu32)
+        RomPwdetMock.set(0x6000_8830u64, 0xFFFF_FFFFu32)
+        RomPwdetMock.set(0x6000_E060u64, 0xFFFF_FFFFu32)
+        RomPwdetMock.set(0x6000_E05Cu64, 0xFFFF_FFFFu32)
+        s3_rom_pwdet_sar2_init()
+        assert RomPwdetMock.get(0x6000_8834u64) == 0x4FFF_FFFFu32
+        assert RomPwdetMock.get(0x6000_8830u64) == 0x8007_FFFFu32
+        assert RomPwdetMock.get(0x6000_E060u64) == 0xFFFF_FFDFu32
+        assert RomPwdetMock.get(0x6000_E05Cu64) == 0xFFFF_016Au32
+        RomPwdetMock.reset()
+        s3_rom_pwdet_sar2_init()
+        assert RomPwdetMock.get(0x6000_8834u64) == 0x4000_0000u32
+        assert RomPwdetMock.get(0x6000_8830u64) == 0x8000_0000u32
+        assert RomPwdetMock.get(0x6000_E060u64) == 0x0000_0018u32
+        assert RomPwdetMock.get(0x6000_E05Cu64) == 0x0000_016Au32
+        RomPwdetMock.reset()
+        RomPwdetMock.set(0x6000_E05Cu64, 0xFFFF_FFFFu32)
+        RomPwdetMock.set(0x6000_E050u64, 0xFFFF_FFFFu32)
+        s3_rom_en_pwdet()
+        assert RomPwdetMock.get(0x6000_E05Cu64) == 0xFF5F_016Au32
+        assert RomPwdetMock.get(0x6000_E050u64) == 0xFFFF_FFFEu32
+        assert RomPwdetMock.get(0x6000_6048u64) == 0x0000_0080u32
+        assert RomPwdetMock.get(0x6000_8834u64) == 0x4000_0000u32
+        assert RomPwdetMock.get(0x6000_8830u64) == 0x8000_0000u32
+        RomPwdetMock.reset()
+        s3_rom_tx_pwctrl_bg_init()
+        assert RomPwdetMock.get(0x6000_E050u64) == 0x0000_00C0u32
+        assert RomPwdetMock.get(0x6000_6048u64) == 0x0000_0080u32
+        assert RomPwdetMock.get(0x6000_E05Cu64) == 0x0000_016Au32
+        assert RomPwdetMock.get(0x6000_E060u64) == 0x0000_001Au32
+        assert RomPwdetMock.get(0x6000_8834u64) == 0x4000_0000u32
+        assert RomPwdetMock.get(0x6000_8830u64) == 0x8000_0000u32
+    }
+}
