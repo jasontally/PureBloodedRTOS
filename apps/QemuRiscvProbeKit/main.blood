@@ -498,7 +498,8 @@ priv fn controller(_arg: u32) {
         s.stop_spin = 0u32
     })
     let t_start = tick_now()
-    // 512 words: enough for the 272-byte FPU context frame on hard-float RV32 tasks.
+    // 512 words on both targets: enough for the 272-byte FPU context frame on hard-float
+    // RV32 tasks; on RV64 this is intentionally more headroom than the old 256-word probe.
     let sa = purebloodedrtos.spawn("spina", 512u32, 6u32, 0u32, 0i32, spin_a)
     let sb = purebloodedrtos.spawn("spinb", 512u32, 6u32, 0u32, 0i32, spin_b)
     let hi = purebloodedrtos.spawn("high", 384u32, 14u32, 0u32, 0i32, high_task)
@@ -760,6 +761,7 @@ priv fn controller(_arg: u32) {
 
 /// Runs the shared 22-check single-hart probe; `is64` only selects the RV32/RV64 report tag.
 pub fn run_single_hart(is64: bool) -> u8 {
+    // No-op on RV64 virt (`port_wide()` returns early); selects CLINT/PLIC on RV32.
     std.port.select_machine(.QemuVirt)
     let cfg = purebloodedrtos.Config {
         number_of_cores: 1u32
