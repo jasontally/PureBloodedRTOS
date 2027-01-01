@@ -1,0 +1,9 @@
+Package {
+    name: "qemumicrochipicicleprobe"
+    version: "0.1.0"
+    entry: "rtosprobemicrochipicicle.main"
+    deps: [
+        Dep { name: "qemuriscvprobekit" }
+    ]
+    caps: []
+}

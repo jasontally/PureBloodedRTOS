@@ -40,10 +40,14 @@ difference; every difference is documented in
   compact 10-check probe passes (SiFive UART0 `0x10013000`, PLIC source 3,
   32.768 kHz CLINT at 1024 Hz, tick-hook ISR wakeups) via
   `std.port.select_machine(.SifiveE)`.
+- **QEMU verified (microchip-icicle-kit):** `qemu-system-riscv64 -M microchip-icicle-kit`
+  with `riscv64imac` (`-bios none -kernel`; boot hart 0 E51, hart 1 parked by the
+  runtime): 22-check probe passes (MMUART0 `0x20000000` 16550 with 4-byte register
+  stride, PLIC source 90, 1 MHz CLINT) via `std.port.select_machine(.MicrochipIcicle)`.
   See `apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`,
   `apps/QemuRiscv32Probe/`, `apps/QemuSifiveUProbe/`,
-  `apps/QemuSifiveUSmpProbe/`, `apps/QemuSifiveEProbe/`, and
-  `docs/qemu-riscv-platforms.md`.
+  `apps/QemuSifiveUSmpProbe/`, `apps/QemuSifiveEProbe/`,
+  `apps/QemuMicrochipIcicleProbe/`, and `docs/qemu-riscv-platforms.md`.
 - Kernel tests run on the host. On ESP32-S3, the port, SMP scheduling, tick,
   interrupts, queues, notifications, timers, and context switching are
   verified on hardware. On ESP32-C6, the direct-switch port with the

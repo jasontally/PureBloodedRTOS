@@ -15,7 +15,10 @@ selects `PortMode == 3` with CLINT tick and PLIC claim/complete while
 ESP32-C6 remains the RV32 default (`PortMode == 1`). QEMU `sifive_e` uses the
 same `PortMode == 3` RV32 runtime path with `select_machine(.SifiveE)` (32.768 kHz
 CLINT timebase, PLIC source 3 UART0, XIP flash `0x20400000` with 16 KiB DTIM
-`0x80000000`); see `apps/QemuSifiveEProbe/`. A new target adds its
+`0x80000000`); see `apps/QemuSifiveEProbe/`. QEMU `microchip-icicle-kit` selects
+`.MicrochipIcicle` on the RV64 path (1 MHz CLINT, MMUART0 `0x20000000` 16550 stride 4 on
+PLIC source 90; the RV64 IRQ table holds 192 sources per hart); see
+`apps/QemuMicrochipIcicleProbe/`. A new target adds its
 own description file and kernel/port fixes, not a copy of the port. `blood check` and `blood lint` pass
 with `port/` loaded, and `blood build --target esp32s3` builds both ELF and
 `--emit staticlib` port probes. Verified on ESP32-S3 (Xtensa LX7) hardware,
