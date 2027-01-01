@@ -1,47 +1,11 @@
 namespace rtossmpprobe
 
-// QEMU virt SMP probe for the PureBloodedRTOS RV64 port: NS16550 UART, SiFive test finisher,
-// per-hart CLINT timer, CLINT MSIP cross-core yields, per-hart PLIC contexts, and 2-hart SMP.
-const UART_THR: u64 = 0x1000_0000u64
-const UART_LSR: u64 = 0x1000_0005u64
-const FINISHER: u64 = 0x0010_0000u64
-
-priv fn tx(b: u8) {
-    while (std.hw.mmio_read8(UART_LSR) & 0x20u8) == 0u8 { }
-    std.hw.mmio_write8(UART_THR, b)
-}
-
-priv fn put(s: str) {
-    let i: u64 = 0u64
-    while i < s.len {
-        tx(s.byte(i))
-        i += 1u64
-    }
-}
-
-priv fn put_u32(v: u32) {
-    let digits: [u8; 10] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
-    let n = v
-    let len: u64 = 0u64
-    if n == 0u32 {
-        tx(48u8)
-        return
-    }
-    while n != 0u32 && len < 10u64 {
-        digits[len] = 48u8 + (n % 10u32).to_u8()
-        n = n / 10u32
-        len += 1u64
-    }
-    while len > 0u64 {
-        len -= 1u64
-        tx(digits[len])
-    }
-}
-
-priv fn finish(code: u32) {
-    std.hw.mmio_write32(FINISHER, if code == 0u32 { 0x5555u32 } else { (code << 16u32) | 0x3333u32 })
-    while true { }
-}
+// QEMU virt SMP probe for the PureBloodedRTOS RV64 port: per-hart CLINT timer, CLINT MSIP
+// cross-core yields, per-hart PLIC contexts, and 2-hart SMP. Console/finisher helpers are
+// shared with the single-hart probes through apps/QemuRiscvProbeKit.
+priv fn put(s: str) { qemuriscvprobekit.put(s) }
+priv fn put_u32(v: u32) { qemuriscvprobekit.put_u32(v) }
+priv fn finish(code: u32) { qemuriscvprobekit.finish(code) }
 
 priv struct SmpState {
     q_cross: purebloodedrtos.Queue<u32>,

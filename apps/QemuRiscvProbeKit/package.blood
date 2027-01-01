@@ -1,0 +1,8 @@
+Package {
+    name: "qemuriscvprobekit"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "purebloodedrtos" }
+    ]
+    caps: []
+}

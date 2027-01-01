@@ -4,6 +4,7 @@ Package {
     entry: "rtossmpprobe.main"
     deps: [
         Dep { name: "purebloodedrtos" }
+        Dep { name: "qemuriscvprobekit" }
     ]
     caps: []
 }
