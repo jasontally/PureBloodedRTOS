@@ -17,11 +17,12 @@ PureBloodedRTOS host gates.
 | 7 | `opentitan` (RV32IMC Ibex, Earl Grey) | First-class QEMU OpenTitan model | Low-medium (security MCU demos) | **Done**: `riscv32imac` 22-check probe 22/22 (flash `0x20000400` + 128 KiB SRAM `0x10000000`, ibex-uart `0x40000000`, PLIC `0x48000000` source 1, ibex-timer `0x40100000` at 10 kHz, no-A lock path) via `.Opentitan`; see `apps/QemuOpentitanProbe/` |
 | 8 | `k230` (Kendryte K230) | Newer machine, partial SoC peripherals | Low for FreeRTOS | **Done**: `riscv64imafdc` 22-check probe 22/22 (boot ROM `0x08000000`, ELF via `-bios` in M-mode, ns16550 UART0 `0x91400000` stride 4, PLIC `0xF00000000` source 16, ACLINT `0xF04000000` 10 MHz) via `.K230`; see `apps/QemuK230Probe/` |
 | 9 | `milkv-duo` (CV1800B C906) | Partial SoC model, limited devices | Low | **Done**: `riscv64imafdc` 22-check probe 22/22 (64 MiB RAM `0x80000000`, DesignWare UART0 `0x04140000` stride 4, PLIC `0x70000000` source 44, ACLINT `0x74000000` 10 MHz, `-bios none -kernel`) via `.MilkvDuo`; see `apps/QemuMilkvDuoProbe/` |
-| 10 | `riscv-server-ref` | Complete server-class reference but SBI/OpenSBI-oriented, no M-mode bare-metal path | Low for FreeRTOS | **Next** |
-| 11 | `tt-atlantis` / `xiangshan-kunminghu` | Experimental/niche SoC models | Very low | Low priority |
+| 10 | `riscv-server-ref` | Complete server-class reference but SBI/OpenSBI-oriented, no M-mode bare-metal path | Low for FreeRTOS | **Done**: `riscv64imafdc` 21-check probe 21/21 (ACLINT mtimer `0x02000000` mtimecmp `+0` / mtime `+0x7FF8`, NS16550 `0x10000000` byte registers, no PLIC so IRQ check skipped) via `.RiscvServerRef`; see `apps/QemuRiscvServerRefProbe/` |
+| 11 | `tt-atlantis` / `xiangshan-kunminghu` | Experimental/niche SoC models | Very low | **Next** |
 | 12 | `shakti_c` (deprecated in QEMU) | Deprecated | Very low | Not planned |
 
 Current verified QEMU commands and probe expectations are in each probe's README:
 `apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`, `apps/QemuRiscv32Probe/`,
 `apps/QemuSifiveUProbe/`, `apps/QemuSifiveUSmpProbe/`, `apps/QemuSifiveEProbe/`,
-`apps/QemuMicrochipIcicleProbe/`, `apps/QemuSpikeProbe/`, `apps/QemuOpentitanProbe/`, `apps/QemuK230Probe/`, and `apps/QemuMilkvDuoProbe/`.
+`apps/QemuMicrochipIcicleProbe/`, `apps/QemuSpikeProbe/`, `apps/QemuOpentitanProbe/`, `apps/QemuK230Probe/`, `apps/QemuMilkvDuoProbe/`, and
+`apps/QemuRiscvServerRefProbe/`.

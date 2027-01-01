@@ -30,6 +30,7 @@ Workspace {
         "apps/QemuOpentitanProbe",
         "apps/QemuK230Probe",
         "apps/QemuMilkvDuoProbe",
+        "apps/QemuRiscvServerRefProbe",
     ]
     toolchain: "0.0.29"
 }

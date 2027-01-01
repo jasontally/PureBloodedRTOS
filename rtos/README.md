@@ -61,12 +61,17 @@ difference; every difference is documented in
   and `milkv_duo.ld` (64 MiB RAM at `0x80000000`, `-bios none -kernel`): 22-check probe
   passes (DesignWare UART0 `0x04140000` stride 4, PLIC `0x70000000` source 44, ACLINT
   `0x74000000` 10 MHz) via `std.port.select_machine(.MilkvDuo)`.
+- **QEMU verified (riscv-server-ref):** `qemu-system-riscv64 -M riscv-server-ref` with
+  `riscv64imafdc` (default 128 MiB linker script, `-bios none -kernel`): 21-check probe
+  passes (ACLINT mtimer `0x02000000` at 10 MHz, NS16550 `0x10000000` byte registers; the
+  PLIC IRQ check is skipped because the machine has no PLIC) via
+  `std.port.select_machine(.RiscvServerRef)`.
   See `apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`,
   `apps/QemuRiscv32Probe/`, `apps/QemuSifiveUProbe/`,
   `apps/QemuSifiveUSmpProbe/`, `apps/QemuSifiveEProbe/`,
   `apps/QemuMicrochipIcicleProbe/`, `apps/QemuSpikeProbe/`,
   `apps/QemuOpentitanProbe/`, `apps/QemuK230Probe/`, `apps/QemuMilkvDuoProbe/`,
-  and `docs/qemu-riscv-platforms.md`.
+  `apps/QemuRiscvServerRefProbe/`, and `docs/qemu-riscv-platforms.md`.
 - Kernel tests run on the host. On ESP32-S3, the port, SMP scheduling, tick,
   interrupts, queues, notifications, timers, and context switching are
   verified on hardware. On ESP32-C6, the direct-switch port with the

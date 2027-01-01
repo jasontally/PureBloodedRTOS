@@ -45,6 +45,10 @@ priv fn is_milkv_duo() -> bool {
     std.port.current_machine() is std.port.Machine.MilkvDuo
 }
 
+priv fn is_riscv_server_ref() -> bool {
+    std.port.current_machine() is std.port.Machine.RiscvServerRef
+}
+
 // K230 and milkv-duo share the 4-byte-stride ns16550 UART layout (THR +0, IER +4, LCR +0x0C,
 // LSR +0x14); only the base address differs.
 priv fn is_ns16550_stride4() -> bool {
@@ -184,7 +188,8 @@ pub fn finish(code: u32) {
         htif_write_tohost(exit_word)
         while true { std.port.halt() }
     }
-    if is_sifive() || is_microchip_icicle() || is_opentitan() || is_ns16550_stride4() {
+    if is_sifive() || is_microchip_icicle() || is_opentitan() || is_ns16550_stride4()
+        || is_riscv_server_ref() {
         // No test finisher on these machines: halt in wfi.
         while true { std.port.halt() }
     }
@@ -664,6 +669,8 @@ priv fn controller(_arg: u32) {
     let machine = std.port.current_machine()
     if machine is std.port.Machine.Spike {
         put("SKIP PLIC external interrupt (no PLIC on QEMU spike)\r\n")
+    } else if machine is std.port.Machine.RiscvServerRef {
+        put("SKIP PLIC external interrupt (no PLIC on QEMU riscv-server-ref)\r\n")
     } else {
         let sifive = is_sifive()
         let opentitan = is_opentitan()
