@@ -187,6 +187,19 @@ pub fn s3_phy_i2c_init2_block67(f: S3PhyI2cInit2Fields, max_polls: u64) -> bool 
     s3_phy_i2c_write_reg(b, 56u32, 255u32, max_polls)
 }
 
+
+/// Read-modify-write an 8-bit analog register field [msb:lsb]. Rejects
+/// inverted, wider-than-8-bit, or >bit-7 fields and values that do not fit
+/// the field width.
+pub fn s3_phy_i2c_write_reg_mask(host_id: u32, reg_addr: u32, msb: u32, lsb: u32, value: u32, max_polls: u64) -> bool needs { soc.Mmio } {
+    if msb > 7u32 || msb < lsb || (msb - lsb) >= 8u32 { return false }
+    let width: u32 = msb - lsb + 1u32
+    if value >= (1u32 << width) { return false }
+    let old = s3_phy_i2c_read_reg(host_id, reg_addr, max_polls) ?? return false
+    let new_val = s3_phy_i2c_mask_value(old, msb, lsb, value)
+    s3_phy_i2c_write_reg(host_id, reg_addr, new_val, max_polls)
+}
+
 /// `bias_reg_set(enable)` from libphy phy_i2c.o: two block 0x6A writes.
 /// enable=false -> reg0=119, reg1=119; enable=true -> reg0=252 and
 /// reg1=127 when phy_param[0x20D]==1 else 124.
@@ -262,6 +275,7 @@ test "S3 PHY I2C host selection and command words" {
 priv struct PhyI2cMockState {
     conf2: u32,
     regs: [u32; 64],
+    last_cmd: u32,
     write_count: u32,
     fail_at: u32,
 }
@@ -275,12 +289,16 @@ priv service PhyI2cMock {
 
 priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
     let state: std.sync.Shared<std.sync.Mutex<PhyI2cMockState>> =
-        std.sync.Shared.new_mutex<PhyI2cMockState>(PhyI2cMockState { conf2: 0u32, regs: [0u32; 64], write_count: 0u32, fail_at: 0u32 })
+        std.sync.Shared.new_mutex<PhyI2cMockState>(PhyI2cMockState { conf2: 0u32, regs: [0u32; 64], last_cmd: 0u32, write_count: 0u32, fail_at: 0u32 })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 {
             if addr == S3_PHY_I2C_CONF2_REG { return s.conf2 }
             if addr == S3_PHY_I2C_BASE || addr == S3_PHY_I2C_BASE + 4u64 {
                 if s.fail_at != 0u32 && s.write_count >= s.fail_at { return S3_PHY_I2C_BUSY_BIT }
+                if (s.last_cmd & 0x0400_0000u32) != 0u32 && (s.last_cmd & 0x0100_0000u32) == 0u32 {
+                    let reg: u32 = (s.last_cmd >> 8u32) & 0xFFu32
+                    if reg < 64u32 { return s.regs[reg.to_u64()] << 16u32 }
+                }
                 return 0u32
             }
             0u32
@@ -292,6 +310,7 @@ priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
                 s.conf2 = value
             } else if addr == S3_PHY_I2C_BASE || addr == S3_PHY_I2C_BASE + 4u64 {
                 s.write_count += 1u32
+                s.last_cmd = value
                 if (value & 0x0500_0000u32) == 0x0500_0000u32 {
                     let reg: u32 = (value >> 8u32) & 0xFFu32
                     let data: u32 = (value >> 16u32) & 0xFFu32
@@ -305,6 +324,7 @@ priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
         std.sync.Shared.with_mutex<PhyI2cMockState, ()>(state, |mut s: PhyI2cMockState| {
             s.conf2 = 0u32
             s.regs = [0u32; 64]
+            s.last_cmd = 0u32
             s.write_count = 0u32
             s.fail_at = 0u32
         })
@@ -374,5 +394,16 @@ test "PHY I2C init2 and bias write order in fake MMIO" {
         PhyI2cMock.set_fail_at(2u32)
         assert !s3_phy_i2c_bias_reg_set(true, true, 4u64)
         assert PhyI2cMock.write_count() == 2u32
+    }
+    provide { PhyI2cMockMmio } {
+        PhyI2cMock.reset()
+        assert s3_phy_i2c_write_reg_mask(0x67u32, 28u32, 3u32, 2u32, 2u32, 8u64)
+        assert PhyI2cMock.reg(28u32) == 0x08u32
+        assert s3_phy_i2c_write_reg_mask(0x67u32, 28u32, 7u32, 4u32, 0xCu32, 8u64)
+        assert PhyI2cMock.reg(28u32) == 0xC8u32
+        assert !s3_phy_i2c_write_reg_mask(0x67u32, 28u32, 1u32, 2u32, 1u32, 8u64)
+        assert !s3_phy_i2c_write_reg_mask(0x67u32, 28u32, 9u32, 1u32, 1u32, 8u64)
+        assert !s3_phy_i2c_write_reg_mask(0x67u32, 28u32, 15u32, 8u32, 1u32, 8u64)
+        assert !s3_phy_i2c_write_reg_mask(0x67u32, 28u32, 3u32, 2u32, 4u32, 8u64)
     }
 }
