@@ -56,9 +56,12 @@ SECTIONS {
     __bss_end = .;
   } > RAM
 
+  ASSERT(__bss_end <= 0x80080000, "spike .bss overlaps the .tohost page at 0x80080000")
+
   .tohost 0x80080000 : ALIGN(8) {
     KEEP(*(.tohost))
   } > RAM
+  ASSERT(tohost == 0x80080000 && fromhost == 0x80080008, "spike tohost/fromhost symbols must match kit SPIKE_TOHOST")
 
   . = ALIGN(16);
   __blood_heap_start = .;
