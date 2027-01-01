@@ -1,0 +1,9 @@
+Package {
+    name: "qemuriscv32probe"
+    version: "0.1.0"
+    entry: "rtosprobe32.main"
+    deps: [
+        Dep { name: "purebloodedrtos" }
+    ]
+    caps: []
+}

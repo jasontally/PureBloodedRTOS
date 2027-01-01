@@ -29,8 +29,10 @@ difference; every difference is documented in
   single-hart probe passes (including PLIC external interrupt and vector
   context switch) and the 5-check 2-hart SMP probe passes (per-hart CLINT
   tick, CLINT MSIP cross-core yields, per-hart PLIC contexts, secondary-hart
-  startup). See `apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`, and
-  `docs/qemu-riscv-platforms.md`.
+  startup). `qemu-system-riscv32 -M virt` with `riscv32imac` / `riscv32imafc`
+  passes the 22-check probe through `std.port.select_machine(.QemuVirt)`.
+  See `apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`,
+  `apps/QemuRiscv32Probe/`, and `docs/qemu-riscv-platforms.md`.
 - Kernel tests run on the host. On ESP32-S3, the port, SMP scheduling, tick,
   interrupts, queues, notifications, timers, and context switching are
   verified on hardware. On ESP32-C6, the direct-switch port with the

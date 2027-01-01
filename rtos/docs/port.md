@@ -9,7 +9,10 @@ is the ESP32-S3 target description (`PORT_DUAL_CORE = true`); the
 QEMU `virt` RV64 port (1-2 harts, per-hart CLINT machine timer, CLINT MSIP
 cross-core yield, per-hart PLIC contexts) uses the same shared port and
 `port_dual_core()` returns true for `PortMode == 2`; secondary harts enter
-through `std.port.start_core1` and `start_secondary()`. A new target adds its
+through `std.port.start_core1` and `start_secondary()`. For the RV32 QEMU
+`virt` port, call `std.port.select_machine(.QemuVirt)` before `init`; it
+selects `PortMode == 3` with CLINT tick and PLIC claim/complete while
+ESP32-C6 remains the RV32 default (`PortMode == 1`). A new target adds its
 own description file and kernel/port fixes, not a copy of the port. `blood check` and `blood lint` pass
 with `port/` loaded, and `blood build --target esp32s3` builds both ELF and
 `--emit staticlib` port probes. Verified on ESP32-S3 (Xtensa LX7) hardware,
