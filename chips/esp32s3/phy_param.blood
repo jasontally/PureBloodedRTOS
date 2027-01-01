@@ -84,6 +84,18 @@ pub fn s3_phy_param_get8(p: PhyParam, off: u64) -> u8 {
     p.bytes[off]
 }
 
+pub fn s3_phy_param_get32(p: PhyParam, off: u64) -> u32 {
+    p.bytes[off].to_u32() | (p.bytes[off + 1u64].to_u32() << 8u32) |
+        (p.bytes[off + 2u64].to_u32() << 16u32) | (p.bytes[off + 3u64].to_u32() << 24u32)
+}
+
+pub fn s3_phy_param_set32(mut p: PhyParam, off: u64, v: u32) {
+    p.bytes[off] = (v & 0xFFu32).to_u8()
+    p.bytes[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    p.bytes[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    p.bytes[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
 pub fn s3_phy_param_set8(mut p: PhyParam, off: u64, v: u8) {
     p.bytes[off] = v
 }
@@ -108,4 +120,7 @@ test "S3 phy_param defaults match libphy .data.phy_param" {
     assert h == 0xB11D_0CA6u32
     s3_phy_param_set8(mut p, 0x0BDu64, 0xABu8)
     assert s3_phy_param_get8(p, 0x0BDu64) == 0xABu8
+    s3_phy_param_set32(mut p, 0x0A4u64, 0x89AB_CDEFu32)
+    assert s3_phy_param_get32(p, 0x0A4u64) == 0x89AB_CDEFu32
+    assert p.bytes[0x0A4u64] == 0xEFu8 && p.bytes[0x0A7u64] == 0x89u8
 }

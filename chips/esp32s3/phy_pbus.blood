@@ -1,0 +1,75 @@
+/// ESP32-S3 PHY PBUS helpers from libphy `phy_pbus.o`. Currently ports
+/// `save_pbus_reg`; remaining PBUS calibration/mode helpers still to be ported.
+namespace esp32s3
+
+pub const S3_PHY_PBUS_SAVE_BASE: u64 = 0x6000_60E0u64
+
+/// `save_pbus_reg`: copy the six 32-bit PBUS registers at 0x600060E0..F4
+/// into `phy_param` offsets 0x2AC..0x2C0 (little-endian).
+pub fn s3_phy_save_pbus_reg(mut p: PhyParam) needs { soc.Mmio } {
+    let i: u64 = 0u64
+    while i < 6u64 {
+        let v: u32 = soc.reg_read32(S3_PHY_PBUS_SAVE_BASE + i * 4u64)
+        s3_phy_param_set32(mut p, 0x2ACu64 + i * 4u64, v)
+        i += 1u64
+    }
+    soc.reg_fence()
+}
+
+@derive(Copy)
+priv struct PbusSaveMockState {
+    regs: [u32; 6],
+}
+
+priv service PbusSaveMock {
+    fn reset()
+    fn set(i: u64, v: u32)
+}
+
+priv layer PbusSaveMockMmio: soc.Mmio, PbusSaveMock {
+    let state: std.sync.Shared<std.sync.Mutex<PbusSaveMockState>> =
+        std.sync.Shared.new_mutex<PbusSaveMockState>(PbusSaveMockState { regs: [0u32; 6] })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PbusSaveMockState, u32>(state, |mut s: PbusSaveMockState| -> u32 {
+            if addr >= S3_PHY_PBUS_SAVE_BASE && addr < S3_PHY_PBUS_SAVE_BASE + 24u64 {
+                let idx: u64 = (addr - S3_PHY_PBUS_SAVE_BASE) / 4u64
+                return s.regs[idx]
+            }
+            assert false
+            0u32
+        })
+    }
+    fn write32(_addr: u64, _value: u32) { assert false }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PbusSaveMockState, ()>(state, |mut s: PbusSaveMockState| {
+            s.regs = [0u32; 6]
+        })
+    }
+    fn set(i: u64, v: u32) {
+        std.sync.Shared.with_mutex<PbusSaveMockState, ()>(state, |mut s: PbusSaveMockState| {
+            if i < 6u64 { s.regs[i] = v }
+        })
+    }
+}
+
+test "S3 PHY save_pbus_reg copies six PBUS words to phy_param" {
+    provide { PbusSaveMockMmio } {
+        PbusSaveMock.reset()
+        PbusSaveMock.set(0u64, 0x1111_0001u32)
+        PbusSaveMock.set(1u64, 0x2222_0002u32)
+        PbusSaveMock.set(2u64, 0x3333_0003u32)
+        PbusSaveMock.set(3u64, 0x4444_0004u32)
+        PbusSaveMock.set(4u64, 0x5555_0005u32)
+        PbusSaveMock.set(5u64, 0x6666_0006u32)
+        let p = s3_phy_param_default()
+        s3_phy_save_pbus_reg(mut p)
+        assert s3_phy_param_get32(p, 0x2ACu64) == 0x1111_0001u32
+        assert s3_phy_param_get32(p, 0x2B0u64) == 0x2222_0002u32
+        assert s3_phy_param_get32(p, 0x2B4u64) == 0x3333_0003u32
+        assert s3_phy_param_get32(p, 0x2B8u64) == 0x4444_0004u32
+        assert s3_phy_param_get32(p, 0x2BCu64) == 0x5555_0005u32
+        assert s3_phy_param_get32(p, 0x2C0u64) == 0x6666_0006u32
+        assert p.bytes[0x2ACu64] == 0x01u8 && p.bytes[0x2AFu64] == 0x11u8
+    }
+}
