@@ -1,5 +1,6 @@
-/// ESP32-S3 PHY RF init orchestration ported from libphy `phy_init.o rf_init`,
-/// plus the `phy_i2c_init2` field extractor used by the init chain.
+/// ESP32-S3 PHY init orchestration ported from libphy `phy_init.o rf_init`,
+/// ROM `rom_phy_reg_init`, and `phy_rx_gain.o phy_rx_table_init`, plus the
+/// `phy_i2c_init2` field extractor used by the init chain.
 namespace esp32s3
 
 /// Reads the eight analog-init calibration fields phy_param[0x167..0x16E]
@@ -15,6 +16,43 @@ pub fn s3_phy_i2c_init2_fields_from_param(p: PhyParam) -> S3PhyI2cInit2Fields {
         p16d: s3_phy_param_get8(p, 0x16Du64),
         p16e: s3_phy_param_get8(p, 0x16Eu64),
     }
+}
+
+/// `rom_phy_reg_init` at ROM 0x4003737C: runs the ordered init sequence:
+/// iq_corr_enable, agc_reg_init(p[0x1F6], p[0x1F5]), wifi_agc_sat_gain(p[0xD4]),
+/// bb_reg_init, bb_wdg_cfg, tx_paon_set, phy_set_bbfreq_init, tx_pwctrl_bg_init,
+/// noise_floor_auto_set, phy_ant_init, bt_filter_reg, mac_enable_bb.
+pub fn s3_rom_phy_reg_init(p: PhyParam) needs { soc.Mmio } {
+    s3_rom_iq_corr_enable()
+    s3_phy_rom_agc_reg_init(s3_phy_param_get8(p, 0x1F6u64), s3_phy_param_get8(p, 0x1F5u64))
+    s3_phy_rom_wifi_agc_sat_gain(s3_phy_param_get8(p, 0xD4u64).to_u32())
+    s3_rom_bb_reg_init()
+    s3_rom_bb_wdg_cfg()
+    s3_rom_tx_paon_set()
+    s3_rom_phy_set_bbfreq_init()
+    s3_rom_tx_pwctrl_bg_init()
+    s3_rom_noise_floor_auto_set()
+    s3_phy_rom_phy_ant_init()
+    s3_phy_rom_bt_filter_reg()
+    s3_rom_mac_enable_bb()
+    soc.reg_fence()
+}
+
+/// `phy_rx_table_init` from libphy phy_rx_gain.o: sets phy_param[0x1F6]=82
+/// and phy_param[0x1F5]=76, writes gain memory entries 0..81 with
+/// rom_write_gain_mem(0x10080, 0x40200000, i), runs `rom_phy_reg_init`, and
+/// calls `rom_enable_agc`.
+pub fn s3_phy_rx_table_init(mut p: PhyParam) needs { soc.Mmio } {
+    s3_phy_param_set8(mut p, 0x1F6u64, 82u8)
+    s3_phy_param_set8(mut p, 0x1F5u64, 76u8)
+    let i: u32 = 0u32
+    while i < 82u32 {
+        s3_rom_write_gain_mem(0x0001_0080u32, 0x4020_0000u32, i.to_u8())
+        i += 1u32
+    }
+    s3_rom_phy_reg_init(p)
+    s3_rom_enable_agc()
+    soc.reg_fence()
 }
 
 /// `rf_init` from libphy phy_init.o: runs the ROM/PHY RF bring-up sequence
@@ -68,6 +106,7 @@ priv service RfInitMock {
     fn reset()
     fn set_i2c(block: u32, reg: u32, v: u32)
     fn get_i2c(block: u32, reg: u32) -> u32
+    fn reg(addr: u64) -> u32
 }
 
 priv fn rf_block_idx(block: u32) -> u64 {
@@ -153,6 +192,16 @@ priv layer RfInitMockMmio: soc.Mmio, RfInitMock {
             if idx < 3328u64 { s.i2c[idx] & 0xFFu32 } else { 0u32 }
         })
     }
+    fn reg(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RfInitMockState, u32>(state, |mut s: RfInitMockState| -> u32 {
+            let i: u64 = 0u64
+            while i < s.nreg {
+                if s.addrs[i] == addr { return s.vals[i] }
+                i += 1u64
+            }
+            0u32
+        })
+    }
 }
 
 priv fn rf_no_delay(_us: u32) {}
@@ -172,5 +221,27 @@ test "S3 PHY rf_init orchestration sequence with permissive mock" {
         assert s3_phy_param_get8(p, 0x16Bu64) == 16u8
         assert (s3_phy_param_get32(p, 0x120u64) & 0x0080_0000u32) == 0x0080_0000u32
         assert (s3_phy_param_get32(p, 0x120u64) & 0x20u32) == 0x20u32
+    }
+}
+
+test "S3 ROM phy_reg_init and phy_rx_table_init sequences" {
+    provide { RfInitMockMmio } {
+        RfInitMock.reset()
+        let p = s3_phy_param_default()
+        s3_rom_phy_reg_init(p)
+        assert RfInitMock.reg(0x6000_607Cu64) == 0x1800_1800u32
+        assert RfInitMock.reg(0x6001_C064u64) == s3_phy_param_get8(p, 0xD4u64).to_u32()
+        assert RfInitMock.reg(0x6001_CC48u64) == 0x1704_33AFu32
+        assert RfInitMock.reg(0x6001_D06Cu64) == 0x06E2_B49Eu32
+        assert RfInitMock.reg(0x6001_C018u64) == 0x1080_0000u32
+        assert RfInitMock.reg(0x6002_600Cu64) == 0x1000_0002u32
+        RfInitMock.reset()
+        let p2 = s3_phy_param_default()
+        s3_phy_rx_table_init(mut p2)
+        assert s3_phy_param_get8(p2, 0x1F6u64) == 82u8
+        assert s3_phy_param_get8(p2, 0x1F5u64) == 76u8
+        assert RfInitMock.reg(0x6001_C02Cu64) == 0x3E00_5200u32
+        assert (RfInitMock.reg(0x6001_C030u64) & 0x100u32) == 0u32
+        assert RfInitMock.reg(0x6001_CC48u64) == 0x1704_33AFu32
     }
 }
