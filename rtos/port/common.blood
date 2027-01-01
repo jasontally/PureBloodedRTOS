@@ -130,6 +130,15 @@ priv fn borrow_rtos<R: ?Discard>(f: |mut RtosState| -> R from {}) -> R {
 
 priv fn try_lock_once() -> bool {
     borrow_rtos(|mut st| -> bool {
+        if std.port.current_machine() is std.port.Machine.Opentitan {
+            // QEMU OpenTitan's Ibex core has no A extension, so LR/SC is illegal. The port is
+            // single-core and callers run with interrupts masked, so a plain acquire load and
+            // release store is sufficient.
+            let held = st.lock.load(std.sync.Ordering.Acquire)
+            if held != 0u32 { return false }
+            st.lock.store(1u32, std.sync.Ordering.Release)
+            return true
+        }
         let (_, won) = st.lock.compare_exchange(0u32, 1u32,
             std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
         won

@@ -3,10 +3,12 @@ namespace qemuriscvprobekit
 // QEMU virt NS16550 UART (0x10000000) + SiFive test finisher (0x00100000), QEMU SiFive UART0
 // on sifive_u (0x10010000) / sifive_e (0x10013000): TXDATA +0, RXDATA +4, TXCTRL +8, IE +0x10,
 // QEMU microchip-icicle-kit MMUART0 (0x20000000): ns16550 with 4-byte register stride
-// (THR/RBR +0, IER +4, LSR +0x14), and QEMU spike HTIF console at the fixed .tohost address
-// 0x80080000 (must match apps/QemuSpikeProbe/spike.ld). Selected by
-// std.port.current_machine(); sifive_u, sifive_e, microchip-icicle-kit and spike have no
-// test finisher so their probes halt in wfi (spike exits via HTIF first).
+// (THR/RBR +0, IER +4, LSR +0x14), QEMU opentitan ibex-uart (0x40000000: CTRL +0x10,
+// STATUS +0x14, WDATA +0x1C, INTR_STATE +0, INTR_ENABLE +4, INTR_TEST +8), and QEMU spike
+// HTIF console at the fixed .tohost address 0x80080000 (must match
+// apps/QemuSpikeProbe/spike.ld). Selected by std.port.current_machine(); sifive_u,
+// sifive_e, microchip-icicle-kit, opentitan and spike have no test finisher so their probes
+// halt in wfi (spike exits via HTIF first).
 const UART_THR: u64 = 0x1000_0000u64
 const UART_LSR: u64 = 0x1000_0005u64
 const FINISHER: u64 = 0x0010_0000u64
@@ -14,6 +16,7 @@ const SIFIVE_UART0_BASE: u64 = 0x1001_0000u64
 const SIFIVE_UART0_E_BASE: u64 = 0x1001_3000u64
 const MICROCHIP_UART0_BASE: u64 = 0x2000_0000u64
 const SPIKE_TOHOST: u64 = 0x8008_0000u64
+const OPENTITAN_UART_BASE: u64 = 0x4000_0000u64
 
 priv fn is_sifive() -> bool {
     let m = std.port.current_machine()
@@ -26,6 +29,10 @@ priv fn is_microchip_icicle() -> bool {
 
 priv fn is_spike() -> bool {
     std.port.current_machine() is std.port.Machine.Spike
+}
+
+priv fn is_opentitan() -> bool {
+    std.port.current_machine() is std.port.Machine.Opentitan
 }
 
 priv fn htif_write_tohost(value: u64) {
@@ -48,6 +55,9 @@ pub fn init_console() {
     if is_sifive() {
         // txen = 1, TX watermark count = 1 so IP.TXWM asserts when the FIFO is empty.
         std.hw.mmio_write32(sifive_uart_base() + 8u64, 1u32 | (1u32 << 16u32))
+    } else if is_opentitan() {
+        // CTRL.TX_ENABLE | CTRL.RX_ENABLE.
+        std.hw.mmio_write32(OPENTITAN_UART_BASE + 0x10u64, 3u32)
     }
 }
 
@@ -61,7 +71,9 @@ pub fn sifive_ie_write(value: u32) {
 /// Writes the current machine's UART interrupt-enable register: Microchip MMUART0 IER (+4),
 /// SiFive UART0 IE (+0x10), or the QEMU virt NS16550 IER (0x10000001).
 pub fn uart_irq_ie_write(value: u32) {
-    if is_microchip_icicle() {
+    if is_opentitan() {
+        std.hw.mmio_write32(OPENTITAN_UART_BASE + 4u64, value)
+    } else if is_microchip_icicle() {
         std.hw.mmio_write32(MICROCHIP_UART0_BASE + 4u64, value)
     } else if is_sifive() {
         sifive_ie_write(value)
@@ -70,9 +82,23 @@ pub fn uart_irq_ie_write(value: u32) {
     }
 }
 
+/// Raises the OpenTitan UART TX-watermark interrupt through INTR_TEST; no-op elsewhere because
+/// writing IER/IE already asserts the other machines' UART interrupt.
+pub fn uart_irq_trigger() {
+    if is_opentitan() {
+        std.hw.mmio_write32(OPENTITAN_UART_BASE + 0x08u64, 1u32)
+    }
+}
+
 priv fn uart_tx_byte(b: u8) {
     if is_spike() {
         htif_putc(b)
+        return
+    }
+    if is_opentitan() {
+        // STATUS.TXFULL is bit 0; WDATA pushes one byte.
+        while (std.hw.mmio_read32(OPENTITAN_UART_BASE + 0x14u64) & 1u32) != 0u32 { }
+        std.hw.mmio_write32(OPENTITAN_UART_BASE + 0x1Cu64, b.to_u32())
         return
     }
     if is_microchip_icicle() {
@@ -126,8 +152,8 @@ pub fn finish(code: u32) {
         htif_write_tohost(exit_word)
         while true { std.port.halt() }
     }
-    if is_sifive() || is_microchip_icicle() {
-        // No SiFive test finisher on sifive_u/sifive_e/microchip-icicle-kit: halt in wfi.
+    if is_sifive() || is_microchip_icicle() || is_opentitan() {
+        // No SiFive test finisher on sifive_u/sifive_e/microchip-icicle-kit/opentitan: halt wfi.
         while true { std.port.halt() }
     }
     std.hw.mmio_write32(FINISHER, if code == 0u32 { 0x5555u32 } else { (code << 16u32) | 0x3333u32 })
@@ -267,6 +293,10 @@ priv fn dyn(seed: i32) -> i32 {
     if is_spike() {
         // Spike has no MMIO UART; use a constant mix.
         return seed
+    }
+    if is_opentitan() {
+        // OpenTitan UART RDATA at +0x18; an empty FIFO holds 0, so keep the low byte.
+        return seed + (std.hw.mmio_read32(OPENTITAN_UART_BASE + 0x18u64) & 0xFFu32).to_i32()
     }
     if is_microchip_icicle() {
         // Microchip MMUART0 RBR at +0 (4-byte stride): mix in only a present byte.
@@ -588,20 +618,24 @@ priv fn controller(_arg: u32) {
 
     // 1c. PLIC external interrupt: NS16550 THRE is source 10 on QEMU virt; SiFive UART0
     // TX watermark is source 4 on sifive_u and source 3 on sifive_e; Microchip MMUART0 is
-    // source 90 (THRI in IER bit 1). QEMU spike has no PLIC, so this check is skipped there.
+    // source 90 (THRI in IER bit 1); OpenTitan UART0 TX watermark is source 1 (INTR_ENABLE
+    // bit 0, triggered via INTR_TEST). QEMU spike has no PLIC, so this check is skipped there.
     let machine = std.port.current_machine()
     if machine is std.port.Machine.Spike {
         put("SKIP PLIC external interrupt (no PLIC on QEMU spike)\r\n")
     } else {
         let sifive = is_sifive()
+        let opentitan = is_opentitan()
         let irq_src: u32 = if machine is std.port.Machine.SifiveE { 3u32 }
             else if sifive { 4u32 }
             else if machine is std.port.Machine.MicrochipIcicle { 90u32 }
+            else if opentitan { 1u32 }
             else { 10u32 }
         with_probe(|mut s| { s.irq_count = 0u32 })
         let irq_reg = std.port.irq_register(irq_src, 1u32, uart_irq_handler)
         std.port.irq_enable(irq_src)
-        uart_irq_ie_write(if sifive { 1u32 } else { 2u32 })
+        uart_irq_ie_write(if sifive { 1u32 } else if opentitan { 1u32 } else { 2u32 })
+        uart_irq_trigger()
         purebloodedrtos.delay(10u32)
         uart_irq_ie_write(0u32)
         std.port.irq_disable(irq_src)

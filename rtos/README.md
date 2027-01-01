@@ -48,11 +48,16 @@ difference; every difference is documented in
   `.tohost` linker script: 21-check probe passes (CLINT 10 MHz, HTIF console and exit via
   the runtime's weak `tohost`/`fromhost` symbols; PLIC IRQ check skipped because spike has
   no PLIC) via `std.port.select_machine(.Spike)`.
+- **QEMU verified (opentitan):** `qemu-system-riscv32 -M opentitan` with `riscv32imac`
+  and `opentitan.ld` (flash `0x20000400`, 128 KiB SRAM `0x10000000`): 22-check probe
+  passes (ibex-uart `0x40000000`, PLIC `0x48000000` source 1, ibex-timer `0x40100000`
+  at 10 kHz; no-A lock path for QEMU's Ibex core) via
+  `std.port.select_machine(.Opentitan)`.
   See `apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`,
   `apps/QemuRiscv32Probe/`, `apps/QemuSifiveUProbe/`,
   `apps/QemuSifiveUSmpProbe/`, `apps/QemuSifiveEProbe/`,
-  `apps/QemuMicrochipIcicleProbe/`, `apps/QemuSpikeProbe/`, and
-  `docs/qemu-riscv-platforms.md`.
+  `apps/QemuMicrochipIcicleProbe/`, `apps/QemuSpikeProbe/`,
+  `apps/QemuOpentitanProbe/`, and `docs/qemu-riscv-platforms.md`.
 - Kernel tests run on the host. On ESP32-S3, the port, SMP scheduling, tick,
   interrupts, queues, notifications, timers, and context switching are
   verified on hardware. On ESP32-C6, the direct-switch port with the
