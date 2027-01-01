@@ -57,12 +57,16 @@ difference; every difference is documented in
   `k230.ld` (ELF loaded via `-bios` at `0x08000000`, M-mode): 22-check probe passes
   (ns16550 UART0 `0x91400000` stride 4, PLIC `0xF00000000` source 16, ACLINT
   `0xF04000000` 10 MHz) via `std.port.select_machine(.K230)`.
+- **QEMU verified (milkv-duo):** `qemu-system-riscv64 -M milkv-duo` with `riscv64imafdc`
+  and `milkv_duo.ld` (64 MiB RAM at `0x80000000`, `-bios none -kernel`): 22-check probe
+  passes (DesignWare UART0 `0x04140000` stride 4, PLIC `0x70000000` source 44, ACLINT
+  `0x74000000` 10 MHz) via `std.port.select_machine(.MilkvDuo)`.
   See `apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`,
   `apps/QemuRiscv32Probe/`, `apps/QemuSifiveUProbe/`,
   `apps/QemuSifiveUSmpProbe/`, `apps/QemuSifiveEProbe/`,
   `apps/QemuMicrochipIcicleProbe/`, `apps/QemuSpikeProbe/`,
-  `apps/QemuOpentitanProbe/`, `apps/QemuK230Probe/`, and
-  `docs/qemu-riscv-platforms.md`.
+  `apps/QemuOpentitanProbe/`, `apps/QemuK230Probe/`, `apps/QemuMilkvDuoProbe/`,
+  and `docs/qemu-riscv-platforms.md`.
 - Kernel tests run on the host. On ESP32-S3, the port, SMP scheduling, tick,
   interrupts, queues, notifications, timers, and context switching are
   verified on hardware. On ESP32-C6, the direct-switch port with the

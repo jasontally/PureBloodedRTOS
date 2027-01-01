@@ -18,6 +18,7 @@ const MICROCHIP_UART0_BASE: u64 = 0x2000_0000u64
 const SPIKE_TOHOST: u64 = 0x8008_0000u64
 const OPENTITAN_UART_BASE: u64 = 0x4000_0000u64
 const K230_UART0_BASE: u64 = 0x9140_0000u64
+const MILKV_DUO_UART0_BASE: u64 = 0x0414_0000u64
 
 priv fn is_sifive() -> bool {
     let m = std.port.current_machine()
@@ -38,6 +39,20 @@ priv fn is_opentitan() -> bool {
 
 priv fn is_k230() -> bool {
     std.port.current_machine() is std.port.Machine.K230
+}
+
+priv fn is_milkv_duo() -> bool {
+    std.port.current_machine() is std.port.Machine.MilkvDuo
+}
+
+// K230 and milkv-duo share the 4-byte-stride ns16550 UART layout (THR +0, IER +4, LCR +0x0C,
+// LSR +0x14); only the base address differs.
+priv fn is_ns16550_stride4() -> bool {
+    is_k230() || is_milkv_duo()
+}
+
+priv fn ns16550_stride4_base() -> u64 {
+    if is_milkv_duo() { MILKV_DUO_UART0_BASE } else { K230_UART0_BASE }
 }
 
 priv fn htif_write_tohost(value: u64) {
@@ -63,9 +78,9 @@ pub fn init_console() {
     } else if is_opentitan() {
         // CTRL.TX_ENABLE | CTRL.RX_ENABLE.
         std.hw.mmio_write32(OPENTITAN_UART_BASE + 0x10u64, 3u32)
-    } else if is_k230() {
+    } else if is_ns16550_stride4() {
         // LCR = 8N1 (word length 8, 1 stop, no parity).
-        std.hw.mmio_write32(K230_UART0_BASE + 0x0Cu64, 3u32)
+        std.hw.mmio_write32(ns16550_stride4_base() + 0x0Cu64, 3u32)
     }
 }
 
@@ -79,8 +94,8 @@ pub fn sifive_ie_write(value: u32) {
 /// Writes the current machine's UART interrupt-enable register: Microchip MMUART0 IER (+4),
 /// SiFive UART0 IE (+0x10), or the QEMU virt NS16550 IER (0x10000001).
 pub fn uart_irq_ie_write(value: u32) {
-    if is_k230() {
-        std.hw.mmio_write32(K230_UART0_BASE + 4u64, value)
+    if is_ns16550_stride4() {
+        std.hw.mmio_write32(ns16550_stride4_base() + 4u64, value)
     } else if is_opentitan() {
         std.hw.mmio_write32(OPENTITAN_UART_BASE + 4u64, value)
     } else if is_microchip_icicle() {
@@ -111,10 +126,11 @@ priv fn uart_tx_byte(b: u8) {
         std.hw.mmio_write32(OPENTITAN_UART_BASE + 0x1Cu64, b.to_u32())
         return
     }
-    if is_k230() {
+    if is_ns16550_stride4() {
         // ns16550 with 4-byte register stride: LSR.THRE is bit 5 at +0x14, THR at +0.
-        while (std.hw.mmio_read32(K230_UART0_BASE + 0x14u64) & 0x20u32) == 0u32 { }
-        std.hw.mmio_write32(K230_UART0_BASE, b.to_u32())
+        let base = ns16550_stride4_base()
+        while (std.hw.mmio_read32(base + 0x14u64) & 0x20u32) == 0u32 { }
+        std.hw.mmio_write32(base, b.to_u32())
         return
     }
     if is_microchip_icicle() {
@@ -168,7 +184,7 @@ pub fn finish(code: u32) {
         htif_write_tohost(exit_word)
         while true { std.port.halt() }
     }
-    if is_sifive() || is_microchip_icicle() || is_opentitan() || is_k230() {
+    if is_sifive() || is_microchip_icicle() || is_opentitan() || is_ns16550_stride4() {
         // No test finisher on these machines: halt in wfi.
         while true { std.port.halt() }
     }
@@ -314,10 +330,11 @@ priv fn dyn(seed: i32) -> i32 {
         // OpenTitan UART RDATA at +0x18; an empty FIFO holds 0, so keep the low byte.
         return seed + (std.hw.mmio_read32(OPENTITAN_UART_BASE + 0x18u64) & 0xFFu32).to_i32()
     }
-    if is_k230() {
+    if is_ns16550_stride4() {
         // ns16550 RBR at +0; mix in a byte only when LSR.DR (bit 0) is set.
-        if (std.hw.mmio_read32(K230_UART0_BASE + 0x14u64) & 1u32) != 0u32 {
-            return seed + (std.hw.mmio_read32(K230_UART0_BASE) & 0xFFu32).to_i32()
+        let base = ns16550_stride4_base()
+        if (std.hw.mmio_read32(base + 0x14u64) & 1u32) != 0u32 {
+            return seed + (std.hw.mmio_read32(base) & 0xFFu32).to_i32()
         }
         return seed
     }
@@ -642,8 +659,8 @@ priv fn controller(_arg: u32) {
     // 1c. PLIC external interrupt: NS16550 THRE is source 10 on QEMU virt; SiFive UART0
     // TX watermark is source 4 on sifive_u and source 3 on sifive_e; Microchip MMUART0 is
     // source 90 (THRI in IER bit 1); OpenTitan UART0 TX watermark is source 1 (INTR_ENABLE
-    // bit 0, triggered via INTR_TEST); K230 UART0 is PLIC source 16 (THRI in IER bit 1).
-    // QEMU spike has no PLIC, so this check is skipped there.
+    // bit 0, triggered via INTR_TEST); K230 UART0 is PLIC source 16 and milkv-duo UART0 is
+    // PLIC source 44 (THRI in IER bit 1). QEMU spike has no PLIC, so this check is skipped.
     let machine = std.port.current_machine()
     if machine is std.port.Machine.Spike {
         put("SKIP PLIC external interrupt (no PLIC on QEMU spike)\r\n")
@@ -655,6 +672,7 @@ priv fn controller(_arg: u32) {
             else if machine is std.port.Machine.MicrochipIcicle { 90u32 }
             else if opentitan { 1u32 }
             else if machine is std.port.Machine.K230 { 16u32 }
+            else if machine is std.port.Machine.MilkvDuo { 44u32 }
             else { 10u32 }
         with_probe(|mut s| { s.irq_count = 0u32 })
         let irq_reg = std.port.irq_register(irq_src, 1u32, uart_irq_handler)

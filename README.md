@@ -174,6 +174,7 @@ for the ranked roadmap and exact probe commands):
 | `qemu-system-riscv64 -M spike` | `riscv64imac` | 21-check single-hart | CLINT 10 MHz, HTIF console/exit; no PLIC (IRQ check skipped) |
 | `qemu-system-riscv32 -M opentitan` | `riscv32imac` | 22-check single-hart | Flash `0x20000400` + 128 KiB SRAM, ibex-uart `0x40000000`, PLIC `0x48000000` source 1, ibex-timer `0x40100000` 10 kHz |
 | `qemu-system-riscv64 -M k230` | `riscv64imafdc` | 22-check single-hart | ELF via `-bios` at boot ROM target `0x08000000` (M-mode, no OpenSBI/DTB), ns16550 UART0 `0x91400000`, PLIC `0xF00000000` source 16, ACLINT `0xF04000000` 10 MHz |
+| `qemu-system-riscv64 -M milkv-duo` | `riscv64imafdc` | 22-check single-hart | 64 MiB RAM `0x80000000`, DesignWare UART0 `0x04140000` stride 4, PLIC `0x70000000` source 44, ACLINT `0x74000000` 10 MHz |
 
 Probes live under `apps/Qemu*Probe/` and share the console/task-check logic in
 `apps/QemuRiscvProbeKit/`. No other boards, ESP32 variants, or QEMU machines are claimed.
