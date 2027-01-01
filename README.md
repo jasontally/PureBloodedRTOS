@@ -65,17 +65,6 @@ and does not need a person to drive it: the same image accepts UART commands
 and how latency and touch-to-response numbers are measured. Where a path is not
 ported yet (S3 radio, S3 IMU), it says so instead of reporting a false success.
 
-The stills below complement the GIFs:
-
-ESP32-C6 Touch-AMOLED-1.8 — Ichor Skimmer / Crimson Synth framebuffer capture
-(360×360 core canvas, scaled at runtime to the 368×448 panel):
-
-![ESP32-C6 demo frame](apps/PureBloodedAdaptiveDemo/assets/screenshot_c6.png)
-
-ESP32-S3 Touch-LCD-1.85C V2 — device photo of the Ichor Skimmer demo:
-
-![ESP32-S3 demo device](apps/blood-esp32-demo/shots/blood_v14_ichor_skimmer.png)
-
 ## Packages
 
 | Path | Package(s) | What it does |
