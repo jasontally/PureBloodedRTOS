@@ -51,9 +51,9 @@ pub const C6_BT_BB_CTRL_00C: u64 = C6_BT_BB_BASE + 0x00Cu64
 pub const C6_BT_BB_CTRL_050: u64 = C6_BT_BB_BASE + 0x050u64
 pub const C6_BT_BB_CTRL_8C8: u64 = C6_BT_BB_BASE + 0x8C8u64
 
-pub const C6_BLE_ADV_ACCESS_ADDR: u32 = 0x8E89_BED6u32
-pub const C6_BLE_CRC_POLY: u32 = 0x0000_065Bu32
-pub const C6_BLE_CRC_INIT: u32 = 0x0055_5555u32
+pub const C6_BLE_ADV_ACCESS_ADDR: u32 = radio.BLE_ADV_ACCESS_ADDR
+pub const C6_BLE_CRC_POLY: u32 = radio.BLE_CRC_POLY
+pub const C6_BLE_CRC_INIT: u32 = radio.BLE_CRC_INIT
 pub const C6_BLE_PKT_FMT2: u32 = 0x0203_00FFu32
 pub const C6_BLE_RX_WINDOW: u32 = 21000u32
 pub const C6_BLE_MAX_PDU_BYTES: u64 = 255u64
@@ -62,25 +62,19 @@ pub const C6_BT_CHAIN_LAST: u32 = 3u32
 pub const C6_BT_CHAIN_THEN_TX: u32 = 7u32
 pub const C6_BT_CHAIN_THEN_RX: u32 = 11u32
 pub const C6_BLE_ADV_GAP_US: u32 = 142u32
-pub const C6_BLE_CONNECT_IND_TYPE: u8 = 5u8
-pub const C6_BLE_CONNECT_IND_LEN: u8 = 34u8
-pub const C6_BLE_SCAN_REQ_TYPE: u8 = 3u8
-pub const C6_BLE_SCAN_REQ_LEN: u8 = 12u8
+pub const C6_BLE_CONNECT_IND_TYPE: u8 = radio.BLE_CONNECT_IND_TYPE
+pub const C6_BLE_CONNECT_IND_LEN: u8 = radio.BLE_CONNECT_IND_LEN
+pub const C6_BLE_SCAN_REQ_TYPE: u8 = radio.BLE_SCAN_REQ_TYPE
+pub const C6_BLE_SCAN_REQ_LEN: u8 = radio.BLE_SCAN_REQ_LEN
 
 /// BLE channel (0..39) frequency offset above 2402 MHz (Table 4-8).
 pub fn c6_ble_chan_freq_offset(chan: u32) -> Option<u32> {
-    if chan == 37u32 { return .Some(0u32) }
-    if chan == 38u32 { return .Some(24u32) }
-    if chan == 39u32 { return .Some(78u32) }
-    if chan < 11u32 { return .Some(2u32 + 2u32 * chan) }
-    if chan <= 36u32 { return .Some(4u32 + 2u32 * chan) }
-    .None
+    radio.ble_chan_freq_offset(chan)
 }
 
 /// BLE channel whitening initial value: 0x40 + channel index.
 pub fn c6_ble_whiten_init(chan: u32) -> Option<u32> {
-    if chan > 39u32 { return .None }
-    .Some(0x40u32 | chan)
+    radio.ble_whiten_init(chan)
 }
 
 /// BTMAC+0x844[31:20] megabyte base for a packet buffer address.

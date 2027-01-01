@@ -12,12 +12,12 @@ pub const PHY_I2C_MST0_MASKS: [u16; 13] = [
     0x0000u16, 0x0800u16, 0x0100u16, 0x0020u16, 0x0000u16, 0x1000u16,
 ]
 
-/// `ram_get_i2c_hostid(host_id)`: 1 when (host_id-0x62) truncated to 8 bits is
-/// 0..9 and selects mask 0x223 (host ids 0x62, 0x63, 0x67, 0x6b), else 0.
+/// C6 host-id selector mask: 0x62, 0x63, 0x67, 0x6b.
+pub const C6_PHY_I2C_HOSTID_MASK: u32 = 0x223u32
+
+/// `ram_get_i2c_hostid(host_id)`: shared selection algorithm with the C6 mask.
 pub fn phy_get_i2c_hostid(host_id: u32) -> u32 {
-    let idx: u32 = (host_id.wrapping_sub(0x62u32)) & 0xFFu32
-    if idx > 9u32 { return 0u32 }
-    if ((1u32 << idx) & 0x223u32) != 0u32 { 1u32 } else { 0u32 }
+    radio.phy_i2c_hostid(host_id, C6_PHY_I2C_HOSTID_MASK)
 }
 
 /// `ram_get_i2c_read_mask(host_id)`: table lookup for host ids 0x61..0x6d.
@@ -55,7 +55,7 @@ test "PHY I2C host helper tables match C6 ROM tables" {
 pub const C6_PHY_I2C_BASE: u64 = 0x600A_F800u64
 pub const C6_PHY_I2C_CTRL_REG: u64 = 0x600A_F81Cu64
 pub const C6_PHY_I2C_CONF2_REG: u64 = 0x600A_F820u64
-pub const C6_PHY_I2C_BUSY_BIT: u32 = 0x0200_0000u32
+pub const C6_PHY_I2C_BUSY_BIT: u32 = radio.PHY_I2C_BUSY_BIT
 
 /// `regi2c_enable_block` master selection (C6 IDF): five analog blocks have
 /// an MST_SEL bit in ANA_CONF2; bit=1 selects master 0, bit=0 selects master 1.
@@ -79,34 +79,24 @@ pub fn phy_i2c_host_reg_addr(block: u32, conf2: u32) -> u64 {
     C6_PHY_I2C_BASE + (phy_i2c_mst_for_block(block, conf2).to_u64() << 2u64)
 }
 
-/// `rom_chip_i2c_readReg_org` command word: bit 26 (0x04000000), read bit24=0,
-/// reg in bits 8..15, host id in bits 0..7.
+/// `rom_chip_i2c_readReg_org` command word (shared across ESP32 chips).
 pub fn phy_i2c_read_cmd(host_id: u32, reg_addr: u32) -> u32 {
-    0x0400_0000u32 | ((reg_addr & 0xFFu32) << 8u32) | (host_id & 0xFFu32)
+    radio.phy_i2c_read_cmd(host_id, reg_addr)
 }
 
-/// `rom_chip_i2c_writeReg` command word: bits 26 and 24 (0x05000000) write
-/// control, data in bits 16..23, reg in bits 8..15, host id in bits 0..7.
+/// `rom_chip_i2c_writeReg` command word (shared across ESP32 chips).
 pub fn phy_i2c_write_cmd(host_id: u32, reg_addr: u32, value: u32) -> u32 {
-    0x0500_0000u32 | ((value & 0xFFu32) << 16u32) | ((reg_addr & 0xFFu32) << 8u32) | (host_id & 0xFFu32)
+    radio.phy_i2c_write_cmd(host_id, reg_addr, value)
 }
 
-/// `rom_i2c_writeReg_Mask` read-modify-write value. Shifts are masked to 5
-/// bits and the result is truncated to 8 bits, matching RV32/ROM.
+/// `rom_i2c_writeReg_Mask` read-modify-write value (shared arithmetic).
 pub fn phy_i2c_mask_value(old: u32, msb: u32, lsb: u32, value: u32) -> u32 {
-    let width: u32 = msb.wrapping_sub(lsb).wrapping_add(1u32) & 31u32
-    let field: u32 = ((1u32 << width).wrapping_sub(1u32)) << (lsb & 31u32)
-    ((old & ~field) | ((value << (lsb & 31u32)) & field)) & 0xFFu32
+    radio.phy_i2c_mask_value(old, msb, lsb, value)
 }
 
 /// Poll the I2C command register's busy bit (bit 25) until clear, bounded.
 pub fn c6_phy_i2c_wait_ready(addr: u64, max_polls: u64) -> bool needs { soc.Mmio } {
-    let polls: u64 = 0u64
-    while polls < max_polls {
-        if (soc.reg_read32(addr) & C6_PHY_I2C_BUSY_BIT) == 0u32 { return true }
-        polls += 1u64
-    }
-    false
+    radio.phy_i2c_wait_ready(addr, max_polls)
 }
 
 /// `rom_chip_i2c_readReg_org`: write the read mask complement, issue the
@@ -138,9 +128,7 @@ pub fn c6_phy_i2c_write_reg(host_id: u32, reg_addr: u32, value: u32, max_polls: 
 /// `rom_i2c_readReg_Mask`: read a field [msb:lsb] as an 8-bit value.
 pub fn c6_phy_i2c_read_reg_mask(host_id: u32, reg_addr: u32, msb: u32, lsb: u32, max_polls: u64) -> Option<u32> needs { soc.Mmio } {
     if c6_phy_i2c_read_reg(host_id, reg_addr, max_polls) is .Some(old) {
-        let width: u32 = msb.wrapping_sub(lsb).wrapping_add(1u32) & 31u32
-        let field: u32 = (1u32 << width).wrapping_sub(1u32)
-        .Some(((old >> (lsb & 31u32)) & field) & 0xFFu32)
+        .Some(radio.phy_i2c_field(old, msb, lsb))
     } else { .None }
 }
 

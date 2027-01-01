@@ -1,0 +1,135 @@
+/// Generic ESP32 analog-I2C host command encoding shared by the C6 and S3 PHY
+/// register paths. Chip packages supply their own register addresses, host-id
+/// masks, and CONF2 sequencing; the command word, field arithmetic, host-id
+/// selection, and busy polling live here once.
+namespace radio
+
+pub const PHY_I2C_READ_CMD: u32 = 0x0400_0000u32
+pub const PHY_I2C_WRITE_CMD: u32 = 0x0500_0000u32
+pub const PHY_I2C_BUSY_BIT: u32 = 0x0200_0000u32
+
+/// Analog-I2C read command word: control bit 26, reg in bits 8..15, host id
+/// in bits 0..7.
+pub fn phy_i2c_read_cmd(host_id: u32, reg_addr: u32) -> u32 {
+    PHY_I2C_READ_CMD | ((reg_addr & 0xFFu32) << 8u32) | (host_id & 0xFFu32)
+}
+
+/// Analog-I2C write command word: control bits 26 and 24, data in bits
+/// 16..23, reg in bits 8..15, host id in bits 0..7.
+pub fn phy_i2c_write_cmd(host_id: u32, reg_addr: u32, value: u32) -> u32 {
+    PHY_I2C_WRITE_CMD | ((value & 0xFFu32) << 16u32) | ((reg_addr & 0xFFu32) << 8u32) | (host_id & 0xFFu32)
+}
+
+/// Read-modify-write value for an 8-bit register field [msb:lsb], matching
+/// the ROM `i2c_writeReg_Mask` arithmetic: width and shifts wrap to 5 bits and
+/// the result truncates to 8 bits. A zero wrapped width yields an empty mask;
+/// callers pass 8-bit fields (msb<=7), where this cannot occur.
+pub fn phy_i2c_mask_value(old: u32, msb: u32, lsb: u32, value: u32) -> u32 {
+    let width: u32 = msb.wrapping_sub(lsb).wrapping_add(1u32) & 31u32
+    let field: u32 = ((1u32 << width).wrapping_sub(1u32)) << (lsb & 31u32)
+    ((old & ~field) | ((value << (lsb & 31u32)) & field)) & 0xFFu32
+}
+
+/// Extract an 8-bit register field [msb:lsb].
+pub fn phy_i2c_field(old: u32, msb: u32, lsb: u32) -> u32 {
+    let width: u32 = msb.wrapping_sub(lsb).wrapping_add(1u32) & 31u32
+    let field: u32 = (1u32 << width).wrapping_sub(1u32)
+    ((old >> (lsb & 31u32)) & field) & 0xFFu32
+}
+
+/// ROM `ram_get_i2c_hostid` selection: host ids 0x62..0x6b select 1 when the
+/// corresponding bit in the chip's mask is set, else 0.
+pub fn phy_i2c_hostid(host_id: u32, mask: u32) -> u32 {
+    let idx: u32 = host_id.wrapping_sub(0x62u32) & 0xFFu32
+    if idx > 9u32 { return 0u32 }
+    if ((1u32 << idx) & mask) != 0u32 { 1u32 } else { 0u32 }
+}
+
+/// Poll a command register's busy bit (bit 25) until clear, bounded by
+/// `max_polls` reads.
+pub fn phy_i2c_wait_ready(addr: u64, max_polls: u64) -> bool needs { soc.Mmio } {
+    let polls: u64 = 0u64
+    while polls < max_polls {
+        if (soc.reg_read32(addr) & PHY_I2C_BUSY_BIT) == 0u32 { return true }
+        polls += 1u64
+    }
+    false
+}
+
+@derive(Copy)
+priv struct PhyI2cSharedMockState {
+    busy_left: u64,
+    reads: u64,
+}
+
+priv service PhyI2cSharedMock {
+    fn reset()
+    fn set_busy(n: u64)
+    fn reads() -> u64
+}
+
+priv layer PhyI2cSharedMockMmio: soc.Mmio, PhyI2cSharedMock {
+    let state: std.sync.Shared<std.sync.Mutex<PhyI2cSharedMockState>> =
+        std.sync.Shared.new_mutex<PhyI2cSharedMockState>(PhyI2cSharedMockState { busy_left: 0u64, reads: 0u64 })
+    fn read32(_addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PhyI2cSharedMockState, u32>(state, |mut s: PhyI2cSharedMockState| -> u32 {
+            s.reads += 1u64
+            if s.busy_left > 0u64 {
+                s.busy_left -= 1u64
+                PHY_I2C_BUSY_BIT
+            } else { 0u32 }
+        })
+    }
+    fn write32(_addr: u64, _value: u32) {}
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PhyI2cSharedMockState, ()>(state, |mut s: PhyI2cSharedMockState| {
+            s.busy_left = 0u64
+            s.reads = 0u64
+        })
+    }
+    fn set_busy(n: u64) {
+        std.sync.Shared.with_mutex<PhyI2cSharedMockState, ()>(state, |mut s: PhyI2cSharedMockState| { s.busy_left = n })
+    }
+    fn reads() -> u64 {
+        std.sync.Shared.with_mutex<PhyI2cSharedMockState, u64>(state, |mut s: PhyI2cSharedMockState| -> u64 { s.reads })
+    }
+}
+
+test "shared PHY I2C command and field arithmetic" {
+    assert PHY_I2C_BUSY_BIT == 0x0200_0000u32
+    assert phy_i2c_read_cmd(0x6Bu32, 0x12u32) == 0x0400_126Bu32
+    assert phy_i2c_write_cmd(0x6Bu32, 0x12u32, 0x7Eu32) == 0x057E_126Bu32
+    assert phy_i2c_read_cmd(0x62u32, 0x0Fu32) == 0x0400_0F62u32
+    assert phy_i2c_write_cmd(0x62u32, 0x04u32, 0x28u32) == 0x0528_0462u32
+    assert phy_i2c_mask_value(0x5Au32, 5u32, 2u32, 0x1Fu32) == 0x7Eu32
+    assert phy_i2c_mask_value(0xFFu32, 7u32, 4u32, 3u32) == 0x3Fu32
+    assert phy_i2c_mask_value(0xFFu32, 3u32, 2u32, 2u32) == 0xFBu32
+    assert phy_i2c_field(0x5Au32, 5u32, 2u32) == 6u32
+    assert phy_i2c_field(0xFFu32, 7u32, 4u32) == 0xFu32
+}
+
+test "shared PHY I2C host-id selection masks" {
+    // C6 mask 0x223 selects 0x62,0x63,0x67,0x6b.
+    assert phy_i2c_hostid(0x62u32, 0x223u32) == 1u32
+    assert phy_i2c_hostid(0x67u32, 0x223u32) == 1u32
+    assert phy_i2c_hostid(0x66u32, 0x223u32) == 0u32
+    assert phy_i2c_hostid(0x6Cu32, 0x223u32) == 0u32
+    // S3 mask 0x227 additionally selects 0x64.
+    assert phy_i2c_hostid(0x64u32, 0x227u32) == 1u32
+    assert phy_i2c_hostid(0x64u32, 0x223u32) == 0u32
+    assert phy_i2c_hostid(0x70u32, 0x227u32) == 0u32
+}
+
+test "shared PHY I2C bounded busy polling" {
+    provide { PhyI2cSharedMockMmio } {
+        PhyI2cSharedMock.reset()
+        PhyI2cSharedMock.set_busy(3u64)
+        assert phy_i2c_wait_ready(0x6000_E000u64, 4u64)
+        assert PhyI2cSharedMock.reads() == 4u64
+        PhyI2cSharedMock.reset()
+        PhyI2cSharedMock.set_busy(5u64)
+        assert !phy_i2c_wait_ready(0x6000_E000u64, 4u64)
+        assert PhyI2cSharedMock.reads() == 4u64
+    }
+}

@@ -4,7 +4,7 @@ Source of truth: the `package.blood` manifests in this workspace. The layered di
 
 ![PureBloodedRTOS package dependencies](../assets/stack.svg)
 
-25 packages, 55 build dependencies.
+25 packages, 57 build dependencies.
 
 ## Workspace layout
 
@@ -30,10 +30,11 @@ PLATFORM
   runtime           -> soc
   boot              -> soc
   drivers           -> soc, runtime
+  radio             -> soc   (shared analog-I2C PHY primitives and BLE PHY helpers)
 
 CHIPS
-  esp32s3           -> soc, runtime, boot, drivers
-  esp32c6           -> soc, runtime, boot, drivers
+  esp32s3           -> soc, runtime, boot, drivers, radio
+  esp32c6           -> soc, runtime, boot, drivers, radio
 
 BSP
   bsp               -> drivers
@@ -81,8 +82,8 @@ APPS
 ## Dependency rules
 
 - All application packages depend on `purebloodedrtos`. Platform and chip packages do not depend on it.
-- `platform` packages depend only on `soc`; `drivers` adds `runtime`.
-- Both chip packages depend on `soc`, `runtime`, `boot`, and `drivers`.
+- `platform` packages depend only on `soc`; `drivers` adds `runtime`. `radio` holds chip-neutral radio helpers (`platform/radio/phy_i2c.blood`, `ble_phy.blood`) and depends on `soc` for `soc.Mmio` polling.
+- Both chip packages depend on `soc`, `runtime`, `boot`, `drivers`, and `radio`; chip-specific PHY I2C register addresses, masks, and CONF2 sequencing stay in each chip package and delegate shared command/field/poll arithmetic to `radio`.
 - `bsp` depends only on `drivers`. Reusable components add `runtime` where needed; `cst816` also uses `bsp`.
 - Board packages compose `bsp`, components, and Platform packages. The ESP32-C6 board package also depends on `esp32c6`; the ESP32-S3 board package receives `esp32s3` from the app at its root and has only a test dependency on `soc`.
 - `net` is a standalone protocol package. It currently has no package dependencies and is consumed by `PureBloodedDeviceVerify`.

@@ -12,7 +12,7 @@ pub const S3_PHY_I2C_CONF2_REG: u64 = S3_PHY_I2C_BASE + 0x48u64
 pub const S3_PHY_I2C_CONF2_MASK: u32 = 0xFFFE_000Fu32
 pub const S3_PHY_I2C_CONF2_OR: u32 = 0x0001_FE00u32
 pub const S3_PHY_I2C_CONF2_FIELD_MASK: u32 = 0x0001_FFF0u32
-pub const S3_PHY_I2C_BUSY_BIT: u32 = 0x0200_0000u32
+pub const S3_PHY_I2C_BUSY_BIT: u32 = radio.PHY_I2C_BUSY_BIT
 pub const S3_PHY_I2C_RESET_CMD: u32 = 0x0400_0000u32
 pub const S3_RTC_CNTL_OPTIONS0_REG: u64 = 0x6000_8000u64
 pub const S3_RTC_CNTL_ANA_CONF_REG: u64 = 0x6000_8034u64
@@ -24,21 +24,20 @@ pub const S3_SYSCON_REG_10: u64 = 0x6002_6010u64
 /// selectors: 1 maps to command register 0x6000E004 and 0 to 0x6000E000
 /// (for example libphy i2c_bbpll_set uses host 0x66 -> master 0). The ROM
 /// also updates CONF2 in the same routine; read_reg applies that preamble.
+pub const S3_PHY_I2C_HOSTID_MASK: u32 = 0x227u32
+
 pub fn s3_phy_i2c_hostid(host_id: u32) -> u32 {
-    let idx: u32 = host_id.wrapping_sub(0x62u32) & 0xFFu32
-    if idx > 9u32 { return 0u32 }
-    if ((1u32 << idx) & 0x227u32) != 0u32 { 1u32 } else { 0u32 }
+    radio.phy_i2c_hostid(host_id, S3_PHY_I2C_HOSTID_MASK)
 }
 
-/// `rom_chip_i2c_readReg` command word (control bits 26, reg 8..15, host 0..7).
+/// `rom_chip_i2c_readReg` command word (shared across ESP32 chips).
 pub fn s3_phy_i2c_read_cmd(host_id: u32, reg_addr: u32) -> u32 {
-    0x0400_0000u32 | ((reg_addr & 0xFFu32) << 8u32) | (host_id & 0xFFu32)
+    radio.phy_i2c_read_cmd(host_id, reg_addr)
 }
 
-/// `rom_chip_i2c_writeReg` command word (control bits 26 and 24, data
-/// 16..23, reg 8..15, host 0..7).
+/// `rom_chip_i2c_writeReg` command word (shared across ESP32 chips).
 pub fn s3_phy_i2c_write_cmd(host_id: u32, reg_addr: u32, value: u32) -> u32 {
-    0x0500_0000u32 | ((value & 0xFFu32) << 16u32) | ((reg_addr & 0xFFu32) << 8u32) | (host_id & 0xFFu32)
+    radio.phy_i2c_write_cmd(host_id, reg_addr, value)
 }
 
 /// Host command register address: 0x6000E000 + selected master * 4.
@@ -72,12 +71,7 @@ pub fn s3_phy_i2c_conf2_probe() -> bool needs { soc.Mmio } {
 
 /// Polls the command register busy bit (bit 25) until clear, bounded.
 pub fn s3_phy_i2c_wait_ready(addr: u64, max_polls: u64) -> bool needs { soc.Mmio } {
-    let polls: u64 = 0u64
-    while polls < max_polls {
-        if (soc.reg_read32(addr) & S3_PHY_I2C_BUSY_BIT) == 0u32 { return true }
-        polls += 1u64
-    }
-    false
+    radio.phy_i2c_wait_ready(addr, max_polls)
 }
 
 /// Analog-I2C read: CONF2 preamble, read command, bounded busy wait, byte in
@@ -95,9 +89,7 @@ pub fn s3_phy_i2c_read_reg(host_id: u32, reg_addr: u32, max_polls: u64) -> Optio
 /// helper: width=(msb-lsb+1)&31, 5-bit shifts, result truncated to 8 bits).
 /// Ceiling: 8-bit fields only; width multiple of 32 yields an empty field.
 pub fn s3_phy_i2c_mask_value(old: u32, msb: u32, lsb: u32, value: u32) -> u32 {
-    let width: u32 = msb.wrapping_sub(lsb).wrapping_add(1u32) & 31u32
-    let field: u32 = ((1u32 << width).wrapping_sub(1u32)) << (lsb & 31u32)
-    ((old & ~field) | ((value << (lsb & 31u32)) & field)) & 0xFFu32
+    radio.phy_i2c_mask_value(old, msb, lsb, value)
 }
 
 /// Analog-I2C write: CONF2 preamble, bounded ready wait, write command, wait.

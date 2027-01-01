@@ -1,0 +1,49 @@
+/// Bluetooth LE physical-layer constants and channel helpers shared by the
+/// ESP32-C6 and ESP32-S3 radio drivers. Values are from the Bluetooth Core
+/// specification (access address, CRC, data-channel frequency mapping, and
+/// whitening seed), independent of the radio register layout.
+namespace radio
+
+pub const BLE_ADV_ACCESS_ADDR: u32 = 0x8E89_BED6u32
+pub const BLE_CRC_POLY: u32 = 0x0000_065Bu32
+pub const BLE_CRC_INIT: u32 = 0x0055_5555u32
+pub const BLE_CONNECT_IND_TYPE: u8 = 5u8
+pub const BLE_CONNECT_IND_LEN: u8 = 34u8
+pub const BLE_SCAN_REQ_TYPE: u8 = 3u8
+pub const BLE_SCAN_REQ_LEN: u8 = 12u8
+
+/// BLE channel (0..39) frequency offset above 2402 MHz.
+pub fn ble_chan_freq_offset(chan: u32) -> Option<u32> {
+    if chan == 37u32 { return .Some(0u32) }
+    if chan == 38u32 { return .Some(24u32) }
+    if chan == 39u32 { return .Some(78u32) }
+    if chan < 11u32 { return .Some(2u32 + 2u32 * chan) }
+    if chan <= 36u32 { return .Some(4u32 + 2u32 * chan) }
+    .None
+}
+
+/// BLE channel whitening initial value: 0x40 + channel index.
+pub fn ble_whiten_init(chan: u32) -> Option<u32> {
+    if chan > 39u32 { return .None }
+    .Some(0x40u32 | chan)
+}
+
+test "shared BLE PHY channel map and whitening seeds" {
+    assert ble_chan_freq_offset(37u32) == .Some(0u32)
+    assert ble_chan_freq_offset(38u32) == .Some(24u32)
+    assert ble_chan_freq_offset(39u32) == .Some(78u32)
+    assert ble_chan_freq_offset(0u32) == .Some(2u32)
+    assert ble_chan_freq_offset(10u32) == .Some(22u32)
+    assert ble_chan_freq_offset(11u32) == .Some(26u32)
+    assert ble_chan_freq_offset(36u32) == .Some(76u32)
+    assert ble_chan_freq_offset(40u32) == .None
+    assert ble_whiten_init(0u32) == .Some(0x40u32)
+    assert ble_whiten_init(37u32) == .Some(0x65u32)
+    assert ble_whiten_init(38u32) == .Some(0x66u32)
+    assert ble_whiten_init(39u32) == .Some(0x67u32)
+    assert ble_whiten_init(40u32) == .None
+    assert BLE_ADV_ACCESS_ADDR == 0x8E89_BED6u32
+    assert BLE_CRC_POLY == 0x065Bu32 && BLE_CRC_INIT == 0x0055_5555u32
+    assert BLE_CONNECT_IND_TYPE == 5u8 && BLE_CONNECT_IND_LEN == 34u8
+    assert BLE_SCAN_REQ_TYPE == 3u8 && BLE_SCAN_REQ_LEN == 12u8
+}

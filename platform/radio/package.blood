@@ -1,5 +1,8 @@
 Package {
     name: "radio"
     version: "0.1.0"
+    deps: [
+        Dep { name: "soc" }
+    ]
     caps: []
 }
