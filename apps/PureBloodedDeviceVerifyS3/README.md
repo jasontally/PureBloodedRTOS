@@ -59,7 +59,9 @@ baseband/MAC/LP resets). UART `R` replays it and verifies the register state:
 `ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=0 iso=128
 clk=4294764479 rst=0 mac=132:199:187:96:42:56` (decimal bytes of the
 factory base MAC 84:c7:bb:60:2a:38, read by `chips/esp32s3/efuse.blood` from
-the S3 MAC_0/MAC_1 eFuse words). This is only the clock/power foundation:
+the S3 MAC_0/MAC_1 eFuse words; the same file derives the IDF default
+STA/AP/BT/ETH offsets +0/+1/+2/+3 for future interface setup). This is only
+the clock/power and MAC foundation:
 PHY calibration/init and the Wi-Fi/BLE MAC/controller paths are not ported yet.
 
 LP-core check: loads the carried Blood ULP-RISC-V self-test image into RTC

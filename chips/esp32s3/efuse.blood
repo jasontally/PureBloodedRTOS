@@ -11,6 +11,26 @@ pub const S3_EFUSE_RD_MAC_SPI_SYS_1_REG: u64 = S3_EFUSE_BASE + 0x48u64
 pub const S3_EFUSE_MAC_0_MASK: u32 = 0xFFFF_FFFFu32
 pub const S3_EFUSE_MAC_1_MASK: u32 = 0x0000_FFFFu32
 
+
+/// IDF S3 default universal MAC layout (four addresses): Wi-Fi STA base+0,
+/// Wi-Fi SoftAP base+1, Bluetooth base+2, Ethernet base+3. Like IDF
+/// generate_mac these add the offset to the last octet with 8-bit wrap.
+pub const S3_MAC_OFFSET_STA: u8 = 0u8
+pub const S3_MAC_OFFSET_AP: u8 = 1u8
+pub const S3_MAC_OFFSET_BT: u8 = 2u8
+pub const S3_MAC_OFFSET_ETH: u8 = 3u8
+
+pub fn s3_mac_offset(base: [u8; 6], delta: u8) -> [u8; 6] {
+    let m: [u8; 6] = [0u8; 6]
+    let i: u64 = 0u64
+    while i < 6u64 {
+        m[i] = base[i]
+        i += 1u64
+    }
+    m[5u64] = base[5u64].wrapping_add(delta)
+    m
+}
+
 /// Reads the factory base MAC from eFuse. Rejects blank (all zero/all ones),
 /// multicast, or all-zero-low-word values.
 pub fn s3_factory_mac() -> Option<[u8; 6]> needs { soc.Mmio } {
@@ -46,4 +66,11 @@ test "S3 eFuse MAC addresses and word decode" {
     assert s3_mac_from_words(0xBB60_2A38u32, 0x85C7u32) == Option<[u8; 6]>.None
     assert s3_mac_from_words(0xBB60_2A38u32, 0xFFFFu32) == Option<[u8; 6]>.None
     assert s3_mac_from_words(0xFFFF_FFFFu32, 0x84C7u32) == Option<[u8; 6]>.None
+    let base: [u8; 6] = [0x84u8, 0xC7u8, 0xBBu8, 0x60u8, 0x2Au8, 0x38u8]
+    assert s3_mac_offset(base, S3_MAC_OFFSET_STA)[5u64] == 0x38u8
+    assert s3_mac_offset(base, S3_MAC_OFFSET_AP)[5u64] == 0x39u8
+    assert s3_mac_offset(base, S3_MAC_OFFSET_BT)[5u64] == 0x3Au8
+    assert s3_mac_offset(base, S3_MAC_OFFSET_ETH)[5u64] == 0x3Bu8
+    let edge: [u8; 6] = [0x84u8, 0xC7u8, 0xBBu8, 0x60u8, 0x2Au8, 0xFFu8]
+    assert s3_mac_offset(edge, 1u8)[5u64] == 0x00u8
 }
