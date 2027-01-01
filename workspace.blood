@@ -19,6 +19,7 @@ Workspace {
         "apps/PureBloodedDeviceVerifyS3",
         "apps/PureBloodedAdaptiveDemo",
         "apps/QemuRiscv64Probe",
+        "apps/QemuRiscv64SmpProbe",
     ]
     toolchain: "0.0.29"
 }

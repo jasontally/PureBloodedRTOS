@@ -4,8 +4,9 @@
 // timer (std.port.tick_timer_start); both preempt at ISR exit, no polling.
 namespace purebloodedrtos
 
-/// True on Xtensa syscall-switch targets (ESP32-S3 dual core, PortMode 0);
-/// false on direct-switch targets (ESP32-C6 RV32 and QEMU virt RV64).
+/// True on multi-core capable targets (ESP32-S3 Xtensa PortMode 0 and QEMU virt RV64
+/// PortMode 2, which starts secondaries through start_core1); false on the single-core
+/// ESP32-C6 RV32 direct-switch port (PortMode 1).
 pub fn port_dual_core() -> bool {
-    std.target.special_read(.PortMode) == 0u32
+    std.target.special_read(.PortMode) != 1u32
 }

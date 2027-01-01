@@ -6,9 +6,11 @@ Status: the port implementation is shared across targets in
 is the ESP32-S3 target description (`PORT_DUAL_CORE = true`); the
 `StackType_t` width is a runtime target fact in `port/common.blood`
 (`port_stack_word_bytes`: 4 on Xtensa/RV32, 8 on RV64 `PortMode == 2`). The
-QEMU `virt` RV64 port (single core, CLINT machine timer) uses the same shared
-port and direct-switch description as ESP32-C6. A new target adds its own
-description file and kernel/port fixes, not a copy of the port. `blood check` and `blood lint` pass
+QEMU `virt` RV64 port (1-2 harts, per-hart CLINT machine timer, CLINT MSIP
+cross-core yield, per-hart PLIC contexts) uses the same shared port and
+`port_dual_core()` returns true for `PortMode == 2`; secondary harts enter
+through `std.port.start_core1` and `start_secondary()`. A new target adds its
+own description file and kernel/port fixes, not a copy of the port. `blood check` and `blood lint` pass
 with `port/` loaded, and `blood build --target esp32s3` builds both ELF and
 `--emit staticlib` port probes. Verified on ESP32-S3 (Xtensa LX7) hardware,
 including dual-core SMP; the ESP32-C6 (RISC-V) single-core direct-switch port

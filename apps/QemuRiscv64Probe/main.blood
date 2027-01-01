@@ -106,6 +106,13 @@ priv struct ProbeState {
     smoke_c_count: u32,
     vec_a_ok: u32,
     vec_b_ok: u32,
+    irq_count: u32,
+}
+
+priv fn uart_irq_handler(_source: u32) {
+    // Deassert the NS16550 THRE interrupt before the PLIC claim is completed.
+    std.hw.mmio_write8(0x1000_0001u64, 0u8)
+    with_probe(|mut s| { s.irq_count += 1u32 })
 }
 
 priv fn probe_id() -> std.port.RootId {
@@ -467,6 +474,17 @@ priv fn controller(_arg: u32) {
     purebloodedrtos.delay(60u32)
     let vec_ok = with_probe(|mut s| -> bool { s.vec_a_ok == 1u32 && s.vec_b_ok == 1u32 })
     check("vector/simd context switch", va != 0u32 && vb != 0u32 && vec_ok)
+
+    // 1c. PLIC external interrupt: NS16550 UART THRE is source 10 on QEMU virt.
+    with_probe(|mut s| { s.irq_count = 0u32 })
+    let irq_reg = std.port.irq_register(10u32, 1u32, uart_irq_handler)
+    std.port.irq_enable(10u32)
+    std.hw.mmio_write8(0x1000_0001u64, 2u8)
+    purebloodedrtos.delay(10u32)
+    std.hw.mmio_write8(0x1000_0001u64, 0u8)
+    std.port.irq_disable(10u32)
+    let irq_ok = with_probe(|mut s| -> bool { s.irq_count >= 1u32 })
+    check("PLIC external interrupt (UART THRE)", irq_reg && irq_ok)
 
     // 2. Preemptive tick, time slicing, delayed higher-priority wake.
     with_probe(|mut s| {
@@ -834,6 +852,7 @@ pub fn main() -> u8 {
         smoke_c_count: 0u32,
         vec_a_ok: 0u32,
         vec_b_ok: 0u32,
+        irq_count: 0u32,
     }
     let _ = std.port.set_root<ProbeState>(st)
     let ctl = purebloodedrtos.spawn("ctl", 1536u32, 20u32, 0u32, 0i32, controller)

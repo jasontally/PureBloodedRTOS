@@ -24,6 +24,13 @@ difference; every difference is documented in
 - **Tested:** Waveshare ESP32-S3-Touch-LCD-1.85C board with an **ESP32-S3
   (dual-core Xtensa LX7)** and Waveshare ESP32-C6-Touch-AMOLED-1.8 (V2) board
   with an **ESP32-C6 (single-core 32-bit RISC-V, RV32IMAC)**.
+- **QEMU verified:** `qemu-system-riscv64 -M virt` with `riscv64imafdc` /
+  `riscv64imafdcv` (RVV 1.0, vlen 128/256/512, `rva23u64`): the 22-check
+  single-hart probe passes (including PLIC external interrupt and vector
+  context switch) and the 5-check 2-hart SMP probe passes (per-hart CLINT
+  tick, CLINT MSIP cross-core yields, per-hart PLIC contexts, secondary-hart
+  startup). See `apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`, and
+  `docs/qemu-riscv-platforms.md`.
 - Kernel tests run on the host. On ESP32-S3, the port, SMP scheduling, tick,
   interrupts, queues, notifications, timers, and context switching are
   verified on hardware. On ESP32-C6, the direct-switch port with the

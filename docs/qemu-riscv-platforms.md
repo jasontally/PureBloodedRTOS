@@ -1,0 +1,25 @@
+# QEMU RISC-V RTOS platform ranking and status
+
+Every RISC-V machine listed by QEMU 11.2 (`qemu-system-riscv64` and `qemu-system-riscv32`;
+non-RISC-V `boston-aia` and `amd-microblaze-v-generic` excluded), ranked by (1) completeness and
+stability of the QEMU model and (2) FreeRTOS/pure-Blood usage and relevance. Work proceeds one
+platform at a time; each must pass the RTOS probe plus platform-specific stress and the
+PureBloodedRTOS host gates.
+
+| Rank | Machine | QEMU model completeness | FreeRTOS popularity | Status / plan |
+| --- | --- | --- | --- | --- |
+| 1 | `virt` RV64 (incl. `rva23u64`/`rva23s64`) | First-class, most complete: CLINT/PLIC, SMP, NS16550, VirtIO/PCI, many CPU models | Highest for QEMU-based RV64 FreeRTOS demos and CI | **Done**: single-hart 22-check probe (incl. PLIC IRQ, RVV vlen 128/256/512, rva23u64) and 2-hart SMP 5-check probe; `riscv64imac`/`imafdc`/`imafdcv` |
+| 2 | `virt` RV32 | Same first-class virt platform | Very high: widest embedded RISC-V FreeRTOS deployment (RV32IMAC/IMAFC) | **Next** |
+| 3 | `sifive_u` (RV64 U54/U74) | First-class SiFive U series: CLINT, PLIC, UART, GEM, SMP | High: classic HiFive Unleashed-class FreeRTOS target | Planned after RV32 virt |
+| 4 | `sifive_e` (RV32 E31) | First-class SiFive E series MCU model: CLINT, PLIC, UART, GPIO | High: HiFive1-class embedded FreeRTOS target | Planned |
+| 5 | `microchip-icicle-kit` (PolarFire RV64GC, 4 harts) | Moderate: core CLINT/PLIC/UART/MMU present, many SoC peripherals absent | Medium: PolarFire SoC FreeRTOS demo exists | Planned |
+| 6 | `spike` | First-class ISA/HTIF reference platform, minimal devices | Medium in RISC-V toolchains, low for FreeRTOS | Candidate after board machines |
+| 7 | `opentitan` (RV32IMC Ibex, Earl Grey) | First-class QEMU OpenTitan model | Low-medium (security MCU demos) | Candidate |
+| 8 | `k230` (Kendryte K230) | Newer machine, partial SoC peripherals | Low for FreeRTOS | Lower priority |
+| 9 | `milkv-duo` (CV1800B C906) | Partial SoC model, limited devices | Low | Lower priority |
+| 10 | `riscv-server-ref` | Complete server-class reference but SBI/OpenSBI-oriented, no M-mode bare-metal path | Low for FreeRTOS | Low priority |
+| 11 | `tt-atlantis` / `xiangshan-kunminghu` | Experimental/niche SoC models | Very low | Low priority |
+| 12 | `shakti_c` (deprecated in QEMU) | Deprecated | Very low | Not planned |
+
+Current verified QEMU commands and probe expectations are in
+`apps/QemuRiscv64Probe/README.md` and `apps/QemuRiscv64SmpProbe/README.md`.
