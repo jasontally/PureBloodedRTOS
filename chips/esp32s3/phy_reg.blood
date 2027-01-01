@@ -1,0 +1,109 @@
+/// ESP32-S3 PHY register helpers from libphy `phy_reg.o`. Currently ports
+/// `ram_bb_reg_init` and `rom_phy_bbpll_cal`; the wider register/calibration
+/// init chain remains to be ported.
+namespace esp32s3
+
+pub const S3_PHY_BB_REG_CC48: u64 = 0x6001_CC48u64
+pub const S3_PHY_BB_REG_C400: u64 = 0x6001_C400u64
+pub const S3_PHY_BBPLL_CAL_REG: u64 = 0x6000_E040u64
+
+/// `ram_bb_reg_init`: write 0x170433AF to 0x6001CC48, then OR 0x6000 into
+/// 0x6001C400.
+pub fn s3_phy_ram_bb_reg_init() needs { soc.Mmio } {
+    soc.reg_write32(S3_PHY_BB_REG_CC48, 0x1704_33AFu32)
+    let v: u32 = soc.reg_read32(S3_PHY_BB_REG_C400)
+    soc.reg_write32(S3_PHY_BB_REG_C400, v | 0x6000u32)
+    soc.reg_fence()
+}
+
+/// `rom_phy_bbpll_cal(enable)`: update 0x6000E040 bits3:2 to 8 when enable is
+/// true (2'b10) or 4 when false (2'b01), preserving other bits.
+pub fn s3_phy_bbpll_cal(enable: bool) needs { soc.Mmio } {
+    let v: u32 = soc.reg_read32(S3_PHY_BBPLL_CAL_REG)
+    let set: u32 = if enable { 8u32 } else { 4u32 }
+    soc.reg_write32(S3_PHY_BBPLL_CAL_REG, (v & 0xFFFF_FFF3u32) | set)
+    soc.reg_fence()
+}
+
+@derive(Copy)
+priv struct PhyRegMockState {
+    cc48: u32,
+    c400: u32,
+    e040: u32,
+}
+
+priv service PhyRegMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+}
+
+priv layer PhyRegMockMmio: soc.Mmio, PhyRegMock {
+    let state: std.sync.Shared<std.sync.Mutex<PhyRegMockState>> =
+        std.sync.Shared.new_mutex<PhyRegMockState>(PhyRegMockState { cc48: 0u32, c400: 0u32, e040: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PhyRegMockState, u32>(state, |mut s: PhyRegMockState| -> u32 {
+            if addr == S3_PHY_BB_REG_CC48 { return s.cc48 }
+            if addr == S3_PHY_BB_REG_C400 { return s.c400 }
+            if addr == S3_PHY_BBPLL_CAL_REG { return s.e040 }
+            assert false
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PhyRegMockState, ()>(state, |mut s: PhyRegMockState| {
+            if addr == S3_PHY_BB_REG_CC48 {
+                s.cc48 = value
+            } else if addr == S3_PHY_BB_REG_C400 {
+                s.c400 = value
+            } else if addr == S3_PHY_BBPLL_CAL_REG {
+                s.e040 = value
+            } else {
+                assert false
+            }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PhyRegMockState, ()>(state, |mut s: PhyRegMockState| {
+            s.cc48 = 0u32
+            s.c400 = 0u32
+            s.e040 = 0u32
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<PhyRegMockState, ()>(state, |mut s: PhyRegMockState| {
+            if addr == S3_PHY_BB_REG_CC48 { s.cc48 = v }
+            else if addr == S3_PHY_BB_REG_C400 { s.c400 = v }
+            else if addr == S3_PHY_BBPLL_CAL_REG { s.e040 = v }
+            else { assert false }
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PhyRegMockState, u32>(state, |mut s: PhyRegMockState| -> u32 {
+            if addr == S3_PHY_BB_REG_CC48 { s.cc48 }
+            else if addr == S3_PHY_BB_REG_C400 { s.c400 }
+            else if addr == S3_PHY_BBPLL_CAL_REG { s.e040 }
+            else { assert false; 0u32 }
+        })
+    }
+}
+
+test "S3 PHY ram_bb_reg_init and rom_phy_bbpll_cal" {
+    provide { PhyRegMockMmio } {
+        PhyRegMock.reset()
+        PhyRegMock.set(S3_PHY_BB_REG_C400, 0x8001u32)
+        s3_phy_ram_bb_reg_init()
+        assert PhyRegMock.get(S3_PHY_BB_REG_CC48) == 0x1704_33AFu32
+        assert PhyRegMock.get(S3_PHY_BB_REG_C400) == 0xE001u32
+        PhyRegMock.reset()
+        PhyRegMock.set(S3_PHY_BBPLL_CAL_REG, 0x0000_000Fu32)
+        s3_phy_bbpll_cal(true)
+        assert PhyRegMock.get(S3_PHY_BBPLL_CAL_REG) == 0x0000_000Bu32
+        s3_phy_bbpll_cal(false)
+        assert PhyRegMock.get(S3_PHY_BBPLL_CAL_REG) == 0x0000_0007u32
+        PhyRegMock.set(S3_PHY_BBPLL_CAL_REG, 0xFFFF_FFF0u32)
+        s3_phy_bbpll_cal(true)
+        assert PhyRegMock.get(S3_PHY_BBPLL_CAL_REG) == 0xFFFF_FFF8u32
+    }
+}
