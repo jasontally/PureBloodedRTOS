@@ -244,6 +244,28 @@ pub fn s3_phy_i2c_init2(f: S3PhyI2cInit2Fields, max_polls: u64) -> bool needs { 
     s3_phy_i2c_init2_tail(max_polls)
 }
 
+/// `rom_i2c_sar2_init_code(code)` from libphy phy_i2c.o: block 0x69 reg4
+/// bits3:0 = (code>>8)&0xF (bits12..15 dropped), then block 0x69 reg3 =
+/// code&0xFF.
+pub fn s3_phy_i2c_sar2_init_code(code: u16, max_polls: u64) -> bool needs { soc.Mmio } {
+    let hi: u32 = ((code.to_u32() >> 8u32) & 0x0Fu32)
+    if !s3_phy_i2c_write_reg_mask(0x69u32, 4u32, 3u32, 0u32, hi, max_polls) { return false }
+    s3_phy_i2c_write_reg(0x69u32, 3u32, (code.to_u32() & 0xFFu32), max_polls)
+}
+
+/// `phy_i2c_bbtop_wakeup` from libphy phy_i2c.o: reads block 0x67 reg4 and
+/// reg6; when both equal 16 it runs the full `phy_i2c_init2`. Returns false
+/// on a failed read or a failed init2 write/busy wait (the libphy path is
+/// void and ignores failures).
+pub fn s3_phy_i2c_bbtop_wakeup(f: S3PhyI2cInit2Fields, max_polls: u64) -> bool needs { soc.Mmio } {
+    let a = s3_phy_i2c_read_reg(0x67u32, 4u32, max_polls) ?? return false
+    let b = s3_phy_i2c_read_reg(0x67u32, 6u32, max_polls) ?? return false
+    if a == 16u32 && b == 16u32 {
+        return s3_phy_i2c_init2(f, max_polls)
+    }
+    true
+}
+
 /// `bias_reg_set(enable)` from libphy phy_i2c.o: two block 0x6A writes.
 /// enable=false -> reg0=119, reg1=119; enable=true -> reg0=252 and
 /// reg1=127 when phy_param[0x20D]==1 else 124.
@@ -502,5 +524,22 @@ test "PHY I2C init2 and bias write order in fake MMIO" {
             Option.Some(_) => { assert false },
             Option.None => (),
         }
+    }
+    provide { PhyI2cMockMmio } {
+        PhyI2cMock.reset()
+        assert s3_phy_i2c_sar2_init_code(0x12ABu16, 8u64)
+        assert PhyI2cMock.reg(4u32) == 2u32 && PhyI2cMock.reg(3u32) == 0xABu32
+        assert PhyI2cMock.write_count() == 3u32
+        PhyI2cMock.reset()
+        PhyI2cMock.set_reg(4u32, 16u32)
+        PhyI2cMock.set_reg(6u32, 16u32)
+        let f = s3_phy_i2c_init2_fields_zero()
+        assert s3_phy_i2c_bbtop_wakeup(f, 8u64)
+        assert PhyI2cMock.write_count() == 36u32
+        PhyI2cMock.reset()
+        PhyI2cMock.set_reg(4u32, 16u32)
+        PhyI2cMock.set_reg(6u32, 15u32)
+        assert s3_phy_i2c_bbtop_wakeup(f, 8u64)
+        assert PhyI2cMock.write_count() == 2u32
     }
 }
