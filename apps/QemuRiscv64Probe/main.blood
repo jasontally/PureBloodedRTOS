@@ -278,7 +278,7 @@ priv fn nrecv_task(_arg: u32) {
 
 priv fn ntimeout_task(_arg: u32) {
     let t0 = tick_now()
-    let (notified, value) = with_probe(|mut s| -> (bool, u32) {
+    let (notified, value) = with_probe(|mut _s| -> (bool, u32) {
         purebloodedrtos.notify_wait(0u32, 0u32, 0u32, 50u32)
     })
     let t1 = tick_now()
