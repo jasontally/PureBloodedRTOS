@@ -15,8 +15,8 @@ PureBloodedRTOS host gates.
 | 5 | `microchip-icicle-kit` (PolarFire RV64GC, 4 harts) | Moderate: core CLINT/PLIC/UART/MMU present, many SoC peripherals absent | Medium: PolarFire SoC FreeRTOS demo exists | **Done**: `riscv64imac` 22-check probe 22/22 (boot hart 0 E51, hart 1 parked, `-bios none -kernel`, 1 MHz CLINT, MMUART0 `0x20000000` 16550 stride 4, PLIC source 90 via `std.port` 192-source RV64 IRQ slots, ISR wakeups) via `.MicrochipIcicle`; see `apps/QemuMicrochipIcicleProbe/` |
 | 6 | `spike` | First-class ISA/HTIF reference platform, minimal devices | Medium in RISC-V toolchains, low for FreeRTOS | **Done**: `riscv64imac` 21-check probe 21/21 (CLINT 10 MHz, HTIF console/exit via weak `tohost`/`fromhost` symbols and `.tohost` at `0x80080000`; PLIC IRQ check skipped because spike has no PLIC); see `apps/QemuSpikeProbe/` |
 | 7 | `opentitan` (RV32IMC Ibex, Earl Grey) | First-class QEMU OpenTitan model | Low-medium (security MCU demos) | **Done**: `riscv32imac` 22-check probe 22/22 (flash `0x20000400` + 128 KiB SRAM `0x10000000`, ibex-uart `0x40000000`, PLIC `0x48000000` source 1, ibex-timer `0x40100000` at 10 kHz, no-A lock path) via `.Opentitan`; see `apps/QemuOpentitanProbe/` |
-| 8 | `k230` (Kendryte K230) | Newer machine, partial SoC peripherals | Low for FreeRTOS | **Next** |
-| 9 | `milkv-duo` (CV1800B C906) | Partial SoC model, limited devices | Low | Lower priority |
+| 8 | `k230` (Kendryte K230) | Newer machine, partial SoC peripherals | Low for FreeRTOS | **Done**: `riscv64imafdc` 22-check probe 22/22 (boot ROM `0x08000000`, ELF via `-bios` in M-mode, ns16550 UART0 `0x91400000` stride 4, PLIC `0xF00000000` source 16, ACLINT `0xF04000000` 10 MHz) via `.K230`; see `apps/QemuK230Probe/` |
+| 9 | `milkv-duo` (CV1800B C906) | Partial SoC model, limited devices | Low | **Next** |
 | 10 | `riscv-server-ref` | Complete server-class reference but SBI/OpenSBI-oriented, no M-mode bare-metal path | Low for FreeRTOS | Low priority |
 | 11 | `tt-atlantis` / `xiangshan-kunminghu` | Experimental/niche SoC models | Very low | Low priority |
 | 12 | `shakti_c` (deprecated in QEMU) | Deprecated | Very low | Not planned |
@@ -24,4 +24,5 @@ PureBloodedRTOS host gates.
 Current verified QEMU commands and probe expectations are in each probe's README:
 `apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`, `apps/QemuRiscv32Probe/`,
 `apps/QemuSifiveUProbe/`, `apps/QemuSifiveUSmpProbe/`, `apps/QemuSifiveEProbe/`,
-`apps/QemuMicrochipIcicleProbe/`, `apps/QemuSpikeProbe/`, and `apps/QemuOpentitanProbe/`.
+`apps/QemuMicrochipIcicleProbe/`, `apps/QemuSpikeProbe/`, `apps/QemuOpentitanProbe/`, and
+`apps/QemuK230Probe/`.

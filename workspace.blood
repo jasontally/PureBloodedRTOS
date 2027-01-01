@@ -28,6 +28,7 @@ Workspace {
         "apps/QemuMicrochipIcicleProbe",
         "apps/QemuSpikeProbe",
         "apps/QemuOpentitanProbe",
+        "apps/QemuK230Probe",
     ]
     toolchain: "0.0.29"
 }

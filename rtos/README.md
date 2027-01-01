@@ -53,11 +53,16 @@ difference; every difference is documented in
   passes (ibex-uart `0x40000000`, PLIC `0x48000000` source 1, ibex-timer `0x40100000`
   at 10 kHz; no-A lock path for QEMU's Ibex core) via
   `std.port.select_machine(.Opentitan)`.
+- **QEMU verified (k230):** `qemu-system-riscv64 -M k230` with `riscv64imafdc` and
+  `k230.ld` (ELF loaded via `-bios` at `0x08000000`, M-mode): 22-check probe passes
+  (ns16550 UART0 `0x91400000` stride 4, PLIC `0xF00000000` source 16, ACLINT
+  `0xF04000000` 10 MHz) via `std.port.select_machine(.K230)`.
   See `apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`,
   `apps/QemuRiscv32Probe/`, `apps/QemuSifiveUProbe/`,
   `apps/QemuSifiveUSmpProbe/`, `apps/QemuSifiveEProbe/`,
   `apps/QemuMicrochipIcicleProbe/`, `apps/QemuSpikeProbe/`,
-  `apps/QemuOpentitanProbe/`, and `docs/qemu-riscv-platforms.md`.
+  `apps/QemuOpentitanProbe/`, `apps/QemuK230Probe/`, and
+  `docs/qemu-riscv-platforms.md`.
 - Kernel tests run on the host. On ESP32-S3, the port, SMP scheduling, tick,
   interrupts, queues, notifications, timers, and context switching are
   verified on hardware. On ESP32-C6, the direct-switch port with the

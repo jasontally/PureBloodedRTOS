@@ -1,0 +1,5 @@
+namespace rtosprobek230
+
+pub fn main() -> u8 {
+    return qemuriscvprobekit.run_single_hart(true, .K230)
+}

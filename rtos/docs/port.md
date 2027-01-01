@@ -22,7 +22,9 @@ PLIC source 90; `std.port` allocates 192 RV64 IRQ slots per hart); see
 (10 MHz CLINT, HTIF console/exit, no PLIC); see `apps/QemuSpikeProbe/`. QEMU `opentitan`
 selects `.Opentitan` on the RV32 path (ibex-uart `0x40000000`, PLIC `0x48000000`, ibex-timer
 `0x40100000` at 10 kHz; the single-core lock uses a plain load/store because Ibex has no A
-extension); see `apps/QemuOpentitanProbe/`. A new target adds its
+extension); see `apps/QemuOpentitanProbe/`. QEMU `k230` selects `.K230` on the RV64 path
+(ACLINT `0xF04000000` at 10 MHz, PLIC `0xF00000000` source 16, ns16550 UART0 `0x91400000`
+stride 4, ELF via `-bios` at `0x08000000`); see `apps/QemuK230Probe/`. A new target adds its
 own description file and kernel/port fixes, not a copy of the port. `blood check` and `blood lint` pass
 with `port/` loaded, and `blood build --target esp32s3` builds both ELF and
 `--emit staticlib` port probes. Verified on ESP32-S3 (Xtensa LX7) hardware,
