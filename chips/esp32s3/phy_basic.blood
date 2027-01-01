@@ -1,0 +1,54 @@
+/// ESP32-S3 PHY basic helpers from libphy `phy_basic.o`. Currently ports
+/// `ram_set_chan_cal_interp`; remaining basic helpers (chan14 mic, adc rand,
+/// rom_set_chan_reg) are still to be ported.
+namespace esp32s3
+
+priv fn phy_basic_sext8(b: u8) -> i32 {
+    let v: i32 = b.to_i32()
+    if v >= 128i32 { v - 256i32 } else { v }
+}
+
+/// `ram_set_chan_cal_interp(data, channel)` from libphy phy_basic.o: three
+/// signed calibration bytes. Channels 1..6 interpolate byte0..byte1 over
+/// (channel-1)/5; channels 7..11 interpolate byte1..byte2 over
+/// (channel-6)/5; other channels return (byte2 + 2) & 0xFF. Returns None if
+/// data has fewer than 3 bytes.
+pub fn s3_phy_ram_set_chan_cal_interp(data: [u8], channel: u8) -> Option<u8> {
+    if data.len() < 3u64 { return Option<u8>.None }
+    let b0: i32 = phy_basic_sext8(data[0u64])
+    let b1: i32 = phy_basic_sext8(data[1u64])
+    let b2: i32 = phy_basic_sext8(data[2u64])
+    let t: u32 = channel.to_u32().wrapping_sub(1u32) & 0xFFu32
+    if t < 6u32 {
+        let q: i32 = ((b1 - b0) * t.to_i32()) / 5i32
+        return Option<u8>.Some(((q + b0).to_u32() & 0xFFu32).to_u8())
+    }
+    if t > 10u32 {
+        return Option<u8>.Some(((b2 + 2i32).to_u32() & 0xFFu32).to_u8())
+    }
+    let q: i32 = ((b2 - b1) * (t.to_i32() - 5i32)) / 5i32
+    Option<u8>.Some(((q + b1).to_u32() & 0xFFu32).to_u8())
+}
+
+test "S3 PHY ram_set_chan_cal_interp channel ranges and signed bytes" {
+    let d: [u8; 3] = [10u8, 20u8, 30u8]
+    assert s3_phy_ram_set_chan_cal_interp(d[0..3u64], 1u8) == .Some(10u8)
+    assert s3_phy_ram_set_chan_cal_interp(d[0..3u64], 3u8) == .Some(14u8)
+    assert s3_phy_ram_set_chan_cal_interp(d[0..3u64], 6u8) == .Some(20u8)
+    assert s3_phy_ram_set_chan_cal_interp(d[0..3u64], 7u8) == .Some(22u8)
+    assert s3_phy_ram_set_chan_cal_interp(d[0..3u64], 11u8) == .Some(30u8)
+    assert s3_phy_ram_set_chan_cal_interp(d[0..3u64], 12u8) == .Some(32u8)
+    assert s3_phy_ram_set_chan_cal_interp(d[0..3u64], 0u8) == .Some(32u8)
+    let n: [u8; 3] = [0xF6u8, 0u8, 10u8]
+    assert s3_phy_ram_set_chan_cal_interp(n[0..3u64], 1u8) == .Some(0xF6u8)
+    assert s3_phy_ram_set_chan_cal_interp(n[0..3u64], 3u8) == .Some(0xFAu8)
+    assert s3_phy_ram_set_chan_cal_interp(n[0..3u64], 6u8) == .Some(0u8)
+    assert s3_phy_ram_set_chan_cal_interp(n[0..3u64], 7u8) == .Some(2u8)
+    assert s3_phy_ram_set_chan_cal_interp(n[0..3u64], 11u8) == .Some(10u8)
+    assert s3_phy_ram_set_chan_cal_interp(n[0..3u64], 12u8) == .Some(12u8)
+    let down: [u8; 3] = [10u8, 9u8, 9u8]
+    // (9-10)*2/5 = 0 with truncation toward zero.
+    assert s3_phy_ram_set_chan_cal_interp(down[0..3u64], 3u8) == .Some(10u8)
+    let short: [u8; 2] = [1u8, 2u8]
+    assert s3_phy_ram_set_chan_cal_interp(short[0..2u64], 1u8) is .None
+}
