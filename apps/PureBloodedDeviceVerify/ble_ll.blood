@@ -1,7 +1,6 @@
 /// Pure-Blood BLE link-layer connection-request and SMP pairing PDU codecs
-/// for the C6 peripheral pairing path. Radio connection scheduling, LL
-/// control procedures, and pairing key derivation are the next stages; these
-/// codecs validate and expose the packets needed for them.
+/// used by the C6 DeviceVerify peripheral pairing path (C6 BLE MAC connection
+/// scheduling, LL control responses, SMP Legacy/LE SC pairing, and GATT).
 namespace purebloodeddeviceverify
 
 pub const BLE_PDU_CONNECT_IND: u8 = 5u8
@@ -11,6 +10,9 @@ pub const SMP_CODE_PAIRING_REQ: u8 = 1u8
 pub const SMP_CODE_PAIRING_RSP: u8 = 2u8
 pub const SMP_CODE_PAIRING_CONFIRM: u8 = 3u8
 pub const SMP_CODE_PAIRING_RANDOM: u8 = 4u8
+pub const SMP_CODE_SECURITY_REQUEST: u8 = 0x0Bu8
+/// AuthReq LE Secure Connections bit, no bonding or MITM (Just Works).
+pub const SMP_AUTH_SC: u8 = 0x08u8
 
 @derive(Copy, Eq, Show)
 pub struct BleConnectInd {

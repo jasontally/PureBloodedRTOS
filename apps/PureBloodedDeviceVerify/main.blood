@@ -596,7 +596,27 @@ priv fn ble_conn_run(conn: BleConnectInd, connind_end_us: i64) -> bool needs { s
     // stage: 0 none, 1 wait confirm, 2 wait random, 3 wait enc_req, 4 enc_rsp queued,
     // 5 ready start_enc_req, 6 start_enc_req queued, 7 wait start_enc_rsp, 8 start_enc_rsp queued.
     let stage: u32 = 0u32
+    let sec_sent: bool = false
     while events < 600u32 {
+        // Peripheral-initiated pairing: if the central has not started SMP
+        // within 10 connection events, send SMP Security Request (code 0x0B,
+        // AuthReq = SC, no bonding/MITM). Waiting avoids racing a central that
+        // calls security initiate immediately on connect.
+        if !sec_sent && events >= 10u32 && stage == 0u32 && !sc_active && !txq_pending {
+            let sec_req: [u8; 2] = [SMP_CODE_SECURITY_REQUEST, SMP_AUTH_SC]
+            let wsec = l2cap_wrap(L2CAP_CID_SMP, sec_req[0..2u64], mut txq[0..256u64])
+            if wsec > 0u64 {
+                txq_len = wsec
+                txq_offset = 0u64
+                txq_llid = 2u8
+                txq_encrypted = false
+                txq_stage_after = 0u32
+                txq_pending = true
+                sec_sent = true
+            }
+            // l2cap_wrap only fails for an output buffer < 6 bytes (the
+            // txq is 256 bytes); leave sec_sent false so a later event retries.
+        }
         if !txq_pending && sc_q_len > 0u64 {
             let wq = l2cap_wrap(L2CAP_CID_SMP, sc_q[0..sc_q_len], mut txq[0..256u64])
             if wq > 0u64 {

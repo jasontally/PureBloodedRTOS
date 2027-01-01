@@ -32,16 +32,22 @@ Current milestone:
     BACK), `BLE` (full-width stacked ADV/PAIR and BACK pairing screen), and
     `MOTION` (live QMI8658 accelerometer milli-g / gyro dps readout and
     ACC 1G OK check, with NO IMU / READ FAIL error state).
-  - BLE advertising (`ble.blood`): builds the plain legacy ADV_IND PDU
-    (flags + complete local name PUREBLOOD-C6) that the C6 MAC block whitens
-    and CRCs. `ADV` writes the PDU to the display DMA window tail and runs the
-    pure-Blood C6 BLE MAC driver (`esp32c6/ble.blood`: BT clock/reset, four
-    BTBB enables, packet format/access address/buffer registers, chain=1,
-    start-transmit, End/Disabled events); it logs `pdu=1 len=25 mac=<0|1>
-    ok=0 backend=mac-event` (or `backend=missing` if the MAC path fails). The
-    RF PHY front-end enable (`esp_phy_enable`) is
-    not ported yet, so this is not claimed as over-the-air success and the
-    screen stays `NO RADIO`.
+  - BLE advertising and pairing (`ble.blood`, `ble_ll.blood`,
+    `ble_sc_smp.blood`, `ble_gatt.blood`): builds the legacy ADV_IND PDU
+    (flags + complete local name PUREBLOOD-C6), runs the pure-Blood C6 BLE
+    MAC/BTBB and RF PHY front end, and on `PAIR` advertises connectable on
+    channels 37/38/39. After CONNECT_IND it runs LL control exchange, Legacy
+    Just Works or LE Secure Connections Just Works SMP, LL AES-CCM encryption
+    and the ATT/GATT server (device info plus Verify Value 0xAA01 and Verify
+    Status 0xAA02). If the central does not start SMP within 10 connection
+    events, the peripheral sends an SMP Security Request (LE Secure
+    Connections, no bonding/MITM) so a standard central can start pairing.
+    Hardware-validated with an ESP32-S3 NimBLE central in both directions:
+    central-initiated pairing and GATT service discovery/read/write/status
+    (`stage=9 paired=1 err=0`, `status=0`), and peripheral-initiated Security
+    Request pairing (`encryption change event; status=0`, same GATT checks).
+    macOS CoreBluetooth connected but timed out during pairing in this test
+    environment, so it is not yet listed as validated.
   - Wi-Fi (`wifi.blood`, `wpa2.blood`, `wpa3_sae.blood`): raw C6 probe/scan
     and UART `C <ssid> <password>` connect. WPA3-SAE (hunting-and-pecking
     P-256, PMF-required RSNE, commit/confirm auth, SHA-256 PTK, AES-128-CMAC
@@ -55,9 +61,8 @@ Current milestone:
     (`c6_modem_phy_enable`) and runs the pure-Blood BT baseband v2 init
     (`c6_bt_bb_v2_init`), reporting `bt_bb_init=1 bb2008=... bb2018=...`.
     Boot also runs the pure-Blood BLE MAC TX event path and reports
-    `ble_mac_tx=1`; the over-the-air RF front-end enable is not ported yet.
-    BLE pairing and over-air RF front-end remain unimplemented; no success is
-    faked.
+    `ble_mac_tx=1`; BLE over-air advertising and pairing are validated as
+    described above.
   - Registration screen: 5 targets; each tap logs target, touch coordinate,
     pixel error, max error, and final pass/fail against 40 px tolerance.
   - Audio stays silent by default; only a `TONE` tap enables the amplifier.
