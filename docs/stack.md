@@ -4,16 +4,16 @@ Source of truth: the `package.blood` manifests in this workspace. The layered di
 
 ![PureBloodedRTOS package dependencies](../assets/stack.svg)
 
-25 packages, 57 build dependencies.
+46 workspace packages, 117 direct build dependencies.
 
 ## Workspace layout
 
 ```text
 rtos/                         package purebloodedrtos
-platform/{soc,runtime,drivers,boot,net}/
-chips/{esp32s3,esp32c6}/
+platform/{soc,runtime,drivers,boot,net,radio,audio}/
+chips/{esp32s3,esp32c6,qemu}/
 bsp/{bsp,components/*,boards/*}/
-apps/{blood-esp32-demo,PureBloodedAdaptiveDemo,PureBloodedDeviceVerify,PureBloodedDeviceVerifyS3,QemuRiscv64Probe}/
+apps/                         ESP32 demos/DeviceVerify + shared QEMU probe, DeviceVerify, and demo entries
 ```
 
 ## Dependency map
@@ -22,7 +22,7 @@ apps/{blood-esp32-demo,PureBloodedAdaptiveDemo,PureBloodedDeviceVerify,PureBlood
 ROOT PACKAGES (no dependencies)
   purebloodedrtos   kernel + host simulator + ESP32-S3 and ESP32-C6 ports
   soc               SoC memory map, clocks, cache/PSRAM, interrupt controller, raw peripherals
-  net               pure network protocol codecs (Ethernet/ARP/IPv4/IPv6/ICMP/6LoWPAN); no package deps
+  net               pure network protocol codecs (Ethernet/ARP/IPv4/IPv6/ICMP/6LoWPAN), net.Nic seam, wired Ethernet checks; no package deps
   blooddemocore     pure demo simulation/render core shared by apps; adaptive fit, scaling, touch/UI, silent defaults
   flac              external Blood package, pinned in package.lock
 
@@ -35,6 +35,7 @@ PLATFORM
 CHIPS
   esp32s3           -> soc, runtime, boot, drivers, radio
   esp32c6           -> soc, runtime, boot, drivers, radio
+  qemu              -> soc, runtime, net
 
 BSP
   bsp               -> drivers
@@ -68,6 +69,15 @@ APPS
                     -> purebloodedrtos, purebloodeddeviceverify, bsp,
                        waveshare_esp32s3_touch_lcd_1_85c, esp32s3, drivers,
                        runtime, soc, audio, pcf85063
+  qemudeviceverifykit
+                    -> purebloodedrtos, qemu, soc, runtime, net
+  qemudeviceverify / qemusifiveudeviceverify
+                    -> qemudeviceverifykit
+  qemudemo          -> purebloodedrtos, blooddemocore, qemu, soc, runtime
+  qemublooddemo / qemusifiveublooddemo
+                    -> qemudemo
+  Qemu*Probe / QemuRiscvProbeKit
+                    -> purebloodedrtos, qemu/QemuRiscvProbeKit
 ```
 
 `blood-esp32-demo` (S3) and `PureBloodedAdaptiveDemo` (C6) are separate board/wiring entries over one adaptive source (`blooddemocore`, including its shared fit/touch/UI additions). DeviceVerify keeps separate C6 and S3 board images.
@@ -78,6 +88,9 @@ APPS
 - `purebloodedadaptivedemo` (`apps/PureBloodedAdaptiveDemo`) -> `purebloodedrtos`, `blooddemocore`, `bsp`, `waveshare_esp32c6_touch_amoled_1_8`, `esp32c6`, `drivers`, `runtime`, `soc`.
 - `purebloodeddeviceverify` (`apps/PureBloodedDeviceVerify`) -> `purebloodedrtos`, `bsp`, `waveshare_esp32c6_touch_amoled_1_8`, `esp32c6`, `drivers`, `runtime`, `soc`, `net`, `audio`, `pcf85063`, `flac`.
 - `purebloodeddeviceverifys3` (`apps/PureBloodedDeviceVerifyS3`) -> `purebloodedrtos`, `purebloodeddeviceverify`, `bsp`, `waveshare_esp32s3_touch_lcd_1_85c`, `esp32s3`, `drivers`, `runtime`, `soc`, `audio`, `pcf85063`.
+- `qemudeviceverifykit` (`apps/QemuDeviceVerifyKit`) -> `purebloodedrtos`, `qemu`, `soc`, `runtime`, `net`; thin `qemudeviceverify` and `qemusifiveudeviceverify` entries depend on the kit.
+- `qemudemo` (`apps/QemuDemoKit`) -> `purebloodedrtos`, `blooddemocore`, `qemu`, `soc`, `runtime`; thin `qemublooddemo` and `qemusifiveublooddemo` entries depend on the kit.
+- QEMU probe packages (`apps/Qemu*Probe`) depend on `qemuriscvprobekit` (and `qemu` through it).
 
 ## Dependency rules
 
@@ -86,6 +99,6 @@ APPS
 - Both chip packages depend on `soc`, `runtime`, `boot`, `drivers`, and `radio`; chip-specific PHY I2C register addresses, masks, and CONF2 sequencing stay in each chip package and delegate shared command/field/poll arithmetic to `radio`.
 - `bsp` depends only on `drivers`. Reusable components add `runtime` where needed; `cst816` also uses `bsp`.
 - Board packages compose `bsp`, components, and Platform packages. The ESP32-C6 board package also depends on `esp32c6`; the ESP32-S3 board package receives `esp32s3` from the app at its root and has only a test dependency on `soc`.
-- `net` is a standalone protocol package. It currently has no package dependencies and is consumed by `PureBloodedDeviceVerify`.
+- `net` is a standalone protocol package with no package dependencies; it is consumed by `PureBloodedDeviceVerify` and `chips/qemu`. `qemu` implements `net.Nic` for QEMU virtio-net and Cadence GEM and owns the QEMU MMIO/time/UART/random live layers.
 - `flac` is the only external Blood package; it is pinned in root `package.lock`.
-- Device builds use the separate `jasontally/blood` compiler fork: branch `pureblooded-target` for `esp32s3`, branch `riscv-port` for `riscv32imac`/`riscv32imafc`.
+- Device builds use the separate `jasontally/blood` compiler fork: branch `pureblooded-target` for `esp32s3`, branch `riscv-port` for `riscv32imac`/`riscv32imafc`/`riscv64imac`/`riscv64imafdc`/`riscv64imafdcv`.

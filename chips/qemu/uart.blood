@@ -1,0 +1,265 @@
+/// QEMU RISC-V machine console/UART driver selected by `std.port.current_machine()`.
+/// Supports NS16550 (byte and 4-byte stride), SiFive UART, OpenTitan ibex-uart, and
+/// spike HTIF output. HTIF input is not implemented (spike console is output-only).
+namespace qemu
+
+pub const UART_THR: u64 = 0x1000_0000u64
+pub const UART_LSR: u64 = 0x1000_0005u64
+pub const FINISHER: u64 = 0x0010_0000u64
+pub const SIFIVE_UART0_BASE: u64 = 0x1001_0000u64
+pub const SIFIVE_UART0_E_BASE: u64 = 0x1001_3000u64
+pub const MICROCHIP_UART0_BASE: u64 = 0x2000_0000u64
+pub const SPIKE_TOHOST: u64 = 0x8008_0000u64
+pub const OPENTITAN_UART_BASE: u64 = 0x4000_0000u64
+pub const K230_UART0_BASE: u64 = 0x9140_0000u64
+pub const MILKV_DUO_UART0_BASE: u64 = 0x0414_0000u64
+pub const TT_ATLANTIS_UART1_BASE: u64 = 0xD411_0000u64
+pub const XIANGSHAN_SERIAL_BASE: u64 = 0x310B_0000u64
+
+pub fn is_sifive_machine() -> bool { is_sifive() }
+
+pub fn is_opentitan_machine() -> bool { is_opentitan() }
+
+priv fn is_sifive() -> bool {
+    let m = std.port.current_machine()
+    m is std.port.Machine.SifiveU || m is std.port.Machine.SifiveE
+}
+
+priv fn is_microchip_icicle() -> bool {
+    std.port.current_machine() is std.port.Machine.MicrochipIcicle
+}
+
+priv fn is_spike() -> bool {
+    std.port.current_machine() is std.port.Machine.Spike
+}
+
+priv fn is_opentitan() -> bool {
+    std.port.current_machine() is std.port.Machine.Opentitan
+}
+
+priv fn is_tt_atlantis() -> bool {
+    std.port.current_machine() is std.port.Machine.TtAtlantis
+}
+
+priv fn is_xiangshan_kunminghu() -> bool {
+    std.port.current_machine() is std.port.Machine.XiangshanKunminghu
+}
+
+/// K230, milkv-duo, tt-atlantis and xiangshan-kunminghu share the 4-byte-stride
+/// NS16550 layout (THR +0, IER +4, LCR +0x0C, LSR +0x14); only the base differs.
+priv fn is_ns16550_stride4() -> bool {
+    let m = std.port.current_machine()
+    m is std.port.Machine.K230 || m is std.port.Machine.MilkvDuo
+        || m is std.port.Machine.TtAtlantis || m is std.port.Machine.XiangshanKunminghu
+}
+
+priv fn ns16550_stride4_base() -> u64 {
+    let m = std.port.current_machine()
+    if m is std.port.Machine.MilkvDuo { MILKV_DUO_UART0_BASE }
+    else if m is std.port.Machine.TtAtlantis { TT_ATLANTIS_UART1_BASE }
+    else if m is std.port.Machine.XiangshanKunminghu { XIANGSHAN_SERIAL_BASE }
+    else { K230_UART0_BASE }
+}
+
+priv fn sifive_uart_base() -> u64 {
+    if std.port.current_machine() is std.port.Machine.SifiveE { SIFIVE_UART0_E_BASE }
+    else { SIFIVE_UART0_BASE }
+}
+
+priv fn htif_write_tohost(value: u64) {
+    // QEMU's HTIF MMIO accepts 32-bit accesses; low word first, then high word.
+    std.hw.mmio_write32(SPIKE_TOHOST, (value & 0xFFFF_FFFFu64).to_u32())
+    std.hw.mmio_write32(SPIKE_TOHOST + 4u64, (value >> 32u32).to_u32())
+}
+
+priv fn htif_putc(b: u8) {
+    // HTIF console device 1, command 1 (putc), payload in the low byte.
+    htif_write_tohost((1u64 << 56u32) | (1u64 << 48u32) | b.to_u64())
+}
+
+pub fn init() {
+    if is_sifive() {
+        // txen = 1, TX watermark count = 1 so IP.TXWM asserts when the FIFO is empty.
+        std.hw.mmio_write32(sifive_uart_base() + 8u64, 1u32 | (1u32 << 16u32))
+    } else if is_opentitan() {
+        // CTRL.TX_ENABLE | CTRL.RX_ENABLE.
+        std.hw.mmio_write32(OPENTITAN_UART_BASE + 0x10u64, 3u32)
+    } else if is_ns16550_stride4() {
+        // LCR = 8N1 (word length 8, 1 stop, no parity).
+        std.hw.mmio_write32(ns16550_stride4_base() + 0x0Cu64, 3u32)
+    }
+}
+
+/// Writes the SiFive UART0 interrupt-enable register (IE, offset 0x10) on sifive_u/sifive_e.
+pub fn sifive_ie_write(value: u32) {
+    if is_sifive() {
+        std.hw.mmio_write32(sifive_uart_base() + 0x10u64, value)
+    }
+}
+
+/// Writes the current machine's UART interrupt-enable register.
+pub fn uart_irq_ie_write(value: u32) {
+    if is_ns16550_stride4() {
+        std.hw.mmio_write32(ns16550_stride4_base() + 4u64, value)
+    } else if is_opentitan() {
+        std.hw.mmio_write32(OPENTITAN_UART_BASE + 4u64, value)
+    } else if is_microchip_icicle() {
+        std.hw.mmio_write32(MICROCHIP_UART0_BASE + 4u64, value)
+    } else if is_sifive() {
+        sifive_ie_write(value)
+    } else {
+        std.hw.mmio_write8(0x1000_0001u64, value.to_u8())
+    }
+}
+
+/// Raises the OpenTitan UART TX-watermark interrupt through INTR_TEST; no-op elsewhere.
+pub fn uart_irq_trigger() {
+    if is_opentitan() {
+        std.hw.mmio_write32(OPENTITAN_UART_BASE + 0x08u64, 1u32)
+    }
+}
+
+pub fn tx_byte(b: u8) {
+    if is_spike() {
+        htif_putc(b)
+        return
+    }
+    if is_opentitan() {
+        // STATUS.TXFULL is bit 0; WDATA pushes one byte.
+        while (std.hw.mmio_read32(OPENTITAN_UART_BASE + 0x14u64) & 1u32) != 0u32 { }
+        std.hw.mmio_write32(OPENTITAN_UART_BASE + 0x1Cu64, b.to_u32())
+        return
+    }
+    if is_ns16550_stride4() {
+        // ns16550 with 4-byte register stride: LSR.THRE is bit 5 at +0x14, THR at +0.
+        let base = ns16550_stride4_base()
+        while (std.hw.mmio_read32(base + 0x14u64) & 0x20u32) == 0u32 { }
+        std.hw.mmio_write32(base, b.to_u32())
+        return
+    }
+    if is_microchip_icicle() {
+        while (std.hw.mmio_read32(MICROCHIP_UART0_BASE + 0x14u64) & 0x20u32) == 0u32 { }
+        std.hw.mmio_write32(MICROCHIP_UART0_BASE, b.to_u32())
+        return
+    }
+    if is_sifive() {
+        let base = sifive_uart_base()
+        // TXFIFO read bit 31 reports TX FIFO full; wait until there is room.
+        while (std.hw.mmio_read32(base) & 0x8000_0000u32) != 0u32 { }
+        std.hw.mmio_write32(base, b.to_u32())
+        return
+    }
+    while (std.hw.mmio_read8(UART_LSR) & 0x20u8) == 0u8 { }
+    std.hw.mmio_write8(UART_THR, b)
+}
+
+/// Reads one UART byte when available; None when the RX FIFO is empty or the
+/// machine has an output-only HTIF console (spike).
+pub fn rx_byte() -> Option<u8> {
+    if is_spike() { return Option<u8>.None }
+    if is_opentitan() {
+        // STATUS.RXFULL is bit 4; RDATA is at +0x18.
+        if (std.hw.mmio_read32(OPENTITAN_UART_BASE + 0x14u64) & (1u32 << 4u32)) != 0u32 {
+            return Option<u8>.Some((std.hw.mmio_read32(OPENTITAN_UART_BASE + 0x18u64) & 0xFFu32).to_u8())
+        }
+        return Option<u8>.None
+    }
+    if is_ns16550_stride4() {
+        let base = ns16550_stride4_base()
+        if (std.hw.mmio_read32(base + 0x14u64) & 1u32) != 0u32 {
+            return Option<u8>.Some((std.hw.mmio_read32(base) & 0xFFu32).to_u8())
+        }
+        return Option<u8>.None
+    }
+    if is_microchip_icicle() {
+        if (std.hw.mmio_read32(MICROCHIP_UART0_BASE + 0x14u64) & 1u32) != 0u32 {
+            return Option<u8>.Some((std.hw.mmio_read32(MICROCHIP_UART0_BASE) & 0xFFu32).to_u8())
+        }
+        return Option<u8>.None
+    }
+    if is_sifive() {
+        let base = sifive_uart_base()
+        let v = std.hw.mmio_read32(base + 4u64)
+        if (v & 0x8000_0000u32) == 0u32 {
+            return Option<u8>.Some((v & 0xFFu32).to_u8())
+        }
+        return Option<u8>.None
+    }
+    if (std.hw.mmio_read8(0x1000_0005u64) & 1u8) != 0u8 {
+        return Option<u8>.Some(std.hw.mmio_read8(0x1000_0000u64))
+    }
+    Option<u8>.None
+}
+
+pub fn put(s: str) {
+    let i: u64 = 0u64
+    while i < s.len() {
+        tx_byte(s.byte(i))
+        i += 1u64
+    }
+}
+
+pub fn put_u32(v: u32) {
+    let digits: [u8; 10] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let n = v
+    let len: u64 = 0u64
+    if n == 0u32 {
+        tx_byte(48u8)
+        return
+    }
+    while n != 0u32 && len < 10u64 {
+        digits[len] = 48u8 + (n % 10u32).to_u8()
+        n = n / 10u32
+        len += 1u64
+    }
+    while len > 0u64 {
+        len -= 1u64
+        tx_byte(digits[len])
+    }
+}
+
+pub fn put_u64(v: u64) {
+    if v <= 0xFFFF_FFFFu64 {
+        put_u32(v.to_u32())
+        return
+    }
+    let digits: [u8; 20] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let n = v
+    let len: u64 = 0u64
+    while n != 0u64 && len < 20u64 {
+        digits[len] = 48u8 + (n % 10u64).to_u8()
+        n = n / 10u64
+        len += 1u64
+    }
+    while len > 0u64 {
+        len -= 1u64
+        tx_byte(digits[len])
+    }
+}
+
+/// Stops the emulated machine cleanly where the model has an exit mechanism
+/// (HTIF on spike, SiFive test finisher on QEMU virt); other machines halt in wfi.
+pub fn finish(code: u32) {
+    if is_spike() {
+        let exit_word: u64 = (code.to_u64() << 1u64) | 1u64
+        htif_write_tohost(exit_word)
+        while true { std.port.halt() }
+    }
+    let m = std.port.current_machine()
+    if m is std.port.Machine.SifiveU || m is std.port.Machine.SifiveE
+        || m is std.port.Machine.MicrochipIcicle || m is std.port.Machine.Opentitan
+        || m is std.port.Machine.K230 || m is std.port.Machine.MilkvDuo
+        || m is std.port.Machine.RiscvServerRef || m is std.port.Machine.TtAtlantis
+        || m is std.port.Machine.XiangshanKunminghu {
+        while true { std.port.halt() }
+    }
+    std.hw.mmio_write32(FINISHER, if code == 0u32 { 0x5555u32 } else { (code << 16u32) | 0x3333u32 })
+    while true { std.port.halt() }
+}
+
+/// `runtime.Console` over the current QEMU machine UART.
+pub layer Console.Uart: runtime.Console {
+    fn write(text: str) { put(text) }
+    fn write_line(text: str) { put(text); put("\n") }
+    fn write_u64(value: u64) { put_u64(value) }
+}

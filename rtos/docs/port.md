@@ -32,7 +32,12 @@ path (ACLINT mtimer `0x02000000`, no PLIC, NS16550 `0x10000000`, 10 MHz); see
 `apps/QemuRiscvServerRefProbe/`. QEMU `tt-atlantis` and `xiangshan-kunminghu` select
 `.TtAtlantis` and `.XiangshanKunminghu` on the RV64 path (ACLINT at `0xa2180000` 1 GHz /
 `0x38000000` 1 MHz, stride-4 UART at `0xd4110000` / `0x310b0000`, no PLIC); see
-`apps/QemuTtAtlantisProbe/` and `apps/QemuXiangshanKunminghuProbe/`. A new target adds its
+`apps/QemuTtAtlantisProbe/` and `apps/QemuXiangshanKunminghuProbe/`. QEMU UART
+console/RX, machine time (`std.port.qemu_time_now`/`qemu_time_hz`), seeded
+random, and wired NICs live in `chips/qemu`; DeviceVerify and Blood demo
+entries for QEMU `virt` (RV64/RV32) and `sifive_u` (RV64) are under
+`apps/Qemu*DeviceVerify*`, `apps/Qemu*BloodDemo*`, and `apps/QemuDeviceVerifyKit/`.
+A new target adds its
 own description file and kernel/port fixes, not a copy of the port. `blood check` and `blood lint` pass
 with `port/` loaded, and `blood build --target esp32s3` builds both ELF and
 `--emit staticlib` port probes. Verified on ESP32-S3 (Xtensa LX7) hardware,

@@ -1,0 +1,5 @@
+namespace qemublooddemo
+
+pub fn main() -> u8 {
+    return qemudemo.run(.QemuVirt)
+}

@@ -10,6 +10,7 @@ Workspace {
         "platform/audio",
         "chips/esp32s3",
         "chips/esp32c6",
+        "chips/qemu",
         "bsp/bsp",
         "bsp/components/*",
         "bsp/boards/*",
@@ -33,6 +34,12 @@ Workspace {
         "apps/QemuRiscvServerRefProbe",
         "apps/QemuTtAtlantisProbe",
         "apps/QemuXiangshanKunminghuProbe",
+        "apps/QemuDeviceVerifyKit",
+        "apps/QemuDeviceVerify",
+        "apps/QemuSifiveUDeviceVerify",
+        "apps/QemuDemoKit",
+        "apps/QemuBloodDemo",
+        "apps/QemuSifiveUBloodDemo",
     ]
     toolchain: "0.0.29"
 }

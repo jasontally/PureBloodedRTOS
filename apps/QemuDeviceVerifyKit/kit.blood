@@ -1,0 +1,217 @@
+/// Shared QEMU RISC-V DeviceVerify image: RTOS tick check, pure net codec
+/// self-tests, wired-Ethernet DHCP/ARP/ICMP/DNS/TCP/HTTP checks, and a UART
+/// command loop. QEMU targets have no display, touch, audio, Wi-Fi, or BLE
+/// hardware; those checks report `0` instead of a false success.
+namespace qemudeviceverifykit
+
+/// Must match the `.qemu_dma` reservation in qemu_dma.ld.
+pub const DMA_BASE: u64 = 0x8100_0000u64
+pub const DEFAULT_HTTP_PORT: u16 = 8080u16
+
+priv fn put(s: str) { qemu.put(s) }
+priv fn put_u64(v: u64) { qemu.put_u64(v) }
+
+priv fn put_hex2(v: u8) {
+    let hi: u8 = (v.to_u32() >> 4u32).to_u8()
+    let lo: u8 = v & 0x0Fu8
+    qemu.tx_byte(if hi < 10u8 { '0' + hi } else { 'a' + (hi - 10u8) })
+    qemu.tx_byte(if lo < 10u8 { '0' + lo } else { 'a' + (lo - 10u8) })
+}
+
+priv fn put_mac(mac: [u8; 6]) {
+    let i: u64 = 0u64
+    while i < 6u64 {
+        if i > 0u64 { put(":") }
+        put_hex2(mac[i])
+        i += 1u64
+    }
+}
+
+priv fn put_ip(v: u32) {
+    put_u64(((v >> 24u32) & 0xFFu32).to_u64()); put(".")
+    put_u64(((v >> 16u32) & 0xFFu32).to_u64()); put(".")
+    put_u64(((v >> 8u32) & 0xFFu32).to_u64()); put(".")
+    put_u64((v & 0xFFu32).to_u64())
+}
+
+priv fn machine_name(m: std.port.Machine) -> str {
+    match m {
+        .Esp32C6 => "esp32c6",
+        .QemuVirt => "qemu-virt",
+        .SifiveU => "sifive_u",
+        .SifiveE => "sifive_e",
+        .MicrochipIcicle => "microchip-icicle-kit",
+        .Spike => "spike",
+        .Opentitan => "opentitan",
+        .K230 => "k230",
+        .MilkvDuo => "milkv-duo",
+        .RiscvServerRef => "riscv-server-ref",
+        .TtAtlantis => "tt-atlantis",
+        .XiangshanKunminghu => "xiangshan-kunminghu",
+    }
+}
+
+priv fn run_self_tests() {
+    put("loopback="); put(if net.loopback_self_test() { "1" } else { "0" })
+    put(" netlink="); put(if net.link_self_test() { "1" } else { "0" })
+    put(" ipv6="); put(if net.ipv6_self_test() { "1" } else { "0" })
+    put(" lowpan="); put(if net.lowpan_self_test() { "1" } else { "0" })
+    put(" tcp="); put(if net.tcp_self_test() { "1" } else { "0" })
+    put(" dhcp="); put(if net.dhcp_self_test() { "1" } else { "0" })
+    put(" slaac="); put(if net.slaac_self_test() { "1" } else { "0" })
+    put(" dhcp6="); put(if net.dhcp6_self_test() { "1" } else { "0" })
+    put("\r\n")
+}
+
+priv fn run_eth_checks(port: u16) needs { net.Nic, std.sys.Clock, std.sys.Random } {
+    let r = net.eth_checks(port)
+    put("eth nic="); put(if r.nic_ok { "1" } else { "0" })
+    put(" link="); put(if r.link_up { "1" } else { "0" })
+    put(" mac="); put_mac(r.mac)
+    put(" dhcp="); put(if r.dhcp_ok { "1" } else { "0" })
+    put(" ip="); put_ip(r.ip)
+    put(" prefix="); put_u64(r.prefix.to_u64())
+    put(" gw="); put_ip(r.gateway)
+    put(" dns="); put_ip(r.dns)
+    put(" lease="); put_u64(r.lease.to_u64())
+    put(" netif="); put(if r.netif_ok { "1" } else { "0" })
+    put(" arp="); put(if r.arp_ok { "1" } else { "0" })
+    put(" ping="); put(if r.ping_ok { "1" } else { "0" })
+    put(" dnsq="); put(if r.dns_ok { "1" } else { "0" })
+    put(" dns_ip="); put_ip(r.dns_ip)
+    put(" tcp="); put(if r.tcp_ok { "1" } else { "0" })
+    put(" http="); put(if r.http_ok { "1" } else { "0" })
+    put(" tx="); put_u64(r.tx_frames.to_u64())
+    put(" rx="); put_u64(r.rx_frames.to_u64())
+    put(" stage="); put_u64(r.stage.to_u64())
+    put("\r\n")
+}
+
+priv fn parse_port(line: [u8], len: u64) -> u16 {
+    let i: u64 = 1u64
+    while i < len && line[i] == ' ' { i += 1u64 }
+    if i >= len { return DEFAULT_HTTP_PORT }
+    let v: u64 = 0u64
+    let start: u64 = i
+    while i < len && line[i] >= '0' && line[i] <= '9' {
+        if v <= 6553u64 { v = v * 10u64 + (line[i] - '0').to_u64() }
+        i += 1u64
+    }
+    if i == start || v == 0u64 || v > 65535u64 { return DEFAULT_HTTP_PORT }
+    v.to_u16()
+}
+
+priv fn handle_line(line: [u8], len: u64, machine: std.port.Machine) needs { net.Nic, std.sys.Clock, std.sys.Random } {
+    if len == 0u64 { return }
+    let op = line[0]
+    if op == 'H' || op == 'h' {
+        put("ack help cmd=N|R|S|H|X N[  port]\r\n")
+    } else if op == 'R' || op == 'r' {
+        run_self_tests()
+        put("ack selftest ok=1\r\n")
+    } else if op == 'N' || op == 'n' {
+        let port = parse_port(line, len)
+        put("ack net port="); put_u64(port.to_u64()); put("\r\n")
+        run_eth_checks(port)
+    } else if op == 'S' || op == 's' {
+        put("ack status machine="); put(machine_name(machine))
+        put(" tick="); put_u64(purebloodedrtos.tick_hz().to_u64())
+        put(" uart=1 display=0 touch=0 audio=0 wifi=0 ble=0\r\n")
+    } else if op == 'X' || op == 'x' {
+        put("ack exit\r\n")
+        qemu.finish(0u32)
+    } else {
+        put("err cmd use H for help\r\n")
+    }
+}
+
+priv fn tick_now() -> u32 {
+    purebloodedrtos.with_rtos_setup(|mut st| -> u32 { st.kernel.tick_count() })
+}
+
+priv fn verify_task(machine: std.port.Machine) {
+    provide {
+        qemu.Console.Uart,
+        qemu.Time.Live,
+        runtime.Clock.Runtime,
+        qemu.Random.Seeded,
+        qemu.Mmio.Live,
+        qemu.Ethernet(DMA_BASE),
+    } {
+        put("QEMU_DEVICE_VERIFY_START machine="); put(machine_name(machine))
+        put(" tick="); put_u64(purebloodedrtos.tick_hz().to_u64()); put("\r\n")
+        put("hw uart=1 display=0 touch=0 audio=0 mic=0 wifi=0 ble=0\r\n")
+        let t0 = tick_now()
+        purebloodedrtos.delay(10u32)
+        let t1 = tick_now()
+        let dt = t1.wrapping_sub(t0)
+        put("rtos tick_delta="); put_u64(dt.to_u64())
+        put(" ok="); put(if dt >= 5u32 && dt <= 40u32 { "1" } else { "0" })
+        put("\r\n")
+        run_self_tests()
+        run_eth_checks(DEFAULT_HTTP_PORT)
+        put("QEMU_DEVICE_VERIFY_READY\r\n")
+        let line: [u8; 32] = [0u8; 32]
+        let len: u64 = 0u64
+        let discard: bool = false
+        while true {
+            let more: bool = true
+            while more {
+                match qemu.rx_byte() {
+                    Option.Some(b) => {
+                        if b == '\r' {
+                            ()
+                        } else if b == '\n' {
+                            if !discard && len > 0u64 { handle_line(line[0..len], len, machine) }
+                            len = 0u64
+                            discard = false
+                        } else if discard {
+                            ()
+                        } else if len < 32u64 {
+                            line[len] = b
+                            len += 1u64
+                        } else {
+                            discard = true
+                        }
+                    },
+                    Option.None => { more = false },
+                }
+            }
+            purebloodedrtos.delay(2u32)
+        }
+    }
+}
+
+pub fn run(machine: std.port.Machine) -> u8 {
+    std.port.select_machine(machine)
+    qemu.init()
+    let cfg = purebloodedrtos.Config {
+        number_of_cores: 1u32,
+        enable_timers: true,
+        tick_rate_hz: 1000u32,
+        max_timers: 4u32,
+        timer_queue_length: 4u32,
+        timer_task_stack_depth: 768u32,
+        min_stack_size: 256u32,
+    }
+    purebloodedrtos.init(cfg)
+    let task = purebloodedrtos.spawn("verify", 4096u32, 2u32, 0u32, 0i32, verify_task_entry)
+    if task == 0u32 { return 1u8 }
+    // Store the machine for the task entry through a root value.
+    let _ = std.port.set_root<MachineRoot>(MachineRoot { machine: machine })
+    purebloodedrtos.start(1000u32)
+    0u8
+}
+
+@derive(Copy)
+priv struct MachineRoot {
+    machine: std.port.Machine,
+}
+
+priv fn verify_task_entry(_arg: u32) {
+    let m = match std.port.find_root<MachineRoot>() {
+        Option.Some(id) => std.port.with_root<MachineRoot, std.port.Machine>(id, |r| -> std.port.Machine { r.machine }),
+        Option.None => std.port.Machine.QemuVirt,
+    }
+    verify_task(m)
+}

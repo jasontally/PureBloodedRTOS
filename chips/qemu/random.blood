@@ -1,0 +1,17 @@
+/// Seeded pseudo-random bytes for QEMU protocol checks. Ceiling: not cryptographic
+/// (SplitMix64 seeded by the emulated machine timer and a call counter); replace
+/// with a hardware TRNG before using protocol secrets on physical hardware.
+namespace qemu
+
+pub layer Random.Seeded: std.sys.Random {
+    let counter: std.sync.Atomic<u32> = std.sync.Atomic.new<u32>(0u32)
+
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let seq = counter.load(std.sync.Ordering.Relaxed).wrapping_add(1u32)
+        counter.store(seq, std.sync.Ordering.Relaxed)
+        let seed: u64 = std.port.qemu_time_now()
+            ^ seq.to_u64().wrapping_mul(0x9E37_79B9_7F4A_7C15u64)
+            ^ 0xA5A5_5A5A_C3C3_3C3Cu64
+        std.rand.stream_bytes(seed, n)
+    }
+}

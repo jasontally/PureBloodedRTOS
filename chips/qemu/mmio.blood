@@ -1,0 +1,8 @@
+/// Live `soc.Mmio` layer for QEMU RISC-V bare-metal targets over `std.hw`.
+namespace qemu
+
+pub layer Mmio.Live: soc.Mmio {
+    fn read32(addr: u64) -> u32 { std.hw.mmio_read32(addr) }
+    fn write32(addr: u64, value: u32) { std.hw.mmio_write32(addr, value) }
+    fn fence() { std.hw.mmio_fence() }
+}

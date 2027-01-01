@@ -1,0 +1,10 @@
+Package {
+    name: "qemu"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "soc" }
+        Dep { name: "runtime" }
+        Dep { name: "net" }
+    ]
+    caps: []
+}

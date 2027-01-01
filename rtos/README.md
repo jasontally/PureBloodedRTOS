@@ -81,6 +81,10 @@ difference; every difference is documented in
   `apps/QemuRiscvServerRefProbe/`, `apps/QemuTtAtlantisProbe/`,
   `apps/QemuXiangshanKunminghuProbe/`, and `docs/qemu-riscv-platforms.md`.
   Platform expansion stops at rank 11; `shakti_c` is not planned (QEMU deprecated).
+  QEMU `virt` (RV64/RV32) and `sifive_u` (RV64) also run UART DeviceVerify
+  images (`apps/QemuDeviceVerify/`, `apps/QemuSifiveUDeviceVerify/`) with wired
+  Ethernet checks over virtio-net legacy virtio-mmio or Cadence GEM, and UART
+  Blood demo entries (`apps/QemuBloodDemo/`, `apps/QemuSifiveUBloodDemo/`).
 - Kernel tests run on the host. On ESP32-S3, the port, SMP scheduling, tick,
   interrupts, queues, notifications, timers, and context switching are
   verified on hardware. On ESP32-C6, the direct-switch port with the

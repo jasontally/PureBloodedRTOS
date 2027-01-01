@@ -1,0 +1,595 @@
+/// IPv4 verification over a raw Ethernet NIC: DHCPv4 lease, ARP resolution,
+/// ICMP echo, DNS A query, and a TCP HTTP GET against the gateway.
+namespace net
+
+pub const ETH_FRAME_MIN: u64 = 60u64
+pub const ETH_PROBE_BUF: u64 = 1536u64
+pub const ETH_WAIT_NS: u64 = 1_000_000_000u64
+pub const ETH_DHCP_WAIT_NS: u64 = 3_000_000_000u64
+pub const ETH_RETRIES: u32 = 3u32
+
+@derive(Copy, Eq, Show)
+pub struct EthLinkState {
+    pub tx_frames: u32,
+    pub rx_frames: u32,
+}
+
+pub fn eth_link_state_new() -> EthLinkState {
+    EthLinkState { tx_frames: 0u32, rx_frames: 0u32 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct EthCheckResult {
+    pub nic_ok: bool,
+    pub link_up: bool,
+    pub mac: [u8; 6],
+    pub dhcp_ok: bool,
+    pub ip: u32,
+    pub subnet: u32,
+    pub gateway: u32,
+    pub dns: u32,
+    pub lease: u32,
+    pub netif_ok: bool,
+    pub prefix: u8,
+    pub arp_ok: bool,
+    pub gateway_mac: [u8; 6],
+    pub ping_ok: bool,
+    pub dns_ok: bool,
+    pub dns_ip: u32,
+    pub tcp_ok: bool,
+    pub http_ok: bool,
+    pub tx_frames: u32,
+    pub rx_frames: u32,
+    pub stage: u32,
+}
+
+pub fn eth_check_empty() -> EthCheckResult {
+    EthCheckResult {
+        nic_ok: false, link_up: false, mac: [0u8; 6],
+        dhcp_ok: false, ip: 0u32, subnet: 0u32, gateway: 0u32, dns: 0u32, lease: 0u32,
+        netif_ok: false, prefix: 0u8, arp_ok: false, gateway_mac: [0u8; 6],
+        ping_ok: false, dns_ok: false, dns_ip: 0u32, tcp_ok: false, http_ok: false,
+        tx_frames: 0u32, rx_frames: 0u32, stage: 0u32,
+    }
+}
+
+pub fn eth_ipv4_octets(v: u32) -> [u8; 4] {
+    let o: [u8; 4] = [0u8; 4]
+    o[0u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+    o[1u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    o[2u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    o[3u64] = (v & 0xFFu32).to_u8()
+    o
+}
+
+pub fn eth_ipv4_from_octets(o: [u8; 4]) -> u32 {
+    (o[0u64].to_u32() << 24u32) | (o[1u64].to_u32() << 16u32)
+        | (o[2u64].to_u32() << 8u32) | o[3u64].to_u32()
+}
+
+/// Prefix length of a contiguous IPv4 subnet mask; 0 when non-contiguous or 0.
+pub fn eth_prefix_from_mask(mask: u32) -> u8 {
+    let count: u8 = 0u8
+    let seen_zero: bool = false
+    let bit: u32 = 31u32
+    let done: bool = false
+    while !done {
+        let one: bool = ((mask >> bit) & 1u32) != 0u32
+        if one {
+            if seen_zero { return 0u8 }
+            count += 1u8
+        } else {
+            seen_zero = true
+        }
+        if bit == 0u32 { done = true } else { bit -= 1u32 }
+    }
+    count
+}
+
+pub fn eth_netif_from_lease(mac: [u8; 6], ip: u32, subnet: u32, gateway: u32) -> Option<Netif> {
+    let prefix = eth_prefix_from_mask(subnet)
+    if prefix == 0u8 || ip == 0u32 || gateway == 0u32 { return Option<Netif>.None }
+    let n0 = netif_new(mac)
+    let n1 = netif_set_link(n0, true)
+    netif_apply_dhcpv4(n1, eth_ipv4_octets(ip), prefix, eth_ipv4_octets(gateway))
+}
+
+priv fn eth_random_u32() -> u32 needs { std.sys.Random } {
+    let rv: Vec<u8> = try { std.sys.Random.bytes(4u64)? } catch { std.os.Errno { .. } => { return 0xC0DE_0001u32 } }
+    if rv.len() < 4u64 { return 0xC0DE_0001u32 }
+    rv[0u64].to_u32() | (rv[1u64].to_u32() << 8u32)
+        | (rv[2u64].to_u32() << 16u32) | (rv[3u64].to_u32() << 24u32)
+}
+
+priv fn eth_send_frame(dst_mac: [u8; 6], src_mac: [u8; 6], ethertype: u16, payload: [u8], mut st: EthLinkState) -> bool needs { Nic } {
+    let frame: [u8; 1536] = [0u8; 1536]
+    let n = build_ethernet(dst_mac, src_mac, ethertype, payload, mut frame[0..1536u64]) ?? return false
+    if n < ETH_FRAME_MIN {
+        let i: u64 = n
+        while i < ETH_FRAME_MIN { frame[i] = 0u8; i += 1u64 }
+    }
+    let wire_len: u64 = if n < ETH_FRAME_MIN { ETH_FRAME_MIN } else { n }
+    if !Nic.transmit(frame[0..wire_len]) { return false }
+    st.tx_frames += 1u32
+    true
+}
+
+priv fn eth_send_udp(src_ip: u32, dst_ip: u32, src_port: u16, dst_port: u16, payload: [u8],
+    dst_mac: [u8; 6], src_mac: [u8; 6], mut st: EthLinkState) -> bool needs { Nic } {
+    let udp: [u8; 1536] = [0u8; 1536]
+    let ulen = build_udp(src_ip, dst_ip, src_port, dst_port, payload, mut udp[0..1536u64]) ?? return false
+    eth_send_ipv4(src_ip, dst_ip, IPV4_PROTO_UDP, udp[0..ulen], dst_mac, src_mac, mut st)
+}
+
+priv fn eth_send_ipv4(src_ip: u32, dst_ip: u32, proto: u8, payload: [u8],
+    dst_mac: [u8; 6], src_mac: [u8; 6], mut st: EthLinkState) -> bool needs { Nic } {
+    let ip: [u8; 1536] = [0u8; 1536]
+    let ilen = build_ipv4(src_ip, dst_ip, proto, 0xE7E0u16, 64u8, payload, mut ip[0..1536u64]) ?? return false
+    eth_send_frame(dst_mac, src_mac, ETHERTYPE_IPV4, ip[0..ilen], mut st)
+}
+
+priv fn eth_recv_until(mut out: [u8], deadline_ns: u64, mut st: EthLinkState) -> u64 needs { Nic, std.sys.Clock } {
+    while std.sys.Clock.now() < deadline_ns {
+        let n = Nic.receive(mut out)
+        if n > 0u64 {
+            st.rx_frames += 1u32
+            return n
+        }
+    }
+    0u64
+}
+
+/// Parses an Ethernet/IPv4/UDP/DHCP server reply for `xid`/`mac` with type
+/// `want_type`, validating Ethernet, IPv4, UDP, and DHCP framing.
+pub fn eth_parse_dhcp_reply(frame: [u8], xid: u32, mac: [u8; 6], want_type: u8) -> Option<DhcpView> {
+    let eth = parse_ethernet(frame) ?? return .None
+    if eth.ethertype != ETHERTYPE_IPV4 { return .None }
+    let ip_slice = frame[eth.payload_offset..eth.payload_offset + eth.payload_len]
+    let ip = parse_ipv4(ip_slice) ?? return .None
+    if ip.protocol != IPV4_PROTO_UDP { return .None }
+    let ip_end: u64 = ip.header_len + ip.payload_len
+    if ip_end > ip_slice.len() { return .None }
+    let udp = parse_udp(ip_slice[ip.header_len..ip_end], ip.src, ip.dst) ?? return .None
+    if udp.src_port != 67u16 || udp.dst_port != 68u16 { return .None }
+    let dstart: u64 = ip.header_len + UDP_HEADER_LEN
+    let dend: u64 = dstart + udp.payload_len
+    if dend > ip_end { return .None }
+    let v = parse_dhcp(ip_slice[dstart..dend]) ?? return .None
+    if v.op != 2u8 || v.xid != xid || v.msg_type != want_type { return .None }
+    let i: u64 = 0u64
+    while i < 6u64 {
+        if v.chaddr[i] != mac[i] { return .None }
+        i += 1u64
+    }
+    .Some(v)
+}
+
+priv fn eth_wait_dhcp_reply(xid: u32, mac: [u8; 6], want_type: u8, mut st: EthLinkState) -> Option<DhcpView> needs { Nic, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + ETH_DHCP_WAIT_NS
+    let buf: [u8; 1536] = [0u8; 1536]
+    while std.sys.Clock.now() < deadline {
+        let n = eth_recv_until(mut buf[0..ETH_PROBE_BUF], deadline, mut st)
+        if n == 0u64 { return .None }
+        match eth_parse_dhcp_reply(buf[0..n], xid, mac, want_type) {
+            Option.Some(v) => { return Option<DhcpView>.Some(v) },
+            Option.None => (),
+        }
+    }
+    .None
+}
+
+/// Runs DHCPDISCOVER/OFFER/DHCPREQUEST/ACK over `Nic`. Returns the ACK view.
+pub fn eth_dhcp(mac: [u8; 6], mut st: EthLinkState) -> Option<DhcpView> needs { Nic, std.sys.Clock, std.sys.Random } {
+    let xid = eth_random_u32()
+    let bcast: [u8; 6] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    let dhcp: [u8; 320] = [0u8; 320]
+    let dlen = build_dhcp_discover_flags(xid, mac, 0x8000u16, mut dhcp[0..320u64]) ?? return .None
+    let got_offer: bool = false
+    let tries: u32 = 0u32
+    let offer = DhcpView {
+        op: 0u8, xid: 0u32, flags: 0u16, ciaddr: 0u32, yiaddr: 0u32, server_ip: 0u32,
+        chaddr: [0u8; 6], msg_type: 0u8, has_requested_ip: false, requested_ip: 0u32,
+        has_server_id: false, server_id: 0u32, has_params: false, params: [0u8; 8], param_len: 0u8,
+        has_lease: false, lease_secs: 0u32, has_subnet: false, subnet_mask: 0u32,
+        has_router: false, router: 0u32, has_dns: false, dns: 0u32,
+    }
+    while tries < ETH_RETRIES && !got_offer {
+        if !eth_send_udp(0u32, 0xFFFF_FFFFu32, 68u16, 67u16, dhcp[0..dlen], bcast, mac, mut st) {
+            return Option<DhcpView>.None
+        }
+        match eth_wait_dhcp_reply(xid, mac, DHCP_MSG_OFFER, mut st) {
+            Option.Some(v) => { offer = v; got_offer = true },
+            Option.None => (),
+        }
+        tries += 1u32
+    }
+    if !got_offer { return .None }
+    let server_id = if offer.has_server_id { offer.server_id } else { offer.server_ip }
+    if offer.yiaddr == 0u32 || server_id == 0u32 { return .None }
+    let req: [u8; 320] = [0u8; 320]
+    let rlen = build_dhcp_request_flags(xid, mac, offer.yiaddr, server_id, 0x8000u16, mut req[0..320u64]) ?? return .None
+    let req_tries: u32 = 0u32
+    while req_tries < ETH_RETRIES {
+        if !eth_send_udp(0u32, 0xFFFF_FFFFu32, 68u16, 67u16, req[0..rlen], bcast, mac, mut st) {
+            return Option<DhcpView>.None
+        }
+        match eth_wait_dhcp_reply(xid, mac, DHCP_MSG_ACK, mut st) {
+            Option.Some(v) => {
+                if v.yiaddr == offer.yiaddr { return Option<DhcpView>.Some(v) }
+            },
+            Option.None => (),
+        }
+        req_tries += 1u32
+    }
+    Option<DhcpView>.None
+}
+
+/// Resolves `target_ip` to a MAC with ARP requests.
+pub fn eth_arp_resolve(local_ip: u32, local_mac: [u8; 6], target_ip: u32, mut st: EthLinkState) -> Option<[u8; 6]> needs { Nic, std.sys.Clock } {
+    let arp: [u8; 32] = [0u8; 32]
+    let zero: [u8; 6] = [0u8; 6]
+    let bcast: [u8; 6] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    let n = build_arp(ARP_OP_REQUEST, local_mac, local_ip, zero, target_ip, mut arp[0..32u64]) ?? return .None
+    let tries: u32 = 0u32
+    while tries < ETH_RETRIES {
+        if !eth_send_frame(bcast, local_mac, ETHERTYPE_ARP, arp[0..n], mut st) { return .None }
+        let deadline = std.sys.Clock.now() + ETH_WAIT_NS
+        let buf: [u8; 1536] = [0u8; 1536]
+        while std.sys.Clock.now() < deadline {
+            let len = eth_recv_until(mut buf[0..ETH_PROBE_BUF], deadline, mut st)
+            if len == 0u64 { break }
+            match parse_ethernet(buf[0..len]) {
+                Option.Some(eth) => {
+                    if eth.ethertype == ETHERTYPE_ARP {
+                        match parse_arp(buf[eth.payload_offset..eth.payload_offset + eth.payload_len]) {
+                            Option.Some(a) => {
+                                if a.op == ARP_OP_REPLY && a.spa == target_ip && a.tha == local_mac { return Option<[u8; 6]>.Some(a.sha) }
+                            },
+                            Option.None => (),
+                        }
+                    }
+                },
+                Option.None => (),
+            }
+        }
+        tries += 1u32
+    }
+    Option<[u8; 6]>.None
+}
+
+/// Sends an ICMP echo request and waits for the reply from `peer_ip`.
+pub fn eth_ping(local_ip: u32, local_mac: [u8; 6], peer_ip: u32, peer_mac: [u8; 6], id: u16, mut st: EthLinkState) -> bool needs { Nic, std.sys.Clock } {
+    let payload: [u8; 8] = ['P', 'B', 'P', 'I', 'N', 'G', '0', '1']
+    let icmp: [u8; 64] = [0u8; 64]
+    let ilen = build_icmp_echo_request(id, 1u16, payload[0..8u64], mut icmp[0..64u64]) ?? return false
+    let tries: u32 = 0u32
+    while tries < ETH_RETRIES {
+        if !eth_send_ipv4(local_ip, peer_ip, IPV4_PROTO_ICMP, icmp[0..ilen], peer_mac, local_mac, mut st) { return false }
+        let deadline = std.sys.Clock.now() + ETH_WAIT_NS
+        let buf: [u8; 1536] = [0u8; 1536]
+        while std.sys.Clock.now() < deadline {
+            let len = eth_recv_until(mut buf[0..ETH_PROBE_BUF], deadline, mut st)
+            if len == 0u64 { break }
+            match parse_ethernet(buf[0..len]) {
+                Option.Some(eth) => {
+                    if eth.ethertype == ETHERTYPE_IPV4 {
+                        match parse_ipv4(buf[eth.payload_offset..eth.payload_offset + eth.payload_len]) {
+                            Option.Some(ip) => {
+                                if ip.protocol == IPV4_PROTO_ICMP && ip.src == peer_ip && ip.dst == local_ip
+                                    && (ip.flags_frag & 0x3FFFu16) == 0u16 && ip.payload_len >= 8u64 {
+                                    let off: u64 = eth.payload_offset + ip.header_len
+                                    let end: u64 = off + ip.payload_len
+                                    match parse_icmp_echo_reply(buf[off..end]) {
+                                        Option.Some(e) => {
+                                            if e.id == id && e.seq == 1u16 && e.payload_len == 8u64
+                                                && buf[off + 8u64] == 'P' && buf[off + 13u64] == 'G' {
+                                                return true
+                                            }
+                                        },
+                                        Option.None => (),
+                                    }
+                                }
+                            },
+                            Option.None => (),
+                        }
+                    }
+                },
+                Option.None => (),
+            }
+        }
+        tries += 1u32
+    }
+    false
+}
+
+/// Sends a DNS A query for `example.com` to `dns_ip` and returns the first A answer.
+pub fn eth_dns_a(local_ip: u32, local_mac: [u8; 6], dns_ip: u32, dns_mac: [u8; 6], mut st: EthLinkState) -> Option<u32> needs { Nic, std.sys.Clock, std.sys.Random } {
+    let r = eth_random_u32()
+    let id: u16 = (((r >> 16u32) & 0xFFFFu32) | 1u32).to_u16()
+    let src_port: u16 = (0xC000u32 | (r & 0x0FFFu32)).to_u16()
+    let name: [u8; 11] = ['e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm']
+    let q: [u8; 64] = [0u8; 64]
+    let qlen = build_dns_query_a(id, name[0..11u64], mut q[0..64u64]) ?? return .None
+    let trials: u32 = 0u32
+    while trials < ETH_RETRIES {
+        if !eth_send_udp(local_ip, dns_ip, src_port, 53u16, q[0..qlen], dns_mac, local_mac, mut st) { return .None }
+        let deadline = std.sys.Clock.now() + ETH_WAIT_NS
+        let buf: [u8; 1536] = [0u8; 1536]
+        while std.sys.Clock.now() < deadline {
+            let len = eth_recv_until(mut buf[0..ETH_PROBE_BUF], deadline, mut st)
+            if len == 0u64 { break }
+            match parse_ethernet(buf[0..len]) {
+                Option.Some(eth) => {
+                    if eth.ethertype == ETHERTYPE_IPV4 {
+                        match parse_ipv4(buf[eth.payload_offset..eth.payload_offset + eth.payload_len]) {
+                            Option.Some(ip) => {
+                                let end: u64 = eth.payload_offset + ip.header_len + ip.payload_len
+                                if ip.protocol == IPV4_PROTO_UDP && ip.src == dns_ip && ip.dst == local_ip
+                                    && end <= len && (ip.flags_frag & 0x3FFFu16) == 0u16 {
+                                    let uoff: u64 = eth.payload_offset + ip.header_len
+                                    match parse_udp(buf[uoff..end], ip.src, ip.dst) {
+                                        Option.Some(u) => {
+                                            let dstart: u64 = uoff + UDP_HEADER_LEN
+                                            let dend: u64 = dstart + u.payload_len
+                                            if u.src_port == 53u16 && u.dst_port == src_port && dend == end {
+                                                match parse_dns_a_reply(buf[dstart..dend], id, name[0..11u64]) {
+                                                    Option.Some(a) => { return Option<u32>.Some(a) },
+                                                    Option.None => (),
+                                                }
+                                            }
+                                        },
+                                        Option.None => (),
+                                    }
+                                }
+                            },
+                            Option.None => (),
+                        }
+                    }
+                },
+                Option.None => (),
+            }
+        }
+        trials += 1u32
+    }
+    Option<u32>.None
+}
+
+/// Connects to `peer_ip:peer_port` and sends an HTTP/1.0 GET, checking the
+/// SYN/SYN-ACK/ACK handshake and an `HTTP/` status line; closes with RST.
+pub fn eth_http_probe(local_ip: u32, local_mac: [u8; 6], peer_ip: u32, peer_mac: [u8; 6],
+    peer_port: u16, mut st: EthLinkState) -> (bool, bool) needs { Nic, std.sys.Clock, std.sys.Random } {
+    let r = eth_random_u32()
+    let src_port: u16 = (40000u32 + (r & 0x0FFFu32)).to_u16()
+    let seq: u32 = r ^ 0xA5A5_5A5Au32
+    let empty: [u8; 1] = [0u8; 1]
+    let tcp: [u8; 32] = [0u8; 32]
+    let tlen = build_tcp_ipv4(local_ip, peer_ip, src_port, peer_port, seq, 0u32,
+        TCP_FLAG_SYN, 64240u16, empty[0..0u64], mut tcp[0..32u64]) ?? return (false, false)
+    let handshake_ok: bool = false
+    let peer_seq: u32 = 0u32
+    let tries: u32 = 0u32
+    while tries < ETH_RETRIES && !handshake_ok {
+        if !eth_send_ipv4(local_ip, peer_ip, IPV4_PROTO_TCP, tcp[0..tlen], peer_mac, local_mac, mut st) {
+            return (false, false)
+        }
+        let deadline = std.sys.Clock.now() + ETH_WAIT_NS
+        let buf: [u8; 1536] = [0u8; 1536]
+        while std.sys.Clock.now() < deadline && !handshake_ok {
+            let len = eth_recv_until(mut buf[0..ETH_PROBE_BUF], deadline, mut st)
+            if len == 0u64 { break }
+            match parse_ethernet(buf[0..len]) {
+                Option.Some(eth) => {
+                    if eth.ethertype == ETHERTYPE_IPV4 {
+                        match parse_ipv4(buf[eth.payload_offset..eth.payload_offset + eth.payload_len]) {
+                            Option.Some(ip) => {
+                                let toff: u64 = eth.payload_offset + ip.header_len
+                                let end: u64 = eth.payload_offset + ip.header_len + ip.payload_len
+                                if ip.protocol == IPV4_PROTO_TCP && ip.src == peer_ip && ip.dst == local_ip
+                                    && end <= len && tcp_checksum_ipv4(ip.src, ip.dst, buf[toff..end]) == 0u16 {
+                                    match parse_tcp(buf[toff..end]) {
+                                        Option.Some(t) => {
+                                            if t.src_port == peer_port && t.dst_port == src_port
+                                                && (t.flags & (TCP_FLAG_SYN | TCP_FLAG_ACK)) == (TCP_FLAG_SYN | TCP_FLAG_ACK)
+                                                && t.ack == seq.wrapping_add(1u32) {
+                                                let ack: [u8; 32] = [0u8; 32]
+                                                let alen = build_tcp_ipv4(local_ip, peer_ip, src_port, peer_port,
+                                                    seq.wrapping_add(1u32), t.seq.wrapping_add(1u32),
+                                                    TCP_FLAG_ACK, 64240u16, empty[0..0u64], mut ack[0..32u64]) ?? 0u64
+                                                if alen > 0u64 && eth_send_ipv4(local_ip, peer_ip, IPV4_PROTO_TCP, ack[0..alen], peer_mac, local_mac, mut st) {
+                                                    handshake_ok = true
+                                                    peer_seq = t.seq.wrapping_add(1u32)
+                                                }
+                                            }
+                                        },
+                                        Option.None => (),
+                                    }
+                                }
+                            },
+                            Option.None => (),
+                        }
+                    }
+                },
+                Option.None => (),
+            }
+        }
+        tries += 1u32
+    }
+    if !handshake_ok { return (false, false) }
+    let req: [u8; 18] = ['G', 'E', 'T', ' ', '/', ' ', 'H', 'T', 'T', 'P', '/', '1', '.', '0', '\r', '\n', '\r', '\n']
+    let our_seq: u32 = seq.wrapping_add(1u32)
+    let req_tcp: [u8; 64] = [0u8; 64]
+    let rtlen = build_tcp_ipv4(local_ip, peer_ip, src_port, peer_port, our_seq, peer_seq,
+        TCP_FLAG_PSH | TCP_FLAG_ACK, 64240u16, req[0..18u64], mut req_tcp[0..64u64]) ?? return (true, false)
+    if !eth_send_ipv4(local_ip, peer_ip, IPV4_PROTO_TCP, req_tcp[0..rtlen], peer_mac, local_mac, mut st) {
+        return (true, false)
+    }
+    let also_seq: u32 = our_seq.wrapping_add(18u32)
+    let http_ok: bool = false
+    let deadline = std.sys.Clock.now() + ETH_WAIT_NS
+    let buf: [u8; 1536] = [0u8; 1536]
+    while std.sys.Clock.now() < deadline && !http_ok {
+        let len = eth_recv_until(mut buf[0..ETH_PROBE_BUF], deadline, mut st)
+        if len == 0u64 { break }
+        match parse_ethernet(buf[0..len]) {
+            Option.Some(eth) => {
+                if eth.ethertype == ETHERTYPE_IPV4 {
+                    match parse_ipv4(buf[eth.payload_offset..eth.payload_offset + eth.payload_len]) {
+                        Option.Some(ip) => {
+                            let toff: u64 = eth.payload_offset + ip.header_len
+                            let end: u64 = eth.payload_offset + ip.header_len + ip.payload_len
+                            if ip.protocol == IPV4_PROTO_TCP && ip.src == peer_ip && ip.dst == local_ip
+                                && end <= len && tcp_checksum_ipv4(ip.src, ip.dst, buf[toff..end]) == 0u16 {
+                                match parse_tcp(buf[toff..end]) {
+                                    Option.Some(t) => {
+                                        if t.src_port == peer_port && t.dst_port == src_port
+                                            && (t.flags & TCP_FLAG_ACK) != 0u8 && t.payload_len >= 5u64 {
+                                            let ds: u64 = toff + t.payload_offset
+                                            if ds + t.payload_len <= end
+                                                && buf[ds] == 'H' && buf[ds + 1u64] == 'T' && buf[ds + 2u64] == 'T'
+                                                && buf[ds + 3u64] == 'P' && buf[ds + 4u64] == '/' {
+                                                let peer_next = t.seq.wrapping_add(t.payload_len.to_u32())
+                                                let rst: [u8; 32] = [0u8; 32]
+                                                let rlen = build_tcp_ipv4(local_ip, peer_ip, src_port, peer_port,
+                                                    also_seq, peer_next, TCP_FLAG_RST | TCP_FLAG_ACK,
+                                                    64240u16, empty[0..0u64], mut rst[0..32u64]) ?? 0u64
+                                                if rlen > 0u64 {
+                                                    let _ = eth_send_ipv4(local_ip, peer_ip, IPV4_PROTO_TCP, rst[0..rlen], peer_mac, local_mac, mut st)
+                                                }
+                                                http_ok = true
+                                            }
+                                        }
+                                    },
+                                    Option.None => (),
+                                }
+                            }
+                        },
+                        Option.None => (),
+                    }
+                }
+            },
+            Option.None => (),
+        }
+    }
+    (true, http_ok)
+}
+
+/// Full wired-Ethernet verification: NIC init/link, DHCPv4 lease, netif apply,
+/// gateway ARP, ICMP echo, DNS A query, and TCP/HTTP GET to the gateway port.
+pub fn eth_checks(http_port: u16) -> EthCheckResult needs { Nic, std.sys.Clock, std.sys.Random } {
+    let res = eth_check_empty()
+    let st = eth_link_state_new()
+    if !Nic.init() { res.stage = 1u32; return res }
+    res.nic_ok = true
+    res.mac = Nic.mac()
+    res.link_up = Nic.link_up()
+    let deadline = std.sys.Clock.now() + ETH_WAIT_NS
+    while !res.link_up && std.sys.Clock.now() < deadline {
+        res.link_up = Nic.link_up()
+    }
+    if !res.link_up { res.stage = 2u32; return res }
+    let dhcp = match eth_dhcp(res.mac, mut st) {
+        Option.Some(v) => v,
+        Option.None => { res.tx_frames = st.tx_frames; res.rx_frames = st.rx_frames; res.stage = 3u32; return res },
+    }
+    res.dhcp_ok = true
+    res.ip = dhcp.yiaddr
+    res.subnet = if dhcp.has_subnet { dhcp.subnet_mask } else { 0u32 }
+    res.gateway = if dhcp.has_router { dhcp.router } else { 0u32 }
+    res.dns = if dhcp.has_dns { dhcp.dns } else { 0u32 }
+    res.lease = if dhcp.has_lease { dhcp.lease_secs } else { 0u32 }
+    match eth_netif_from_lease(res.mac, res.ip, res.subnet, res.gateway) {
+        Option.Some(n) => {
+            res.netif_ok = true
+            res.prefix = n.ipv4_prefix_len
+        },
+        Option.None => {
+            res.tx_frames = st.tx_frames; res.rx_frames = st.rx_frames
+            res.stage = 4u32
+            return res
+        },
+    }
+    let gw_mac = match eth_arp_resolve(res.ip, res.mac, res.gateway, mut st) {
+        Option.Some(m) => m,
+        Option.None => { res.tx_frames = st.tx_frames; res.rx_frames = st.rx_frames; res.stage = 5u32; return res },
+    }
+    res.arp_ok = true
+    res.gateway_mac = gw_mac
+    res.stage = 6u32
+    res.ping_ok = eth_ping(res.ip, res.mac, res.gateway, gw_mac, 0xE701u16, mut st)
+    res.tx_frames = st.tx_frames
+    res.rx_frames = st.rx_frames
+    res.stage = 7u32
+    if res.dns != 0u32 {
+        let dns_mac = if res.dns == res.gateway {
+            Option<[u8; 6]>.Some(gw_mac)
+        } else {
+            eth_arp_resolve(res.ip, res.mac, res.dns, mut st)
+        }
+        match dns_mac {
+            Option.Some(dm) => {
+                match eth_dns_a(res.ip, res.mac, res.dns, dm, mut st) {
+                    Option.Some(a) => {
+                        res.dns_ok = true
+                        res.dns_ip = a
+                    },
+                    Option.None => (),
+                }
+            },
+            Option.None => (),
+        }
+    }
+    res.tx_frames = st.tx_frames
+    res.rx_frames = st.rx_frames
+    res.stage = 8u32
+    let (tcp_ok, http_ok) = eth_http_probe(res.ip, res.mac, res.gateway, gw_mac, http_port, mut st)
+    res.tcp_ok = tcp_ok
+    res.http_ok = http_ok
+    res.tx_frames = st.tx_frames
+    res.rx_frames = st.rx_frames
+    res.stage = if http_ok { 40u32 } else if tcp_ok { 37u32 } else { 36u32 }
+    res
+}
+
+test "wired Ethernet helpers: octets, subnet prefix, frame padding, netif lease" {
+    assert eth_ipv4_from_octets([10u8, 0u8, 2u8, 15u8]) == 0x0A00_020Fu32
+    assert eth_ipv4_octets(0xC0A8_016Au32) == [192u8, 168u8, 1u8, 106u8]
+    assert eth_prefix_from_mask(0xFFFF_FF00u32) == 24u8
+    assert eth_prefix_from_mask(0xFFFF_FFFFu32) == 32u8
+    assert eth_prefix_from_mask(0xFFFF_00FFu32) == 0u8
+    assert eth_prefix_from_mask(0u32) == 0u8
+    let mac: [u8; 6] = [0x52u8, 0x54u8, 0x00u8, 0x12u8, 0x34u8, 0x56u8]
+    match eth_netif_from_lease(mac, 0x0A00_020Fu32, 0xFFFF_FF00u32, 0x0A00_0202u32) {
+        Option.Some(n) => {
+            assert n.link_up && n.has_ipv4 && n.ipv4_prefix_len == 24u8
+            assert netif_next_hop_v4(n, [8u8, 8u8, 8u8, 8u8]) == Option<[u8; 4]>.Some([10u8, 0u8, 2u8, 2u8])
+        },
+        Option.None => { assert false },
+    }
+    assert eth_netif_from_lease(mac, 0x0A00_020Fu32, 0xFFFF_00FFu32, 0x0A00_0202u32) is .None
+}
+
+test "eth_parse_dhcp_reply validates Ethernet IPv4 UDP DHCP framing" {
+    let mac: [u8; 6] = [0x52u8, 0x54u8, 0x00u8, 0x12u8, 0x34u8, 0x56u8]
+    let bcast: [u8; 6] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    let dhcp: [u8; 320] = [0u8; 320]
+    let dlen = build_dhcp_offer(0x1234_5678u32, mac, 0x0A00_020Fu32, 0x0A00_0202u32,
+        3600u32, 0xFFFF_FF00u32, mut dhcp[0..320u64]) ?? 0u64
+    let udp: [u8; 512] = [0u8; 512]
+    let ulen = build_udp(0x0A00_0202u32, 0xFFFF_FFFFu32, 67u16, 68u16, dhcp[0..dlen], mut udp[0..512u64]) ?? 0u64
+    let ip: [u8; 512] = [0u8; 512]
+    let ilen = build_ipv4(0x0A00_0202u32, 0xFFFF_FFFFu32, IPV4_PROTO_UDP, 0x1111u16, 64u8,
+        udp[0..ulen], mut ip[0..512u64]) ?? 0u64
+    let frame: [u8; 1536] = [0u8; 1536]
+    let flen = build_ethernet(bcast, mac, ETHERTYPE_IPV4, ip[0..ilen], mut frame[0..1536u64]) ?? 0u64
+    match eth_parse_dhcp_reply(frame[0..flen], 0x1234_5678u32, mac, DHCP_MSG_OFFER) {
+        Option.Some(v) => {
+            assert v.yiaddr == 0x0A00_020Fu32
+            assert v.has_server_id && v.server_id == 0x0A00_0202u32
+            assert v.has_subnet && v.subnet_mask == 0xFFFF_FF00u32
+            assert v.has_lease && v.lease_secs == 3600u32
+        },
+        Option.None => { assert false },
+    }
+    assert eth_parse_dhcp_reply(frame[0..flen], 0x8765_4321u32, mac, DHCP_MSG_OFFER) is .None
+    assert eth_parse_dhcp_reply(frame[0..flen], 0x1234_5678u32, mac, DHCP_MSG_ACK) is .None
+}

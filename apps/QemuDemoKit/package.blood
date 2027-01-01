@@ -1,0 +1,12 @@
+Package {
+    name: "qemudemo"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "purebloodedrtos" }
+        Dep { name: "blooddemocore" }
+        Dep { name: "qemu" }
+        Dep { name: "soc" }
+        Dep { name: "runtime" }
+    ]
+    caps: []
+}

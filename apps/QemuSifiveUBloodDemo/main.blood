@@ -1,0 +1,5 @@
+namespace qemusifiveublooddemo
+
+pub fn main() -> u8 {
+    return qemudemo.run(.SifiveU)
+}

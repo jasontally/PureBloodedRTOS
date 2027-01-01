@@ -208,9 +208,13 @@ receive offload, and any vendor-specific frame aggregation.
 
 ## Current blockers / gaps
 
-- No pure-Blood IP stack, netif, NIC seam, DNS/DHCP, or `std.sys.Net` device
-  provider exists today; `std.sys.Net.Live`, `std.sys.Poll.Live`, and
-  `std.sys.Random.Live` are host OS only.
+- A pure-Blood protocol core, `net.Netif`, `net.Nic` seam, and wired-Ethernet
+  verification exist. QEMU `virt` legacy virtio-net and `sifive_u` Cadence GEM
+  implement `net.Nic` and pass DHCPv4/ARP/ICMP/DNS/TCP/HTTP checks in
+  `QemuDeviceVerify`/`QemuSifiveUDeviceVerify`. ESP32 wired Ethernet (internal
+  MAC or SPI Ethernet), the `std.sys.Net`/`std.sys.Poll` device provider, and
+  the device TRNG `std.sys.Random` layer remain open; host
+  `std.sys.Net.Live`/`Poll.Live`/`Random.Live` are host OS only.
 - No device `std.sys.Random` provider exists yet (needed for TLS and protocol
   randomization); milestone 2 owns the device layer and C6 TRNG binding.
 - C6 Wi-Fi MAC receive ring, TX slot 0, and pure-Blood PHY channel switch are

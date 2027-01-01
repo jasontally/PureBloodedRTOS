@@ -1,0 +1,437 @@
+/// Wired Ethernet NICs on QEMU RISC-V machines: virtio-net over legacy
+/// virtio-mmio on `virt` (RV64/RV32) and Cadence GEM on `sifive_u`.
+/// QEMU `virt` defaults to legacy virtio-mmio (`force-legacy=true`); modern
+/// (version 2) transports fail closed. Both drivers use a caller-reserved DMA
+/// window of at least 0x10000 bytes, 4096-byte aligned. Frames are copied with
+/// 32-bit `soc.Mmio` accesses so host tests can provide a mock register/memory
+/// layer.
+namespace qemu
+
+// ------------------------------------------------------------------ DMA helpers
+
+priv fn rd32(addr: u64) -> u32 needs { soc.Mmio } { soc.reg_read32(addr) }
+priv fn wr32(addr: u64, value: u32) needs { soc.Mmio } { soc.reg_write32(addr, value) }
+
+priv fn rd16(addr: u64) -> u16 needs { soc.Mmio } {
+    let aligned = addr - (addr % 4u64)
+    let shift = ((addr % 4u64) * 8u64).to_u32()
+    ((rd32(aligned) >> shift) & 0xFFFFu32).to_u16()
+}
+
+priv fn wr16(addr: u64, value: u16) needs { soc.Mmio } {
+    let aligned = addr - (addr % 4u64)
+    let shift = ((addr % 4u64) * 8u64).to_u32()
+    let mask = 0xFFFFu32 << shift
+    let word = (rd32(aligned) & (mask ^ 0xFFFF_FFFFu32)) | ((value.to_u32() & 0xFFFFu32) << shift)
+    wr32(aligned, word)
+}
+
+priv fn ram_read8(addr: u64) -> u8 needs { soc.Mmio } {
+    let aligned = addr - (addr % 4u64)
+    let shift = ((addr % 4u64) * 8u64).to_u32()
+    ((rd32(aligned) >> shift) & 0xFFu32).to_u8()
+}
+
+priv fn ram_write8(addr: u64, value: u8) needs { soc.Mmio } {
+    let aligned = addr - (addr % 4u64)
+    let shift = ((addr % 4u64) * 8u64).to_u32()
+    let mask = 0xFFu32 << shift
+    let word = (rd32(aligned) & (mask ^ 0xFFFF_FFFFu32)) | (value.to_u32() << shift)
+    wr32(aligned, word)
+}
+
+priv fn ram_write32(addr: u64, value: u32) needs { soc.Mmio } {
+    wr32(addr, value)
+}
+
+// ------------------------------------------------------------------ virtio-net (legacy virtio-mmio)
+
+pub const VIRTIO_MMIO_BASE: u64 = 0x1000_1000u64
+pub const VIRTIO_MMIO_STRIDE: u64 = 0x1000u64
+pub const VIRTIO_MMIO_SLOTS: u32 = 8u32
+pub const VIRTIO_MAGIC: u32 = 0x7472_6976u32
+pub const VIRTIO_DEV_NET: u32 = 1u32
+
+pub const VIRTIO_DMA_RXQ: u64 = 0x0000u64
+pub const VIRTIO_DMA_TXQ: u64 = 0x2000u64
+pub const VIRTIO_DMA_STATE: u64 = 0x4000u64
+pub const VIRTIO_DMA_RXBUF: u64 = 0x5000u64
+pub const VIRTIO_DMA_TXBUF: u64 = 0x9000u64
+pub const VIRTIO_QUEUE_SIZE: u32 = 8u32
+pub const VIRTIO_RX_BUF_BYTES: u64 = 2048u64
+pub const VIRTIO_TX_BUF_BYTES: u64 = 2048u64
+pub const VIRTIO_NET_HDR_LEN: u64 = 10u64
+
+pub const VIRTIO_F_MAC: u32 = 1u32 << 5u32
+pub const VIRTIO_F_STATUS: u32 = 1u32 << 16u32
+
+priv const VIRTIO_QUEUE_DESC_OFF: u64 = 0u64
+priv const VIRTIO_QUEUE_AVAIL_OFF: u64 = 128u64
+priv const VIRTIO_QUEUE_USED_OFF: u64 = 4096u64
+
+priv fn virtio_find() -> u64 needs { soc.Mmio } {
+    let i: u32 = 0u32
+    while i < VIRTIO_MMIO_SLOTS {
+        let base = VIRTIO_MMIO_BASE + i.to_u64() * VIRTIO_MMIO_STRIDE
+        if rd32(base) == VIRTIO_MAGIC && rd32(base + 0x008u64) == VIRTIO_DEV_NET && rd32(base + 0x004u64) == 1u32 {
+            return base
+        }
+        i += 1u32
+    }
+    0u64
+}
+
+priv fn virtio_setup_queue(base: u64, sel: u32, qbase: u64) -> bool needs { soc.Mmio } {
+    wr32(base + 0x030u64, sel)
+    let max = rd32(base + 0x034u64)
+    if max < VIRTIO_QUEUE_SIZE { return false }
+    wr32(base + 0x038u64, VIRTIO_QUEUE_SIZE)
+    wr32(base + 0x03cu64, 4096u32)
+    wr32(base + 0x040u64, (qbase >> 12u64).to_u32())
+    true
+}
+
+priv fn virtio_desc_set(dma_base: u64, qoff: u64, idx: u32, addr: u64, len: u32, flags: u32, next: u32) needs { soc.Mmio } {
+    let d = dma_base + qoff + VIRTIO_QUEUE_DESC_OFF + idx.to_u64() * 16u64
+    wr32(d + 0u64, (addr & 0xFFFF_FFFFu64).to_u32())
+    wr32(d + 4u64, (addr >> 32u32).to_u32())
+    wr32(d + 8u64, len)
+    wr32(d + 12u64, (flags & 0xFFFFu32) | ((next & 0xFFFFu32) << 16u32))
+}
+
+priv fn virtio_zero_region(base: u64, bytes: u64) needs { soc.Mmio } {
+    let i: u64 = 0u64
+    while i < bytes {
+        wr32(base + i, 0u32)
+        i += 4u64
+    }
+}
+
+/// Initializes the first legacy virtio-net device found on QEMU virt's
+/// virtio-mmio transports and pre-posts 8 RX buffers. Returns false when no
+/// legacy virtio-net device is present or the DMA base is invalid.
+pub fn virtio_net_init(dma_base: u64) -> bool needs { soc.Mmio } {
+    if dma_base == 0u64 || (dma_base % 4096u64) != 0u64 { return false }
+    let base = virtio_find()
+    if base == 0u64 { return false }
+    // Reset, acknowledge, and set driver status.
+    wr32(base + 0x070u64, 0u32)
+    let spins: u32 = 0u32
+    while rd32(base + 0x070u64) != 0u32 && spins < 100_000u32 { spins += 1u32 }
+    wr32(base + 0x070u64, 1u32)
+    wr32(base + 0x070u64, 3u32)
+    // Negotiate only MAC and link-status config; no offloads are required.
+    wr32(base + 0x014u64, 0u32)
+    let dev_features = rd32(base + 0x010u64)
+    wr32(base + 0x024u64, 0u32)
+    wr32(base + 0x020u64, dev_features & (VIRTIO_F_MAC | VIRTIO_F_STATUS))
+    wr32(base + 0x028u64, 4096u32)
+    let rxq = dma_base + VIRTIO_DMA_RXQ
+    let txq = dma_base + VIRTIO_DMA_TXQ
+    let rxbuf = dma_base + VIRTIO_DMA_RXBUF
+    let state = dma_base + VIRTIO_DMA_STATE
+    virtio_zero_region(rxq, 8192u64)
+    virtio_zero_region(txq, 8192u64)
+    let i: u32 = 0u32
+    while i < VIRTIO_QUEUE_SIZE {
+        virtio_desc_set(dma_base, VIRTIO_DMA_RXQ, i, rxbuf + i.to_u64() * VIRTIO_RX_BUF_BYTES, VIRTIO_RX_BUF_BYTES.to_u32(), 2u32, 0u32)
+        wr16(rxq + VIRTIO_QUEUE_AVAIL_OFF + 4u64 + i.to_u64() * 2u64, i.to_u16())
+        i += 1u32
+    }
+    // avail.flags=0, avail.idx=8; used.flags=0, used.idx=0.
+    wr32(rxq + VIRTIO_QUEUE_AVAIL_OFF, (8u32 << 16u32))
+    wr32(rxq + VIRTIO_QUEUE_USED_OFF, 0u32)
+    // state: last_rx_used (u16) at +0, device mmio base (u32) at +4.
+    ram_write32(state, 0u32)
+    ram_write32(state + 4u64, base.to_u32())
+    if !virtio_setup_queue(base, 0u32, rxq) { return false }
+    if !virtio_setup_queue(base, 1u32, txq) { return false }
+    // Legacy status: ACK | DRIVER | DRIVER_OK.
+    wr32(base + 0x070u64, 7u32)
+    wr32(base + 0x050u64, 0u32)
+    true
+}
+
+pub fn virtio_net_mac(dma_base: u64) -> [u8; 6] needs { soc.Mmio } {
+    let out: [u8; 6] = [0u8; 6]
+    let state = dma_base + VIRTIO_DMA_STATE
+    let base = rd32(state + 4u64).to_u64()
+    if base == 0u64 { return out }
+    let w0 = rd32(base + 0x100u64)
+    let w1 = rd32(base + 0x104u64)
+    out[0u64] = (w0 & 0xFFu32).to_u8()
+    out[1u64] = ((w0 >> 8u32) & 0xFFu32).to_u8()
+    out[2u64] = ((w0 >> 16u32) & 0xFFu32).to_u8()
+    out[3u64] = ((w0 >> 24u32) & 0xFFu32).to_u8()
+    out[4u64] = (w1 & 0xFFu32).to_u8()
+    out[5u64] = ((w1 >> 8u32) & 0xFFu32).to_u8()
+    out
+}
+
+pub fn virtio_net_link_up(dma_base: u64) -> bool needs { soc.Mmio } {
+    let state = dma_base + VIRTIO_DMA_STATE
+    let base = rd32(state + 4u64).to_u64()
+    if base == 0u64 { return false }
+    let w1 = rd32(base + 0x104u64)
+    let status = (w1 >> 16u32) & 0xFFFFu32
+    (status & 1u32) != 0u32
+}
+
+pub fn virtio_net_transmit(dma_base: u64, frame: [u8]) -> bool needs { soc.Mmio } {
+    if frame.len() == 0u64 || frame.len() > 1514u64 { return false }
+    let state = dma_base + VIRTIO_DMA_STATE
+    let base = rd32(state + 4u64).to_u64()
+    if base == 0u64 { return false }
+    let txq = dma_base + VIRTIO_DMA_TXQ
+    let txbuf = dma_base + VIRTIO_DMA_TXBUF
+    let avail_idx = rd16(txq + VIRTIO_QUEUE_AVAIL_OFF + 2u64)
+    let used_idx = rd16(txq + VIRTIO_QUEUE_USED_OFF + 2u64)
+    let inflight = avail_idx.to_u32().wrapping_sub(used_idx.to_u32())
+    if inflight >= VIRTIO_QUEUE_SIZE { return false }
+    let slot: u32 = (avail_idx.to_u32() % VIRTIO_QUEUE_SIZE)
+    let buf = txbuf + slot.to_u64() * VIRTIO_TX_BUF_BYTES
+    // Zero the 10-byte legacy virtio-net header, then place the Ethernet frame.
+    let z: u64 = 0u64
+    while z < VIRTIO_NET_HDR_LEN { ram_write8(buf + z, 0u8); z += 1u64 }
+    let i: u64 = 0u64
+    while i < frame.len() { ram_write8(buf + VIRTIO_NET_HDR_LEN + i, frame[i]); i += 1u64 }
+    virtio_desc_set(dma_base, VIRTIO_DMA_TXQ, slot, buf, (VIRTIO_NET_HDR_LEN + frame.len()).to_u32(), 0u32, 0u32)
+    wr16(txq + VIRTIO_QUEUE_AVAIL_OFF + 4u64 + slot.to_u64() * 2u64, slot.to_u16())
+    std.hw.mmio_fence()
+    wr16(txq + VIRTIO_QUEUE_AVAIL_OFF + 2u64, avail_idx.wrapping_add(1u16))
+    std.hw.mmio_fence()
+    wr32(base + 0x050u64, 1u32)
+    true
+}
+
+pub fn virtio_net_receive(dma_base: u64, mut out: [u8]) -> u64 needs { soc.Mmio } {
+    let state = dma_base + VIRTIO_DMA_STATE
+    let base = rd32(state + 4u64).to_u64()
+    if base == 0u64 { return 0u64 }
+    let rxq = dma_base + VIRTIO_DMA_RXQ
+    let rxbuf = dma_base + VIRTIO_DMA_RXBUF
+    let last = rd16(state + 0u64)
+    let used_idx = rd16(rxq + VIRTIO_QUEUE_USED_OFF + 2u64)
+    if used_idx == last { return 0u64 }
+    let slot: u64 = (last.to_u32() % VIRTIO_QUEUE_SIZE).to_u64()
+    let entry = rxq + VIRTIO_QUEUE_USED_OFF + 4u64 + slot * 8u64
+    let id = rd32(entry)
+    let len = rd32(entry + 4u64).to_u64()
+    let n: u64 = 0u64
+    if id < VIRTIO_QUEUE_SIZE && len > VIRTIO_NET_HDR_LEN {
+        let plen = len - VIRTIO_NET_HDR_LEN
+        let copy_len = if plen < out.len() { plen } else { out.len() }
+        let src = rxbuf + id.to_u64() * VIRTIO_RX_BUF_BYTES + VIRTIO_NET_HDR_LEN
+        let i: u64 = 0u64
+        while i < copy_len { out[i] = ram_read8(src + i); i += 1u64 }
+        n = copy_len
+    }
+    // Recycle the descriptor into the avail ring and notify the device.
+    if id < VIRTIO_QUEUE_SIZE {
+        let avail_idx = rd16(rxq + VIRTIO_QUEUE_AVAIL_OFF + 2u64)
+        let aslot: u64 = (avail_idx.to_u32() % VIRTIO_QUEUE_SIZE).to_u64()
+        wr16(rxq + VIRTIO_QUEUE_AVAIL_OFF + 4u64 + aslot * 2u64, id.to_u16())
+        wr16(rxq + VIRTIO_QUEUE_AVAIL_OFF + 2u64, avail_idx.wrapping_add(1u16))
+        std.hw.mmio_fence()
+        wr32(base + 0x050u64, 0u32)
+    }
+    wr16(state + 0u64, last.wrapping_add(1u16))
+    n
+}
+
+// ------------------------------------------------------------------ Cadence GEM (QEMU sifive_u)
+
+pub const GEM_BASE: u64 = 0x1009_0000u64
+pub const GEM_NWCTRL: u64 = GEM_BASE + 0x000u64
+pub const GEM_NWCFG: u64 = GEM_BASE + 0x004u64
+pub const GEM_DMACFG: u64 = GEM_BASE + 0x010u64
+pub const GEM_RXQBASE: u64 = GEM_BASE + 0x018u64
+pub const GEM_TXQBASE: u64 = GEM_BASE + 0x01cu64
+pub const GEM_IDR: u64 = GEM_BASE + 0x02cu64
+pub const GEM_PHYMNTNC: u64 = GEM_BASE + 0x034u64
+pub const GEM_SPADDR1LO: u64 = GEM_BASE + 0x088u64
+pub const GEM_SPADDR1HI: u64 = GEM_BASE + 0x08cu64
+
+pub const GEM_DMA_RXDESC: u64 = 0x0000u64
+pub const GEM_DMA_RXBUF: u64 = 0x1000u64
+pub const GEM_DMA_TXDESC: u64 = 0x7000u64
+pub const GEM_DMA_TXBUF: u64 = 0x8000u64
+pub const GEM_DMA_STATE: u64 = 0xE000u64
+pub const GEM_DESC_COUNT: u32 = 16u32
+pub const GEM_BUF_BYTES: u64 = 1536u64
+
+priv fn gem_mdio_read(reg: u32) -> u16 needs { soc.Mmio } {
+    // Clause 22 read: ST=01 (bits 30..31), OP=10 (bits 28..29), PHY address 0.
+    let cmd: u32 = (1u32 << 30u32) | (2u32 << 28u32) | ((reg & 0x1Fu32) << 18u32)
+    wr32(GEM_PHYMNTNC, cmd)
+    (rd32(GEM_PHYMNTNC) & 0xFFFFu32).to_u16()
+}
+
+pub fn gem_init(dma_base: u64) -> bool needs { soc.Mmio } {
+    if dma_base == 0u64 || (dma_base % 4096u64) != 0u64 { return false }
+    // Disable RX/TX and all interrupts while reconfiguring rings.
+    wr32(GEM_NWCTRL, 0u32)
+    wr32(GEM_IDR, 0x07FF_FFFFu32)
+    let rxdesc = dma_base + GEM_DMA_RXDESC
+    let rxbuf = dma_base + GEM_DMA_RXBUF
+    let txdesc = dma_base + GEM_DMA_TXDESC
+    let txbuf = dma_base + GEM_DMA_TXBUF
+    let state = dma_base + GEM_DMA_STATE
+    virtio_zero_region(rxdesc, 128u64)
+    virtio_zero_region(txdesc, 128u64)
+    let i: u32 = 0u32
+    while i < GEM_DESC_COUNT {
+        // RX descriptor: buffer address (low 2 bits reserved) + wrap on last.
+        let rw: u32 = if i == GEM_DESC_COUNT - 1u32 { 2u32 } else { 0u32 }
+        wr32(rxdesc + i.to_u64() * 8u64, (rxbuf + i.to_u64() * GEM_BUF_BYTES).to_u32() | rw)
+        wr32(rxdesc + i.to_u64() * 8u64 + 4u64, 0u32)
+        // TX descriptor: initially owned/used by software, so the device stops.
+        wr32(txdesc + i.to_u64() * 8u64, (txbuf + i.to_u64() * GEM_BUF_BYTES).to_u32())
+        let tw: u32 = 0x8000_0000u32 | if i == GEM_DESC_COUNT - 1u32 { 0x4000_0000u32 } else { 0u32 }
+        wr32(txdesc + i.to_u64() * 8u64 + 4u64, tw)
+        i += 1u32
+    }
+    ram_write32(state, 0u32)       // rx_index
+    ram_write32(state + 4u64, 0u32) // tx_index
+    // QEMU leaves specific address 1 inactive after reset; writing LO then HI marks it
+    // active so unicast frames addressed to our MAC pass the receive filter.
+    let mac_lo = rd32(GEM_SPADDR1LO)
+    let mac_hi = rd32(GEM_SPADDR1HI)
+    wr32(GEM_SPADDR1LO, mac_lo)
+    wr32(GEM_SPADDR1HI, mac_hi)
+    // Speed 100 Mbps, full duplex, strip FCS.
+    let cfg = rd32(GEM_NWCFG)
+    wr32(GEM_NWCFG, cfg | 0x3u32 | (1u32 << 17u32))
+    // 1536-byte RX buffers (24 * 64 bytes) in the writable RX_BUF_SIZE field.
+    let dmacfg = rd32(GEM_DMACFG)
+    wr32(GEM_DMACFG, (dmacfg & 0xFF00_FFFFu32) | (24u32 << 16u32))
+    wr32(GEM_RXQBASE, rxdesc.to_u32())
+    wr32(GEM_TXQBASE, txdesc.to_u32())
+    // Enable receive and transmit.
+    wr32(GEM_NWCTRL, 0x0000_000Cu32)
+    true
+}
+
+pub fn gem_mac(dma_base: u64) -> [u8; 6] needs { soc.Mmio } {
+    let _ = dma_base
+    let out: [u8; 6] = [0u8; 6]
+    let lo = rd32(GEM_SPADDR1LO)
+    let hi = rd32(GEM_SPADDR1HI)
+    out[0u64] = (lo & 0xFFu32).to_u8()
+    out[1u64] = ((lo >> 8u32) & 0xFFu32).to_u8()
+    out[2u64] = ((lo >> 16u32) & 0xFFu32).to_u8()
+    out[3u64] = ((lo >> 24u32) & 0xFFu32).to_u8()
+    out[4u64] = (hi & 0xFFu32).to_u8()
+    out[5u64] = ((hi >> 8u32) & 0xFFu32).to_u8()
+    out
+}
+
+pub fn gem_link_up(dma_base: u64) -> bool needs { soc.Mmio } {
+    let _ = dma_base
+    // PHY status register 1, link bit 0x0004.
+    (gem_mdio_read(1u32) & 0x0004u16) != 0u16
+}
+
+pub fn gem_transmit(dma_base: u64, frame: [u8]) -> bool needs { soc.Mmio } {
+    if frame.len() == 0u64 || frame.len() > GEM_BUF_BYTES { return false }
+    let txdesc = dma_base + GEM_DMA_TXDESC
+    let txbuf = dma_base + GEM_DMA_TXBUF
+    let state = dma_base + GEM_DMA_STATE
+    let idx = rd32(state + 4u64) % GEM_DESC_COUNT
+    let d = txdesc + idx.to_u64() * 8u64
+    let old = rd32(d + 4u64)
+    if (old & 0x8000_0000u32) == 0u32 { return false }
+    let buf = txbuf + idx.to_u64() * GEM_BUF_BYTES
+    let i: u64 = 0u64
+    while i < frame.len() { ram_write8(buf + i, frame[i]); i += 1u64 }
+    let wrap: u32 = if idx == GEM_DESC_COUNT - 1u32 { 0x4000_0000u32 } else { 0u32 }
+    let word1: u32 = (frame.len().to_u32() & 0x1FFFu32) | (1u32 << 15u32) | wrap
+    wr32(d, buf.to_u32())
+    std.hw.mmio_fence()
+    wr32(d + 4u64, word1)
+    std.hw.mmio_fence()
+    let ctrl = rd32(GEM_NWCTRL)
+    wr32(GEM_NWCTRL, ctrl | (1u32 << 9u32))
+    // Wait for the transmit used bit before reusing/returning this descriptor.
+    let spins: u32 = 0u32
+    let done: bool = false
+    while spins < 1_000_000u32 && !done {
+        let w = rd32(d + 4u64)
+        if (w & 0x8000_0000u32) != 0u32 { done = true }
+        spins += 1u32
+    }
+    if !done { return false }
+    ram_write32(state + 4u64, (idx + 1u32) % GEM_DESC_COUNT)
+    true
+}
+
+pub fn gem_receive(dma_base: u64, mut out: [u8]) -> u64 needs { soc.Mmio } {
+    let rxdesc = dma_base + GEM_DMA_RXDESC
+    let rxbuf = dma_base + GEM_DMA_RXBUF
+    let state = dma_base + GEM_DMA_STATE
+    let idx = rd32(state) % GEM_DESC_COUNT
+    let d = rxdesc + idx.to_u64() * 8u64
+    let word0 = rd32(d)
+    if (word0 & 1u32) == 0u32 { return 0u64 }
+    let word1 = rd32(d + 4u64)
+    let len: u64 = (word1 & 0x1FFFu32).to_u64()
+    let buf_addr: u64 = (word0 & 0xFFFF_FFFCu32).to_u64()
+    let n: u64 = 0u64
+    if len > 0u64 && len <= GEM_BUF_BYTES {
+        let copy_len = if len < out.len() { len } else { out.len() }
+        let i: u64 = 0u64
+        while i < copy_len { out[i] = ram_read8(buf_addr + i); i += 1u64 }
+        n = copy_len
+    }
+    // Hand the descriptor back to the device: clear ownership, keep wrap bit.
+    let wrap = word0 & 2u32
+    let restore: u32 = (rxbuf + idx.to_u64() * GEM_BUF_BYTES).to_u32() | wrap
+    wr32(d, restore)
+    wr32(d + 4u64, 0u32)
+    std.hw.mmio_fence()
+    ram_write32(state, (idx + 1u32) % GEM_DESC_COUNT)
+    n
+}
+
+// ------------------------------------------------------------------ machine-selected NIC layer
+
+/// `net.Nic` for QEMU `virt` (virtio-net legacy virtio-mmio) and `sifive_u`
+/// (Cadence GEM). `dma_base` must be a 4096-byte-aligned 0x10000-byte window
+/// reserved in the app linker script.
+pub layer Ethernet(dma_base: u64): net.Nic needs { soc.Mmio } {
+    fn init() -> bool {
+        let m = std.port.current_machine()
+        if m is std.port.Machine.SifiveU { return qemu.gem_init(dma_base) }
+        if m is std.port.Machine.QemuVirt { return qemu.virtio_net_init(dma_base) }
+        false
+    }
+
+    fn mac() -> [u8; 6] {
+        let m = std.port.current_machine()
+        if m is std.port.Machine.SifiveU { return qemu.gem_mac(dma_base) }
+        if m is std.port.Machine.QemuVirt { return qemu.virtio_net_mac(dma_base) }
+        let none: [u8; 6] = [0u8; 6]
+        none
+    }
+
+    fn link_up() -> bool {
+        let m = std.port.current_machine()
+        if m is std.port.Machine.SifiveU { return qemu.gem_link_up(dma_base) }
+        if m is std.port.Machine.QemuVirt { return qemu.virtio_net_link_up(dma_base) }
+        false
+    }
+
+    fn transmit(frame: [u8]) -> bool {
+        let m = std.port.current_machine()
+        if m is std.port.Machine.SifiveU { return qemu.gem_transmit(dma_base, frame) }
+        if m is std.port.Machine.QemuVirt { return qemu.virtio_net_transmit(dma_base, frame) }
+        false
+    }
+
+    fn receive(mut out: [u8]) -> u64 {
+        let m = std.port.current_machine()
+        if m is std.port.Machine.SifiveU { return qemu.gem_receive(dma_base, mut out) }
+        if m is std.port.Machine.QemuVirt { return qemu.virtio_net_receive(dma_base, mut out) }
+        0u64
+    }
+}

@@ -1,0 +1,235 @@
+/// Headless Blood demo for QEMU RISC-V targets over UART: runs the shared
+/// blooddemocore frame/game engine and renders the 360x360 core canvas as a
+/// 40x20 ANSI truecolor half-block terminal image. QEMU machines have no panel,
+/// touch controller, or audio output; touch is injected over UART (`T`/`P`) and
+/// audio synthesis is not played.
+namespace qemudemo
+
+pub const COLS: u32 = 40u32
+pub const ROWS: u32 = 20u32
+pub const CORE_STEP: u32 = 9u32
+pub const CORE_FB_WORDS: u64 = 64800u64
+pub const CORE_ST_WORDS: u64 = 8192u64
+
+priv fn put(s: str) { qemu.put(s) }
+priv fn put_u64(v: u64) { qemu.put_u64(v) }
+priv fn put_u32(v: u32) { qemu.put_u32(v) }
+
+priv fn put_utf8_half_block() {
+    qemu.tx_byte(0xE2u8)
+    qemu.tx_byte(0x96u8)
+    qemu.tx_byte(0x80u8)
+}
+
+priv fn rgb565_components(c: u16) -> (u8, u8, u8) {
+    let r5: u8 = ((c.to_u32() >> 11u32) & 0x1Fu32).to_u8()
+    let g6: u8 = ((c.to_u32() >> 5u32) & 0x3Fu32).to_u8()
+    let b5: u8 = (c.to_u32() & 0x1Fu32).to_u8()
+    let r: u8 = ((r5.to_u32() << 3u32) | (r5.to_u32() >> 2u32)).to_u8()
+    let g: u8 = ((g6.to_u32() << 2u32) | (g6.to_u32() >> 4u32)).to_u8()
+    let b: u8 = ((b5.to_u32() << 3u32) | (b5.to_u32() >> 2u32)).to_u8()
+    (r, g, b)
+}
+
+priv fn fb_pixel(fb: [u32], x: u32, y: u32) -> u16 {
+    let row_base: u64 = y.to_u64() * 180u64
+    let word: u32 = fb[row_base + (x / 2u32).to_u64()]
+    if (x & 1u32) == 0u32 { (word & 0xFFFFu32).to_u16() } else { ((word >> 16u32) & 0xFFFFu32).to_u16() }
+}
+
+priv fn put_fg(r: u8, g: u8, b: u8) {
+    put("\x1b[38;2;"); put_u32(r.to_u32()); put(";"); put_u32(g.to_u32()); put(";"); put_u32(b.to_u32()); put("m")
+}
+
+priv fn put_bg(r: u8, g: u8, b: u8) {
+    put("\x1b[48;2;"); put_u32(r.to_u32()); put(";"); put_u32(g.to_u32()); put(";"); put_u32(b.to_u32()); put("m")
+}
+
+priv fn draw_terminal(fb: [u32], frame: u32, hash: u32, mode: i32) {
+    let row: u32 = 0u32
+    while row < ROWS {
+        put("\x1b["); put_u32(row + 1u32); put(";1H")
+        let col: u32 = 0u32
+        while col < COLS {
+            let x: u32 = col * CORE_STEP
+            let yt: u32 = row * CORE_STEP * 2u32
+            let yb: u32 = yt + CORE_STEP
+            let (tr, tg, tb) = rgb565_components(fb_pixel(fb, x, yt))
+            let (br, bg, bb) = rgb565_components(fb_pixel(fb, x, yb))
+            put_fg(tr, tg, tb)
+            put_bg(br, bg, bb)
+            put_utf8_half_block()
+            col += 1u32
+        }
+        row += 1u32
+    }
+    put("\x1b["); put_u32(ROWS + 1u32); put(";1H\x1b[K\x1b[0m")
+    put("frame="); put_u32(frame)
+    put(" hash="); put_u32(hash)
+    put(" mode="); put_u32(mode.to_u32())
+    put("  T x y d | P x y | H | X")
+}
+
+priv fn skip_spaces(line: [u8], len: u64, i0: u64) -> u64 {
+    let i: u64 = i0
+    while i < len && line[i] == ' ' { i += 1u64 }
+    i
+}
+
+priv fn parse_num(line: [u8], len: u64, i0: u64) -> (i32, u64, bool) {
+    let v: u64 = 0u64
+    let i: u64 = i0
+    let start: u64 = i
+    while i < len && line[i] >= '0' && line[i] <= '9' {
+        if v < 10000u64 { v = v * 10u64 + (line[i] - '0').to_u64() }
+        i += 1u64
+    }
+    (v.to_i32(), i, i > start && v <= 359u64)
+}
+
+@derive(Copy)
+priv struct SimInput {
+    pub present: bool,
+    pub down: u32,
+    pub x: i32,
+    pub y: i32,
+    pub tap_frames: u32,
+}
+
+priv fn parse_line(line: [u8], len: u64, mut sim: SimInput) {
+    if len == 0u64 { return }
+    let op = line[0]
+    if op == 'H' || op == 'h' {
+        put("\x1b["); put_u32(ROWS + 2u32); put(";1H")
+        put("QEMU Blood demo: T <x> <y> <down> (0..359 core coords), P <x> <y> tap, H help, X exit\r\n")
+    } else if op == 'X' || op == 'x' || op == 'Q' || op == 'q' {
+        put("\x1b[0m\r\n\x1b[2J\x1b[H")
+        qemu.finish(0u32)
+    } else if op == 'T' || op == 'P' {
+        let i0 = skip_spaces(line, len, 1u64)
+        let (x, i1, ok1) = parse_num(line, len, i0)
+        let i2 = skip_spaces(line, len, i1)
+        let (y, i3, ok2) = parse_num(line, len, i2)
+        if !ok1 || !ok2 { return }
+        if op == 'P' {
+            sim.present = true
+            sim.x = x
+            sim.y = y
+            sim.down = 1u32
+            sim.tap_frames = 1u32
+            put("\x1b["); put_u32(ROWS + 2u32); put(";1H\x1b[K")
+            put("SIM "); put_u32(x.to_u32()); put(" "); put_u32(y.to_u32()); put(" tap\r\n")
+        } else {
+            let i4 = skip_spaces(line, len, i3)
+            let (d, i5, ok3) = parse_num(line, len, i4)
+            if !ok3 || i5 != len || d > 1i32 { return }
+            sim.present = true
+            sim.x = x
+            sim.y = y
+            sim.down = d.to_u32()
+            sim.tap_frames = 0u32
+            put("\x1b["); put_u32(ROWS + 2u32); put(";1H\x1b[K")
+            put("SIM "); put_u32(x.to_u32()); put(" "); put_u32(y.to_u32()); put(" "); put_u32(d.to_u32()); put("\r\n")
+        }
+    }
+}
+
+@derive(Copy)
+priv struct MachineRoot {
+    machine: std.port.Machine,
+}
+
+priv fn demo_task(machine: std.port.Machine) {
+    provide { qemu.Time.Live } {
+        let fb = std.Vec.filled<u32>(CORE_FB_WORDS, 0u32)
+        let bg = std.Vec.filled<u32>(blooddemocore.BG_WORDS, 0u32)
+        let st = std.Vec.filled<i32>(CORE_ST_WORDS, 0i32)
+        let caps = blooddemocore.Capabilities {
+            width: 360u32, height: 360u32, cpu_mhz: 240u32, dual_core: false,
+            has_psram: true, has_fpu: true, has_simd: false,
+        }
+        let detail = blooddemocore.apply_device(mut st, caps)
+        st[blooddemocore.P_MV] = 4100
+        st[blooddemocore.P_RTC] = 12 * 3600 + 34 * 60
+        let fit = blooddemocore.fit_for(360u32, 360u32)
+        let sim = SimInput { present: false, down: 0u32, x: 180i32, y: 180i32, tap_frames: 0u32 }
+        let line: [u8; 32] = [0u8; 32]
+        let len: u64 = 0u64
+        let discard: bool = false
+        let frame: u32 = 0u32
+        let last_ns: u64 = runtime.now_ns()
+        put("\x1b[2J\x1b[H\x1b[0m")
+        put("QEMU Blood demo on "); put(if machine is std.port.Machine.SifiveU { "sifive_u" } else { "qemu-virt" })
+        put(" (UART terminal, detail="); put_u32(detail); put(")\r\n")
+        while true {
+            let more: bool = true
+            while more {
+                match qemu.rx_byte() {
+                    Option.Some(b) => {
+                        if b == '\r' {
+                            ()
+                        } else if b == '\n' {
+                            if !discard && len > 0u64 { parse_line(line[0..len], len, mut sim) }
+                            len = 0u64
+                            discard = false
+                        } else if discard {
+                            ()
+                        } else if len < 32u64 {
+                            line[len] = b
+                            len += 1u64
+                        } else {
+                            discard = true
+                        }
+                    },
+                    Option.None => { more = false },
+                }
+            }
+            let _ = blooddemocore.touch_step(mut st, sim.x, sim.y, sim.down, fit)
+            if sim.tap_frames > 0u32 {
+                sim.tap_frames -= 1u32
+                if sim.tap_frames == 0u32 { sim.down = 0u32 }
+            }
+            let now_ns = runtime.now_ns()
+            let dt_ns = if now_ns > last_ns { now_ns - last_ns } else { 0u64 }
+            last_ns = now_ns
+            let dt_q8 = (dt_ns * 256u64) / 16_666_667u64
+            st[blooddemocore.P_DT_Q8] = if dt_q8 < 64u64 { 64i32 } else if dt_q8 > 2048u64 { 2048i32 } else { dt_q8.to_i32() }
+            let t0 = runtime.now_ns()
+            st[blooddemocore.P_FPS] = 0
+            let _ = blooddemocore.frame_impl(mut fb, mut st, mut bg, 0u32)
+            let hash = blooddemocore.frame_impl(mut fb, mut st, mut bg, 1u32)
+            draw_terminal(fb, frame, hash, st[blooddemocore.P_MODE])
+            let _ = t0
+            frame += 1u32
+            purebloodedrtos.delay(5u32)
+        }
+    }
+}
+
+priv fn demo_task_entry(_arg: u32) {
+    let m = match std.port.find_root<MachineRoot>() {
+        Option.Some(id) => std.port.with_root<MachineRoot, std.port.Machine>(id, |r| -> std.port.Machine { r.machine }),
+        Option.None => std.port.Machine.QemuVirt,
+    }
+    demo_task(m)
+}
+
+pub fn run(machine: std.port.Machine) -> u8 {
+    std.port.select_machine(machine)
+    qemu.init()
+    let cfg = purebloodedrtos.Config {
+        number_of_cores: 1u32,
+        enable_timers: true,
+        tick_rate_hz: 1000u32,
+        max_timers: 4u32,
+        timer_queue_length: 4u32,
+        timer_task_stack_depth: 768u32,
+        min_stack_size: 256u32,
+    }
+    purebloodedrtos.init(cfg)
+    let _ = std.port.set_root<MachineRoot>(MachineRoot { machine: machine })
+    let task = purebloodedrtos.spawn("demo", 6144u32, 2u32, 0u32, 0i32, demo_task_entry)
+    if task == 0u32 { return 1u8 }
+    purebloodedrtos.start(1000u32)
+    0u8
+}

@@ -69,6 +69,16 @@ and does not need a person to drive it: the same image accepts UART commands
 and how latency and touch-to-response numbers are measured. Where a path is not
 ported yet (S3 radio, S3 IMU), it says so instead of reporting a false success.
 
+On QEMU RISC-V targets, `QemuDeviceVerify` (virt RV64/RV32) and
+`QemuSifiveUDeviceVerify` (sifive_u RV64) run the same RTOS tick and pure
+network-codec self-tests plus wired-Ethernet DHCP/ARP/ICMP/DNS/TCP/HTTP checks
+over UART, and report `display=0 touch=0 audio=0 mic=0 wifi=0 ble=0` because
+QEMU models no panel, touch, audio, Wi-Fi, or BLE hardware. `QemuBloodDemo`
+(virt RV64/RV32) and `QemuSifiveUBloodDemo` (sifive_u RV64) run the shared
+`blooddemocore` demo in an ANSI truecolor half-block terminal renderer over
+UART, with `T`/`P` touch injection. Wired Ethernet uses virtio-net over legacy
+virtio-mmio on `virt` and the built-in Cadence GEM on `sifive_u`.
+
 ## Packages
 
 | Path | Package(s) | What it does |
@@ -78,14 +88,17 @@ ported yet (S3 radio, S3 IMU), it says so instead of reporting a false success.
 | `platform/runtime/` | `runtime` | startup, heap/PSRAM, panic, TLS/atomics, IRQ dispatch, clock/tick, capability-checked fixed memory, std adapters |
 | `platform/drivers/` | `drivers` | Driver service interfaces and ESP32-S3 implementations: GPIO, I2C, SPI, LCD, I2S, LEDC, ADC, timers, USB-Serial/JTAG |
 | `platform/boot/` | `boot` | Second-stage bootloader, flash/partition/image format and loading, recovery |
-| `platform/net/` | `net` | Pure network protocol codecs: Ethernet/ARP, IPv4/IPv6, ICMP, UDP, TCP, DHCPv4/v6, DNS, AES-CCM/CCMP, 6LoWPAN |
+| `platform/net/` | `net` | Pure network protocol codecs (Ethernet/ARP, IPv4/IPv6, ICMP, UDP, TCP, DHCPv4/v6, DNS, AES-CCM/CCMP, 6LoWPAN), `net.Nic` seam, and wired-Ethernet verification |
 | `chips/esp32s3/` | `esp32s3` | ESP32-S3 live bindings: MMIO, CPU, time, console, interrupts, flash, boot target, PSRAM, startup |
 | `chips/esp32c6/` | `esp32c6` | ESP32-C6 live bindings: MMIO, console, GPIO/I2C/SPI/I2S/GDMA, SYSTIMER, CO5300 AMOLED, CST820 touch, AXP2101 PMIC, PHY/RF/BLE |
+| `chips/qemu/` | `qemu` | QEMU RISC-V live MMIO/time/console, UART RX/TX, seeded random, and wired Ethernet NICs (virtio-net legacy on `virt`, Cadence GEM on `sifive_u`) |
 | `bsp/` | `bsp`, `components/*`, `boards/*` | Generic board services, reusable device components, board packages (round 360×360 ESP32-S3 LCD, tall 368×448 ESP32-C6 AMOLED) |
 | `apps/blood-esp32-demo/` | `blooddemo`, `blooddemocore` | ESP32-S3 board/wiring entry and shared demo core (fit, scaling, touch/UI, silent volume 0): Crimson Eclipse, Crimson Synth, Ichor Skimmer |
 | `apps/PureBloodedDeviceVerify/` | `purebloodeddeviceverify` | Shared hardware verification UI, checks, and UART parser for DeviceVerify images |
 | `apps/PureBloodedDeviceVerifyS3/` | `purebloodeddeviceverifys3` | ESP32-S3 DeviceVerify baseline (display/touch/audio/PSRAM/RTC/battery/ULP-RISC-V/UART; radios pending) |
 | `apps/PureBloodedAdaptiveDemo/` | `purebloodedadaptivedemo` | ESP32-C6 board/wiring entry for the shared adaptive demo over 368×448 |
+| `apps/QemuDeviceVerifyKit/`, `apps/QemuDeviceVerify/`, `apps/QemuSifiveUDeviceVerify/` | `qemudeviceverifykit`, `qemudeviceverify`, `qemusifiveudeviceverify` | QEMU RISC-V DeviceVerify over UART with wired-Ethernet checks |
+| `apps/QemuDemoKit/`, `apps/QemuBloodDemo/`, `apps/QemuSifiveUBloodDemo/` | `qemudemo`, `qemublooddemo`, `qemusifiveublooddemo` | QEMU RISC-V Blood demo over UART terminal rendering with touch injection |
 
 Component READMEs live beside their packages.
 
@@ -93,7 +106,7 @@ Component READMEs live beside their packages.
 
 ![PureBloodedRTOS package dependencies](assets/stack.svg)
 
-The stack above is ordered from applications to silicon using the workspace `package.blood` dependencies: 25 packages and 55 build dependencies. The exact direct-edge list is in [docs/stack.md](docs/stack.md).
+The stack above is ordered from applications to silicon using the workspace `package.blood` dependencies. The exact direct-edge list is in [docs/stack.md](docs/stack.md).
 
 ```text
 APPS
@@ -102,6 +115,10 @@ APPS
        esp32s3, esp32c6, purebloodedrtos
   PureBloodedDeviceVerify
     -> purebloodedrtos, bsp, C6 board, esp32c6, drivers, runtime, soc, net, flac
+  QemuDeviceVerify / QemuSifiveUDeviceVerify
+    -> qemudeviceverifykit -> purebloodedrtos, qemu -> soc, runtime, net
+  QemuBloodDemo / QemuSifiveUBloodDemo
+    -> qemudemo -> purebloodedrtos, blooddemocore, qemu -> soc, runtime, net
 
 BOARDS
   waveshare_esp32s3_touch_lcd_1_85c -> bsp, tca9554, cst816, st77916, es8311, drivers, runtime (test: soc)
@@ -114,6 +131,7 @@ BSP / COMPONENTS
 
 CHIPS
   esp32s3, esp32c6 -> soc, runtime, boot, drivers
+  qemu -> soc, runtime, net
 
 PLATFORM
   drivers -> soc, runtime
@@ -132,7 +150,7 @@ BUILD FOUNDATION (separate fork: jasontally/blood)
 
 - Applications depend on `purebloodedrtos`, a board package, a chip package, and Platform packages. Platform and chip packages do not depend on `rtos`.
 - `bsp` depends only on `drivers`. Components add `runtime` where needed. The C6 board composes `esp32c6`; the S3 board receives `esp32s3` from the app at its root.
-- `net` is a standalone protocol package with no package dependencies and is used by `PureBloodedDeviceVerify`.
+- `net` is a standalone protocol package with no package dependencies; `PureBloodedDeviceVerify` and `chips/qemu` consume it. The `net.Nic` service is implemented by `qemu.Ethernet` for QEMU virtio-net and Cadence GEM.
 - `blood-esp32-demo` (S3) and `PureBloodedAdaptiveDemo` (C6) are thin board/wiring entries over the shared `blooddemocore` package (blooddemocore). `PureBloodedDeviceVerify` and `PureBloodedDeviceVerifyS3` remain separate images.
 
 ## Build and test
@@ -159,9 +177,9 @@ for the ranked roadmap and exact probe commands):
 
 | Machine | ISA / target | Probe | Notes |
 | --- | --- | --- | --- |
-| `qemu-system-riscv64 -M virt` | `riscv64imafdc` / `riscv64imafdcv` | 22-check single-hart, 5-check 2-hart SMP | RVV 1.0 (vlen 128/256/512, `rva23u64`), PLIC IRQ, per-hart CLINT tick, MSIP cross-core |
-| `qemu-system-riscv32 -M virt` | `riscv32imac` / `riscv32imafc` | 22-check single-hart | CLINT tick, PLIC claim/complete, UART0 THRE IRQ |
-| `qemu-system-riscv64 -M sifive_u` | `riscv64imac` | 22-check single-hart, 5-check 2-hart SMP | SiFive UART0, PLIC source 4, 1 MHz CLINT |
+| `qemu-system-riscv64 -M virt` | `riscv64imafdc` / `riscv64imafdcv` | 22-check single-hart, 5-check 2-hart SMP | RVV 1.0 (vlen 128/256/512, `rva23u64`), PLIC IRQ, per-hart CLINT tick, MSIP cross-core; UART DeviceVerify/Demo; virtio-net wired Ethernet |
+| `qemu-system-riscv32 -M virt` | `riscv32imac` / `riscv32imafc` | 22-check single-hart | CLINT tick, PLIC claim/complete, UART0 THRE IRQ; UART DeviceVerify/Demo; virtio-net wired Ethernet |
+| `qemu-system-riscv64 -M sifive_u` | `riscv64imac` | 22-check single-hart, 5-check 2-hart SMP | SiFive UART0, PLIC source 4, 1 MHz CLINT; UART DeviceVerify/Demo; built-in GEM wired Ethernet |
 | `qemu-system-riscv32 -M sifive_e` | `riscv32imac` | 10-check compact | XIP flash + 16 KiB DTIM, SiFive UART0 `0x10013000`, PLIC source 3, 32.768 kHz CLINT at 1024 Hz |
 | `qemu-system-riscv64 -M microchip-icicle-kit` | `riscv64imac` | 22-check single-hart | Boot hart 0 E51, MMUART0 `0x20000000` (16550 stride 4), PLIC source 90, 1 MHz CLINT |
 | `qemu-system-riscv64 -M spike` | `riscv64imac` | 21-check single-hart | CLINT 10 MHz, HTIF console/exit; no PLIC (IRQ check skipped) |
@@ -173,7 +191,12 @@ for the ranked roadmap and exact probe commands):
 | `qemu-system-riscv64 -M xiangshan-kunminghu` | `riscv64imafdc` | 21-check single-hart | Boot at `0x80000000` via `-bios`, ACLINT `0x38000000` (1 MHz), serial `0x310b0000` stride 4; no PLIC |
 
 Probes live under `apps/Qemu*Probe/` and share the console/task-check logic in
-`apps/QemuRiscvProbeKit/`. No other boards, ESP32 variants, or QEMU machines are claimed.
+`apps/QemuRiscvProbeKit/`. QEMU machine console/UART, timer, and wired-NIC code
+lives in `chips/qemu/`; `QemuDeviceVerify`/`QemuSifiveUDeviceVerify` and
+`QemuBloodDemo`/`QemuSifiveUBloodDemo` are documented in their app READMEs.
+No other boards, ESP32 variants, or QEMU machines are claimed. QEMU targets
+have UARTs and, on `virt`/`sifive_u`, wired Ethernet; they do not model a
+display, touch controller, audio codec, Wi-Fi, or BLE.
 
 ## License
 

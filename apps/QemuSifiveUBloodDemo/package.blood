@@ -1,0 +1,9 @@
+Package {
+    name: "qemusifiveublooddemo"
+    version: "0.1.0"
+    entry: "qemusifiveublooddemo.main"
+    deps: [
+        Dep { name: "qemudemo" }
+    ]
+    caps: []
+}

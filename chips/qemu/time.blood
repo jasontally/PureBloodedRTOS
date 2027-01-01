@@ -1,0 +1,41 @@
+/// Monotonic time over the selected QEMU machine timer (`std.port.qemu_time_now`).
+namespace qemu
+
+/// Nanoseconds from `ticks` at `hz`, saturating on overflow.
+pub fn ticks_to_ns(ticks: u64, hz: u32) -> u64 requires hz > 0u32 {
+    let h: u64 = hz.to_u64()
+    let whole: u64 = ticks / h
+    let rem: u64 = ticks % h
+    let base: u64 = whole.saturating_mul(1_000_000_000u64)
+    let frac: u64 = (rem.saturating_mul(1_000_000_000u64)) / h
+    base.saturating_add(frac)
+}
+
+pub fn now_ns() -> u64 {
+    ticks_to_ns(std.port.qemu_time_now(), std.port.qemu_time_hz())
+}
+
+pub fn now_ticks() -> u64 {
+    std.port.qemu_time_now()
+}
+
+pub fn sleep_us(us: u64) {
+    if us == 0u64 { return }
+    let hz: u64 = std.port.qemu_time_hz().to_u64()
+    let delta: u64 = (us.saturating_mul(hz)) / 1_000_000u64
+    let start = now_ticks()
+    let target = start.saturating_add(delta)
+    while now_ticks() < target { }
+}
+
+/// `runtime.Time` over the selected QEMU machine timer.
+pub layer Time.Live: runtime.Time {
+    fn now_ns() -> u64 { qemu.now_ns() }
+    fn sleep_us(us: u64) { qemu.sleep_us(us) }
+}
+
+test "qemu ticks_to_ns converts 10 MHz and 1 GHz timebases" {
+    assert qemu.ticks_to_ns(10_000_000u64, 10_000_000u32) == 1_000_000_000u64
+    assert qemu.ticks_to_ns(1_000_000_000u64, 1_000_000_000u32) == 1_000_000_000u64
+    assert qemu.ticks_to_ns(1u64, 10_000u32) == 100_000u64
+}

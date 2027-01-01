@@ -1,0 +1,9 @@
+Package {
+    name: "qemusifiveudeviceverify"
+    version: "0.1.0"
+    entry: "qemusifiveudeviceverify.main"
+    deps: [
+        Dep { name: "qemudeviceverifykit" }
+    ]
+    caps: []
+}

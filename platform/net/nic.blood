@@ -1,0 +1,18 @@
+/// Wired Ethernet network-interface seam for driver-backed NICs.
+namespace net
+
+/// Raw Ethernet II NIC: frames are passed without FCS, with no checksum or
+/// segmentation offloads. `receive` copies at most `out.len()` bytes of one
+/// frame and returns 0 when none is ready.
+pub service Nic {
+    /// Resets and configures the NIC and its descriptor rings.
+    fn init() -> bool;
+    /// Reads the station MAC address.
+    fn mac() -> [u8; 6];
+    /// Reports physical link state.
+    fn link_up() -> bool;
+    /// Queues one Ethernet II frame for transmission; false if rejected.
+    fn transmit(frame: [u8]) -> bool;
+    /// Copies one received frame into `out`; 0 when no frame is available.
+    fn receive(mut out: [u8]) -> u64;
+}
