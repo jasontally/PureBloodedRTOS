@@ -6,6 +6,15 @@ This repository is the monorepo for the PureBlooded components. The Blood compil
 
 > **Pre-alpha warning:** Like upstream [Blood](https://github.com/anomalyco/blood), PureBloodedRTOS is pre-alpha software under active development. This project tracks Blood closely and will rebase onto newer Blood versions frequently. Expect breaking changes between rebases, including ABI or interface changes, especially when Blood begins providing a standard-library or first-party package that replaces something implemented here. Pin exact revisions (the workspace toolchain version in `workspace.blood` and `package.lock`) for reproducible builds and expect to port code when rebasing.
 
+## Releases
+
+Prebuilt flash images are attached to GitHub releases:
+[PureBloodedRTOS releases](https://github.com/jasontally/PureBloodedRTOS/releases).
+
+Current pre-release: [`c6-alpha-20270101`](https://github.com/jasontally/PureBloodedRTOS/releases/tag/c6-alpha-20270101)
+contains the ESP32-C6 `adaptivedemo.bin` and `deviceverify.bin` images. ESP32-S3
+images and the dual-device screenshot set are pending S3 validation.
+
 ## Packages
 
 | Path | Package(s) | What it does |
