@@ -1,5 +1,6 @@
 /// ESP32-S3 ROM PHY register-init sequences ported from the ROM ELF:
-/// `rom_i2cmst_reg_init`, `rom_fe_reg_init`, and `rom_iq_corr_enable`.
+/// `rom_i2cmst_reg_init`, `rom_fe_reg_init`, `rom_iq_corr_enable`,
+/// `rom_disable_agc`, and `rom_enable_agc`.
 namespace esp32s3
 
 /// `rom_i2cmst_reg_init` at ROM 0x400389F0: programs the analog I2C master
@@ -67,8 +68,27 @@ pub fn s3_rom_fe_reg_init() needs { soc.Mmio } {
     soc.reg_fence()
 }
 
+/// `rom_disable_agc` at ROM 0x40037FA8: set bit8 of 0x6001C030.
+pub fn s3_rom_disable_agc() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6001_C030u64)
+    soc.reg_write32(0x6001_C030u64, a | 0x0000_0100u32)
+    soc.reg_fence()
+}
+
+/// `rom_enable_agc` at ROM 0x40037FCC: clear bit8 of 0x6001C030, then set
+/// 0x6001C02C high field to 0x3E800000 and then 0x3E000000 keeping low 23 bits.
+pub fn s3_rom_enable_agc() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6001_C030u64)
+    soc.reg_write32(0x6001_C030u64, a & 0xFFFF_FEFFu32)
+    let b: u32 = soc.reg_read32(0x6001_C02Cu64)
+    soc.reg_write32(0x6001_C02Cu64, (b & 0x007F_FFFFu32) | 0x3E80_0000u32)
+    let c: u32 = soc.reg_read32(0x6001_C02Cu64)
+    soc.reg_write32(0x6001_C02Cu64, (c & 0x007F_FFFFu32) | 0x3E00_0000u32)
+    soc.reg_fence()
+}
+
 priv struct PhyRomInitMockState {
-    regs: [u32; 17],
+    regs: [u32; 19],
 }
 
 priv fn phy_rom_init_mock_idx(addr: u64) -> u64 {
@@ -90,6 +110,8 @@ priv fn phy_rom_init_mock_idx(addr: u64) -> u64 {
         0x6000_6100u64 => 14u64,
         0x6000_6000u64 => 15u64,
         0x6000_6094u64 => 16u64,
+        0x6001_C030u64 => 17u64,
+        0x6001_C02Cu64 => 18u64,
         _ => { assert false; 0u64 },
     }
 }
@@ -102,7 +124,7 @@ priv service PhyRomInitMock {
 
 priv layer PhyRomInitMockMmio: soc.Mmio, PhyRomInitMock {
     let state: std.sync.Shared<std.sync.Mutex<PhyRomInitMockState>> =
-        std.sync.Shared.new_mutex<PhyRomInitMockState>(PhyRomInitMockState { regs: [0u32; 17] })
+        std.sync.Shared.new_mutex<PhyRomInitMockState>(PhyRomInitMockState { regs: [0u32; 19] })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PhyRomInitMockState, u32>(state, |mut s: PhyRomInitMockState| -> u32 {
             s.regs[phy_rom_init_mock_idx(addr)]
@@ -116,7 +138,7 @@ priv layer PhyRomInitMockMmio: soc.Mmio, PhyRomInitMock {
     fn fence() {}
     fn reset() {
         std.sync.Shared.with_mutex<PhyRomInitMockState, ()>(state, |mut s: PhyRomInitMockState| {
-            s.regs = [0u32; 17]
+            s.regs = [0u32; 19]
         })
     }
     fn set(addr: u64, v: u32) {
@@ -198,5 +220,24 @@ test "S3 ROM i2cmst_reg_init and fe_reg_init register sequences" {
         PhyRomInitMock.set(0x6000_607Cu64, 0x0001_0001u32)
         s3_rom_iq_corr_enable()
         assert PhyRomInitMock.get(0x6000_607Cu64) == 0x1801_1801u32
+    }
+}
+
+test "S3 ROM disable_agc and enable_agc register operations" {
+    provide { PhyRomInitMockMmio } {
+        PhyRomInitMock.reset()
+        PhyRomInitMock.set(0x6001_C030u64, 0u32)
+        s3_rom_disable_agc()
+        assert PhyRomInitMock.get(0x6001_C030u64) == 0x0000_0100u32
+        PhyRomInitMock.reset()
+        PhyRomInitMock.set(0x6001_C030u64, 0xFFFF_FFFFu32)
+        PhyRomInitMock.set(0x6001_C02Cu64, 0xFFFF_FFFFu32)
+        s3_rom_enable_agc()
+        assert PhyRomInitMock.get(0x6001_C030u64) == 0xFFFF_FEFFu32
+        assert PhyRomInitMock.get(0x6001_C02Cu64) == 0x3E7F_FFFFu32
+        PhyRomInitMock.reset()
+        s3_rom_enable_agc()
+        assert PhyRomInitMock.get(0x6001_C030u64) == 0u32
+        assert PhyRomInitMock.get(0x6001_C02Cu64) == 0x3E00_0000u32
     }
 }
