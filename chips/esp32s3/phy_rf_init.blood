@@ -1,5 +1,6 @@
 /// ESP32-S3 PHY init orchestration ported from libphy `phy_init.o rf_init`,
-/// ROM `rom_phy_reg_init`, and `phy_rx_gain.o phy_rx_table_init`, plus the
+/// ROM `rom_phy_reg_init`, `phy_rx_gain.o phy_rx_table_init`, and
+/// `phy_rfpll.o chip_v7_set_chan_ana`/`chip_v7_set_chan_offset`, plus the
 /// `phy_i2c_init2` field extractor used by the init chain.
 namespace esp32s3
 
@@ -16,6 +17,46 @@ pub fn s3_phy_i2c_init2_fields_from_param(p: PhyParam) -> S3PhyI2cInit2Fields {
         p16d: s3_phy_param_get8(p, 0x16Du64),
         p16e: s3_phy_param_get8(p, 0x16Eu64),
     }
+}
+
+/// `chip_v7_set_chan_ana(channel, delay)` from libphy phy_rfpll.o: calls
+/// set_channel_rfpll_freq(channel, band=p[0xF3], offset=0) then stores the
+/// channel in phy_param[0x1F2]. Returns false on helper failure (libphy void).
+pub fn s3_phy_chip_v7_set_chan_ana(mut p: PhyParam, channel: u8, delay: fn(u32) -> (),
+        max_polls: u64) -> bool needs { soc.Mmio } {
+    let band: u8 = s3_phy_param_get8(p, 0xF3u64)
+    if !s3_phy_set_channel_rfpll_freq(mut p, channel, band, 0u16, delay, max_polls) { return false }
+    s3_phy_param_set8(mut p, 0x1F2u64, channel)
+    true
+}
+
+/// `chip_v7_set_chan_offset(offset, delay)` from libphy phy_rfpll.o: rounds
+/// (offset + 2) and clears low 2 bits into phy_param[0xE0], optionally adds
+/// 8*sext8(p[0x21F]) when p[0x21E] is nonzero, runs phy_freq_correct(true),
+/// disables Wi-Fi AGC, calls set_channel_rfpll_freq(channel=p[0x1F2],
+/// band=p[0xF3], offset=p[0xE0]), re-enables AGC, and exits critical.
+pub fn s3_phy_chip_v7_set_chan_offset(mut p: PhyParam, offset: i16, delay: fn(u32) -> (),
+        max_polls: u64) -> bool needs { soc.Mmio } {
+    let token: u32 = s3_rom_enter_critical_phy()
+    let t: i32 = (offset.to_i32() + 2i32) & -4i32
+    let v0: i16 = t.to_i16()
+    s3_phy_param_set16(mut p, 0xE0u64, v0.to_u16())
+    if s3_phy_param_get8(p, 0x21Eu64) != 0u8 {
+        let braw: i32 = s3_phy_param_get8(p, 0x21Fu64).to_i32()
+        let sb: i32 = if braw >= 128i32 { braw - 256i32 } else { braw }
+        let v1: i16 = (v0.to_i32() + sb * 8i32).to_i16()
+        s3_phy_param_set16(mut p, 0xE0u64, v1.to_u16())
+    }
+    let off: i16 = s3_phy_param_get16(p, 0xE0u64).to_i16()
+    s3_phy_freq_correct(true, off)
+    s3_phy_ram_disable_wifi_agc()
+    let channel: u8 = s3_phy_param_get8(p, 0x1F2u64)
+    let band: u8 = s3_phy_param_get8(p, 0xF3u64)
+    let ok: bool = s3_phy_set_channel_rfpll_freq(mut p, channel, band, off.to_u16(), delay, max_polls)
+    s3_phy_ram_enable_wifi_agc()
+    s3_rom_exit_critical_phy(token)
+    soc.reg_fence()
+    ok
 }
 
 /// `rom_phy_reg_init` at ROM 0x4003737C: runs the ordered init sequence:
@@ -243,5 +284,25 @@ test "S3 ROM phy_reg_init and phy_rx_table_init sequences" {
         assert RfInitMock.reg(0x6001_C02Cu64) == 0x3E00_5200u32
         assert (RfInitMock.reg(0x6001_C030u64) & 0x100u32) == 0u32
         assert RfInitMock.reg(0x6001_CC48u64) == 0x1704_33AFu32
+    }
+}
+
+test "S3 PHY chip_v7_set_chan_ana and chip_v7_set_chan_offset" {
+    provide { RfInitMockMmio } {
+        RfInitMock.reset()
+        RfInitMock.set_i2c(0x62u32, 7u32, 2u32)
+        let p = s3_phy_param_default()
+        assert s3_phy_chip_v7_set_chan_ana(mut p, 6u8, rf_no_delay, 8u64)
+        assert s3_phy_param_get8(p, 0x1F2u64) == 6u8
+        RfInitMock.reset()
+        RfInitMock.set_i2c(0x62u32, 7u32, 2u32)
+        let p2 = s3_phy_param_default()
+        s3_phy_param_set8(mut p2, 0x1F2u64, 6u8)
+        assert s3_phy_chip_v7_set_chan_offset(mut p2, 5i16, rf_no_delay, 8u64)
+        assert s3_phy_param_get16(p2, 0xE0u64) == 4u16
+        s3_phy_param_set8(mut p2, 0x21Eu64, 1u8)
+        s3_phy_param_set8(mut p2, 0x21Fu64, 0xFEu8)
+        assert s3_phy_chip_v7_set_chan_offset(mut p2, 5i16, rf_no_delay, 8u64)
+        assert s3_phy_param_get16(p2, 0xE0u64).to_i16() == -12i16
     }
 }
