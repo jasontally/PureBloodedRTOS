@@ -14,10 +14,11 @@ Validated on hardware:
 board=s3 devices=31 touch_id=181 button=1 imu=0 amp_off=1 i2s48=1 screen=360x360
 rtc=1 year=2027 month=1 day=1 hour=12 min=34 sec=56
 psram=1 pages=128
-battery mv=8313
+battery mv=8301
+lp_core=1 lp_counter=1285
 mp3=1 pcm=46080
 silent=1
-H -> ack help cmd=touch|tap|status|rtc|battery|input|help backend=s3-partial
+H -> ack help cmd=touch|tap|status|rtc|battery|input|lp|help backend=s3-partial
 S -> ack status screen=0 frame=...
 P 93 117 -> touch_sim runs=1 hits=2 ok=1 (TOUCH tile)
 P 265 117 -> reg_start points=5 tol=40 (REG tile)
@@ -42,12 +43,18 @@ sec=56`, `ack rtc ok=1 ...`).
 
 Battery ADC check: reads ADC1 channel 7 (12 dB) and applies the 3.0/0.9945
 divider; boot logs `battery mv=...` and UART `A` replies
-`ack battery mv=8316 ok=1` when a sample below 12 V is returned (the bench
+`ack battery mv=8298 ok=1` when a sample below 12 V is returned (the bench
 board reads ~8.3 V with no battery connected, so the raw value is reported
 rather than a percentage).
 
 UART (USB-Serial-JTAG, 115200 8N1): `H` help, `S` status, `K` RTC self-test,
-`A` battery ADC, `G` live BOOT button + raw CST816 touch sample, `T <x> <y> <down>`, `P <x> <y>` simulated tap.
+`A` battery ADC, `L` ULP-RISC-V liveness self-test (`ack lp ok=1 counter=... us=...`, ~7.5 ms), `G` live BOOT button + raw CST816 touch sample, `T <x> <y> <down>`, `P <x> <y>` simulated tap.
+
+LP-core check: loads the carried Blood ULP-RISC-V self-test image into RTC
+slow memory (HP 0x5000_0000, ULP offsets 0..0x1FFF), resets and starts the ULP
+core through RTC_CNTL, and proves liveness by observing the shared marker and
+counter advance; boot logs `lp_core=1 lp_counter=...`. UART `L` rechecks it
+(reset and rerun); the boot check is bounded to two attempts.
 
 PSRAM check: initializes and maps the 8 MiB octal PSRAM at 0x3D000000 and
 probes the mapped window; boot logs `psram=1 pages=128` only on success
@@ -62,7 +69,7 @@ Motion tile probes the QMI8658 address 0x6B and logs
 `motion ok=0 backend=absent-imu` on this board (no IMU populated); if a sensor
 ever responds it reports `unsupported-imu` instead of faking a reading.
 
-Not yet ported on S3: Wi-Fi, BLE, and LP core. Those tiles or commands log
+Not yet ported on S3: Wi-Fi and BLE. Those tiles or commands log
 `ok=0 backend=missing`; no success is reported without hardware evidence.
 
 Build (the linker reserves a 64 KiB main stack for the boot-time MP3 decode):

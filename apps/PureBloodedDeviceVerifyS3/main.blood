@@ -50,6 +50,32 @@ priv fn screen_code(s: purebloodeddeviceverify.Screen) -> u64 {
     }
 }
 
+/// Loads the Blood S3 ULP-RISC-V self-test image on first use, starts the
+/// ULP core through RTC_CNTL, then proves liveness by observing its shared
+/// marker and counter advance.
+priv fn lp_core_check() -> (bool, u32, u32) needs { soc.Mmio } {
+    let c1: u32 = 0u32
+    let c2: u32 = 0u32
+    let ok: bool = false
+    let attempt: u32 = 0u32
+    while attempt < 2u32 {
+        esp32s3.lp_core_load_words(LP_CORE_WORDS[0..LP_CORE_WORD_COUNT])
+        esp32s3.lp_core_start()
+        let _ = esp32s3.lp_core_wait_marker(5_000_000u64)
+        c1 = esp32s3.lp_core_counter()
+        c2 = c1
+        let polls: u64 = 0u64
+        while polls < 2_000_000u64 && c2 == c1 {
+            c2 = esp32s3.lp_core_counter()
+            polls += 1u64
+        }
+        ok = esp32s3.lp_core_marker() == esp32s3.S3_LP_MARKER_MAGIC && c2 != c1
+        if ok { break }
+        attempt += 1u32
+    }
+    (ok, c1, c2)
+}
+
 /// Reads the CST816 chip identification register; None on I2C failure.
 priv fn touch_chip_id() -> Option<u8> needs { drivers.I2c } {
     let cfg = cst816.Config { port: waveshare_esp32s3_touch_lcd_1_85c.I2C_PORT, addr: waveshare_esp32s3_touch_lcd_1_85c.ADDR_CST816 }
@@ -318,7 +344,16 @@ priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|rtc|battery|input|help backend=s3-partial\r\n")
+        put("ack help cmd=touch|tap|status|rtc|battery|input|lp|help backend=s3-partial\r\n")
+        return st
+    }
+    if cmd.kind == 5u32 {
+        let l0 = runtime.now_ns()
+        let (ok, _c1, c2) = lp_core_check()
+        let us: u64 = (runtime.now_ns() - l0) / 1000u64
+        put("ack lp ok="); put(if ok { "1" } else { "0" })
+        put(" counter="); put_u64(c2.to_u64())
+        put(" us="); put_u64(us); put("\r\n")
         return st
     }
     if cmd.kind == 20u32 {
@@ -532,6 +567,9 @@ priv fn verify_task(arg: u32) {
         }
         let batt_mv = waveshare_esp32s3_touch_lcd_1_85c.battery_read_mv()
         put("battery mv="); put_u64(batt_mv.to_u64()); put("\r\n")
+        let (lp_ok, _lp_c1, lp_c2) = lp_core_check()
+        put("lp_core="); put(if lp_ok { "1" } else { "0" })
+        put(" lp_counter="); put_u64(lp_c2.to_u64()); put("\r\n")
         let mp3_ok: bool = match audio.summarize_mp3(purebloodeddeviceverify.SWEEP_MP3[0..purebloodeddeviceverify.SWEEP_MP3_LEN]) {
             Option.Some(ms) => ms.frame_count == 40u32 && ms.total_bytes == purebloodeddeviceverify.SWEEP_MP3_LEN &&
                 ms.sample_rate == 48000u32 && ms.channels == 1u8,

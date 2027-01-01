@@ -1,0 +1,24 @@
+/// ESP32-S3 ULP-RISC-V self-test program. Linked at ULP code offset 0 (HP
+/// loads it at RTC slow memory 0x5000_0000). Writes a magic marker at offset
+/// 0x1F00 and keeps incrementing a shared counter at offset 0x1F04 so the HP
+/// core can prove the ULP core is executing.
+namespace lpcoreselftests3
+
+pub fn main() -> u8 {
+    // HP's ULP start sequence sets COCPU_SHUT_RESET_EN and COCPU_DONE; the
+    // ULP startup clears them (IDF's ulp_riscv_rescue_from_monitor) before
+    // running user code. COCPU_CTRL is a peripheral register at its absolute
+    // address for the ULP core.
+    let ctrl_addr: u64 = 0x6000_8104u64
+    let ctrl = std.hw.mmio_read32(ctrl_addr)
+    std.hw.mmio_write32(ctrl_addr, ctrl & ~0x0240_0000u32)
+    let marker: u64 = 0x1F00u64
+    std.hw.mmio_write32(marker, 0x53C0_B007u32)
+    let counter: u64 = 0x1F04u64
+    let n: u32 = 0u32
+    while true {
+        n = n + 1u32
+        std.hw.mmio_write32(counter, n)
+    }
+    0u8
+}

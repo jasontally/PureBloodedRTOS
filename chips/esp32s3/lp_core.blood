@@ -1,0 +1,143 @@
+/// ESP32-S3 ULP-RISC-V low-power core control. The HP core loads the ULP
+/// program into RTC slow memory at 0x5000_0000 (8 KiB window); the ULP sees
+/// the same bytes at addresses 0..0x1FFF. The self-test shared marker/counter
+/// live at offsets 0x1F00/0x1F04 in the top page.
+namespace esp32s3
+
+pub const S3_LP_MEM_BASE: u64 = 0x5000_0000u64
+pub const S3_LP_MEM_BYTES: u64 = 0x2000u64
+pub const S3_LP_SHARED_MARKER: u64 = 0x5000_1F00u64
+pub const S3_LP_SHARED_COUNTER: u64 = 0x5000_1F04u64
+pub const S3_LP_MARKER_MAGIC: u32 = 0x53C0_B007u32
+pub const S3_LP_IMAGE_MAX_BYTES: u64 = 0x1F00u64
+
+/// RTC_CNTL peripheral registers used by the ULP-RISC-V startup sequence.
+pub const RTC_CNTL_BASE_ADDR: u64 = 0x6000_8000u64
+pub const RTC_CNTL_INT_CLR_REG: u64 = RTC_CNTL_BASE_ADDR + 0x4Cu64
+pub const RTC_CNTL_ULP_CP_TIMER_REG: u64 = RTC_CNTL_BASE_ADDR + 0xFCu64
+pub const RTC_CNTL_ULP_CP_CTRL_REG: u64 = RTC_CNTL_BASE_ADDR + 0x100u64
+pub const RTC_CNTL_COCPU_CTRL_REG: u64 = RTC_CNTL_BASE_ADDR + 0x104u64
+pub const RTC_CNTL_ULP_CP_TIMER_1_REG: u64 = RTC_CNTL_BASE_ADDR + 0x134u64
+
+/// RTC_CNTL_COCPU_CTRL_REG bits (ESP32-S3 rtc_cntl_reg.h).
+pub const RTC_CNTL_COCPU_CLKGATE_EN: u32 = 1u32 << 27u32;
+pub const RTC_CNTL_COCPU_DONE: u32 = 1u32 << 25u32;
+pub const RTC_CNTL_COCPU_DONE_FORCE: u32 = 1u32 << 24u32;
+pub const RTC_CNTL_COCPU_SEL: u32 = 1u32 << 23u32;
+pub const RTC_CNTL_COCPU_SHUT_RESET_EN: u32 = 1u32 << 22u32;
+pub const RTC_CNTL_COCPU_SHUT: u32 = 1u32 << 13u32;
+pub const RTC_CNTL_COCPU_CLK_FO: u32 = 1u32 << 0u32;
+/// RTC_CNTL_ULP_CP_TIMER_REG / ULP_CP_CTRL_REG bits.
+pub const RTC_CNTL_ULP_CP_SLP_TIMER_EN: u32 = 1u32 << 31u32;
+pub const RTC_CNTL_ULP_CP_FORCE_START_TOP: u32 = 1u32 << 30u32;
+/// COCPU, COCPU_TRAP and ULP_CP interrupt clear bits (17, 13, 5).
+pub const RTC_CNTL_ULP_INT_CLR_MASK: u32 = (1u32 << 17u32) | (1u32 << 13u32) | (1u32 << 5u32);
+
+/// Short MMIO-read spin standing in for the 20 us RTC slow-clock waits in
+/// IDF's ulp_riscv_config_and_run. Ceiling: not calibrated to microseconds;
+/// only needs to cover a few RTC slow-clock cycles during startup.
+priv fn lp_startup_delay() needs { soc.Mmio } {
+    let i: u32 = 0u32
+    while i < 4096u32 {
+        let _ = soc.reg_read32(RTC_CNTL_ULP_CP_TIMER_REG)
+        i += 1u32
+    }
+}
+
+/// Whether `words` fits between RTC slow memory offset 0 and the shared
+/// marker/stack page at 0x1F00.
+pub fn lp_core_image_fits(words: u64) -> bool {
+    words > 0u64 && words <= S3_LP_IMAGE_MAX_BYTES / 4u64
+}
+
+/// Copies 32-bit ULP program words to RTC slow memory, clears the shared
+/// marker/counter, and fences before the HP core starts the ULP core.
+pub fn lp_core_load_words(words: [u32]) needs { soc.Mmio } {
+    assert lp_core_image_fits(words.len())
+    let bytes: u64 = words.len() * 4u64
+    assert bytes <= S3_LP_IMAGE_MAX_BYTES
+    for i in 0..words.len() {
+        soc.reg_write32(S3_LP_MEM_BASE + i * 4u64, words[i])
+    }
+    soc.reg_write32(S3_LP_SHARED_MARKER, 0u32)
+    soc.reg_write32(S3_LP_SHARED_COUNTER, 0u32)
+    soc.reg_fence()
+}
+
+/// Starts the ULP-RISC-V core using the ESP32-S3 RTC_CNTL sequence from IDF's
+/// ulp_riscv_config_and_run (timer wakeup source): hold COCPU reset + force
+/// clock on, stop the ULP timer, force DONE from RISC-V, enable clock gating,
+/// select timer wakeup, clear COCPU_SEL to choose RISC-V, then clear spurious
+/// ULP interrupt status. RTC state survives external resets, so the reset
+/// sequence runs before every start to release a ULP core stuck in an earlier
+/// program loop.
+pub fn lp_core_start() needs { soc.Mmio } {
+    // Clear spurious RTC interrupts first.
+    soc.reg_write32(RTC_CNTL_INT_CLR_REG, 0xFFFF_FFFFu32)
+    // Reset the ULP-RISC-V core (IDF ulp_riscv_reset): clear SHUT/DONE and
+    // SHUT_RESET_EN, wait, then assert SHUT/DONE and SHUT_RESET_EN. The ULP
+    // core can otherwise remain stuck from an earlier run because RTC state
+    // survives external resets.
+    let c0: u32 = soc.reg_read32(RTC_CNTL_COCPU_CTRL_REG)
+    soc.reg_write32(RTC_CNTL_COCPU_CTRL_REG, c0 & ~(RTC_CNTL_COCPU_SHUT | RTC_CNTL_COCPU_DONE))
+    let c1: u32 = soc.reg_read32(RTC_CNTL_COCPU_CTRL_REG)
+    soc.reg_write32(RTC_CNTL_COCPU_CTRL_REG, c1 & ~RTC_CNTL_COCPU_SHUT_RESET_EN)
+    let t0: u32 = soc.reg_read32(RTC_CNTL_ULP_CP_TIMER_REG)
+    soc.reg_write32(RTC_CNTL_ULP_CP_TIMER_REG, t0 & ~RTC_CNTL_ULP_CP_SLP_TIMER_EN)
+    lp_startup_delay()
+    let c2: u32 = soc.reg_read32(RTC_CNTL_COCPU_CTRL_REG)
+    soc.reg_write32(RTC_CNTL_COCPU_CTRL_REG, c2 | RTC_CNTL_COCPU_SHUT | RTC_CNTL_COCPU_DONE)
+    let c3: u32 = soc.reg_read32(RTC_CNTL_COCPU_CTRL_REG)
+    soc.reg_write32(RTC_CNTL_COCPU_CTRL_REG, c3 | RTC_CNTL_COCPU_SHUT_RESET_EN)
+    lp_startup_delay()
+    // IDF ulp_riscv_config_and_run (timer wakeup source).
+    let c4: u32 = soc.reg_read32(RTC_CNTL_COCPU_CTRL_REG)
+    soc.reg_write32(RTC_CNTL_COCPU_CTRL_REG, c4 | RTC_CNTL_COCPU_SHUT_RESET_EN | RTC_CNTL_COCPU_CLK_FO)
+    let t1: u32 = soc.reg_read32(RTC_CNTL_ULP_CP_TIMER_REG)
+    soc.reg_write32(RTC_CNTL_ULP_CP_TIMER_REG, t1 & ~RTC_CNTL_ULP_CP_SLP_TIMER_EN)
+    lp_startup_delay()
+    let c5: u32 = soc.reg_read32(RTC_CNTL_COCPU_CTRL_REG)
+    soc.reg_write32(RTC_CNTL_COCPU_CTRL_REG, c5 | RTC_CNTL_COCPU_DONE_FORCE | RTC_CNTL_COCPU_CLKGATE_EN)
+    let cp: u32 = soc.reg_read32(RTC_CNTL_ULP_CP_CTRL_REG)
+    soc.reg_write32(RTC_CNTL_ULP_CP_CTRL_REG, cp & ~RTC_CNTL_ULP_CP_FORCE_START_TOP)
+    soc.reg_write32(RTC_CNTL_ULP_CP_TIMER_1_REG, 0x0000_C800u32)
+    let t2: u32 = soc.reg_read32(RTC_CNTL_ULP_CP_TIMER_REG)
+    soc.reg_write32(RTC_CNTL_ULP_CP_TIMER_REG, t2 | RTC_CNTL_ULP_CP_SLP_TIMER_EN)
+    let c6: u32 = soc.reg_read32(RTC_CNTL_COCPU_CTRL_REG)
+    soc.reg_write32(RTC_CNTL_COCPU_CTRL_REG, c6 & ~RTC_CNTL_COCPU_SEL)
+    lp_startup_delay()
+    soc.reg_write32(RTC_CNTL_INT_CLR_REG, RTC_CNTL_ULP_INT_CLR_MASK)
+    soc.reg_fence()
+}
+
+pub fn lp_core_marker() -> u32 needs { soc.Mmio } {
+    soc.reg_read32(S3_LP_SHARED_MARKER)
+}
+
+pub fn lp_core_counter() -> u32 needs { soc.Mmio } {
+    soc.reg_read32(S3_LP_SHARED_COUNTER)
+}
+
+/// Polls the shared marker until the ULP program writes the magic or
+/// `max_polls` expires. Returns true when the marker is present.
+pub fn lp_core_wait_marker(max_polls: u64) -> bool needs { soc.Mmio } {
+    let polls: u64 = 0u64
+    while polls < max_polls {
+        if soc.reg_read32(S3_LP_SHARED_MARKER) == S3_LP_MARKER_MAGIC { return true }
+        polls += 1u64
+    }
+    false
+}
+
+test "S3 ULP shared marker and counter fit inside RTC slow memory" {
+    assert S3_LP_SHARED_COUNTER + 4u64 <= S3_LP_MEM_BASE + S3_LP_MEM_BYTES
+    assert S3_LP_IMAGE_MAX_BYTES == S3_LP_SHARED_MARKER - S3_LP_MEM_BASE
+    assert S3_LP_MARKER_MAGIC == 0x53C0B007u32
+    assert RTC_CNTL_COCPU_SHUT == 0x0000_2000u32
+    assert RTC_CNTL_COCPU_DONE == 0x0200_0000u32
+    assert RTC_CNTL_COCPU_SHUT_RESET_EN == 0x0040_0000u32
+    assert RTC_CNTL_COCPU_CLK_FO == 0x0000_0001u32
+    assert RTC_CNTL_ULP_INT_CLR_MASK == 0x0002_2020u32
+    assert lp_core_image_fits(1u64) && lp_core_image_fits(S3_LP_IMAGE_MAX_BYTES / 4u64)
+    assert !lp_core_image_fits(0u64) && !lp_core_image_fits(S3_LP_IMAGE_MAX_BYTES / 4u64 + 1u64)
+}
