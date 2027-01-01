@@ -20,7 +20,18 @@ contains:
 | `deviceverify.bin` | ESP32-C6 Touch-AMOLED-1.8 | DeviceVerify UART image |
 | `blooddemo-s3.bin` | ESP32-S3 Touch-LCD-1.85C V2 | Blood demo / Ichor Skimmer / Crimson Synth, silent by default |
 
-ESP32-S3 DeviceVerify and the dual-device screenshot set are still pending.
+ESP32-S3 DeviceVerify is still pending.
+
+## Screenshots
+
+ESP32-C6 Touch-AMOLED-1.8 — Ichor Skimmer / Crimson Synth framebuffer capture
+(360×360 core canvas, scaled at runtime to the 368×448 panel):
+
+![ESP32-C6 demo frame](apps/PureBloodedAdaptiveDemo/assets/screenshot_c6.png)
+
+ESP32-S3 Touch-LCD-1.85C V2 — device photo of the Ichor Skimmer demo:
+
+![ESP32-S3 demo device](apps/blood-esp32-demo/shots/blood_v14_ichor_skimmer.png)
 
 ## Packages
 
