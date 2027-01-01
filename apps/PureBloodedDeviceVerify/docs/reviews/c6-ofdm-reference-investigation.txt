@@ -1,0 +1,27 @@
+C6 OFDM TX investigation — ESP-IDF 6.1.1 raw TX with old rate setter (2027-01-01)
+
+Goal: obtain a known-good OFDM frame on air from the C6 as a PHY/MAC reference
+for the pure-Blood raw TX path.
+
+Build: /tmp/c6rates (ESP-IDF 6.1.1), AP mode, protocol 11B|11G set after start,
+MAC c6:00:00:00:00:06, esp_wifi_config_80211_tx_rate(WIFI_IF_AP, rate) called
+before each raw probe request (old setter, per ESP-IDF note that the newer
+esp_wifi_config_80211_tx can leave radios at 1 Mbps).
+
+Serial output:
+  set_proto=0
+  RATE 1M  cfg=0 tx=0(ESP_OK) d68=524033ff d6c=0062f6d8 1488=00000077 14bc=00400004
+  RATE 6M  cfg=0 tx=0(ESP_OK) d68=524003ff d6c=0062f6d8 1488=00000077 14bc=00400004
+  RATE 54M cfg=0 tx=0(ESP_OK) d68=524023ff d6c=0062f6d8 1488=00000077 14bc=00400004
+
+S3 Wi-Fi sniffer on channel 1 captured 12 probe frames from C6 (4 repeats per
+requested rate), all at rate=0 (1 Mbps CCK):
+  RT ssid=RT?? rate=0 sig_mode=0 mcs=0 len=43 rssi=-33 ... (12x)
+
+Conclusion: on this ESP-IDF 6.1.1 build the raw-TX path emits only 1 Mbps CCK
+even with the old setter returning ESP_OK for 6M/54M; raw-TX OFDM is not a
+usable known-good reference. The next reference should be normal STA traffic
+associated to an AP that excludes 11b rates / requires OFDM (ESP-IDF issue
+19164 reports C6 STA 11b frames despite esp_wifi_config_11b_rate, and OFDM
+traffic to an AP with a 12 Mbps minimum rate). Pure-Blood raw TX remains CCK
+only (1/2/5.5/11 Mbps validated); no unverified OFDM code was committed.
