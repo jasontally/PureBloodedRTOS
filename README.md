@@ -94,7 +94,7 @@ KERNEL / SHARED
   flac -> external Blood package (package.lock)
 
 BUILD FOUNDATION (separate fork: jasontally/blood)
-  pureblooded-target (esp32s3) · riscv-port (riscv32imac/riscv32imafc)
+  pureblooded-target (esp32s3) · riscv-port (riscv32imac/riscv32imafc/riscv64imac/riscv64imafdc/riscv64imafdcv)
   std.hw · std.target · std.port · @section
 ```
 
@@ -115,14 +115,27 @@ blood test
 
 Host tests use fake MMIO and service layers and need no hardware. Device builds need the fork compiler and sealed std store described in [platform/README.md](platform/README.md).
 
-## Hardware
+## Hardware and emulated platforms
 
 Verified boards:
 
 - Waveshare ESP32-S3-Touch-LCD-1.85C with ESP32-S3 (dual-core Xtensa LX7).
 - Waveshare ESP32-C6-Touch-AMOLED-1.8 (V2) with ESP32-C6 (single-core RISC-V RV32IMAC).
 
-No other boards or ESP32 variants are claimed.
+QEMU-verified RISC-V RTOS platforms (see [docs/qemu-riscv-platforms.md](docs/qemu-riscv-platforms.md)
+for the ranked roadmap and exact probe commands):
+
+| Machine | ISA / target | Probe | Notes |
+| --- | --- | --- | --- |
+| `qemu-system-riscv64 -M virt` | `riscv64imafdc` / `riscv64imafdcv` | 22-check single-hart, 5-check 2-hart SMP | RVV 1.0 (vlen 128/256/512, `rva23u64`), PLIC IRQ, per-hart CLINT tick, MSIP cross-core |
+| `qemu-system-riscv32 -M virt` | `riscv32imac` / `riscv32imafc` | 22-check single-hart | CLINT tick, PLIC claim/complete, UART0 THRE IRQ |
+| `qemu-system-riscv64 -M sifive_u` | `riscv64imac` | 22-check single-hart, 5-check 2-hart SMP | SiFive UART0, PLIC source 4, 1 MHz CLINT |
+| `qemu-system-riscv32 -M sifive_e` | `riscv32imac` | 10-check compact | XIP flash + 16 KiB DTIM, SiFive UART0 `0x10013000`, PLIC source 3, 32.768 kHz CLINT at 1024 Hz |
+| `qemu-system-riscv64 -M microchip-icicle-kit` | `riscv64imac` | 22-check single-hart | Boot hart 0 E51, MMUART0 `0x20000000` (16550 stride 4), PLIC source 90, 1 MHz CLINT |
+| `qemu-system-riscv64 -M spike` | `riscv64imac` | 21-check single-hart | CLINT 10 MHz, HTIF console/exit; no PLIC (IRQ check skipped) |
+
+Probes live under `apps/Qemu*Probe/` and share the console/task-check logic in
+`apps/QemuRiscvProbeKit/`. No other boards, ESP32 variants, or QEMU machines are claimed.
 
 ## License
 

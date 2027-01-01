@@ -26,6 +26,7 @@ Workspace {
         "apps/QemuSifiveUSmpProbe",
         "apps/QemuSifiveEProbe",
         "apps/QemuMicrochipIcicleProbe",
+        "apps/QemuSpikeProbe",
     ]
     toolchain: "0.0.29"
 }

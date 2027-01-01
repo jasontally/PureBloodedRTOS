@@ -13,13 +13,15 @@ PureBloodedRTOS host gates.
 | 3 | `sifive_u` (RV64 U54/U74) | First-class SiFive U series: CLINT, PLIC, UART, GEM, SMP | High: classic HiFive Unleashed-class FreeRTOS target | **Done**: `riscv64imac` single-hart 22/22 (SiFive UART0, PLIC source 4, 1 MHz CLINT, `rtosprobe` via `.SifiveU`) and 2-hart SMP 5/5; see `apps/QemuSifiveUProbe/`, `apps/QemuSifiveUSmpProbe/` |
 | 4 | `sifive_e` (RV32 E31) | First-class SiFive E series MCU model: CLINT, PLIC, UART, GPIO | High: HiFive1-class embedded FreeRTOS target | **Done**: `riscv32imac` 10-check probe 10/10 (XIP `0x20400000` + 16 KiB DTIM `0x80000000`, SiFive UART0 `0x10013000`, PLIC source 3, 32.768 kHz CLINT, 1024 Hz tick, ISR-driven blocking wakeups) via `.SifiveE`; see `apps/QemuSifiveEProbe/` |
 | 5 | `microchip-icicle-kit` (PolarFire RV64GC, 4 harts) | Moderate: core CLINT/PLIC/UART/MMU present, many SoC peripherals absent | Medium: PolarFire SoC FreeRTOS demo exists | **Done**: `riscv64imac` 22-check probe 22/22 (boot hart 0 E51, hart 1 parked, `-bios none -kernel`, 1 MHz CLINT, MMUART0 `0x20000000` 16550 stride 4, PLIC source 90 via `std.port` 192-source RV64 IRQ slots, ISR wakeups) via `.MicrochipIcicle`; see `apps/QemuMicrochipIcicleProbe/` |
-| 6 | `spike` | First-class ISA/HTIF reference platform, minimal devices | Medium in RISC-V toolchains, low for FreeRTOS | **Next** |
-| 7 | `opentitan` (RV32IMC Ibex, Earl Grey) | First-class QEMU OpenTitan model | Low-medium (security MCU demos) | Candidate |
+| 6 | `spike` | First-class ISA/HTIF reference platform, minimal devices | Medium in RISC-V toolchains, low for FreeRTOS | **Done**: `riscv64imac` 21-check probe 21/21 (CLINT 10 MHz, HTIF console/exit via weak `tohost`/`fromhost` symbols and `.tohost` at `0x80080000`; PLIC IRQ check skipped because spike has no PLIC); see `apps/QemuSpikeProbe/` |
+| 7 | `opentitan` (RV32IMC Ibex, Earl Grey) | First-class QEMU OpenTitan model | Low-medium (security MCU demos) | **Next** |
 | 8 | `k230` (Kendryte K230) | Newer machine, partial SoC peripherals | Low for FreeRTOS | Lower priority |
 | 9 | `milkv-duo` (CV1800B C906) | Partial SoC model, limited devices | Low | Lower priority |
 | 10 | `riscv-server-ref` | Complete server-class reference but SBI/OpenSBI-oriented, no M-mode bare-metal path | Low for FreeRTOS | Low priority |
 | 11 | `tt-atlantis` / `xiangshan-kunminghu` | Experimental/niche SoC models | Very low | Low priority |
 | 12 | `shakti_c` (deprecated in QEMU) | Deprecated | Very low | Not planned |
 
-Current verified QEMU commands and probe expectations are in
-`apps/QemuRiscv64Probe/README.md` and `apps/QemuRiscv64SmpProbe/README.md`.
+Current verified QEMU commands and probe expectations are in each probe's README:
+`apps/QemuRiscv64Probe/`, `apps/QemuRiscv64SmpProbe/`, `apps/QemuRiscv32Probe/`,
+`apps/QemuSifiveUProbe/`, `apps/QemuSifiveUSmpProbe/`, `apps/QemuSifiveEProbe/`,
+`apps/QemuMicrochipIcicleProbe/`, and `apps/QemuSpikeProbe/`.
