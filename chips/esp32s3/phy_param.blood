@@ -136,3 +136,44 @@ test "S3 phy_param defaults match libphy .data.phy_param" {
     assert s3_phy_param_get16(p, 0x0E2u64) == 0x1234u16
     assert p.bytes[0x0E2u64] == 0x34u8 && p.bytes[0x0E3u64] == 0x12u8
 }
+
+/// `get_chip_version` from libphy phy_init.o: reads EFUSE chip-version/package
+/// bits 23..21 of 0x60007050 and stores them in phy_param[0x20D].
+pub fn s3_phy_get_chip_version(mut p: PhyParam) -> u8 needs { soc.Mmio } {
+    let raw: u32 = soc.reg_read32(0x6000_7050u64)
+    let ver: u8 = ((raw >> 21u32) & 7u32).to_u8()
+    s3_phy_param_set8(mut p, 0x20Du64, ver)
+    ver
+}
+
+priv service ChipVersionMock {
+    fn set(v: u32)
+}
+
+priv layer ChipVersionMockMmio: soc.Mmio, ChipVersionMock {
+    let state: std.sync.Shared<std.sync.Mutex<u32>> = std.sync.Shared.new_mutex<u32>(0u32)
+    fn read32(addr: u64) -> u32 {
+        assert addr == 0x6000_7050u64
+        std.sync.Shared.with_mutex<u32, u32>(state, |mut v: u32| -> u32 { v })
+    }
+    fn write32(_addr: u64, _value: u32) { assert false }
+    fn fence() {}
+    fn set(v: u32) {
+        std.sync.Shared.with_mutex<u32, ()>(state, |mut s: u32| { s = v })
+    }
+}
+
+test "S3 PHY get_chip_version extracts efuse bits into phy_param[0x20D]" {
+    provide { ChipVersionMockMmio } {
+        ChipVersionMock.set(0x00A0_0000u32)
+        let p = s3_phy_param_default()
+        assert s3_phy_get_chip_version(mut p) == 5u8
+        assert s3_phy_param_get8(p, 0x20Du64) == 5u8
+        ChipVersionMock.set(0xFFFF_FFFFu32)
+        assert s3_phy_get_chip_version(mut p) == 7u8
+        assert s3_phy_param_get8(p, 0x20Du64) == 7u8
+        ChipVersionMock.set(0u32)
+        assert s3_phy_get_chip_version(mut p) == 0u8
+        assert s3_phy_param_get8(p, 0x20Du64) == 0u8
+    }
+}
