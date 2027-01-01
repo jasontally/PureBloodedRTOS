@@ -1,28 +1,15 @@
-# Architecture review 10: extract device-neutral Ichor/Crimson core
+# Architecture review 10 — S3 demo entry over shared blooddemocore
 
-Fresh Haiku 5.5 reviewers (`opencode-go/claude-haiku-5-5#low`):
-- First pass on workspace/core extraction, S3 package dependency and prefixed
-  call sites: APPROVE WITH NOTES (medium: duplicated shared offsets).
-- Focused re-review on canonical offsets and call sites: APPROVE WITH NOTES
-  (no findings; duplicate constants removed).
+Reviewer: fresh Claude Haiku 5.5 session (`opencode-go/claude-haiku-5-5#low`).
 
-Changes:
-- New `core/` package `blooddemocore` (`caps: []`, no deps) owns the pure
-  Ichor Skimmer visuals/game + Crimson Synth DSP moved from `blood/demo.blood`.
-- Core owns shared visual/audio state offsets (`P_UI_TOUCHSEQ`, `P_VOL_*`,
-  `P_MIC_LEVEL`, `BG_WORDS`); platform/memory removed their copies and all
-  references go through `blooddemocore.*` (single source of truth).
-- Root `workspace.blood` members `["core", "blood"]`, toolchain 0.0.26;
-  S3 app depends on `../core`; root `package.lock` generated (12 verified deps),
-  member lock removed.
-- Fixed 360x360 geometry is unchanged in this step; parameterized geometry and
-  thin C6 row-streaming runner are the next refactor step.
+Files read: blood/package.blood, blood/linker.ld, blood/platform.blood lines 1-105/555-615/630-770/900-918, core/adaptive.blood 1-246.
 
-Evidence:
-- `blood-dev test --frozen` at workspace root: 14/14 passed.
-- `blood-dev check`: ok; `blood-dev lint`: 0 findings.
-- Cross-compile check for ESP32-C6 `riscv32imac`: a test entry calling
-  `blooddemocore.ichor_palette` + `blooddemocore.ichor_frame` built successfully
-  (`text 111420`, `data 8`, `bss 328`).
-- S3 target link check not available with current riscv-port compiler
-  (`unknown target CPU 'esp32s3'`); host tests cover S3 package wiring.
+## Verdict: APPROVE WITH NOTES
+
+- LOW core/adaptive.blood:183 — redundant `blooddemocore.` qualifier inside namespace. Harmless.
+- LOW core/adaptive.blood:130-174 — symbols defined in demo.blood; resolved by `blood check`.
+- Scope notes: reviewer did not read the unchanged middle of platform.blood or adapter/driver consumers; link-time stack ASSERT and framebuffer/DMA addresses verified consistent.
+
+Round 1 medium (shared library under apps/) fixed by moving adaptive code into blooddemocore. Round 1 low (stale 24 KiB linker header) fixed to 20 KiB; unused `ui_frame` removed. No open blocker/high/medium findings.
+
+Hardware after flash: one boot banner, 42-46 FPS continuous frames, audio ok, no panic/WDT/backtrace on S3. Gate: check ok, 480 tests passed, lint 0, esp32s3 blooddemo build ok.

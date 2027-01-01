@@ -21,11 +21,7 @@ pub service Bsp {
     fn mic_level() -> i32;
 }
 
-// UI-owned state offsets in the shared visual state (must match demo.blood / main.c).
-const P_UI_LASTX: u64 = 662
-const P_UI_LASTY: u64 = 663
-const P_UI_LASTDOWN: u64 = 664
-pub const P_UI_DRAGGED: u64 = 674
+// UI state fields live in blooddemocore (shared with the C6 entry).
 // Volume/BOOT-button state (free gap after the touch/ripple UI fields).
 const P_BTN_STABLE: u64 = 679
 const P_BTN_TICKS: u64 = 680
@@ -35,85 +31,15 @@ const P_BTN_RAWCNT: u64 = 683
 const P_BTN_RAW: u64 = 684
 const P_IDLE_TICKS: u64 = 685      // frames since last touch/BOOT activity
 const P_DIM_ACTIVE: u64 = 686      // 1 = ambient dim backlight
-const P_UI_ANCHORX: u64 = 666
-const P_UI_ANCHORY: u64 = 667
-const P_UI_TICKS: u64 = 668
 
-@inline(always)
-@overflow(wrap)
-priv fn clamp_coord(v: i32) -> i32 {
-    if v < 0 { 0 } else if v > 359 { 359 } else { v }
-}
-
-// Pure UI/touch state machine: returns bit flags
+// Pure UI/touch state machine from shared blooddemocore; returns bit flags
 // 1 = touch down, 2 = touch move, 4 = touch up, 8 = long press started the game.
-// Short taps in demo mode spawn a drip (above waterline) or ripple (below);
-// in game mode a tap jumps and the game reverts to demo after ~10 s idle.
 @overflow(wrap)
 @inline(always)
 pub fn ui_step(mut st: [i32], raw_x: i32, raw_y: i32, raw_down: u32) -> u32 {
-    if st.len() < 700 { return 0 }
-    let ev: u32 = 0u32
-    let lastdown = st[P_UI_LASTDOWN]
-    if raw_down != 0u32 {
-        let tx = clamp_coord(raw_x)
-        let ty = clamp_coord(raw_y)
-        if lastdown == 0 {
-            ev |= 1u32
-            st[P_UI_LASTX] = tx
-            st[P_UI_LASTY] = ty
-            st[P_UI_TICKS] = 0
-            st[P_UI_DRAGGED] = 0
-            st[blooddemocore.P_UI_TOUCHSEQ] = st[blooddemocore.P_UI_TOUCHSEQ] + 1
-            st[P_UI_ANCHORX] = tx
-            st[P_UI_ANCHORY] = ty
-        } else {
-            let dx = tx - st[P_UI_ANCHORX]
-            let dy = ty - st[P_UI_ANCHORY]
-            if dx * dx + dy * dy > 900 {
-                st[blooddemocore.P_UI_TOUCHSEQ] = st[blooddemocore.P_UI_TOUCHSEQ] + 1
-                st[P_UI_ANCHORX] = tx
-                st[P_UI_ANCHORY] = ty
-                st[P_UI_DRAGGED] = 1
-                st[P_UI_TICKS] = 0
-            }
-            if tx != st[P_UI_LASTX] || ty != st[P_UI_LASTY] {
-                ev |= 2u32
-                st[P_UI_LASTX] = tx
-                st[P_UI_LASTY] = ty
-            }
-        }
-        st[P_UI_TICKS] = st[P_UI_TICKS] + 1
-        st[blooddemocore.P_TX] = tx
-        st[blooddemocore.P_TY] = ty
-        st[blooddemocore.P_DOWN] = 1
-    } else {
-        if lastdown != 0 {
-            ev |= 4u32
-            let adx = st[P_UI_ANCHORX] - st[blooddemocore.P_TX]
-            let ady = st[P_UI_ANCHORY] - st[blooddemocore.P_TY]
-            if st[P_UI_TICKS] >= 48 && st[P_UI_DRAGGED] == 0 && adx * adx + ady * ady < 144 {
-                // Long press starts the game from the ambient demo; the game
-                // returns to the demo automatically after a long idle period.
-                if (st[blooddemocore.P_MODE] & 1) == 0 {
-                    st[blooddemocore.P_MODE] = 1
-                    ev |= 8u32
-                }
-            }
-            st[P_UI_LASTX] = -1
-            st[P_UI_LASTY] = -1
-        }
-        st[blooddemocore.P_DOWN] = 0
-        st[blooddemocore.P_TX] = 180
-        st[blooddemocore.P_TY] = 180
-    }
-    st[P_UI_LASTDOWN] = raw_down.to_i32()
-    ev
+    blooddemocore.touch_step(mut st, raw_x, raw_y, raw_down, blooddemocore.fit_for(360u32, 360u32))
 }
 
-pub fn ui_frame(mut st: [i32], raw_x: i32, raw_y: i32, raw_down: u32) -> u32 {
-    ui_step(mut st, raw_x, raw_y, raw_down)
-}
 
 // ---------------------------------------------------------------------------
 // TCA9554PWR I/O expander (address 0x20, one byte per register).
@@ -581,9 +507,7 @@ pub fn s3_capabilities() -> blooddemocore.Capabilities {
 @overflow(wrap)
 pub fn app_init(mut vis: [i32], tz: [u8], epoch_utc: u32) -> i32 needs { Bsp } {
     if vis.len() < APP_WORDS { return 1 }
-    blooddemocore.palette_impl(mut vis)
-    let _ = blooddemocore.apply_capabilities(mut vis, s3_capabilities())
-    vis[blooddemocore.P_VOL_LEVEL] = 0
+    let _ = blooddemocore.apply_device(mut vis, s3_capabilities())
     // Start muted and let the user or test harness raise volume; audio_codec_init
     // leaves register 0x32 at 45%, so explicitly write the zero level here.
     let _ = codec_write(0x32u8, volume_to_reg(vis[blooddemocore.P_VOL_LEVEL]))
@@ -755,7 +679,7 @@ pub fn app_info(vis: [i32], idx: u32) -> i32 {
     if idx == 13u32 { return vis[P_APP_HASH] }
     if idx == 14u32 { return vis[blooddemocore.P_TX] }
     if idx == 15u32 { return vis[blooddemocore.P_TY] }
-    if idx == 16u32 { return vis[P_UI_TICKS] }
+    if idx == 16u32 { return vis[blooddemocore.P_UI_TICKS] }
     if idx == 17u32 { return vis[blooddemocore.P_DOWN] }
     if idx == 18u32 { return vis[blooddemocore.P_VOL_LEVEL] }
     if idx == 19u32 { return vis[blooddemocore.P_VOL_OVERLAY] }

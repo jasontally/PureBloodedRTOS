@@ -4,7 +4,7 @@
    0x3FC88000..0x3FC8C000 (reserved by .dram.iam_alias).
    DRAM: internal framebuffer 0x3FC8C000..0x3FCCB480 (.fb_sram, 259200 bytes),
    DMA window 0x3FCCB480..0x3FCCD480 (8192 bytes, holds the 6 KiB I2S ring and
-   display descriptors), rodata/data/bss from 0x3FCCD480, 24 KiB main stack
+   display descriptors), rodata/data/bss from 0x3FCCD480, 20 KiB main stack
    reserve at the top (task stacks come from the static heap), flash .irom.text
    at 0x42000020. */
 OUTPUT_ARCH(xtensa)
@@ -29,7 +29,7 @@ SECTIONS {
   __data_load = LOADADDR(.data);
   .bss (NOLOAD) : ALIGN(8) { __bss_start = .; *(.sbss .sbss.*) *(.bss .bss.*) *(COMMON) . = ALIGN(16); __bss_end = .; } > DRAM
   . = ALIGN(16);
-  PROVIDE(__stack_size = 24K); __stack_top = ORIGIN(DRAM) + LENGTH(DRAM);
+  PROVIDE(__stack_size = 20K); __stack_top = ORIGIN(DRAM) + LENGTH(DRAM);
   __blood_heap_start = .; __blood_heap_end = __stack_top - __stack_size;
   ASSERT(_iram_end <= ORIGIN(IRAM) + LENGTH(IRAM), "IRAM overflow")
   ASSERT(__bss_end <= __stack_top - __stack_size, "stack overlaps .bss")

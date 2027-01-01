@@ -4,7 +4,7 @@ Source of truth: the `package.blood` manifests in this workspace. The layered di
 
 ![PureBloodedRTOS package dependencies](../assets/stack.svg)
 
-19 packages, 56 direct dependencies: 55 build dependencies and 1 test-only dependency.
+24 packages, 53 build dependencies.
 
 ## Workspace layout
 
@@ -13,7 +13,7 @@ rtos/                         package purebloodedrtos
 platform/{soc,runtime,drivers,boot,net}/
 chips/{esp32s3,esp32c6}/
 bsp/{bsp,components/*,boards/*}/
-apps/{blood-esp32-demo,PureBloodedDeviceVerify,PureBloodedAdaptiveDemo}/
+apps/{blood-esp32-demo,PureBloodedAdaptiveDemo,PureBloodedDeviceVerify,PureBloodedDeviceVerifyS3,QemuRiscv64Probe}/
 ```
 
 ## Dependency map
@@ -23,7 +23,7 @@ ROOT PACKAGES (no dependencies)
   purebloodedrtos   kernel + host simulator + ESP32-S3 and ESP32-C6 ports
   soc               SoC memory map, clocks, cache/PSRAM, interrupt controller, raw peripherals
   net               pure network protocol codecs (Ethernet/ARP/IPv4/IPv6/ICMP/6LoWPAN); no package deps
-  blooddemocore     pure demo simulation/render core shared by apps
+  blooddemocore     pure demo simulation/render core shared by apps; adaptive fit, scaling, touch/UI, silent defaults
   flac              external Blood package, pinned in package.lock
 
 PLATFORM
@@ -50,24 +50,31 @@ BOARDS
                     -> bsp, tca9554, es8311, esp32c6, drivers, runtime, soc
 
 APPS
-  demo (planned unified app: blood-esp32-demo + PureBloodedAdaptiveDemo)
-                    -> blooddemocore, waveshare_esp32s3_touch_lcd_1_85c,
-                       waveshare_esp32c6_touch_amoled_1_8, bsp, drivers, runtime,
-                       soc, boot, esp32s3, esp32c6, purebloodedrtos
+  blooddemo (S3 entry)
+                    -> blooddemocore,
+                       waveshare_esp32s3_touch_lcd_1_85c, bsp, drivers, runtime,
+                       soc, boot, esp32s3, purebloodedrtos
+  purebloodedadaptivedemo (C6 entry)
+                    -> blooddemocore, purebloodedrtos, bsp,
+                       waveshare_esp32c6_touch_amoled_1_8, esp32c6, drivers,
+                       runtime, soc
   purebloodeddeviceverify
                     -> purebloodedrtos, bsp, waveshare_esp32c6_touch_amoled_1_8,
-                       esp32c6, drivers, runtime, soc, net, flac
+                       esp32c6, drivers, runtime, soc, net, flac, audio
+  purebloodeddeviceverifys3
+                    -> purebloodedrtos, purebloodeddeviceverify, bsp,
+                       waveshare_esp32s3_touch_lcd_1_85c, esp32s3, drivers,
+                       runtime, soc, audio
 ```
 
-The two demo packages (`apps/blood-esp32-demo` and `apps/PureBloodedAdaptiveDemo`) are still separate in the workspace. The graph shows the planned unified demo app that combines both sets of dependencies and capabilities. `PureBloodedDeviceVerify` stays a separate application.
+`blood-esp32-demo` (S3) and `PureBloodedAdaptiveDemo` (C6) are separate board/wiring entries over one adaptive source (`blooddemocore`, including its shared fit/touch/UI additions). DeviceVerify keeps separate C6 and S3 board images.
 
 ## Current app package manifests
 
-Until the demo apps converge, their direct dependencies are:
-
 - `blooddemo` (`apps/blood-esp32-demo/blood`) -> `blooddemocore`, `waveshare_esp32s3_touch_lcd_1_85c`, `bsp`, `drivers`, `runtime`, `soc`, `boot`, `esp32s3`, `purebloodedrtos`.
 - `purebloodedadaptivedemo` (`apps/PureBloodedAdaptiveDemo`) -> `purebloodedrtos`, `blooddemocore`, `bsp`, `waveshare_esp32c6_touch_amoled_1_8`, `esp32c6`, `drivers`, `runtime`, `soc`.
-- `purebloodeddeviceverify` (`apps/PureBloodedDeviceVerify`) -> `purebloodedrtos`, `bsp`, `waveshare_esp32c6_touch_amoled_1_8`, `esp32c6`, `drivers`, `runtime`, `soc`, `net`, `flac`.
+- `purebloodeddeviceverify` (`apps/PureBloodedDeviceVerify`) -> `purebloodedrtos`, `bsp`, `waveshare_esp32c6_touch_amoled_1_8`, `esp32c6`, `drivers`, `runtime`, `soc`, `net`, `audio`, `flac`.
+- `purebloodeddeviceverifys3` (`apps/PureBloodedDeviceVerifyS3`) -> `purebloodedrtos`, `purebloodeddeviceverify`, `bsp`, `waveshare_esp32s3_touch_lcd_1_85c`, `esp32s3`, `drivers`, `runtime`, `soc`, `audio`.
 
 ## Dependency rules
 

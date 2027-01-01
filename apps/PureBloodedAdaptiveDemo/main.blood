@@ -1,11 +1,10 @@
-/// Lower-layer runner for the shared Ichor Skimmer / Crimson Synth core
-/// (`blooddemocore`). The core renders its 360x360 logical canvas; this runner
-/// scales it to the largest centered square that fits any panel using Q16
-/// fixed-point nearest-neighbor sampling, and maps touch back into core space.
+/// ESP32-C6 board/wiring entry for the shared adaptive Ichor Skimmer /
+/// Crimson Synth demo (shared `blooddemocore`). The shared
+/// package owns the centered fixed-point 360x360 fit, row scaling, touch
+/// mapping, UI state machine, and silent (volume 0) defaults; this entry wires
+/// the C6 board services, display DMA window, and frame loop.
 namespace purebloodedadaptivedemo
 
-const CORE_W: u32 = 360u32
-const CORE_H: u32 = 360u32
 const CORE_FB_WORDS: u64 = 64800u64
 const CORE_ST_WORDS: u64 = 8192u64
 // Display DMA window owner: esp32c6.C6_DISPLAY_DMA_BASE in gdma.blood
@@ -15,160 +14,12 @@ const DMA_DESC_ADDR: u64 = esp32c6.C6_DISPLAY_DMA_BASE
 const DMA_ROW_ADDR: u64 = esp32c6.C6_DISPLAY_DMA_BASE + 0x100u64
 const DMA_BATCH_ROWS: u32 = 16u32
 
-const P_UI_LASTDOWN: u64 = 664u64
-const P_UI_ANCHORX: u64 = 666u64
-const P_UI_ANCHORY: u64 = 667u64
-const P_UI_TICKS: u64 = 668u64
-const P_UI_DRAGGED: u64 = 674u64
-const UI_DRAG_SQ: i32 = 900i32
-const UI_LONG_PRESS_TICKS: i32 = 48i32
-const MODE_GAME_BIT: i32 = 1i32
-
 priv fn put(s: str) needs { soc.Mmio } {
     esp32c6.usb_serial_jtag_write_bytes(s)
 }
 
 priv fn put_u64(v: u64) needs { soc.Mmio } {
     esp32c6.usb_serial_jtag_write_u64(v)
-}
-
-priv fn clamp_core_x(v: i32) -> i32 {
-    if v < 0 { 0 } else if v >= CORE_W.to_i32() { CORE_W.to_i32() - 1 } else { v }
-}
-
-priv fn clamp_core_y(v: i32) -> i32 {
-    if v < 0 { 0 } else if v >= CORE_H.to_i32() { CORE_H.to_i32() - 1 } else { v }
-}
-
-/// Fixed-point fit of the 360x360 core canvas into a centered square on a
-/// panel of panel_w x panel_h. step_q16 converts destination pixels to Q16
-/// source coordinates.
-@derive(Copy, Eq, Show)
-pub struct Fit {
-    pub panel_w: u32
-    pub panel_h: u32
-    pub dst_x: u32
-    pub dst_y: u32
-    pub dst_w: u32
-    pub dst_h: u32
-    pub step_q16: u64
-}
-
-pub fn fit_for(w: u32, h: u32) -> Fit {
-    let short: u32 = if w < h { w } else { h }
-    let dst: u32 = if short == 0u32 { 1u32 } else { short }
-    Fit {
-        panel_w: w, panel_h: h,
-        dst_x: (w - dst) / 2u32, dst_y: (h - dst) / 2u32,
-        dst_w: dst, dst_h: dst,
-        step_q16: (CORE_W.to_u64() << 16u64) / dst.to_u64(),
-    }
-}
-
-priv fn core_pixel(fb: [u32], row_base: u64, sx: u32) -> u32 {
-    let c: u32 = fb[row_base + (sx / 2u32).to_u64()]
-    if (sx & 1u32) == 0u32 { c & 0xFFFFu32 } else { (c >> 16u32) & 0xFFFFu32 }
-}
-
-/// Precomputes each panel column's source core x once per fit (0xFFFF for
-/// black border columns), hoisting the Q16 mapping out of the per-row loop.
-pub fn build_source_columns(fit: Fit, mut cols: [u16]) {
-    let n: u32 = if cols.len().to_u32() < fit.panel_w { cols.len().to_u32() } else { fit.panel_w }
-    for dx in 0..n {
-        let x: u32 = dx
-        if x < fit.dst_x || x >= fit.dst_x + fit.dst_w {
-            cols[x.to_u64()] = 0xFFFFu16
-        } else {
-            let rel: u64 = (x - fit.dst_x).to_u64()
-            let sx0: u32 = ((rel * fit.step_q16) >> 16u64).to_u32()
-            let sx: u32 = if sx0 >= CORE_W { CORE_W - 1u32 } else { sx0 }
-            cols[x.to_u64()] = sx.to_u16()
-        }
-    }
-}
-
-/// Builds one panel row as little-endian u32 words (two RGB565 pixels each):
-/// nearest-neighbor fixed-point scaling of the 360x360 core framebuffer into
-/// the centered square using precomputed source columns, with black borders.
-/// The words are written to the internal display DMA window via MMIO by the
-/// caller.
-pub fn fill_display_words(fb: [u32], y: u32, fit: Fit, cols: [u16], mut out: [u32]) {
-    for i in 0..out.len() { out[i] = 0u32 }
-    if y < fit.dst_y || y >= fit.dst_y + fit.dst_h { return }
-    if cols.len() < fit.panel_w.to_u64() { return }
-    let dy: u64 = (y - fit.dst_y).to_u64()
-    let cy0: u32 = ((dy * fit.step_q16) >> 16u64).to_u32()
-    let cy: u32 = if cy0 >= CORE_H { CORE_H - 1u32 } else { cy0 }
-    let row_base: u64 = cy.to_u64() * 180u64
-    let out_words: u32 = fit.panel_w / 2u32
-    let limit: u32 = if out.len().to_u32() < out_words { out.len().to_u32() } else { out_words }
-    for wx in 0..limit {
-        let s0: u16 = cols[(wx * 2u32).to_u64()]
-        let s1: u16 = cols[(wx * 2u32 + 1u32).to_u64()]
-        let p0: u32 = if s0 == 0xFFFFu16 { 0u32 } else { core_pixel(fb, row_base, s0.to_u32()) }
-        let p1: u32 = if s1 == 0xFFFFu16 { 0u32 } else { core_pixel(fb, row_base, s1.to_u32()) }
-        out[wx.to_u64()] = p0 | (p1 << 16u32)
-    }
-}
-
-/// Maps a panel touch coordinate back into core space through the same fit.
-pub fn fit_touch_x(raw_x: i32, fit: Fit) -> i32 {
-    let rel: i32 = raw_x - fit.dst_x.to_i32()
-    if rel <= 0i32 { return 0i32 }
-    if rel >= fit.dst_w.to_i32() { return CORE_W.to_i32() - 1i32 }
-    clamp_core_x((rel * CORE_W.to_i32()) / fit.dst_w.to_i32())
-}
-
-pub fn fit_touch_y(raw_y: i32, fit: Fit) -> i32 {
-    let rel: i32 = raw_y - fit.dst_y.to_i32()
-    if rel <= 0i32 { return 0i32 }
-    if rel >= fit.dst_h.to_i32() { return CORE_H.to_i32() - 1i32 }
-    clamp_core_y((rel * CORE_H.to_i32()) / fit.dst_h.to_i32())
-}
-
-/// One touch/UI step against the core visual state: press/move sets core
-/// coordinates, release recenters, drag invalidates the long-press, and a
-/// stationary long press starts the game from ambient mode.
-pub fn touch_step(mut st: [i32], raw_x: i32, raw_y: i32, raw_down: u32, fit: Fit) {
-    if st.len() < 700 { return }
-    let last = st[P_UI_LASTDOWN]
-    if raw_down != 0u32 {
-        let tx = fit_touch_x(raw_x, fit)
-        let ty = fit_touch_y(raw_y, fit)
-        if last == 0 {
-            st[blooddemocore.P_UI_TOUCHSEQ] = st[blooddemocore.P_UI_TOUCHSEQ] + 1
-            st[P_UI_ANCHORX] = tx
-            st[P_UI_ANCHORY] = ty
-            st[P_UI_TICKS] = 0
-            st[P_UI_DRAGGED] = 0
-        } else {
-            let dx = tx - st[P_UI_ANCHORX]
-            let dy = ty - st[P_UI_ANCHORY]
-            if dx * dx + dy * dy > UI_DRAG_SQ {
-                st[blooddemocore.P_UI_TOUCHSEQ] = st[blooddemocore.P_UI_TOUCHSEQ] + 1
-                st[P_UI_ANCHORX] = tx
-                st[P_UI_ANCHORY] = ty
-                st[P_UI_DRAGGED] = 1
-                st[P_UI_TICKS] = 0
-            }
-        }
-        st[P_UI_TICKS] = st[P_UI_TICKS] + 1
-        st[blooddemocore.P_TX] = tx
-        st[blooddemocore.P_TY] = ty
-        st[blooddemocore.P_DOWN] = 1
-    } else {
-        if last != 0 {
-            if st[P_UI_TICKS] >= UI_LONG_PRESS_TICKS && st[P_UI_DRAGGED] == 0 {
-                if (st[blooddemocore.P_MODE] & MODE_GAME_BIT) == 0 {
-                    st[blooddemocore.P_MODE] = 1
-                }
-            }
-        }
-        st[blooddemocore.P_DOWN] = 0
-        st[blooddemocore.P_TX] = (CORE_W / 2u32).to_i32()
-        st[blooddemocore.P_TY] = (CORE_H / 2u32).to_i32()
-    }
-    st[P_UI_LASTDOWN] = raw_down.to_i32()
 }
 
 pub fn main() -> u8 {
@@ -200,7 +51,7 @@ priv fn demo_task(_arg: u32) {
             put("unexpected panel "); put_u64(w.to_u64()); put("x"); put_u64(h.to_u64()); put("\r\n")
             return
         }
-        let fit = fit_for(w, h)
+        let fit = blooddemocore.fit_for(w, h)
         put("fit="); put_u64(fit.dst_w.to_u64()); put(" off="); put_u64(fit.dst_x.to_u64())
         put(","); put_u64(fit.dst_y.to_u64()); put("\r\n")
         let fb = std.Vec.filled<u32>(CORE_FB_WORDS, 0u32)
@@ -212,17 +63,14 @@ priv fn demo_task(_arg: u32) {
             width: w, height: h, cpu_mhz: 160u32, dual_core: false,
             has_psram: false, has_fpu: false, has_simd: false,
         }
-        let d = blooddemocore.apply_capabilities(mut st, caps)
-        put("detail="); put_u64(d.raw().to_u64()); put("\r\n")
-        blooddemocore.palette_impl(mut st)
-        // Silent by default until the user or test harness raises volume.
-        st[blooddemocore.P_VOL_LEVEL] = 0
+        let d = blooddemocore.apply_device(mut st, caps)
+        put("detail="); put_u64(d.to_u64()); put("\r\n")
         st[blooddemocore.P_MV] = 4100
         st[blooddemocore.P_RTC] = 12 * 3600 + 34 * 60
         let tracker = bsp.TouchTracker.new(w.to_i32() - 1i32, h.to_i32() - 1i32)
         let row_words: [u32; 224] = [0u32; 224]
         let src_cols: [u16; 448] = [0u16; 448]
-        build_source_columns(fit, mut src_cols[0..w.to_u64()])
+        blooddemocore.build_source_columns(fit, mut src_cols[0..w.to_u64()])
         let out_words: u64 = (w / 2u32).to_u64()
         let row_bytes: u64 = w.to_u64() * 2u64
         let frame: u32 = 0u32
@@ -247,7 +95,7 @@ priv fn demo_task(_arg: u32) {
                 }
                 Option.None => ()
             }
-            touch_step(mut st, raw_x, raw_y, raw_down, fit)
+            let _ = blooddemocore.touch_step(mut st, raw_x, raw_y, raw_down, fit)
             let t0 = runtime.now_ns()
             st[blooddemocore.P_FPS] = 0
             // Split render: part 0 updates state and paints the upper canvas;
@@ -259,7 +107,7 @@ priv fn demo_task(_arg: u32) {
                 let n = if y + DMA_BATCH_ROWS <= h { DMA_BATCH_ROWS } else { h - y }
                 let r: u32 = 0u32
                 while r < n {
-                    fill_display_words(fb, y + r, fit, src_cols[0..w.to_u64()], mut row_words[0..out_words])
+                    blooddemocore.fill_display_words(fb, y + r, fit, src_cols[0..w.to_u64()], mut row_words[0..out_words])
                     let word_base = DMA_ROW_ADDR + r.to_u64() * row_bytes
                     for wx in 0..out_words {
                         soc.reg_write32(word_base + wx * 4u64, row_words[wx])
@@ -283,50 +131,4 @@ priv fn demo_task(_arg: u32) {
             purebloodedrtos.delay(1u32)
         }
     }
-}
-
-test "fit_for scales core with fixed point and black borders" {
-    let f = fit_for(368u32, 448u32)
-    assert f.dst_w == 368u32 && f.dst_h == 368u32
-    assert f.dst_x == 0u32 && f.dst_y == 40u32
-    let s = fit_for(360u32, 360u32)
-    assert s.dst_x == 0u32 && s.dst_y == 0u32 && s.step_q16 == 65536u64
-    let fb = std.Vec.filled<u32>(CORE_FB_WORDS, 0u32)
-    fb[0u64] = 0x11223344u32
-    let row = [0xAAu32; 184]
-    let cols_f = [0u16; 368]
-    build_source_columns(f, mut cols_f[0..368u64])
-    let cols_s = [0u16; 360]
-    build_source_columns(s, mut cols_s[0..360u64])
-    assert cols_f[0] == 0u16 && cols_s[0] == 0u16 && cols_s[359] == 359u16
-    fill_display_words(fb, 0u32, f, cols_f[0..368u64], mut row[0..184u64])
-    assert row[0] == 0u32 && row[183] == 0u32
-    fill_display_words(fb, 40u32, f, cols_f[0..368u64], mut row[0..184u64])
-    assert row[0] == 0x33443344u32
-    fill_display_words(fb, 0u32, s, cols_s[0..360u64], mut row[0..184u64])
-    assert row[0] == 0x11223344u32
-}
-
-test "touch_step maps scaled panel coordinates into the core canvas" {
-    let f = fit_for(368u32, 448u32)
-    let st = std.Vec.filled<i32>(700u64, 0i32)
-    touch_step(mut st, 0i32, 40i32, 1u32, f)
-    assert st[blooddemocore.P_TX] == 0i32
-    assert st[blooddemocore.P_TY] == 0i32
-    assert st[blooddemocore.P_DOWN] == 1i32
-    assert st[blooddemocore.P_UI_TOUCHSEQ] == 1i32
-    touch_step(mut st, 367i32, 407i32, 1u32, f)
-    assert st[blooddemocore.P_TX] == 359i32 && st[blooddemocore.P_TY] == 359i32
-    touch_step(mut st, 0i32, 0i32, 0u32, f)
-    assert st[blooddemocore.P_DOWN] == 0i32
-    assert st[blooddemocore.P_TX] == 180i32
-    assert st[blooddemocore.P_TY] == 180i32
-    let s = fit_for(360u32, 360u32)
-    let i: i32 = 0
-    while i < 48 {
-        touch_step(mut st, 100i32, 100i32, 1u32, s)
-        i += 1
-    }
-    touch_step(mut st, 100i32, 100i32, 0u32, s)
-    assert (st[blooddemocore.P_MODE] & MODE_GAME_BIT) == MODE_GAME_BIT
 }

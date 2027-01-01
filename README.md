@@ -47,10 +47,10 @@ ESP32-S3 Touch-LCD-1.85C V2 — device photo of the Ichor Skimmer demo:
 | `chips/esp32s3/` | `esp32s3` | ESP32-S3 live bindings: MMIO, CPU, time, console, interrupts, flash, boot target, PSRAM, startup |
 | `chips/esp32c6/` | `esp32c6` | ESP32-C6 live bindings: MMIO, console, GPIO/I2C/SPI/I2S/GDMA, SYSTIMER, CO5300 AMOLED, CST820 touch, AXP2101 PMIC, PHY/RF/BLE |
 | `bsp/` | `bsp`, `components/*`, `boards/*` | Generic board services, reusable device components, board packages (round 360×360 ESP32-S3 LCD, tall 368×448 ESP32-C6 AMOLED) |
-| `apps/blood-esp32-demo/` | `blooddemo`, `blooddemocore` | ESP32-S3 demo and game: Crimson Eclipse, Crimson Synth, Ichor Skimmer (to converge with AdaptiveDemo into one demo app) |
+| `apps/blood-esp32-demo/` | `blooddemo`, `blooddemocore` | ESP32-S3 board/wiring entry and shared demo core (fit, scaling, touch/UI, silent volume 0): Crimson Eclipse, Crimson Synth, Ichor Skimmer |
 | `apps/PureBloodedDeviceVerify/` | `purebloodeddeviceverify` | Six-check hardware verification image for the board family |
 | `apps/PureBloodedDeviceVerifyS3/` | `purebloodeddeviceverifys3` | ESP32-S3 DeviceVerify baseline (display/touch/audio/UART; radios pending) |
-| `apps/PureBloodedAdaptiveDemo/` | `purebloodedadaptivedemo` | Device-agnostic demo layout for 360×360 and 368×448 panels (to converge with blood-esp32-demo) |
+| `apps/PureBloodedAdaptiveDemo/` | `purebloodedadaptivedemo` | ESP32-C6 board/wiring entry for the shared adaptive demo over 368×448 |
 
 Component READMEs live beside their packages.
 
@@ -58,11 +58,11 @@ Component READMEs live beside their packages.
 
 ![PureBloodedRTOS package dependencies](assets/stack.svg)
 
-The stack above is ordered from applications to silicon using the workspace `package.blood` dependencies: 19 packages, 55 build dependencies and 1 test-only dependency. The exact direct-edge list is in [docs/stack.md](docs/stack.md).
+The stack above is ordered from applications to silicon using the workspace `package.blood` dependencies: 24 packages and 53 build dependencies. The exact direct-edge list is in [docs/stack.md](docs/stack.md).
 
 ```text
 APPS
-  Demo app (planned unified: blood-esp32-demo + PureBloodedAdaptiveDemo)
+  Demo entries (S3 blooddemo + C6 purebloodedadaptivedemo)
     -> blooddemocore, S3 board, C6 board, bsp, drivers, runtime, soc, boot,
        esp32s3, esp32c6, purebloodedrtos
   PureBloodedDeviceVerify
@@ -98,7 +98,7 @@ BUILD FOUNDATION (separate fork: jasontally/blood)
 - Applications depend on `purebloodedrtos`, a board package, a chip package, and Platform packages. Platform and chip packages do not depend on `rtos`.
 - `bsp` depends only on `drivers`. Components add `runtime` where needed. The C6 board composes `esp32c6`; the S3 board receives `esp32s3` from the app at its root.
 - `net` is a standalone protocol package with no package dependencies and is used by `PureBloodedDeviceVerify`.
-- `blood-esp32-demo` and `PureBloodedAdaptiveDemo` are still separate packages; the graph shows the planned unified demo app that combines them. `PureBloodedDeviceVerify` remains separate.
+- `blood-esp32-demo` (S3) and `PureBloodedAdaptiveDemo` (C6) are thin board/wiring entries over the shared `blooddemocore` package (blooddemocore). `PureBloodedDeviceVerify` and `PureBloodedDeviceVerifyS3` remain separate images.
 
 ## Build and test
 
