@@ -1,20 +1,27 @@
 ESP32-C6 DeviceVerify shared-radio time-slicing and runtime TX-power evidence
 Image: /tmp/deviceverify.bin at 0x100000 on /dev/cu.usbmodem3101
-SHA256: 03d156e931e6a30ac52bd66833fa01b1f712e88923354da78df2cb26e06d11b3
+SHA256: c6ead4c803611ae4c2dbdc102055014143181ac62a2e837446ffb3b70cc4a826
 Compiler: /tmp/blood-dev-v29-final + /tmp/stdstore-v29-final (merged 0.0.29 fork)
 Host gate: check ok, 474 passed, 0 lint findings.
-60 s reboot gate: bytes=1967, boot thread_attach=1, panic=0, WDT=0,
+60 s reboot gate: bytes=1963, boot thread_attach=1, panic=0, WDT=0,
 backtrace=0; phy_init=1 status=1 flags=26269352 cal0=89 cal1=1.
 
 UART command `X` (generic radio.Scheduler time-slicing across Wi-Fi, BLE,
 802.15.4 hardware with 5 ms quantum, 3 protocols wanted):
-ack coex ok=1 slices=24 wifi_ok=2 ble_ok=15 zb_ok=7 sched_sw=5
-  preempt=4 hw_sw=5 hw_stops=4 hw_fail=0 us=44492
+ack coex ok=1 slices=24 wifi_ok=2 wifi_frames=79 ble_ok=15 ble_tx=15
+  zb_ok=7 zb_tx=7 sched_sw=14 preempt=11 hw_sw=14 hw_stops=13
+  hw_fail=0 us=634878
+S3 BLE scanner during the same X run observed 6 C6 ADV_IND packets (RSSI -49).
 
 UART command `Y` (runtime TX power):
 ack txpwr ok=1 wifi_lo_ok=1 wifi_lo_pp6=20 wifi_lo_gain=31
   wifi_hi_ok=1 wifi_hi_pp6=80 wifi_hi_gain=63 ble_lo=1 ble_hi=1
   zb_lo=1 zb_hi=1 us=704
+
+UART command `Q` (over-air BLE TX-power burst, S3 scanner):
+ack blepwr ok=1 low_tx=8 high_tx=8 us=686420
+S3: low power adverts rssi=-75 (2 reports); high power adverts rssi=-49
+(2 reports): 26 dB RSSI delta on air.
 
 Notes: Wi-Fi runtime control uses `c6_phy_set_wifi_tx_power` (PHY+6
 quarter-dBm budget + regenerated gain table, values 5/20 dBm = pp6 20/80 and

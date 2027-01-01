@@ -1339,37 +1339,50 @@ priv fn uart_trailing_space(line: [u8], len: u64, i: u64) -> bool {
     uart_skip_spaces(line, len, i) == len
 }
 
+@derive(Copy)
+priv struct CoexWork {
+    pub ok: bool,
+    pub rx_frames: u32,
+    pub tx_ok: u32,
+}
+
 /// One bounded hardware slice for the C6 coexistence check: Wi-Fi channel-1
-/// receive, one BLE advertising transmit, or one 802.15.4 broadcast transmit.
-priv fn coex_slot_work(slot: u8, phy: esp32c6.PhyParam, coex: esp32c6.C6RadioCoex) -> bool needs { soc.Mmio } {
+/// receive (counting received frames), one BLE advertising transmit, or one
+/// 802.15.4 broadcast transmit.
+priv fn coex_slot_work(slot: u8, phy: esp32c6.PhyParam, coex: esp32c6.C6RadioCoex) -> CoexWork needs { soc.Mmio } {
     if slot == esp32c6.C6_RADIO_SLOT_WIFI {
         let inp = esp32c6.c6_phy_chan_input(phy, 1u32)
-        if !esp32c6.c6_rom_chip_v7_set_chan(inp, ble_delay_us, 100_000u64) { return false }
+        if !esp32c6.c6_rom_chip_v7_set_chan(inp, ble_delay_us, 100_000u64) { return CoexWork { ok: false, rx_frames: 0u32, tx_ok: 0u32 } }
         esp32c6.c6_phy_wifi_enable_set(true)
-        if !esp32c6.c6_wifi_mac_init() { return false }
+        if !esp32c6.c6_wifi_mac_init() { return CoexWork { ok: false, rx_frames: 0u32, tx_ok: 0u32 } }
         esp32c6.c6_wifi_rx_start()
+        ble_delay_us(10_000u32)
         let frame: [u8; 1024] = [0u8; 1024]
+        let frames: u32 = 0u32
         let start = esp32c6.c6_systimer_now_ticks()
-        while (esp32c6.c6_systimer_now_ticks() - start) < 15_000u64 * 16u64 {
-            let _ = esp32c6.c6_wifi_rx_poll(mut frame[0..1024u64])
+        while (esp32c6.c6_systimer_now_ticks() - start) < 300_000u64 * 16u64 {
+            let n = esp32c6.c6_wifi_rx_poll(mut frame[0..1024u64])
+            if n > 0u64 { frames += 1u32 }
         }
         esp32c6.c6_wifi_rx_stop()
-        return true
+        return CoexWork { ok: true, rx_frames: frames, tx_ok: 0u32 }
     }
     if slot == esp32c6.C6_RADIO_SLOT_BLE {
-        if !ble_radio_prepare_power(coex.ble_tx_level.to_u32()) { return false }
+        if !ble_radio_prepare_power(coex.ble_tx_level.to_u32()) { return CoexWork { ok: false, rx_frames: 0u32, tx_ok: 0u32 } }
         let pdu: [u8; 25] = [0u8; 25]
-        if !ble_adv_pdu(mut pdu[0..25u64]) { return false }
-        if !esp32c6.c6_ble_write_buffer(BLE_TX_BUF_ADDR, pdu) { return false }
-        return esp32c6.c6_ble_tx_one(37u32, 200_000u64)
+        if !ble_adv_pdu(mut pdu[0..25u64]) { return CoexWork { ok: false, rx_frames: 0u32, tx_ok: 0u32 } }
+        if !esp32c6.c6_ble_write_buffer(BLE_TX_BUF_ADDR, pdu) { return CoexWork { ok: false, rx_frames: 0u32, tx_ok: 0u32 } }
+        let tx = esp32c6.c6_ble_tx_one(37u32, 200_000u64)
+        return CoexWork { ok: tx, rx_frames: 0u32, tx_ok: if tx { 1u32 } else { 0u32 } }
     }
     if slot == esp32c6.C6_RADIO_SLOT_ZB {
         let ext: [u8; 8] = [0xC6u8, 0u8, 0u8, 0u8, 0u8, 0x06u8, 0u8, 0u8]
-        if !esp32c6.c6_zb_radio_init(0x1234u16, 0xFFFFu16, ext, 15u8, coex.zb_tx_index, false) { return false }
+        if !esp32c6.c6_zb_radio_init(0x1234u16, 0xFFFFu16, ext, 15u8, coex.zb_tx_index, false) { return CoexWork { ok: false, rx_frames: 0u32, tx_ok: 0u32 } }
         let psdu: [u8; 9] = [0x01u8, 0x00u8, 0x01u8, 0x34u8, 0x12u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
-        return esp32c6.c6_zb_tx(psdu[0..9u64], 2_000_000u64)
+        let tx = esp32c6.c6_zb_tx(psdu[0..9u64], 2_000_000u64)
+        return CoexWork { ok: tx, rx_frames: 0u32, tx_ok: if tx { 1u32 } else { 0u32 } }
     }
-    false
+    CoexWork { ok: false, rx_frames: 0u32, tx_ok: 0u32 }
 }
 
 /// Parses `T x y down`, `P x y`, `S`, `H`, `L`, `Z` (Thread self-test), or
@@ -1420,6 +1433,10 @@ pub fn parse_uart_command(line: [u8], len: u64) -> UartCommand {
     if op == 'Y' {
         if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
         return UartCommand { kind: 12u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
+    if op == 'Q' {
+        if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
+        return UartCommand { kind: 13u32, x: 0i32, y: 0i32, down: 0u32 }
     }
     if op != 'T' && op != 'P' { return uart_bad() }
     let i0 = uart_skip_spaces(line, len, 1u64)
@@ -1486,7 +1503,7 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|lp|thread|thread_radio|thread_loop|thread_c6_loop|thread_udp|coex|txpwr|help\r\n")
+        put("ack help cmd=touch|tap|status|lp|thread|thread_radio|thread_loop|thread_c6_loop|thread_udp|coex|txpwr|blepwr|help\r\n")
         return st
     }
     if cmd.kind == 5u32 {
@@ -1566,6 +1583,9 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         let wifi_ok: u32 = 0u32
         let ble_ok: u32 = 0u32
         let zb_ok: u32 = 0u32
+        let wifi_frames: u32 = 0u32
+        let ble_tx: u32 = 0u32
+        let zb_tx: u32 = 0u32
         let slices: u32 = 0u32
         let guard: u32 = 0u32
         while slices < 24u32 && guard < 96u32 {
@@ -1579,11 +1599,18 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
             }
             if slot < 3u8 {
                 slices += 1u32
-                let ok = coex_slot_work(slot, phy, coex)
-                if ok {
-                    if slot == 0u8 { wifi_ok += 1u32 }
-                    else if slot == 1u8 { ble_ok += 1u32 }
-                    else { zb_ok += 1u32 }
+                let w = coex_slot_work(slot, phy, coex)
+                if w.ok {
+                    if slot == 0u8 {
+                        wifi_ok += 1u32
+                        wifi_frames += w.rx_frames
+                    } else if slot == 1u8 {
+                        ble_ok += 1u32
+                        ble_tx += w.tx_ok
+                    } else {
+                        zb_ok += 1u32
+                        zb_tx += w.tx_ok
+                    }
                 }
             }
         }
@@ -1595,12 +1622,15 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         esp32c6.c6_coex_release_all(mut coex)
         let _ = esp32c6.c6_coex_step(mut coex, esp32c6.c6_ble_now_us().to_u64())
         let us: u64 = (runtime.now_ns() - l0) / 1000u64
-        let ok: bool = wifi_ok > 0u32 && ble_ok > 0u32 && zb_ok > 0u32 && hw_fail == 0u64
+        let ok: bool = wifi_frames > 0u32 && ble_tx > 0u32 && zb_tx > 0u32 && hw_fail == 0u64
         put("ack coex ok="); put(if ok { "1" } else { "0" })
         put(" slices="); put_u64(slices.to_u64())
         put(" wifi_ok="); put_u64(wifi_ok.to_u64())
+        put(" wifi_frames="); put_u64(wifi_frames.to_u64())
         put(" ble_ok="); put_u64(ble_ok.to_u64())
+        put(" ble_tx="); put_u64(ble_tx.to_u64())
         put(" zb_ok="); put_u64(zb_ok.to_u64())
+        put(" zb_tx="); put_u64(zb_tx.to_u64())
         put(" sched_sw="); put_u64(sched_sw)
         put(" preempt="); put_u64(pre)
         put(" hw_sw="); put_u64(hw_sw)
@@ -1647,6 +1677,47 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         put(" ble_hi="); put(if ble_hi_ok { "1" } else { "0" })
         put(" zb_lo="); put(if zb_lo_ok { "1" } else { "0" })
         put(" zb_hi="); put(if zb_hi_ok { "1" } else { "0" })
+        put(" us="); put_u64(us); put("\r\n")
+        return st
+    }
+    if cmd.kind == 13u32 {
+        if !phy_calibrated {
+            put("ack blepwr ok=0 phy_fallback=1\r\n")
+            return st
+        }
+        let l0 = runtime.now_ns()
+        let pdu: [u8; 25] = [0u8; 25]
+        if !ble_adv_pdu(mut pdu[0..25u64]) {
+            put("ack blepwr ok=0 pdu=0\r\n")
+            return st
+        }
+        let low_tx: u32 = 0u32
+        if ble_radio_prepare_power(0u32) {
+            if esp32c6.c6_ble_write_buffer(BLE_TX_BUF_ADDR, pdu) {
+                let i: u32 = 0u32
+                while i < 8u32 {
+                    if esp32c6.c6_ble_tx_one(37u32, 200_000u64) { low_tx += 1u32 }
+                    ble_delay_us(5_000u32)
+                    i += 1u32
+                }
+            }
+        }
+        ble_delay_us(600_000u32)
+        let high_tx: u32 = 0u32
+        if ble_radio_prepare_power(0x0Du32) {
+            if esp32c6.c6_ble_write_buffer(BLE_TX_BUF_ADDR, pdu) {
+                let i: u32 = 0u32
+                while i < 8u32 {
+                    if esp32c6.c6_ble_tx_one(37u32, 200_000u64) { high_tx += 1u32 }
+                    ble_delay_us(5_000u32)
+                    i += 1u32
+                }
+            }
+        }
+        let us: u64 = (runtime.now_ns() - l0) / 1000u64
+        put("ack blepwr ok="); put(if low_tx == 8u32 && high_tx == 8u32 { "1" } else { "0" })
+        put(" low_tx="); put_u64(low_tx.to_u64())
+        put(" high_tx="); put_u64(high_tx.to_u64())
         put(" us="); put_u64(us); put("\r\n")
         return st
     }
@@ -1948,6 +2019,8 @@ test "uart command parser handles touch tap status and rejects bad lines" {
     assert parse_uart_command(y[0..2u64], 2u64).kind == 12u32
     let xbad: [u8; 4] = ['X', ' ', '1', ' ']
     assert parse_uart_command(xbad[0..4u64], 4u64).kind == 0u32
+    let q: [u8; 2] = ['Q', ' ']
+    assert parse_uart_command(q[0..2u64], 2u64).kind == 13u32
     let zbad: [u8; 4] = ['Z', ' ', '1', ' ']
     assert parse_uart_command(zbad[0..4u64], 4u64).kind == 0u32
     let rbad: [u8; 3] = ['R', 'x', ' ']
