@@ -285,7 +285,7 @@ pub fn eth_ping(local_ip: u32, local_mac: [u8; 6], peer_ip: u32, peer_mac: [u8; 
                                     && (ip.flags_frag & 0x3FFFu16) == 0u16 && ip.payload_len >= 8u64 {
                                     let off: u64 = eth.payload_offset + ip.header_len
                                     let end: u64 = off + ip.payload_len
-                                    match parse_icmp_echo_reply(buf[off..end]) {
+                                    match if end <= len { parse_icmp_echo_reply(buf[off..end]) } else { Option<IcmpEchoView>.None } {
                                         Option.Some(e) => {
                                             if e.id == id && e.seq == 1u16 && e.payload_len == 8u64
                                                 && buf[off + 8u64] == 'P' && buf[off + 13u64] == 'G' {
@@ -333,7 +333,7 @@ pub fn eth_dns_a(local_ip: u32, local_mac: [u8; 6], dns_ip: u32, dns_mac: [u8; 6
                                 if ip.protocol == IPV4_PROTO_UDP && ip.src == dns_ip && ip.dst == local_ip
                                     && end <= len && (ip.flags_frag & 0x3FFFu16) == 0u16 {
                                     let uoff: u64 = eth.payload_offset + ip.header_len
-                                    match parse_udp(buf[uoff..end], ip.src, ip.dst) {
+                                    match if uoff <= end { parse_udp(buf[uoff..end], ip.src, ip.dst) } else { Option<UdpView>.None } {
                                         Option.Some(u) => {
                                             let dstart: u64 = uoff + UDP_HEADER_LEN
                                             let dend: u64 = dstart + u.payload_len

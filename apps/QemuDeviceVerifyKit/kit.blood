@@ -94,12 +94,14 @@ priv fn parse_port(line: [u8], len: u64) -> Option<u16> {
     let v: u64 = 0u64
     let start: u64 = i
     while i < len && line[i] >= '0' && line[i] <= '9' {
-        if v <= 6553u64 { v = v * 10u64 + (line[i] - '0').to_u64() }
+        let d: u64 = (line[i] - '0').to_u64()
+        if v > 6553u64 || v * 10u64 + d > 65535u64 { return Option<u16>.None }
+        v = v * 10u64 + d
         i += 1u64
     }
     let j: u64 = i
     while j < len && line[j] == ' ' { i += 1u64; j += 1u64 }
-    if i == start || v == 0u64 || v > 65535u64 || j != len { return Option<u16>.None }
+    if i == start || v == 0u64 || j != len { return Option<u16>.None }
     Option<u16>.Some(v.to_u16())
 }
 
@@ -203,7 +205,8 @@ pub fn run(machine: std.port.Machine) -> u8 {
     purebloodedrtos.init(cfg)
     // Publish the machine root before start() runs the task; spawn only records the task.
     let _ = std.port.set_root<MachineRoot>(MachineRoot { machine: machine })
-    // 6144 words (24 KiB on RV32, 48 KiB on RV64) covers nested Ethernet frame buffers.
+    // 6144 stack words (port_stack_word_bytes: 4 bytes on RV32, 8 on RV64) cover
+    // the nested Ethernet frame buffers.
     let task = purebloodedrtos.spawn("verify", 6144u32, 2u32, 0u32, 0i32, verify_task_entry)
     if task == 0u32 { return 1u8 }
     purebloodedrtos.start(1000u32)

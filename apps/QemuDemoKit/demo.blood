@@ -192,16 +192,16 @@ priv fn demo_task(machine: std.port.Machine) {
                 if sim.tap_frames == 0u32 { sim.down = 0u32 }
             }
             let now_ns = runtime.now_ns()
-            let dt_ns = if now_ns > last_ns { now_ns - last_ns } else { 0u64 }
+            let raw_dt = if now_ns > last_ns { now_ns - last_ns } else { 0u64 }
             last_ns = now_ns
+            let dt_ns = if raw_dt > 68_000_000_000u64 { 68_000_000_000u64 } else { raw_dt }
             let dt_q8 = (dt_ns * 256u64) / 16_666_667u64
             st[blooddemocore.P_DT_Q8] = if dt_q8 < 64u64 { 64i32 } else if dt_q8 > 2048u64 { 2048i32 } else { dt_q8.to_i32() }
-            let t0 = runtime.now_ns()
+            // Headless entry matches the C6 entry's FPS state reset; the core renders its own HUD.
             st[blooddemocore.P_FPS] = 0
             let _ = blooddemocore.frame_impl(mut fb, mut st, mut bg, 0u32)
             let hash = blooddemocore.frame_impl(mut fb, mut st, mut bg, 1u32)
             draw_terminal(fb, frame, hash, st[blooddemocore.P_MODE])
-            let _ = t0
             frame += 1u32
             purebloodedrtos.delay(5u32)
         }
