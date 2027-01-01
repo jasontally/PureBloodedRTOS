@@ -15,12 +15,18 @@ pub enum SliceAction {
 }
 
 @derive(Copy, Eq, Show)
+pub enum SlotClass { RealTime, BestEffort }
+
+@derive(Copy, Eq, Show)
 pub struct Scheduler {
     pub wants: u16,
+    pub rt_mask: u8,
     pub active: Option<u8>,
     pub active_since_us: u64,
     pub quantum_us: u64,
     pub last_slot: u8,
+    pub last_rt_slot: u8,
+    pub be_floor_until_us: u64,
     pub switches: u64,
     pub preemptions: u64,
 }
@@ -28,10 +34,13 @@ pub struct Scheduler {
 pub fn scheduler_new(quantum_us: u64) -> Scheduler {
     Scheduler {
         wants: 0u16,
+        rt_mask: 0u8,
         active: .None,
         active_since_us: 0u64,
         quantum_us: quantum_us,
         last_slot: NO_SLOT,
+        last_rt_slot: NO_SLOT,
+        be_floor_until_us: 0u64,
         switches: 0u64,
         preemptions: 0u64,
     }
@@ -60,70 +69,158 @@ pub fn scheduler_release(mut s: Scheduler, slot: u8) {
     scheduler_want(mut s, slot, false)
 }
 
-fn scheduler_next(s: Scheduler, after: u8) -> Option<u8> {
-    if (s.wants & 0x00FFu16) == 0u16 { return .None }
+fn class_bit(slot: u8) -> u8 {
+    if slot >= MAX_SLOTS { return 0u8 }
+    (1u32 << slot.to_u32()).to_u8()
+}
+
+/// Marks a slot real-time (preempts best-effort, preferred on round-robin) or
+/// best-effort (default). Invalid slots are ignored.
+pub fn scheduler_set_class(mut s: Scheduler, slot: u8, class: SlotClass) {
+    if slot >= MAX_SLOTS { return }
+    let bit: u8 = class_bit(slot)
+    if class is .RealTime { s.rt_mask = s.rt_mask | bit } else { s.rt_mask = s.rt_mask & ~bit }
+}
+
+pub fn scheduler_class(s: Scheduler, slot: u8) -> SlotClass {
+    if slot < MAX_SLOTS && (s.rt_mask & class_bit(slot)) != 0u8 { .RealTime } else { .BestEffort }
+}
+
+fn scheduler_next_rt(s: Scheduler, after: u8, exclude: u8) -> Option<u8> {
+    if (s.wants & s.rt_mask.to_u16()) == 0u16 { return .None }
     let start: u32 = if after < MAX_SLOTS { after.to_u32() } else { MAX_SLOTS.to_u32() - 1u32 }
     let i: u32 = 1u32
     while i <= MAX_SLOTS.to_u32() {
         let cand: u8 = ((start + i) % MAX_SLOTS.to_u32()).to_u8()
-        if (s.wants & slot_bit(cand)) != 0u16 { return .Some(cand) }
+        if cand != exclude && (s.rt_mask & class_bit(cand)) != 0u8 &&
+            (s.wants & slot_bit(cand)) != 0u16 { return .Some(cand) }
         i += 1u32
     }
     .None
 }
 
-/// Advances the scheduler at `now_us` and returns the slot that may run. A
-/// wanted active slot keeps the resource until `quantum_us` elapses while
-/// another slot is wanted (preemption); then the next wanted slot wins
-/// round-robin. An unwanted active slot switches immediately to the next
-/// wanted slot, or releases to Idle. `quantum_us == 0` disables preemption.
+fn scheduler_next_be(s: Scheduler, after: u8, exclude: u8) -> Option<u8> {
+    let be_mask: u16 = (s.wants & 0x00FFu16) & ~(s.rt_mask.to_u16())
+    if be_mask == 0u16 { return .None }
+    let start: u32 = if after < MAX_SLOTS { after.to_u32() } else { MAX_SLOTS.to_u32() - 1u32 }
+    let i: u32 = 1u32
+    while i <= MAX_SLOTS.to_u32() {
+        let cand: u8 = ((start + i) % MAX_SLOTS.to_u32()).to_u8()
+        if cand != exclude && (be_mask & slot_bit(cand)) != 0u16 { return .Some(cand) }
+        i += 1u32
+    }
+    .None
+}
+
+fn scheduler_has_be(s: Scheduler) -> bool {
+    ((s.wants & 0x00FFu16) & ~(s.rt_mask.to_u16())) != 0u16
+}
+
+fn scheduler_next_preferred(s: Scheduler, exclude: u8) -> Option<u8> {
+    match scheduler_next_rt(s, s.last_rt_slot, exclude) {
+        .Some(v) => .Some(v),
+        .None => scheduler_next_be(s, s.last_slot, exclude),
+    }
+}
+
+/// Switches active ownership to `next` at `now_us`. Real-time slots update the
+/// real-time round-robin cursor and clear any best-effort floor.
+fn scheduler_switch(mut s: Scheduler, now_us: u64, next: u8) -> SliceAction {
+    let from = s.active
+    s.be_floor_until_us = 0u64
+    if (s.rt_mask & class_bit(next)) != 0u8 {
+        s.last_rt_slot = next
+    }
+    s.active = .Some(next)
+    s.active_since_us = now_us
+    s.last_slot = next
+    s.switches += 1u64
+    .Switch { from: from, to: next }
+}
+
+/// Advances the scheduler at `now_us` and returns the slot that may run.
+///
+/// Real-time slots run first and keep the resource until `quantum_us` elapses
+/// while another slot wants; then the next real-time slot runs round-robin,
+/// unless a best-effort slot wants, in which case one best-effort slot gets a
+/// full quantum floor (bounded real-time latency) before real-time resumes.
+/// A best-effort slot outside its floor is preempted immediately by any
+/// real-time slot. An unwanted active slot switches immediately to the next
+/// wanted slot, or releases to Idle. `quantum_us == 0` disables only the
+/// quantum-expiry path; real-time still preempts unprotected best-effort.
 pub fn scheduler_step(mut s: Scheduler, now_us: u64) -> SliceAction {
     match s.active {
         .Some(slot) => {
             if !scheduler_is_wanted(s, slot) {
-                match scheduler_next(s, slot) {
-                    .Some(next) => {
-                        s.active = .Some(next)
-                        s.active_since_us = now_us
-                        s.last_slot = next
-                        s.switches += 1u64
-                        .Switch { from: .Some(slot), to: next }
-                    },
+                match scheduler_next_preferred(s, slot) {
+                    .Some(next) => scheduler_switch(mut s, now_us, next),
                     .None => {
                         s.active = .None
+                        s.be_floor_until_us = 0u64
                         .Idle
                     },
                 }
             } else {
+                let active_rt: bool = (s.rt_mask & class_bit(slot)) != 0u8
+                let wants_mask: u16 = s.wants & 0x00FFu16
+                let other: bool = (wants_mask & ~slot_bit(slot)) != 0u16
+                let rt_other: bool = ((s.rt_mask.to_u16() & wants_mask) & ~slot_bit(slot)) != 0u16
                 let elapsed: u64 = if now_us >= s.active_since_us { now_us - s.active_since_us } else { 0u64 }
                 let expired: bool = s.quantum_us > 0u64 && elapsed >= s.quantum_us
-                let other: bool = ((s.wants & 0x00FFu16) & ~slot_bit(slot)) != 0u16
-                if expired && other {
-                    match scheduler_next(s, slot) {
-                        .Some(next) => {
-                            s.active = .Some(next)
-                            s.active_since_us = now_us
-                            s.last_slot = next
-                            s.switches += 1u64
-                            s.preemptions += 1u64
-                            .Switch { from: .Some(slot), to: next }
-                        },
-                        .None => .Keep { slot: slot },
+                if active_rt {
+                    if expired && other {
+                        if scheduler_has_be(s) {
+                            match scheduler_next_be(s, s.last_slot, slot) {
+                                .Some(next) => {
+                                    let action = scheduler_switch(mut s, now_us, next)
+                                    s.be_floor_until_us = now_us + s.quantum_us
+                                    s.preemptions += 1u64
+                                    action
+                                },
+                                .None => .Keep { slot: slot },
+                            }
+                        } else {
+                            match scheduler_next_rt(s, s.last_rt_slot, slot) {
+                                .Some(next) => {
+                                    let action = scheduler_switch(mut s, now_us, next)
+                                    s.preemptions += 1u64
+                                    action
+                                },
+                                .None => .Keep { slot: slot },
+                            }
+                        }
+                    } else {
+                        .Keep { slot: slot }
                     }
                 } else {
-                    .Keep { slot: slot }
+                    let floor_active: bool = s.be_floor_until_us > now_us
+                    if rt_other && !floor_active {
+                        match scheduler_next_rt(s, s.last_rt_slot, slot) {
+                            .Some(next) => {
+                                let action = scheduler_switch(mut s, now_us, next)
+                                s.preemptions += 1u64
+                                action
+                            },
+                            .None => .Keep { slot: slot },
+                        }
+                    } else if expired && other {
+                        match scheduler_next_preferred(s, slot) {
+                            .Some(next) => {
+                                let action = scheduler_switch(mut s, now_us, next)
+                                s.preemptions += 1u64
+                                action
+                            },
+                            .None => .Keep { slot: slot },
+                        }
+                    } else {
+                        .Keep { slot: slot }
+                    }
                 }
             }
         },
         .None => {
-            match scheduler_next(s, s.last_slot) {
-                .Some(next) => {
-                    s.active = .Some(next)
-                    s.active_since_us = now_us
-                    s.last_slot = next
-                    s.switches += 1u64
-                    .Switch { from: .None, to: next }
-                },
+            match scheduler_next_preferred(s, NO_SLOT) {
+                .Some(next) => scheduler_switch(mut s, now_us, next),
                 .None => .Idle,
             }
         },
@@ -205,4 +302,94 @@ test "radio scheduler ignores invalid slots and zero quantum disables preemption
         .Keep { slot } => assert slot == 1u8,
         _ => assert false,
     }
+}
+
+test "radio scheduler real-time slots preempt best-effort and rank round-robin" {
+    let s = scheduler_new(1000u64)
+    scheduler_set_class(mut s, 0u8, .BestEffort)
+    scheduler_set_class(mut s, 1u8, .RealTime)
+    scheduler_set_class(mut s, 2u8, .BestEffort)
+    assert scheduler_class(s, 1u8) is .RealTime && scheduler_class(s, 2u8) is .BestEffort
+    scheduler_request(mut s, 0u8)
+    scheduler_request(mut s, 1u8)
+    scheduler_request(mut s, 2u8)
+    // Initial grant prefers the real-time slot.
+    match scheduler_step(mut s, 0u64) {
+        .Switch { from, to } => { assert from is .None && to == 1u8 },
+        _ => assert false,
+    }
+    // Active real-time is not preempted by best-effort before quantum.
+    match scheduler_step(mut s, 500u64) {
+        .Keep { slot } => assert slot == 1u8,
+        _ => assert false,
+    }
+    // At quantum expiry with best-effort waiting, the next best-effort slot
+    // gets one floor quantum.
+    match scheduler_step(mut s, 1000u64) {
+        .Switch { from, to } => { assert from == .Some(1u8) && to == 2u8 },
+        _ => assert false,
+    }
+    // Best-effort keeps its floor quantum even while real-time wants.
+    match scheduler_step(mut s, 1001u64) {
+        .Keep { slot } => assert slot == 2u8,
+        _ => assert false,
+    }
+    // Floor expires: real-time preempts best-effort immediately.
+    match scheduler_step(mut s, 2000u64) {
+        .Switch { from, to } => { assert from == .Some(2u8) && to == 1u8 },
+        _ => assert false,
+    }
+    scheduler_release(mut s, 0u8)
+    // No best-effort waiting: round-robin moves to the other best-effort slot.
+    match scheduler_step(mut s, 2000u64) {
+        .Keep { slot } => assert slot == 1u8,
+        _ => assert false,
+    }
+    match scheduler_step(mut s, 3000u64) {
+        .Switch { from, to } => { assert from == .Some(1u8) && to == 2u8 },
+        _ => assert false,
+    }
+    // Invalid slot class is ignored.
+    scheduler_set_class(mut s, 9u8, .RealTime)
+    assert s.rt_mask == 0x02u8
+}
+
+test "radio scheduler shares one floor quantum with best-effort across two real-time slots" {
+    let s = scheduler_new(1000u64)
+    scheduler_set_class(mut s, 0u8, .BestEffort)
+    scheduler_set_class(mut s, 1u8, .RealTime)
+    scheduler_set_class(mut s, 2u8, .RealTime)
+    scheduler_request(mut s, 0u8)
+    scheduler_request(mut s, 1u8)
+    scheduler_request(mut s, 2u8)
+    match scheduler_step(mut s, 0u64) {
+        .Switch { to, .. } => assert to == 1u8,
+        _ => assert false,
+    }
+    // RT1 quantum expires: BE gets a floor turn.
+    match scheduler_step(mut s, 1000u64) {
+        .Switch { to, .. } => assert to == 0u8,
+        _ => assert false,
+    }
+    match scheduler_step(mut s, 1500u64) {
+        .Keep { slot } => assert slot == 0u8,
+        _ => assert false,
+    }
+    // BE floor expires: RT round-robin continues with RT2, not RT1 again.
+    match scheduler_step(mut s, 2000u64) {
+        .Switch { to, .. } => assert to == 2u8,
+        _ => assert false,
+    }
+    // RT2 quantum expires: BE gets its next floor turn.
+    match scheduler_step(mut s, 3000u64) {
+        .Switch { to, .. } => assert to == 0u8,
+        _ => assert false,
+    }
+    // After BE floor, RT round-robin returns to RT1.
+    match scheduler_step(mut s, 4000u64) {
+        .Switch { to, .. } => assert to == 1u8,
+        _ => assert false,
+    }
+    // BE does not starve and RT stays bounded to one quantum.
+    assert s.preemptions == 4u64
 }

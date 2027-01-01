@@ -41,8 +41,14 @@ pub struct C6RadioCoex {
 }
 
 pub fn c6_coex_new(quantum_us: u64) -> C6RadioCoex {
+    let sched = radio.scheduler_new(quantum_us)
+    // BLE and 802.15.4 are real-time by default; Wi-Fi defaults to the
+    // real-time/basic-rate mode and can be switched to best-effort.
+    radio.scheduler_set_class(mut sched, C6_RADIO_SLOT_WIFI, .RealTime)
+    radio.scheduler_set_class(mut sched, C6_RADIO_SLOT_BLE, .RealTime)
+    radio.scheduler_set_class(mut sched, C6_RADIO_SLOT_ZB, .RealTime)
     C6RadioCoex {
-        sched: radio.scheduler_new(quantum_us),
+        sched: sched,
         hw_owner: .None,
         ble_tx_level: 0x0Du8,
         zb_tx_index: 0x0Fu8,
@@ -50,6 +56,20 @@ pub fn c6_coex_new(quantum_us: u64) -> C6RadioCoex {
         hw_failures: 0u64,
         hw_stops: 0u64,
     }
+}
+
+/// Changes a radio's scheduling class. Real-time Wi-Fi means basic-rate-only
+/// service; the current raw Wi-Fi TX path is fixed at legacy 1 Mbps (rate code
+/// 0x02, no rate field set), as real-time Wi-Fi requires. Best-effort Wi-Fi is
+/// lower priority and is the hook for a future high-rate/airtime-efficient TX
+/// path. BLE and 802.15.4 also default to real-time.
+pub fn c6_coex_set_real_time(mut c: C6RadioCoex, owner: RadioOwner, rt: bool) {
+    radio.scheduler_set_class(mut c.sched, c6_radio_slot(owner),
+        if rt { .RealTime } else { .BestEffort })
+}
+
+pub fn c6_coex_is_real_time(c: C6RadioCoex, owner: RadioOwner) -> bool {
+    radio.scheduler_class(c.sched, c6_radio_slot(owner)) is .RealTime
 }
 
 pub fn c6_coex_request(mut c: C6RadioCoex, owner: RadioOwner) {
@@ -191,6 +211,11 @@ test "C6 radio owner slots and coex defaults" {
     let c = c6_coex_new(5000u64)
     assert c.ble_tx_level == 0x0Du8 && c.zb_tx_index == 0x0Fu8
     assert c.hw_owner is .None && c.hw_switches == 0u64 && c.hw_failures == 0u64
+    assert c6_coex_is_real_time(c, .Wifi) && c6_coex_is_real_time(c, .Ble) &&
+        c6_coex_is_real_time(c, .Ieee802154)
+    c6_coex_set_real_time(mut c, .Wifi, false)
+    assert !c6_coex_is_real_time(c, .Wifi) && c6_coex_is_real_time(c, .Ble)
+    c6_coex_set_real_time(mut c, .Wifi, true)
     c6_coex_request(mut c, .Wifi)
     c6_coex_request(mut c, .Ble)
     assert radio.scheduler_is_wanted(c.sched, 0u8) && radio.scheduler_is_wanted(c.sched, 1u8)

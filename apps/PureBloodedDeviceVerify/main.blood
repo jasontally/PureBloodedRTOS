@@ -174,6 +174,8 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
     res.stage = 2u32
     res.channel = scan.bss.channel
     res.bssid = scan.bss.bssid
+    res.basic_rates = scan.bss.basic_rates
+    res.rt_rate_code = wifi_rt_basic_rate_code(scan.bss)
     if !scan.bss.privacy { res.stage = 10u32; return res }
     // Derive PMK (4096 PBKDF2 rounds) and SNonce before bringing RX up so the
     // AP's M1 is consumed immediately after the association response.
@@ -1245,6 +1247,8 @@ priv fn dispatch(s: State, l: VerifyLayout, phy: esp32c6.PhyParam) -> State need
             put(" status="); put_u64(cr.status.to_u64())
             put(" tx="); put(if cr.tx_ok { "1" } else { "0" })
             put(" ch="); put_u64(cr.channel.to_u64())
+            put(" basic_rates="); put_u64(cr.basic_rates.to_u64())
+            put(" rt_rate_500k="); put_u64(wifi_rate_500kbps(cr.rt_rate_code).to_u64())
             put(" bssid=")
             let bi: u64 = 0u64
             while bi < 6u64 {
@@ -1438,6 +1442,14 @@ pub fn parse_uart_command(line: [u8], len: u64) -> UartCommand {
         if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
         return UartCommand { kind: 13u32, x: 0i32, y: 0i32, down: 0u32 }
     }
+    if op == 'N' {
+        if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
+        return UartCommand { kind: 14u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
+    if op == 'B' {
+        if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
+        return UartCommand { kind: 15u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
     if op != 'T' && op != 'P' { return uart_bad() }
     let i0 = uart_skip_spaces(line, len, 1u64)
     let (xv, i1, ok1) = uart_parse_num(line, len, i0)
@@ -1503,7 +1515,7 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|lp|thread|thread_radio|thread_loop|thread_c6_loop|thread_udp|coex|txpwr|blepwr|help\r\n")
+        put("ack help cmd=touch|tap|status|lp|thread|thread_radio|thread_loop|thread_c6_loop|thread_udp|coex|txpwr|blepwr|wifimode|basicscan|help\r\n")
         return st
     }
     if cmd.kind == 5u32 {
@@ -1622,7 +1634,7 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         esp32c6.c6_coex_release_all(mut coex)
         let _ = esp32c6.c6_coex_step(mut coex, esp32c6.c6_ble_now_us().to_u64())
         let us: u64 = (runtime.now_ns() - l0) / 1000u64
-        let ok: bool = wifi_frames > 0u32 && ble_tx > 0u32 && zb_tx > 0u32 && hw_fail == 0u64
+        let ok: bool = wifi_ok > 0u32 && ble_tx > 0u32 && zb_tx > 0u32 && hw_fail == 0u64
         put("ack coex ok="); put(if ok { "1" } else { "0" })
         put(" slices="); put_u64(slices.to_u64())
         put(" wifi_ok="); put_u64(wifi_ok.to_u64())
@@ -1636,6 +1648,9 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         put(" hw_sw="); put_u64(hw_sw)
         put(" hw_stops="); put_u64(hw_st)
         put(" hw_fail="); put_u64(hw_fail)
+        put(" wifi_rt="); put(if esp32c6.c6_coex_is_real_time(coex, .Wifi) { "1" } else { "0" })
+        put(" ble_rt="); put(if esp32c6.c6_coex_is_real_time(coex, .Ble) { "1" } else { "0" })
+        put(" zb_rt="); put(if esp32c6.c6_coex_is_real_time(coex, .Ieee802154) { "1" } else { "0" })
         put(" us="); put_u64(us); put("\r\n")
         return st
     }
@@ -1678,6 +1693,40 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         put(" zb_lo="); put(if zb_lo_ok { "1" } else { "0" })
         put(" zb_hi="); put(if zb_hi_ok { "1" } else { "0" })
         put(" us="); put_u64(us); put("\r\n")
+        return st
+    }
+    if cmd.kind == 15u32 {
+        if !phy_calibrated {
+            put("ack basicscan ok=0 phy_fallback=1\r\n")
+            return st
+        }
+        let l0 = runtime.now_ns()
+        let ws = wifi_scan_c6(phy)
+        let us: u64 = (runtime.now_ns() - l0) / 1000u64
+        let rt = wifi_rt_basic_rate_code(ws.bss)
+        let ok: bool = ws.found
+        put("ack basicscan ok="); put(if ok { "1" } else { "0" })
+        put(" found="); put(if ws.found { "1" } else { "0" })
+        put(" frames="); put_u64(ws.frames.to_u64())
+        put(" ch="); put_u64(ws.bss.channel.to_u64())
+        put(" basic_rates="); put_u64(ws.bss.basic_rates.to_u64())
+        put(" supported_rates="); put_u64(ws.bss.supported_rates.to_u64())
+        put(" rt_rate_500k="); put_u64(wifi_rate_500kbps(rt).to_u64())
+        put(" ssid=")
+        let si: u64 = 0u64
+        while si < ws.bss.ssid_len.to_u64() { put_ascii(ws.bss.ssid[si..si+1u64], 1u64); si += 1u64 }
+        put(" us="); put_u64(us); put("\r\n")
+        return st
+    }
+    if cmd.kind == 14u32 {
+        let rt = !esp32c6.c6_coex_is_real_time(coex, .Wifi)
+        esp32c6.c6_coex_set_real_time(mut coex, .Wifi, rt)
+        put("ack wifimode rt="); put(if rt { "1" } else { "0" })
+        // Current raw Wi-Fi TX path always uses legacy 1 Mbps basic rate
+        // (WIFI_RATE_1MBPS = 0x02); real-time mode is basic-rate-only;
+        // best-effort is the hook for a future high-rate/airtime-efficient TX.
+        put(" rate=basic tx_rate_500k="); put_u64(wifi_rate_500kbps(WIFI_RATE_1MBPS).to_u64())
+        put("\r\n")
         return st
     }
     if cmd.kind == 13u32 {
@@ -2021,6 +2070,10 @@ test "uart command parser handles touch tap status and rejects bad lines" {
     assert parse_uart_command(xbad[0..4u64], 4u64).kind == 0u32
     let q: [u8; 2] = ['Q', ' ']
     assert parse_uart_command(q[0..2u64], 2u64).kind == 13u32
+    let n: [u8; 2] = ['N', ' ']
+    assert parse_uart_command(n[0..2u64], 2u64).kind == 14u32
+    let b: [u8; 2] = ['B', ' ']
+    assert parse_uart_command(b[0..2u64], 2u64).kind == 15u32
     let zbad: [u8; 4] = ['Z', ' ', '1', ' ']
     assert parse_uart_command(zbad[0..4u64], 4u64).kind == 0u32
     let rbad: [u8; 3] = ['R', 'x', ' ']

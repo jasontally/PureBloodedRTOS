@@ -82,6 +82,47 @@ test "Wi-Fi probe request channel 6 frame and FCS match reference bytes" {
     assert named[42u64] == 0x03u8 && named[43u64] == 0x01u8 && named[44u64] == 1u8
 }
 
+/// Legacy 802.11b basic-rate codes (the rate byte's low 7 bits). Bit order in
+/// the masks: 0 = 1 Mbps (0x02), 1 = 2 Mbps (0x04), 2 = 5.5 Mbps (0x0B),
+/// 3 = 11 Mbps (0x16).
+pub const WIFI_RATE_1MBPS: u8 = 0x02u8
+pub const WIFI_RATE_2MBPS: u8 = 0x04u8
+pub const WIFI_RATE_5_5MBPS: u8 = 0x0Bu8
+pub const WIFI_RATE_11MBPS: u8 = 0x16u8
+
+pub fn wifi_rate_mask_bit(code: u8) -> u8 {
+    match code {
+        WIFI_RATE_1MBPS => 0x01u8,
+        WIFI_RATE_2MBPS => 0x02u8,
+        WIFI_RATE_5_5MBPS => 0x04u8,
+        WIFI_RATE_11MBPS => 0x08u8,
+        _ => 0u8,
+    }
+}
+
+/// Legacy rate in units of 0.5 Mbps (rate byte), or 0 for an unsupported code.
+pub fn wifi_rate_500kbps(code: u8) -> u8 {
+    match code {
+        WIFI_RATE_1MBPS => 2u8,
+        WIFI_RATE_2MBPS => 4u8,
+        WIFI_RATE_5_5MBPS => 11u8,
+        WIFI_RATE_11MBPS => 22u8,
+        _ => 0u8,
+    }
+}
+
+/// Fastest common legacy basic rate for real-time Wi-Fi: only rates marked
+/// basic by the AP are eligible because all BSS stations must decode them.
+/// Falls back to 1 Mbps when the BSS advertises no usable basic rate. The
+/// current raw C6 TX path uses 1 Mbps; this value is the negotiation result
+/// and the mode-selection input for a future rate-aware TX path.
+pub fn wifi_rt_basic_rate_code(bss: WifiBss) -> u8 {
+    if (bss.basic_rates & 0x08u8) != 0u8 { return WIFI_RATE_11MBPS }
+    if (bss.basic_rates & 0x04u8) != 0u8 { return WIFI_RATE_5_5MBPS }
+    if (bss.basic_rates & 0x02u8) != 0u8 { return WIFI_RATE_2MBPS }
+    WIFI_RATE_1MBPS
+}
+
 @derive(Eq, Copy, Show)
 pub struct WifiBss {
     pub found: bool,
@@ -90,6 +131,8 @@ pub struct WifiBss {
     pub channel: u32,
     pub privacy: bool,
     pub bssid: [u8; 6],
+    pub supported_rates: u8,
+    pub basic_rates: u8,
 }
 
 pub fn wifi_bss_empty() -> WifiBss {
@@ -100,6 +143,8 @@ pub fn wifi_bss_empty() -> WifiBss {
         channel: 0u32,
         privacy: false,
         bssid: [0u8; 6],
+        supported_rates: 0u8,
+        basic_rates: 0u8,
     }
 }
 
@@ -129,6 +174,17 @@ pub fn wifi_parse_bss(frame: [u8], len: u64) -> WifiBss {
             out.found = sl > 0u64
         } else if typ == 3u8 && elen == 1u64 {
             out.channel = frame[p + 2u64].to_u64().to_u32()
+        } else if typ == 1u8 || typ == 50u8 {
+            let ri: u64 = 0u64
+            while ri < elen {
+                let raw: u8 = frame[p + 2u64 + ri]
+                let bit: u8 = wifi_rate_mask_bit(raw & 0x7Fu8)
+                if bit != 0u8 {
+                    out.supported_rates = out.supported_rates | bit
+                    if (raw & 0x80u8) != 0u8 { out.basic_rates = out.basic_rates | bit }
+                }
+                ri += 1u64
+            }
         }
         p += 2u64 + elen
     }
@@ -149,6 +205,37 @@ test "Wi-Fi beacon parser extracts SSID channel privacy and BSSID" {
     assert b.found && b.ssid_len == 10u32 && b.channel == 6u32 && b.privacy
     assert b.ssid[0u64] == 'B' && b.ssid[9u64] == 'E'
     assert b.bssid[0u64] == 0x66u8 && b.bssid[5u64] == 0xBBu8
+    // Rate IE: 1/2/5.5/11 Mbps all marked basic.
+    let fr: [u8; 64] = [
+        0x80u8, 0x00u8, 0x00u8, 0x00u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+        0x02u8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8, 0x99u8,
+        0xAAu8, 0xBBu8, 0x10u8, 0x00u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0x64u8, 0x00u8, 0x11u8, 0x04u8,
+        0x00u8, 0x0Au8, 'B', 'L', 'O', 'O', 'D', '-', 'C', '6', 'T', 'E',
+        0x03u8, 0x01u8, 0x06u8,
+        0x01u8, 0x04u8, 0x82u8, 0x84u8, 0x8Bu8, 0x96u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let br = wifi_parse_bss(fr[0..57u64], 57u64)
+    assert br.supported_rates == 0x0Fu8 && br.basic_rates == 0x0Fu8
+    assert wifi_rt_basic_rate_code(br) == WIFI_RATE_11MBPS
+    // Only 1 and 2 Mbps basic: real-time picks 2 Mbps, not a non-basic 11.
+    let fr2: [u8; 57] = [
+        0x80u8, 0x00u8, 0x00u8, 0x00u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+        0x02u8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8, 0x99u8,
+        0xAAu8, 0xBBu8, 0x10u8, 0x00u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0x64u8, 0x00u8, 0x11u8, 0x04u8,
+        0x00u8, 0x0Au8, 'B', 'L', 'O', 'O', 'D', '-', 'C', '6', 'T', 'E',
+        0x03u8, 0x01u8, 0x06u8,
+        0x01u8, 0x04u8, 0x82u8, 0x84u8, 0x0Bu8, 0x16u8,
+    ]
+    let br2 = wifi_parse_bss(fr2[0..57u64], 57u64)
+    assert br2.basic_rates == 0x03u8 && br2.supported_rates == 0x0Fu8
+    assert wifi_rt_basic_rate_code(br2) == WIFI_RATE_2MBPS
+    // No rate IE: fallback to 1 Mbps.
+    assert wifi_rt_basic_rate_code(b) == WIFI_RATE_1MBPS
     let empty = wifi_parse_bss(f[0..20u64], 20u64)
     assert !empty.found
     let w3: [u8; 3] = ['a', 'a', 'a']
@@ -320,11 +407,14 @@ pub struct WifiConnectResult {
     pub tx_ok: bool,
     pub wpa2_ok: bool,
     pub status: u16,
+    pub basic_rates: u8,
+    pub rt_rate_code: u8,
 }
 
 pub fn wifi_connect_empty() -> WifiConnectResult {
     WifiConnectResult {
         connected: false, stage: 0u32, bssid: [0u8; 6], channel: 0u32,
         auth_ok: false, assoc_ok: false, tx_ok: false, wpa2_ok: false, status: 0u16,
+        basic_rates: 0u8, rt_rate_code: WIFI_RATE_1MBPS,
     }
 }

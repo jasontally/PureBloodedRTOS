@@ -1,0 +1,47 @@
+ESP32-C6 DeviceVerify real-time Wi-Fi mode and basic-rate evidence
+Image: /tmp/deviceverify.bin at 0x100000 on /dev/cu.usbmodem3101
+SHA256: 893a8064f06585231106caa1a6206545c7f27b64103679373023ec14bf7a8c13
+Compiler: /tmp/blood-dev-v29-final + /tmp/stdstore-v29-final (merged 0.0.29 fork)
+Host gate: check ok, 476 passed, 0 lint findings.
+60 s reboot gate: bytes=1960, boot thread_attach=1, panic=0, WDT=0,
+backtrace=0; phy_init=1 status=1 flags=26269352 cal0=89 cal1=1.
+
+Live AP basic-rate negotiation (UART `B`, real beacon on channel 10):
+ack basicscan ok=1 found=1 frames=1 ch=10 basic_rates=15 supported_rates=15
+  rt_rate_500k=22 ssid=2WIRE657 us=4298066
+Earlier run on channel 1: basic_rates=15 supported_rates=15 rt_rate_500k=22
+ssid=ATT357 us=71973. Meaning: AP advertises all four legacy 802.11b rates
+(1/2/5.5/11 Mbps) as basic (mask 0x0F); real-time selection is 11 Mbps
+(rt_rate_500k=22). `ok` now means the scan found a BSS; a BSS with no rate IE
+still succeeds with the 1 Mbps fallback.
+
+Scheduling class toggle (UART `N`):
+ack wifimode rt=0 rate=basic tx_rate_500k=2
+ack wifimode rt=1 rate=basic tx_rate_500k=2
+Meaning: Wi-Fi can switch between RealTime (basic-rate only, default) and
+BestEffort. The current raw C6 TX path is fixed at 1 Mbps (rate code 0x02),
+so the faster basic rate is negotiated/stored but not yet applied to TX
+descriptors; rate-aware TX is the remaining airtime-efficiency work.
+
+Time-slicing with Wi-Fi real-time (UART `X`, 24 slices, 5 ms quantum):
+ack coex ok=1 slices=24 wifi_ok=2 wifi_frames=0 ble_ok=15 ble_tx=15
+  zb_ok=7 zb_tx=7 sched_sw=5 preempt=4 hw_sw=5 hw_stops=4 hw_fail=0
+  wifi_rt=1 ble_rt=1 zb_rt=1 us=635353
+
+Time-slicing with Wi-Fi best-effort and BLE/ZB real-time:
+ack coex ok=1 slices=24 wifi_ok=2 wifi_frames=0 ble_ok=10 ble_tx=10
+  zb_ok=12 zb_tx=12 sched_sw=10 preempt=8 hw_sw=10 hw_stops=9
+  hw_fail=0 wifi_rt=0 ble_rt=1 zb_rt=1 us=636724
+Best-effort Wi-Fi is not starved: it gets a bounded one-quantum floor turn
+between real-time rounds (10 switches / 8 preemptions, 2 Wi-Fi slices) while
+BLE/ZB remain real-time. Wi-Fi RX frame count is ambient-traffic dependent
+and can be 0 on a quiet channel; `ok` requires RX started + BLE/ZB TX issued
++ zero hardware failures.
+
+Notes: generic radio.Scheduler now has per-slot RealTime/BestEffort classes;
+RT preempts BE immediately except during the BE floor quantum, and RT
+round-robin keeps its own cursor so BE turns do not reset RT order. `B`/`X`
+require boot PHY calibration. Real Thread peer attach/UDP validation remains
+blocked on a second 802.15.4-capable device; an iPhone 16 Pro Max exposes only
+the ThreadNetwork border-router credential API (entitlement required), not a
+raw 802.15.4 peer, so it cannot act as a generic Thread attach peer.
