@@ -151,8 +151,14 @@ priv fn dhcp_init_header(op: u8, xid: u32, mac: [u8; 6], flags: u16, mut out: [u
 
 /// Builds a DHCPDISCOVER requesting subnet/router/DNS parameters.
 pub fn build_dhcp_discover(xid: u32, mac: [u8; 6], mut out: [u8]) -> Option<u64> {
+    build_dhcp_discover_flags(xid, mac, 0x8000u16, mut out)
+}
+
+/// Builds a DHCPDISCOVER with an explicit BOOTP broadcast-flag word (0 asks
+/// the server for a unicast reply to the client hardware address).
+pub fn build_dhcp_discover_flags(xid: u32, mac: [u8; 6], flags: u16, mut out: [u8]) -> Option<u64> {
     if out.len() < 249u64 { return .None }
-    if !dhcp_init_header(1u8, xid, mac, 0x8000u16, mut out) { return .None }
+    if !dhcp_init_header(1u8, xid, mac, flags, mut out) { return .None }
     let i: u64 = 240u64
     out[i] = DHCP_OPT_MSG_TYPE; out[i + 1u64] = 1u8; out[i + 2u64] = DHCP_MSG_DISCOVER; i += 3u64
     out[i] = DHCP_OPT_PARAM_LIST; out[i + 1u64] = 3u8
@@ -164,8 +170,13 @@ pub fn build_dhcp_discover(xid: u32, mac: [u8; 6], mut out: [u8]) -> Option<u64>
 
 /// Builds a DHCPREQUEST for `requested_ip` to `server_ip` with parameter list.
 pub fn build_dhcp_request(xid: u32, mac: [u8; 6], requested_ip: u32, server_ip: u32, mut out: [u8]) -> Option<u64> {
+    build_dhcp_request_flags(xid, mac, requested_ip, server_ip, 0x8000u16, mut out)
+}
+
+/// Builds a DHCPREQUEST with an explicit BOOTP broadcast-flag word.
+pub fn build_dhcp_request_flags(xid: u32, mac: [u8; 6], requested_ip: u32, server_ip: u32, flags: u16, mut out: [u8]) -> Option<u64> {
     if out.len() < 261u64 { return .None }
-    if !dhcp_init_header(1u8, xid, mac, 0x8000u16, mut out) { return .None }
+    if !dhcp_init_header(1u8, xid, mac, flags, mut out) { return .None }
     let i: u64 = 240u64
     out[i] = DHCP_OPT_MSG_TYPE; out[i + 1u64] = 1u8; out[i + 2u64] = DHCP_MSG_REQUEST; i += 3u64
     out[i] = DHCP_OPT_REQUESTED_IP; out[i + 1u64] = 4u8; write_be32(mut out, i + 2u64, requested_ip); i += 6u64

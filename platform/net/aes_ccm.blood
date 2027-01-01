@@ -115,11 +115,12 @@ priv fn ccm_ctr_block(nonce: [u8; 13], count: u16) -> [u8; 16] {
     b
 }
 
-priv fn ccm_mac4(key: [u8; 16], nonce: [u8; 13], aad: [u8], plain: [u8]) -> [u8; 4] {
+priv fn ccm_mac(key: [u8; 16], nonce: [u8; 13], aad: [u8], plain: [u8], mic_len: u64) -> [u8; 8] {
     let b0: [u8; 16] = [0u8; 16]
     let alen: u64 = aad.len()
-    // Adata flag is set only when AAD length is non-zero (0x49 vs 0x09).
-    b0[0u64] = if alen != 0u64 { 0x49u8 } else { 0x09u8 }
+    // B0 flags: Adata bit6, M' bits5:3 = (M-2)/2, L' bits2:0 = 1 (L=2).
+    let mfield: u8 = (((mic_len - 2u64) / 2u64).to_u32() << 3u32).to_u8()
+    b0[0u64] = (if alen != 0u64 { 0x40u8 } else { 0u8 }) | mfield | 0x01u8
     let i: u64 = 0u64
     while i < 13u64 { b0[1u64 + i] = nonce[i]; i += 1u64 }
     b0[14u64] = ((plain.len() >> 8u64) & 0xFFu64).to_u8()
@@ -158,9 +159,15 @@ priv fn ccm_mac4(key: [u8; 16], nonce: [u8; 13], aad: [u8], plain: [u8]) -> [u8;
         x = aes128_encrypt(key, t)
         off += 16u64
     }
-    let mac: [u8; 4] = [0u8; 4]
+    let mac: [u8; 8] = [0u8; 8]
     let j: u64 = 0u64
-    while j < 4u64 { mac[j] = x[j]; j += 1u64 }
+    while j < mic_len { mac[j] = x[j]; j += 1u64 }
+    mac
+}
+
+priv fn ccm_mac4(key: [u8; 16], nonce: [u8; 13], aad: [u8], plain: [u8]) -> [u8; 4] {
+    let m = ccm_mac(key, nonce, aad, plain, 4u64)
+    let mac: [u8; 4] = [m[0u64], m[1u64], m[2u64], m[3u64]]
     mac
 }
 
@@ -205,6 +212,57 @@ pub fn aes_ccm_star_open(key: [u8; 16], nonce: [u8; 13], aad: [u8], mut data: [u
     let s0: [u8; 16] = aes128_encrypt(key, ccm_ctr_block(nonce, 0u16))
     let diff: u8 = (mac[0u64] ^ s0[0u64] ^ data[n]) | (mac[1u64] ^ s0[1u64] ^ data[n + 1u64]) |
         (mac[2u64] ^ s0[2u64] ^ data[n + 2u64]) | (mac[3u64] ^ s0[3u64] ^ data[n + 3u64])
+    if diff == 0u8 { return true }
+    let z: u64 = 0u64
+    while z < n { data[z] = 0u8; z += 1u64 }
+    false
+}
+
+/// AES-CCM (M=8, L=2) seal in place for IEEE 802.11 CCMP: data = plaintext ||
+/// 8-byte MIC space. Requires 13-byte nonce and AAD length < 0xFF00.
+pub fn aes_ccm8_seal(key: [u8; 16], nonce: [u8; 13], aad: [u8], mut data: [u8]) -> bool {
+    if data.len() < 8u64 || aad.len() >= 0xFF00u64 { return false }
+    let n: u64 = data.len() - 8u64
+    if n > 65535u64 { return false }
+    let mac = ccm_mac(key, nonce, aad, data[0..n], 8u64)
+    let s0: [u8; 16] = aes128_encrypt(key, ccm_ctr_block(nonce, 0u16))
+    let off: u64 = 0u64
+    let ctr: u16 = 1u16
+    while off < n {
+        let ks: [u8; 16] = aes128_encrypt(key, ccm_ctr_block(nonce, ctr))
+        let k: u64 = 0u64
+        while k < 16u64 && off + k < n { data[off + k] = data[off + k] ^ ks[k]; k += 1u64 }
+        off += 16u64
+        ctr = ctr.wrapping_add(1u16)
+    }
+    let t: u64 = 0u64
+    while t < 8u64 { data[n + t] = mac[t] ^ s0[t]; t += 1u64 }
+    true
+}
+
+/// AES-CCM (M=8, L=2) open/verify in place: data = ciphertext || 8-byte MIC. On
+/// MIC failure zeroes the plaintext and returns false.
+pub fn aes_ccm8_open(key: [u8; 16], nonce: [u8; 13], aad: [u8], mut data: [u8]) -> bool {
+    if data.len() < 8u64 || aad.len() >= 0xFF00u64 { return false }
+    let n: u64 = data.len() - 8u64
+    if n > 65535u64 { return false }
+    let off: u64 = 0u64
+    let ctr: u16 = 1u16
+    while off < n {
+        let ks: [u8; 16] = aes128_encrypt(key, ccm_ctr_block(nonce, ctr))
+        let k: u64 = 0u64
+        while k < 16u64 && off + k < n { data[off + k] = data[off + k] ^ ks[k]; k += 1u64 }
+        off += 16u64
+        ctr = ctr.wrapping_add(1u16)
+    }
+    let mac = ccm_mac(key, nonce, aad, data[0..n], 8u64)
+    let s0: [u8; 16] = aes128_encrypt(key, ccm_ctr_block(nonce, 0u16))
+    let diff: u8 = 0u8
+    let t: u64 = 0u64
+    while t < 8u64 {
+        diff = diff | (mac[t] ^ s0[t] ^ data[n + t])
+        t += 1u64
+    }
     if diff == 0u8 { return true }
     let z: u64 = 0u64
     while z < n { data[z] = 0u8; z += 1u64 }

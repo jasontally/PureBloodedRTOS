@@ -1,0 +1,312 @@
+/// Pure-Blood DHCPv4 over the C6 WPA2/WPA3 CCMP data path: 802.11 QoS data
+/// framing, LLC/SNAP/IPv4/UDP DHCP messages, and a bounded DORA client that
+/// runs after the 4-way handshake using the derived PTK temporal key.
+namespace purebloodeddeviceverify
+
+pub const DHCP_CLIENT_PORT: u16 = 68u16
+pub const DHCP_SERVER_PORT: u16 = 67u16
+pub const DHCP_FRAME_MAX: u64 = 512u64
+pub const DHCP_PAYLOAD_MAX: u64 = 400u64
+pub const DHCP_WAIT_TICKS: u64 = 24_000_000u64
+priv const C6_SYSTIMER_TICKS_PER_US: u64 = 16u64
+
+@derive(Copy, Eq, Show)
+pub struct WifiDhcpResult {
+    pub ok: bool,
+    pub stage: u32,
+    pub ip: u32,
+    pub subnet: u32,
+    pub gateway: u32,
+    pub dns: u32,
+    pub lease: u32,
+    pub offer_rx: bool,
+    pub ack_rx: bool,
+    pub tx_frames: u32,
+    pub rx_data: u32,
+}
+
+pub fn wifi_dhcp_empty() -> WifiDhcpResult {
+    WifiDhcpResult {
+        ok: false, stage: 0u32, ip: 0u32, subnet: 0u32, gateway: 0u32, dns: 0u32, lease: 0u32,
+        offer_rx: false, ack_rx: false, tx_frames: 0u32, rx_data: 0u32,
+    }
+}
+
+/// Builds an LLC/SNAP IPv4 UDP DHCP message into `out` with payload length
+/// `dhcp_len`. Returns total LLC payload length or 0.
+priv fn dhcp_build_message(src_ip: u32, dst_ip: u32, xid: u32, mac: [u8; 6],
+    requested_ip: u32, server_ip: u32, is_request: bool, mut out: [u8]) -> u64 {
+    let dhcp: [u8; 300] = [0u8; 300]
+    let dlen: u64 = if is_request {
+        net.build_dhcp_request_flags(xid, mac, requested_ip, server_ip, 0u16, mut dhcp[0..300u64]) ?? 0u64
+    } else {
+        net.build_dhcp_discover_flags(xid, mac, 0u16, mut dhcp[0..300u64]) ?? 0u64
+    }
+    if dlen == 0u64 { return 0u64 }
+    let udp: [u8; 320] = [0u8; 320]
+    let ulen = net.build_udp(src_ip, dst_ip, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, dhcp[0..dlen], mut udp[0..320u64]) ?? 0u64
+    if ulen == 0u64 { return 0u64 }
+    let ip: [u8; 360] = [0u8; 360]
+    let ilen = net.build_ipv4(src_ip, dst_ip, net.IPV4_PROTO_UDP, 0u16, 64u8, udp[0..ulen], mut ip[0..360u64]) ?? 0u64
+    if ilen == 0u64 || out.len() < 8u64 + ilen { return 0u64 }
+    out[0u64] = 0xAAu8; out[1u64] = 0xAAu8; out[2u64] = 0x03u8
+    out[3u64] = 0x00u8; out[4u64] = 0x00u8; out[5u64] = 0x00u8
+    out[6u64] = 0x08u8; out[7u64] = 0x00u8
+    let i: u64 = 0u64
+    while i < ilen { out[8u64 + i] = ip[i]; i += 1u64 }
+    ilen + 8u64
+}
+
+/// Builds an LLC/SNAP IPv4 UDP DHCPDISCOVER broadcast from 0.0.0.0.
+pub fn c6_dhcp_build_discover(xid: u32, mac: [u8; 6], mut out: [u8]) -> u64 {
+    dhcp_build_message(0u32, 0xFFFF_FFFFu32, xid, mac, 0u32, 0u32, false, mut out)
+}
+
+/// Builds an LLC/SNAP IPv4 UDP DHCPREQUEST broadcast for an offered address.
+pub fn c6_dhcp_build_request(xid: u32, mac: [u8; 6], requested_ip: u32, server_ip: u32, mut out: [u8]) -> u64 {
+    dhcp_build_message(0u32, 0xFFFF_FFFFu32, xid, mac, requested_ip, server_ip, true, mut out)
+}
+
+/// Parses an LLC/SNAP IPv4 UDP DHCP server reply, requiring xid, chaddr, and
+/// a valid message type. Returns the parsed DHCP view.
+pub fn c6_dhcp_parse(payload: [u8], len: u64, xid: u32, mac: [u8; 6]) -> Option<net.DhcpView> {
+    if len > payload.len() || len < 8u64 + 20u64 + 8u64 + 240u64 { return .None }
+    if payload[0u64] != 0xAAu8 || payload[1u64] != 0xAAu8 || payload[2u64] != 0x03u8 ||
+        payload[3u64] != 0x00u8 || payload[4u64] != 0x00u8 || payload[5u64] != 0x00u8 ||
+        payload[6u64] != 0x08u8 || payload[7u64] != 0x00u8 { return .None }
+    let ip = net.parse_ipv4(payload[8u64..len]) ?? return Option<net.DhcpView>.None
+    if ip.protocol != net.IPV4_PROTO_UDP { return .None }
+    let ip_end: u64 = 8u64 + ip.total_len.to_u64()
+    if ip_end > len { return .None }
+    let udp_off: u64 = 8u64 + ip.header_len
+    let udp = net.parse_udp(payload[udp_off..ip_end], ip.src, ip.dst) ?? return Option<net.DhcpView>.None
+    if udp.src_port != DHCP_SERVER_PORT || udp.dst_port != DHCP_CLIENT_PORT { return .None }
+    let dhcp_off: u64 = udp_off + 8u64
+    let dhcp_end: u64 = udp_off + udp.length.to_u64()
+    if dhcp_end > ip_end { return .None }
+    match net.parse_dhcp(payload[dhcp_off..dhcp_end]) {
+        Option.Some(v) => {
+            if v.op != 2u8 || v.xid != xid { return .None }
+            let c: u64 = 0u64
+            while c < 6u64 {
+                if v.chaddr[c] != mac[c] { return .None }
+                c += 1u64
+            }
+            .Some(v)
+        },
+        Option.None => .None,
+    }
+}
+
+/// Builds a 26-byte protected QoS Data ToDS header from STA to AP with the
+/// broadcast destination in Addr3.
+pub fn c6_tods_qos_header(bssid: [u8; 6], sta: [u8; 6], dst: [u8; 6], seq: u16) -> [u8; 26] {
+    let h: [u8; 26] = [0u8; 26]
+    h[0u64] = 0x88u8
+    h[1u64] = 0x41u8
+    let a: u64 = 0u64
+    while a < 6u64 {
+        h[4u64 + a] = bssid[a]
+        h[10u64 + a] = sta[a]
+        h[16u64 + a] = dst[a]
+        a += 1u64
+    }
+    let sc: u16 = (seq & 0x0FFFu16) << 4u16
+    h[22u64] = (sc.to_u32() & 0xFFu32).to_u8()
+    h[23u64] = ((sc.to_u32() >> 8u32) & 0xFFu32).to_u8()
+    h[24u64] = 0u8
+    h[25u64] = 0u8
+    h
+}
+
+priv fn dhcp_delay_us(us: u32) needs { soc.Mmio } {
+    let start = esp32c6.c6_systimer_now_ticks()
+    let ticks: u64 = us.to_u64() * C6_SYSTIMER_TICKS_PER_US
+    while (esp32c6.c6_systimer_now_ticks() - start) < ticks {}
+}
+
+/// Waits for a protected FromDS frame from `bssid` to `mac`, decrypts it with
+/// `tk`, rejects replayed packet numbers, and parses a DHCP reply for `xid`.
+priv fn dhcp_wait_reply(bssid: [u8; 6], mac: [u8; 6], tk: [u8; 16], xid: u32,
+    want_type: u8, timeout_ticks: u64, mut rx_state: [u64; 2]) -> Option<net.DhcpView> needs { soc.Mmio } {
+    let frame: [u8; 1024] = [0u8; 1024]
+    let plain: [u8; 768] = [0u8; 768]
+    let start = esp32c6.c6_systimer_now_ticks()
+    while (esp32c6.c6_systimer_now_ticks() - start) < timeout_ticks {
+        let flen = esp32c6.c6_wifi_rx_poll(mut frame[0..1024u64])
+        if flen > 0u64 {
+            if (frame[0u64] & 0x0Cu8) == 0x08u8 && (frame[1u64] & 0x40u8) != 0u8 &&
+                (frame[1u64] & 0x03u8) == 0x02u8 {
+                let a: u64 = 0u64
+                let mine: bool = true
+                while a < 6u64 {
+                    if frame[4u64 + a] != mac[a] || frame[10u64 + a] != bssid[a] { mine = false }
+                    a += 1u64
+                }
+                if mine {
+                    match net.ccmp_open_data(frame[0..flen], flen, tk, mut plain[0..768u64]) {
+                        Option.Some(d) => {
+                            if d.pn > rx_state[0u64] {
+                                rx_state[0u64] = d.pn
+                                rx_state[1u64] += 1u64
+                                match c6_dhcp_parse(plain[0..d.payload_len], d.payload_len, xid, mac) {
+                                    Option.Some(v) => {
+                                        if v.msg_type == want_type { return Option<net.DhcpView>.Some(v) }
+                                    },
+                                    Option.None => (),
+                                }
+                            }
+                        },
+                        Option.None => (),
+                    }
+                }
+            }
+        }
+    }
+    Option<net.DhcpView>.None
+}
+
+/// Runs DHCPDISCOVER/DHCPREQUEST over the associated C6 CCMP link using the
+/// PTK temporal key (`tk`) and negotiated CCK rate index. Sends protected QoS
+/// Data ToDS frames and accepts only authenticated FromDS replies from the
+/// BSSID with a monotonically increasing PN.
+pub fn wifi_dhcp_c6(bssid: [u8; 6], mac: [u8; 6], tk: [u8; 16], tx_rate: u32)
+    -> WifiDhcpResult needs { soc.Mmio, std.sys.Random } {
+    let res = wifi_dhcp_empty()
+    let rv: Vec<u8> = try { std.sys.Random.bytes(4u64)? } catch { std.os.Errno { .. } => { res.stage = 20u32; return res } }
+    if rv.len() < 4u64 { res.stage = 20u32; return res }
+    let xid: u32 = rv[0u64].to_u32() | (rv[1u64].to_u32() << 8u32) | (rv[2u64].to_u32() << 16u32) | (rv[3u64].to_u32() << 24u32)
+    let dst: [u8; 6] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    let payload: [u8; 400] = [0u8; 400]
+    let frame: [u8; 512] = [0u8; 512]
+    let pn: u64 = 1u64
+    let seq: u16 = 1u16
+    let rx_state: [u64; 2] = [0u64, 0u64]
+    esp32c6.c6_wifi_rx_start()
+    dhcp_delay_us(10000u32)
+    // Discover phase.
+    let offered_ip: u32 = 0u32
+    let server_id: u32 = 0u32
+    let subnet: u32 = 0u32
+    let gateway: u32 = 0u32
+    let dns: u32 = 0u32
+    let lease: u32 = 0u32
+    let plen = c6_dhcp_build_discover(xid, mac, mut payload[0..400u64])
+    if plen == 0u64 { res.stage = 21u32; esp32c6.c6_wifi_rx_stop(); return res }
+    res.stage = 22u32
+    let dtries: u32 = 0u32
+    while dtries < 3u32 && offered_ip == 0u32 {
+        let hdr = c6_tods_qos_header(bssid, mac, dst, seq)
+        let flen = net.ccmp_seal_data(hdr[0..26u64], 26u64, tk, pn, payload[0..plen], mut frame[0..512u64])
+        if flen > 0u64 {
+            if esp32c6.c6_wifi_tx_rated(frame[0..flen], tx_rate) {
+                res.tx_frames += 1u32
+                pn += 1u64
+                seq = seq.wrapping_add(1u16)
+                match dhcp_wait_reply(bssid, mac, tk, xid, net.DHCP_MSG_OFFER, DHCP_WAIT_TICKS, mut rx_state) {
+                    Option.Some(v) => {
+                        if v.msg_type == net.DHCP_MSG_OFFER {
+                            res.offer_rx = true
+                            offered_ip = v.yiaddr
+                            server_id = if v.has_server_id { v.server_id } else { v.server_ip }
+                            subnet = if v.has_subnet { v.subnet_mask } else { 0u32 }
+                            gateway = if v.has_router { v.router } else { 0u32 }
+                            dns = if v.has_dns { v.dns } else { 0u32 }
+                            lease = if v.has_lease { v.lease_secs } else { 0u32 }
+                        }
+                    },
+                    Option.None => (),
+                }
+            }
+        }
+        dtries += 1u32
+    }
+    if offered_ip == 0u32 { res.stage = 23u32; esp32c6.c6_wifi_rx_stop(); return res }
+    res.ip = offered_ip
+    res.stage = 24u32
+    let rlen = c6_dhcp_build_request(xid, mac, offered_ip, server_id, mut payload[0..400u64])
+    if rlen == 0u64 { res.stage = 25u32; esp32c6.c6_wifi_rx_stop(); return res }
+    let atries: u32 = 0u32
+    while atries < 3u32 && !res.ok {
+        let hdr = c6_tods_qos_header(bssid, mac, dst, seq)
+        let flen = net.ccmp_seal_data(hdr[0..26u64], 26u64, tk, pn, payload[0..rlen], mut frame[0..512u64])
+        if flen > 0u64 {
+            if esp32c6.c6_wifi_tx_rated(frame[0..flen], tx_rate) {
+                res.tx_frames += 1u32
+                pn += 1u64
+                seq = seq.wrapping_add(1u16)
+                match dhcp_wait_reply(bssid, mac, tk, xid, net.DHCP_MSG_ACK, DHCP_WAIT_TICKS, mut rx_state) {
+                    Option.Some(v) => {
+                        if v.msg_type == net.DHCP_MSG_ACK && v.yiaddr == offered_ip {
+                            res.ack_rx = true
+                            res.ok = true
+                            res.stage = 26u32
+                            res.ip = v.yiaddr
+                            res.subnet = if v.has_subnet { v.subnet_mask } else { subnet }
+                            res.gateway = if v.has_router { v.router } else { gateway }
+                            res.dns = if v.has_dns { v.dns } else { dns }
+                            res.lease = if v.has_lease { v.lease_secs } else { lease }
+                        }
+                    },
+                    Option.None => (),
+                }
+            }
+        }
+        atries += 1u32
+    }
+    res.rx_data = rx_state[1u64].to_u32()
+    esp32c6.c6_wifi_rx_stop()
+    if !res.ok { res.stage = 27u32 }
+    res
+}
+
+test "DHCP discover/request builders and reply parser round-trip" {
+    let mac: [u8; 6] = [0xC6u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x06u8]
+    let d: [u8; 400] = [0u8; 400]
+    let dn = c6_dhcp_build_discover(0x1122_3344u32, mac, mut d[0..400u64])
+    assert dn > 8u64 + 20u64 + 8u64 + 240u64
+    assert d[0u64] == 0xAAu8 && d[6u64] == 0x08u8 && d[7u64] == 0x00u8
+    let req: [u8; 400] = [0u8; 400]
+    let rn = c6_dhcp_build_request(0x1122_3344u32, mac, 0xC0A8_010Au32, 0xC0A8_0101u32, mut req[0..400u64])
+    assert rn > dn
+    // Build a server DHCPOFFER reply at the LLC payload layer and parse it.
+    let dhcp: [u8; 300] = [0u8; 300]
+    let dlen = net.build_dhcp_offer(0x1122_3344u32, mac, 0xC0A8_010Au32, 0xC0A8_0101u32, 3600u32, 0xFFFF_FF00u32, mut dhcp[0..300u64]) ?? 0u64
+    let udp: [u8; 320] = [0u8; 320]
+    let ulen = net.build_udp(0xC0A8_0101u32, 0xFFFF_FFFFu32, 67u16, 68u16, dhcp[0..dlen], mut udp[0..320u64]) ?? 0u64
+    let ip: [u8; 360] = [0u8; 360]
+    let ilen = net.build_ipv4(0xC0A8_0101u32, 0xFFFF_FFFFu32, net.IPV4_PROTO_UDP, 0x2222u16, 64u8, udp[0..ulen], mut ip[0..360u64]) ?? 0u64
+    let reply: [u8; 400] = [0u8; 400]
+    let r: [u8; 8] = [0xAAu8, 0xAAu8, 0x03u8, 0x00u8, 0x00u8, 0x00u8, 0x08u8, 0x00u8]
+    let i: u64 = 0u64
+    while i < 8u64 { reply[i] = r[i]; i += 1u64 }
+    let j: u64 = 0u64
+    while j < ilen { reply[8u64 + j] = ip[j]; j += 1u64 }
+    match c6_dhcp_parse(reply[0..8u64 + ilen], 8u64 + ilen, 0x1122_3344u32, mac) {
+        Option.Some(v) => {
+            assert v.msg_type == net.DHCP_MSG_OFFER && v.yiaddr == 0xC0A8_010Au32
+            assert v.has_subnet && v.subnet_mask == 0xFFFF_FF00u32
+        },
+        Option.None => { assert false },
+    }
+    assert c6_dhcp_parse(reply[0..8u64 + ilen], 8u64 + ilen, 0x1122_3345u32, mac) == Option<net.DhcpView>.None
+    // Protected Data path round-trip: DHCPDISCOVER sealed with a fixed TK opens
+    // back to the same LLC/SNAP IPv4 UDP DHCP payload.
+    let tk: [u8; 16] = [0x20u8, 0x21u8, 0x22u8, 0x23u8, 0x24u8, 0x25u8, 0x26u8, 0x27u8,
+        0x28u8, 0x29u8, 0x2Au8, 0x2Bu8, 0x2Cu8, 0x2Du8, 0x2Eu8, 0x2Fu8]
+    let bssid: [u8; 6] = [0x84u8, 0xC7u8, 0xBBu8, 0x60u8, 0x2Au8, 0x39u8]
+    let dst: [u8; 6] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    let hdr = c6_tods_qos_header(bssid, mac, dst, 0x22u16)
+    let sealed: [u8; 512] = [0u8; 512]
+    let slen = net.ccmp_seal_data(hdr[0..26u64], 26u64, tk, 7u64, d[0..dn], mut sealed[0..512u64])
+    assert slen > dn + 34u64 && sealed[26u64] == 0x07u8 && sealed[29u64] == 0x20u8
+    let opened: [u8; 400] = [0u8; 400]
+    match net.ccmp_open_data(sealed[0..slen], slen, tk, mut opened[0..400u64]) {
+        Option.Some(cd) => {
+            assert cd.pn == 7u64 && cd.payload_len == dn
+            let k2: u64 = 0u64
+            while k2 < dn { assert opened[k2] == d[k2]; k2 += 1u64 }
+        },
+        Option.None => { assert false },
+    }
+}

@@ -19,6 +19,13 @@ priv fn put_u64(v: u64) needs { soc.Mmio } {
     esp32c6.usb_serial_jtag_write_u64(v)
 }
 
+priv fn put_ip(v: u32) needs { soc.Mmio } {
+    put_u64(((v >> 24u32) & 0xFFu32).to_u64()); put(".")
+    put_u64(((v >> 16u32) & 0xFFu32).to_u64()); put(".")
+    put_u64(((v >> 8u32) & 0xFFu32).to_u64()); put(".")
+    put_u64((v & 0xFFu32).to_u64())
+}
+
 priv fn ble_delay_us(us: u32) {
     let start: u32 = 0u32
     let first: bool = true
@@ -432,7 +439,23 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
     }
     res.wpa2_ok = m3_ok
     esp32c6.c6_wifi_rx_stop()
-    if m3_ok { res.connected = true; res.stage = 9u32 }
+    if m3_ok {
+        res.connected = true
+        res.stage = 9u32
+        let tk: [u8; 16] = [0u8; 16]
+        let ti: u64 = 0u64
+        while ti < 16u64 { tk[ti] = ptk[32u64 + ti]; ti += 1u64 }
+        let dh = wifi_dhcp_c6(scan.bss.bssid, WIFI_STA_MAC, tk, tx_rate)
+        res.dhcp_ok = dh.ok
+        res.dhcp_stage = dh.stage
+        res.dhcp_ip = dh.ip
+        res.dhcp_subnet = dh.subnet
+        res.dhcp_gateway = dh.gateway
+        res.dhcp_dns = dh.dns
+        res.dhcp_lease = dh.lease
+        res.dhcp_tx = dh.tx_frames
+        res.dhcp_rx = dh.rx_data
+    }
     res
 }
 
@@ -1401,6 +1424,17 @@ priv fn dispatch(s: State, l: VerifyLayout, phy: esp32c6.PhyParam) -> State need
             while si < out.wifi_ssid_len.to_u64() { put_ascii(out.wifi_ssid[si..si+1u64], 1u64); si += 1u64 }
             put(" ssid_len="); put_u64(out.wifi_ssid_len.to_u64())
             put(" pass_len="); put_u64(out.wifi_pass_len.to_u64())
+            put(" dhcp="); put(if cr.dhcp_ok { "1" } else { "0" })
+            put(" dhcp_stage="); put_u64(cr.dhcp_stage.to_u64())
+            put(" dhcp_tx="); put_u64(cr.dhcp_tx.to_u64())
+            put(" dhcp_rx="); put_u64(cr.dhcp_rx.to_u64())
+            if cr.dhcp_ok {
+                put(" ip="); put_ip(cr.dhcp_ip)
+                put(" subnet="); put_ip(cr.dhcp_subnet)
+                put(" gw="); put_ip(cr.dhcp_gateway)
+                put(" dns="); put_ip(cr.dhcp_dns)
+                put(" lease="); put_u64(cr.dhcp_lease.to_u64())
+            }
             put(" tries="); put_u64(out.wifi_attempts.to_u64())
             put("\r\n")
         }
@@ -1975,6 +2009,17 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         let si: u64 = 0u64
         while si < sl { put_ascii(line[ss + si..ss + si + 1u64], 1u64); si += 1u64 }
         put(" ssid_len="); put_u64(sl)
+        put(" dhcp="); put(if cr.dhcp_ok { "1" } else { "0" })
+        put(" dhcp_stage="); put_u64(cr.dhcp_stage.to_u64())
+        put(" dhcp_tx="); put_u64(cr.dhcp_tx.to_u64())
+        put(" dhcp_rx="); put_u64(cr.dhcp_rx.to_u64())
+        if cr.dhcp_ok {
+            put(" ip="); put_ip(cr.dhcp_ip)
+            put(" subnet="); put_ip(cr.dhcp_subnet)
+            put(" gw="); put_ip(cr.dhcp_gateway)
+            put(" dns="); put_ip(cr.dhcp_dns)
+            put(" lease="); put_u64(cr.dhcp_lease.to_u64())
+        }
         put(" attempts="); put_u64(out.wifi_attempts.to_u64())
         put("\r\n")
         return out

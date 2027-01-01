@@ -501,6 +501,15 @@ pub struct WifiConnectResult {
     pub rsn_sae: bool,
     pub mfpc: bool,
     pub mfpr: bool,
+    pub dhcp_ok: bool,
+    pub dhcp_stage: u32,
+    pub dhcp_ip: u32,
+    pub dhcp_subnet: u32,
+    pub dhcp_gateway: u32,
+    pub dhcp_dns: u32,
+    pub dhcp_lease: u32,
+    pub dhcp_tx: u32,
+    pub dhcp_rx: u32,
 }
 
 pub fn wifi_connect_empty() -> WifiConnectResult {
@@ -509,5 +518,8 @@ pub fn wifi_connect_empty() -> WifiConnectResult {
         auth_ok: false, assoc_ok: false, tx_ok: false, wpa2_ok: false, status: 0u16,
         basic_rates: 0u8, rt_rate_code: WIFI_RATE_1MBPS,
         rsn_psk: false, rsn_sae: false, mfpc: false, mfpr: false,
+        dhcp_ok: false, dhcp_stage: 0u32, dhcp_ip: 0u32, dhcp_subnet: 0u32,
+        dhcp_gateway: 0u32, dhcp_dns: 0u32, dhcp_lease: 0u32,
+        dhcp_tx: 0u32, dhcp_rx: 0u32,
     }
 }

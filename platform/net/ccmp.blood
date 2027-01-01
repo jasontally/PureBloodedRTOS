@@ -1,0 +1,275 @@
+/// IEEE 802.11 CCMP (WPA2/WPA3 CCMP data frame) framing and AES-CCM M=8
+/// protection, built over the shared AES/CCM owner in `net.aes_ccm`. Covers
+/// Data/QoS Data headers (24/26/30 bytes) with monotonic TX/RX packet numbers
+/// handled by the caller. Ceiling: payloads up to 768 bytes.
+namespace net
+
+pub const CCMP_HEADER_LEN: u64 = 8u64
+pub const CCMP_MIC_LEN: u64 = 8u64
+pub const WIFI_DATA_HDR_LEN: u64 = 24u64
+pub const WIFI_QOS_HDR_LEN: u64 = 26u64
+pub const WIFI_QOS_HT_HDR_LEN: u64 = 30u64
+pub const CCMP_MAX_PAYLOAD: u64 = 768u64
+pub const CCMP_FC_TYPE_MASK: u8 = 0x0Cu8
+pub const CCMP_FC_TYPE_DATA: u8 = 0x08u8
+pub const CCMP_FC_PROTECTED: u8 = 0x40u8
+pub const CCMP_FC_TO_DS: u8 = 0x01u8
+pub const CCMP_FC_FROM_DS: u8 = 0x02u8
+pub const CCMP_FC_QOS: u8 = 0x80u8
+pub const CCMP_FC_ORDER: u8 = 0x80u8
+
+@derive(Copy, Eq, Show)
+pub struct CcmpData {
+    pub header_len: u64,
+    pub payload_len: u64,
+    pub pn: u64,
+}
+
+/// CCMP nonce: priority octet, transmitter address A2, 48-bit PN big-endian.
+/// For QoS Data the priority octet is the QoS TID low nibble; otherwise 0.
+pub fn ccmp_nonce_qos(a2: [u8; 6], priority: u8, pn: u64) -> [u8; 13] {
+    let n: [u8; 13] = [0u8; 13]
+    n[0u64] = priority & 0x0Fu8
+    let i: u64 = 0u64
+    while i < 6u64 { n[1u64 + i] = a2[i]; i += 1u64 }
+    n[7u64] = ((pn >> 40u64) & 0xFFu64).to_u8()
+    n[8u64] = ((pn >> 32u64) & 0xFFu64).to_u8()
+    n[9u64] = ((pn >> 24u64) & 0xFFu64).to_u8()
+    n[10u64] = ((pn >> 16u64) & 0xFFu64).to_u8()
+    n[11u64] = ((pn >> 8u64) & 0xFFu64).to_u8()
+    n[12u64] = (pn & 0xFFu64).to_u8()
+    n
+}
+
+pub fn ccmp_nonce(a2: [u8; 6], pn: u64) -> [u8; 13] {
+    ccmp_nonce_qos(a2, 0u8, pn)
+}
+
+/// CCMP header: PN0, PN1, reserved, ExtIV|KeyID, PN2, PN3, PN4, PN5.
+pub fn ccmp_header(pn: u64, key_id: u8) -> [u8; 8] {
+    let h: [u8; 8] = [0u8; 8]
+    h[0u64] = (pn & 0xFFu64).to_u8()
+    h[1u64] = ((pn >> 8u64) & 0xFFu64).to_u8()
+    h[2u64] = 0u8
+    h[3u64] = 0x20u8 | (key_id & 0x03u8)
+    h[4u64] = ((pn >> 16u64) & 0xFFu64).to_u8()
+    h[5u64] = ((pn >> 24u64) & 0xFFu64).to_u8()
+    h[6u64] = ((pn >> 32u64) & 0xFFu64).to_u8()
+    h[7u64] = ((pn >> 40u64) & 0xFFu64).to_u8()
+    h
+}
+
+/// CCMP additional authenticated data: Frame Control with subtype bits 4..6
+/// and Retry/PwrMgmt/MoreData masked per 802.11-2020 12.5.3.3.3, A1, A2, A3,
+/// Sequence Control with sequence bits masked (fragment bits kept), and QoS
+/// Control masked to the TID (bit 7 of FC masked when QoS is present). HT
+/// Control follows QoS Control when `header_len` is 30.
+pub fn ccmp_aad(header: [u8], header_len: u64, mut out: [u8; 28]) -> u64 {
+    if header.len() < 2u64 || header.len() < header_len { return 0u64 }
+    let qos: bool = (header[0u64] & 0x80u8) != 0u8
+    let order: bool = (header[1u64] & 0x80u8) != 0u8
+    if header_len == WIFI_DATA_HDR_LEN {
+        if qos { return 0u64 }
+    } else if header_len == WIFI_QOS_HDR_LEN {
+        if !qos || order { return 0u64 }
+    } else if header_len == WIFI_QOS_HT_HDR_LEN {
+        if !qos || !order { return 0u64 }
+    } else {
+        return 0u64
+    }
+    out[0u64] = header[0u64] & 0x8Fu8
+    out[1u64] = header[1u64] & 0xC7u8
+    if qos { out[1u64] = out[1u64] & 0x7Fu8 }
+    let i: u64 = 0u64
+    while i < 18u64 {
+        out[2u64 + i] = header[4u64 + i]
+        i += 1u64
+    }
+    out[20u64] = header[22u64] & 0x0Fu8
+    out[21u64] = 0u8
+    let mut_end: u64 = 22u64
+    if qos {
+        out[22u64] = header[24u64] & 0x0Fu8
+        out[23u64] = 0u8
+        mut_end = 24u64
+        if header_len == WIFI_QOS_HT_HDR_LEN {
+            let h: u64 = 0u64
+            while h < 4u64 { out[24u64 + h] = header[26u64 + h]; h += 1u64 }
+            mut_end = 28u64
+        }
+    }
+    mut_end
+}
+
+/// Builds a protected 802.11 data frame: `header` (protected bit already set),
+/// CCMP header for `pn`, AES-CCM ciphertext, and 8-byte MIC. `out` must hold
+/// header_len + 8 + payload.len + 8 bytes. Returns the frame length or 0.
+pub fn ccmp_seal_data(header: [u8], header_len: u64, tk: [u8; 16], pn: u64, payload: [u8], mut out: [u8]) -> u64 {
+    if payload.len() > CCMP_MAX_PAYLOAD { return 0u64 }
+    if header.len() < header_len || header_len < WIFI_DATA_HDR_LEN || header_len > WIFI_QOS_HT_HDR_LEN { return 0u64 }
+    let total: u64 = header_len + CCMP_HEADER_LEN + payload.len() + CCMP_MIC_LEN
+    if out.len() < total { return 0u64 }
+    let aad: [u8; 28] = [0u8; 28]
+    let alen = ccmp_aad(header, header_len, mut aad)
+    if alen == 0u64 { return 0u64 }
+    let a2: [u8; 6] = [0u8; 6]
+    let i: u64 = 0u64
+    while i < 6u64 { a2[i] = header[10u64 + i]; i += 1u64 }
+    let priority: u8 = if (header[0u64] & 0x80u8) != 0u8 { header[24u64] & 0x0Fu8 } else { 0u8 }
+    let ch = ccmp_header(pn, 0u8)
+    let tmp: [u8; 776] = [0u8; 776]
+    let pnlen: u64 = payload.len()
+    let k: u64 = 0u64
+    while k < pnlen { tmp[k] = payload[k]; k += 1u64 }
+    let nonce = ccmp_nonce_qos(a2, priority, pn)
+    if !aes_ccm8_seal(tk, nonce, aad[0..alen], mut tmp[0..pnlen + CCMP_MIC_LEN]) { return 0u64 }
+    let j: u64 = 0u64
+    while j < header_len { out[j] = header[j]; j += 1u64 }
+    let c: u64 = 0u64
+    while c < CCMP_HEADER_LEN { out[header_len + c] = ch[c]; c += 1u64 }
+    let w: u64 = 0u64
+    while w < pnlen + CCMP_MIC_LEN { out[header_len + CCMP_HEADER_LEN + w] = tmp[w]; w += 1u64 }
+    total
+}
+
+/// Opens a protected FromDS/ToDS data frame with AES-CCM M=8 and copies the
+/// plaintext LLC payload to `out`. Returns the header/payload lengths and PN.
+/// The caller must check the addresses and enforce a monotonic PN.
+pub fn ccmp_open_data(frame: [u8], len: u64, tk: [u8; 16], mut out: [u8]) -> Option<CcmpData> {
+    if len > frame.len() || len < WIFI_DATA_HDR_LEN + CCMP_HEADER_LEN + CCMP_MIC_LEN { return .None }
+    if (frame[0u64] & CCMP_FC_TYPE_MASK) != CCMP_FC_TYPE_DATA { return .None }
+    if (frame[1u64] & CCMP_FC_PROTECTED) == 0u8 { return .None }
+    let qos: bool = (frame[0u64] & CCMP_FC_QOS) != 0u8
+    let order: bool = (frame[1u64] & CCMP_FC_ORDER) != 0u8
+    if order && !qos { return .None }
+    let hlen: u64 = if qos { if order { WIFI_QOS_HT_HDR_LEN } else { WIFI_QOS_HDR_LEN } } else { WIFI_DATA_HDR_LEN }
+    if len < hlen + CCMP_HEADER_LEN + CCMP_MIC_LEN { return .None }
+    let payload_len: u64 = len - hlen - CCMP_HEADER_LEN - CCMP_MIC_LEN
+    if payload_len > CCMP_MAX_PAYLOAD || payload_len > out.len() { return .None }
+    let aad: [u8; 28] = [0u8; 28]
+    let alen = ccmp_aad(frame, hlen, mut aad)
+    if alen == 0u64 { return .None }
+    let a2: [u8; 6] = [0u8; 6]
+    let i: u64 = 0u64
+    while i < 6u64 { a2[i] = frame[10u64 + i]; i += 1u64 }
+    let priority: u8 = if qos { frame[24u64] & 0x0Fu8 } else { 0u8 }
+    let pn: u64 = frame[hlen].to_u64() | (frame[hlen + 1u64].to_u64() << 8u64) |
+        (frame[hlen + 4u64].to_u64() << 16u64) | (frame[hlen + 5u64].to_u64() << 24u64) |
+        (frame[hlen + 6u64].to_u64() << 32u64) | (frame[hlen + 7u64].to_u64() << 40u64)
+    let tmp: [u8; 776] = [0u8; 776]
+    let k: u64 = 0u64
+    while k < payload_len + CCMP_MIC_LEN {
+        tmp[k] = frame[hlen + CCMP_HEADER_LEN + k]
+        k += 1u64
+    }
+    let nonce = ccmp_nonce_qos(a2, priority, pn)
+    if !aes_ccm8_open(tk, nonce, aad[0..alen], mut tmp[0..payload_len + CCMP_MIC_LEN]) { return .None }
+    let w: u64 = 0u64
+    while w < payload_len { out[w] = tmp[w]; w += 1u64 }
+    .Some(CcmpData { header_len: hlen, payload_len: payload_len, pn: pn })
+}
+
+test "CCMP seal matches AES-CCM reference for QoS ToDS frame" {
+    let tk: [u8; 16] = [0x10u8, 0x11u8, 0x12u8, 0x13u8, 0x14u8, 0x15u8, 0x16u8, 0x17u8,
+        0x18u8, 0x19u8, 0x1Au8, 0x1Bu8, 0x1Cu8, 0x1Du8, 0x1Eu8, 0x1Fu8]
+    let header: [u8; 26] = [0x88u8, 0x41u8, 0x00u8, 0x00u8,
+        0x84u8, 0xC7u8, 0xBBu8, 0x60u8, 0x2Au8, 0x39u8,
+        0xC6u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x06u8,
+        0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+        0x10u8, 0x00u8, 0x00u8, 0x00u8]
+    let payload: [u8; 72] = [0xAAu8, 0xAAu8, 0x03u8, 0x00u8, 0x00u8, 0x00u8, 0x08u8, 0x00u8,
+        0x00u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8,
+        0x08u8, 0x09u8, 0x0Au8, 0x0Bu8, 0x0Cu8, 0x0Du8, 0x0Eu8, 0x0Fu8,
+        0x10u8, 0x11u8, 0x12u8, 0x13u8, 0x14u8, 0x15u8, 0x16u8, 0x17u8,
+        0x18u8, 0x19u8, 0x1Au8, 0x1Bu8, 0x1Cu8, 0x1Du8, 0x1Eu8, 0x1Fu8,
+        0x20u8, 0x21u8, 0x22u8, 0x23u8, 0x24u8, 0x25u8, 0x26u8, 0x27u8,
+        0x28u8, 0x29u8, 0x2Au8, 0x2Bu8, 0x2Cu8, 0x2Du8, 0x2Eu8, 0x2Fu8,
+        0x30u8, 0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8, 0x37u8,
+        0x38u8, 0x39u8, 0x3Au8, 0x3Bu8, 0x3Cu8, 0x3Du8, 0x3Eu8, 0x3Fu8]
+    let exp: [u8; 88] = [0x01u8,0x00u8,0x00u8,0x20u8,0x00u8,0x00u8,0x00u8,0x00u8,0x8Au8,0xC3u8,0x32u8,0x49u8,0xC0u8,0xD3u8,0x3Cu8,0x06u8,0xB6u8,0x13u8,0xF9u8,0x3Du8,0xB7u8,0xDFu8,0xADu8,0x2Du8,0xBAu8,0x66u8,0x31u8,0xD2u8,0x83u8,0xCCu8,0x17u8,0x99u8,0x17u8,0x9Du8,0xF3u8,0x8Cu8,0xF4u8,0x2Au8,0xD7u8,0x47u8,0xAEu8,0x7Eu8,0x9Bu8,0x55u8,0xB0u8,0xC8u8,0xDFu8,0xF9u8,0x18u8,0x31u8,0xF8u8,0x37u8,0x79u8,0x8Cu8,0xB6u8,0x19u8,0xD4u8,0xA1u8,0xE0u8,0xB1u8,0x25u8,0xA5u8,0x24u8,0xEFu8,0x11u8,0x20u8,0xE9u8,0x55u8,0x3Du8,0x6Fu8,0x13u8,0x5Bu8,0x13u8,0x41u8,0x61u8,0x7Du8,0x0Bu8,0x5Fu8,0xB5u8,0x0Eu8,0x99u8,0x53u8,0xA3u8,0x97u8,0xFEu8,0xA7u8,0xDCu8,0xEBu8]
+    let frame: [u8; 128] = [0u8; 128]
+    let flen = ccmp_seal_data(header[0..26u64], 26u64, tk, 1u64, payload[0..72u64], mut frame[0..128u64])
+    assert flen == 114u64
+    let i: u64 = 0u64
+    while i < 26u64 { assert frame[i] == header[i]; i += 1u64 }
+    while i < 114u64 { assert frame[i] == exp[i - 26u64]; i += 1u64 }
+    let plain: [u8; 128] = [0u8; 128]
+    match ccmp_open_data(frame[0..flen], flen, tk, mut plain[0..128u64]) {
+        Option.Some(d) => {
+            assert d.header_len == 26u64 && d.payload_len == 72u64 && d.pn == 1u64
+            let q: u64 = 0u64
+            while q < 72u64 { assert plain[q] == payload[q]; q += 1u64 }
+        },
+        Option.None => { assert false },
+    }
+    // Tampered MIC must fail and zero the output.
+    frame[113u64] = frame[113u64] ^ 0x01u8
+    assert ccmp_open_data(frame[0..flen], flen, tk, mut plain[0..128u64]) == Option<CcmpData>.None
+}
+
+test "CCMP opens FromDS non-QoS frame and masks header flags in AAD" {
+    let tk: [u8; 16] = [0x10u8, 0x11u8, 0x12u8, 0x13u8, 0x14u8, 0x15u8, 0x16u8, 0x17u8,
+        0x18u8, 0x19u8, 0x1Au8, 0x1Bu8, 0x1Cu8, 0x1Du8, 0x1Eu8, 0x1Fu8]
+    let frame2: [u8; 68] = [0x08u8,0x42u8,0x00u8,0x00u8,0xC6u8,0x00u8,0x00u8,0x00u8,0x00u8,0x06u8,0x84u8,0xC7u8,0xBBu8,0x60u8,0x2Au8,0x39u8,0x11u8,0x22u8,0x33u8,0x44u8,0x55u8,0x66u8,0x20u8,0x00u8,0x05u8,0x04u8,0x00u8,0x20u8,0x03u8,0x02u8,0x01u8,0x00u8,0x41u8,0x4Eu8,0x18u8,0xCDu8,0x8Du8,0x53u8,0xDFu8,0xFCu8,0xD5u8,0x98u8,0x80u8,0xF9u8,0x18u8,0x11u8,0x6Bu8,0x9Eu8,0x9Eu8,0xF0u8,0xC4u8,0x2Fu8,0x44u8,0xF2u8,0xE6u8,0xD0u8,0x71u8,0xF5u8,0x3Bu8,0xC7u8,0x97u8,0xD0u8,0x24u8,0x08u8,0x64u8,0xEBu8,0x2Au8,0xBDu8]
+    let plain: [u8; 128] = [0u8; 128]
+    match ccmp_open_data(frame2[0..68u64], 68u64, tk, mut plain[0..128u64]) {
+        Option.Some(d) => {
+            assert d.header_len == 24u64 && d.payload_len == 28u64 && d.pn == 0x0102_0304_05u64
+            assert plain[0u64] == 0xAAu8 && plain[7u64] == 0x00u8 && plain[8u64] == 0x00u8 && plain[27u64] == 0x13u8
+        },
+        Option.None => { assert false },
+    }
+    let header: [u8; 24] = [0x08u8, 0x42u8, 0x00u8, 0x00u8,
+        0xC6u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x06u8,
+        0x84u8, 0xC7u8, 0xBBu8, 0x60u8, 0x2Au8, 0x39u8,
+        0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x20u8, 0x00u8]
+    let aad: [u8; 28] = [0u8; 28]
+    assert ccmp_aad(header[0..24u64], 24u64, mut aad) == 22u64
+    assert aad[0u64] == 0x08u8 && aad[1u64] == 0x42u8 && aad[21u64] == 0x00u8
+    // Retry, PwrMgmt, MoreData (bits 3..5 of second FC byte) are masked out.
+    let noisy: [u8; 24] = [0x08u8, 0x7Au8, 0x00u8, 0x00u8,
+        0xC6u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x06u8,
+        0x84u8, 0xC7u8, 0xBBu8, 0x60u8, 0x2Au8, 0x39u8,
+        0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x20u8, 0x00u8]
+    assert ccmp_aad(noisy[0..24u64], 24u64, mut aad) == 22u64
+    assert aad[0u64] == 0x08u8 && aad[1u64] == 0x42u8
+}
+
+test "CCMP accepts max payload and rejects inconsistent QoS header lengths" {
+    let tk: [u8; 16] = [0x30u8, 0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8, 0x37u8,
+        0x38u8, 0x39u8, 0x3Au8, 0x3Bu8, 0x3Cu8, 0x3Du8, 0x3Eu8, 0x3Fu8]
+    let header: [u8; 26] = [0x88u8, 0x41u8, 0x00u8, 0x00u8,
+        0x84u8, 0xC7u8, 0xBBu8, 0x60u8, 0x2Au8, 0x39u8,
+        0xC6u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x06u8,
+        0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+        0x30u8, 0x00u8, 0x00u8, 0x00u8]
+    let payload: [u8; 768] = [0x5Au8; 768]
+    let frame: [u8; 810] = [0u8; 810]
+    let n = ccmp_seal_data(header[0..26u64], 26u64, tk, 9u64, payload[0..768u64], mut frame[0..810u64])
+    assert n == 810u64
+    let out: [u8; 768] = [0u8; 768]
+    match ccmp_open_data(frame[0..810u64], 810u64, tk, mut out[0..768u64]) {
+        Option.Some(d) => {
+            assert d.payload_len == 768u64 && d.pn == 9u64
+            assert out[0u64] == 0x5Au8 && out[767u64] == 0x5Au8
+        },
+        Option.None => { assert false },
+    }
+    // A 24-byte Data header with the QoS bit set, or a QoS header with Order,
+    // is rejected instead of reading past the header length.
+    let bad24: [u8; 24] = [0x88u8, 0x41u8, 0x00u8, 0x00u8,
+        0x84u8, 0xC7u8, 0xBBu8, 0x60u8, 0x2Au8, 0x39u8,
+        0xC6u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x06u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8]
+    let aad: [u8; 28] = [0u8; 28]
+    assert ccmp_aad(bad24[0..24u64], 24u64, mut aad) == 0u64
+    let with_order: [u8; 26] = header
+    with_order[1u64] = 0xC1u8
+    assert ccmp_aad(with_order[0..26u64], 26u64, mut aad) == 0u64
+    let short: [u8; 40] = [0u8; 40]
+    short[0u64] = 0x88u8
+    short[1u64] = 0x41u8
+    assert ccmp_open_data(short[0..40u64], 40u64, tk, mut out[0..768u64]) == Option<CcmpData>.None
+    let one: [u8; 1] = [0u8; 1]
+    assert ccmp_aad(one[0..1u64], 0u64, mut aad) == 0u64
+}

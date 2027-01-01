@@ -220,7 +220,10 @@ receive offload, and any vendor-specific frame aggregation.
   reports TX_DONE on both stock ESP-IDF and Blood but emits no on-air frame
   (blocked on a second C6 board or known-good OFDM capture, see
   `apps/PureBloodedDeviceVerify/docs/reviews/c6-ofdm-reference-investigation.txt`).
-  C6 DHCP/netif integration and the `net.wifi` service remain open.
+  C6 DHCPv4 now runs over the validated CCMP data path (net.ccmp + c6_dhcp)
+  and is hardware-validated on ATT357; the `dns=` field is the lease option,
+  not a DNS query test. Applying the lease through netif, DNS queries,
+  ARP/TCP/socket/HTTP traffic over air, and the `net.wifi` service remain open.
 - BLE MAC event path with full PHY bring-up, over-air advertising, and
   LE Secure Connections pairing plus GATT read/write/status are verified on
   C6. S3 Wi-Fi and BLE drivers have no implementation yet. IPv4/UDP loopback

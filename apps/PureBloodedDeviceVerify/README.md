@@ -48,15 +48,23 @@ Current milestone:
     Request pairing (`encryption change event; status=0`, same GATT checks).
     macOS CoreBluetooth connected but timed out during pairing in this test
     environment, so it is not yet listed as validated.
-  - Wi-Fi (`wifi.blood`, `wpa2.blood`, `wpa3_sae.blood`): raw C6 probe/scan
-    and UART `C <ssid> <password>` connect. WPA3-SAE (hunting-and-pecking
-    P-256, PMF-required RSNE, commit/confirm auth, SHA-256 PTK, AES-128-CMAC
-    EAPOL MIC) is used when the BSS advertises SAE AKM; otherwise WPA2-PSK
-    (PBKDF2 PMK, HMAC-SHA1 4-way) is used. Hardware-validated against an
-    ESP32-S3 WPA3-SAE/PMF-required SoftAP (`C6WPA3`):
-    `ack wificonnect ok=1 backend=c6-wpa3-sae stage=9 auth=1 assoc=1 wpa2=1
-    ... psk=0 sae=1 mfpc=1 mfpr=1`, and WPA2 ATT357 still connects with
-    `backend=c6-wpa2-psk`.
+  - Wi-Fi (`wifi.blood`, `wpa2.blood`, `wpa3_sae.blood`, `c6_dhcp.blood`):
+    raw C6 probe/scan and UART `C <ssid> <password>` connect. WPA3-SAE
+    (hunting-and-pecking P-256, PMF-required RSNE, commit/confirm auth,
+    SHA-256 PTK, AES-128-CMAC EAPOL MIC) is used when the BSS advertises SAE
+    AKM; otherwise WPA2-PSK (PBKDF2 PMK, HMAC-SHA1 4-way) is used.
+    Hardware-validated against an ESP32-S3 WPA3-SAE/PMF-required SoftAP
+    (`C6WPA3`): `ack wificonnect ok=1 backend=c6-wpa3-sae stage=9 auth=1
+    assoc=1 wpa2=1 ... psk=0 sae=1 mfpc=1 mfpr=1`. After M4 the client runs
+    DHCPv4 directly over the CCMP data path (net.ccmp AES-CCM M=8 data frames
+    with the PTK temporal key, monotonic TX/RX PNs, LLC/SNAP/IPv4/UDP):
+    hardware-validated against ATT357 WPA2-PSK:
+    `ack wificonnect ok=1 backend=c6-wpa2-psk stage=9 auth=1 assoc=1 wpa2=1
+    status=0 tx=1 ch=1 ... ssid=ATT357 ssid_len=6 dhcp=1 dhcp_stage=26
+    dhcp_tx=2 dhcp_rx=2 ip=192.168.1.106 subnet=255.255.255.0
+    gw=192.168.1.1 dns=192.168.1.1 lease=43200 attempts=1`. WPA3-SAE still
+    associates with `backend=c6-wpa3-sae`; DHCP over WPA3 uses the same CCMP
+    path and has not been separately recorded yet.
   - Radio bring-up: boot enables the modem/PHY power+clock domains
     (`c6_modem_phy_enable`) and runs the pure-Blood BT baseband v2 init
     (`c6_bt_bb_v2_init`), reporting `bt_bb_init=1 bb2008=... bb2018=...`.
@@ -81,7 +89,9 @@ Current milestone:
 The UI uses the 448 px row-buffer ceiling and rejects smaller than 200x200,
 wider than 448 px, or odd-height panels with a serial message.
 
-Hardware verification logs are recorded after each flash gate.
+Hardware verification logs are recorded after each flash gate. Flash the app
+image to the factory partition at `0x100000`; keep the stock IDF bootloader
+and partition table at `0x0`/`0x8000` (this image is not a merged bootloader).
 
 ## Stack layers
 
