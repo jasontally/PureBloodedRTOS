@@ -269,6 +269,35 @@ pub fn s3_phy_wifi_enable_set(enable: bool) needs { soc.Mmio } {
     soc.reg_fence()
 }
 
+/// Safe hardware probe for the S3 PHY register helpers: toggles SYSCON bit1
+/// via wifi_enable_set and restores the original bit, then applies
+/// open_i2c_xpd, verifies the RTC_CNTL bits, and restores the original
+/// values. Returns a 4-bit mask: bit0 on, bit1 off, bit2 ana_ok, bit3 opt_ok.
+pub fn s3_phy_reg_probe() -> u32 needs { soc.Mmio } {
+    let orig_sys: u32 = soc.reg_read32(S3_SYSCON_REG_0C)
+    s3_phy_wifi_enable_set(true)
+    let on: bool = (soc.reg_read32(S3_SYSCON_REG_0C) & 2u32) != 0u32
+    s3_phy_wifi_enable_set(false)
+    let off: bool = (soc.reg_read32(S3_SYSCON_REG_0C) & 2u32) == 0u32
+    if (orig_sys & 2u32) != 0u32 { s3_phy_wifi_enable_set(true) } else { s3_phy_wifi_enable_set(false) }
+    let orig_ana: u32 = soc.reg_read32(S3_RTC_CNTL_ANA_CONF_REG)
+    let orig_opt: u32 = soc.reg_read32(S3_RTC_CNTL_OPTIONS0_REG)
+    s3_phy_open_i2c_xpd()
+    // Bits 31,30,28,27 are the defined PLL/CKGEN/RFRX/TXRF PU fields; bit29
+    // is written as part of the ROM pattern but reads back as zero.
+    let ana_ok: bool = (soc.reg_read32(S3_RTC_CNTL_ANA_CONF_REG) & 0xD800_0000u32) == 0xD800_0000u32
+    let opt_ok: bool = (soc.reg_read32(S3_RTC_CNTL_OPTIONS0_REG) & 0x80u32) == 0x80u32
+    soc.reg_write32(S3_RTC_CNTL_ANA_CONF_REG, orig_ana)
+    soc.reg_write32(S3_RTC_CNTL_OPTIONS0_REG, orig_opt)
+    soc.reg_fence()
+    let m: u32 = 0u32
+    if on { m |= 1u32 }
+    if off { m |= 2u32 }
+    if ana_ok { m |= 4u32 }
+    if opt_ok { m |= 8u32 }
+    m
+}
+
 /// `ram_i2c_master_reset` from libphy phy_basic.o: for each of the two I2C
 /// masters (0x6000E000 / 0x6000E004), if busy bit 25 is set, write the read
 /// command word 0x04000000 and wait for busy to clear. Returns false if a

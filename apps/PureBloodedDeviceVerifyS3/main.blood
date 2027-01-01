@@ -377,6 +377,7 @@ priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify
             Option.None => put("0"),
         }
         put(" i2c_rw="); put(if esp32s3.s3_phy_i2c_rw_probe() { "1" } else { "0" })
+        put(" phy_regs="); put_u64(esp32s3.s3_phy_reg_probe().to_u64())
         put("\r\n")
         return st
     }
