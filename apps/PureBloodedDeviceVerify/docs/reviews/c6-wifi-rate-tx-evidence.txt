@@ -1,6 +1,6 @@
 ESP32-C6 DeviceVerify rate-aware Wi-Fi TX evidence
 Image: /tmp/deviceverify.bin at 0x100000 on /dev/cu.usbmodem3101
-SHA256: 64f8605c3ad39e68c6de52071eacdf23a1d600ee32ec9467c069d90e845911b9
+SHA256: 6d20666858de4cd6603ec82338877f7e3e45e243d0c5ca4a06634c5c627db0b0
 Compiler: /tmp/blood-dev-v29-final + /tmp/stdstore-v29-final (merged 0.0.29 fork)
 Host gate: check ok, 476 passed, 0 lint findings.
 60 s reboot gate: bytes=1964, boot thread_attach=1, panic=0, WDT=0,
@@ -26,5 +26,20 @@ rate wins; basic mask 0x03 (1/2 Mbps) chooses 2 Mbps even when 11 Mbps is
 supported but non-basic; no rate IE falls back to 1 Mbps. Live `B` scan on
 ATT357/2WIRE657 reported basic_rates=15, rt_rate_500k=22 (11 Mbps).
 
+Full WPA2-PSK connect at negotiated rate (final image, UART `C`):
+ack wificonnect ok=1 stage=9 auth=1 assoc=1 wpa2=1 status=0 tx=1 ch=1
+  basic_rates=15 rt_rate_500k=22 bssid=240:129:117:4:15:254
+  ssid=ATT357 ssid_len=6 attempts=3
+S3 Wi-Fi promiscuous capture during the same connection:
+  C6 fc=0xb0 rate=3 len=34   (auth request, 11 Mbps; 3 frames)
+  C6 fc=0x00 rate=3 len=70   (assoc request, 11 Mbps; 2 frames)
+  C6 fc=0x88 rate=3 len=159  (EAPOL M2, 11 Mbps)
+  C6 fc=0x88 rate=3 len=137  (EAPOL M4, 11 Mbps)
+Rate index 3 = 11 Mbps; the AP-basic set (mask 15) selected rt_rate_500k=22.
+60 s reboot gate on final image: 1977 bytes, thread_attach=1,
+phy_init=1 status=1 flags=26269352, no panic/WDT/backtrace.
+
 Ceiling: only legacy 802.11b basic rates (1/2/5.5/11 Mbps) are rate-aware
 today; OFDM/HT/VHT/HE non-real-time TX rates remain future best-effort work.
+`B` basicscan earlier showed fallback/selection: basic mask 0x03 -> 2 Mbps,
+and no rate IE -> 1 Mbps (unit tests in wifi.blood).

@@ -1390,6 +1390,25 @@ priv fn coex_slot_work(slot: u8, phy: esp32c6.PhyParam, coex: esp32c6.C6RadioCoe
     CoexWork { ok: false, rx_frames: 0u32, tx_ok: 0u32 }
 }
 
+/// Parses `C <ssid> <pass>`: two space-separated tokens, SSID 1..32 bytes,
+/// WPA2 passphrase 8..63 bytes, optional trailing spaces. Returns
+/// (ssid_start, ssid_len, pass_start, pass_len, ok).
+priv fn uart_wifi_args(line: [u8], len: u64) -> (u64, u64, u64, u64, bool) {
+    let ss = uart_skip_spaces(line, len, 1u64)
+    let se: u64 = ss
+    while se < len && line[se] != ' ' { se += 1u64 }
+    if se == ss || se - ss > 32u64 {
+        return (0u64, 0u64, 0u64, 0u64, false)
+    }
+    let ps = uart_skip_spaces(line, len, se)
+    let pe: u64 = ps
+    while pe < len && line[pe] != ' ' { pe += 1u64 }
+    if pe - ps < 8u64 || pe - ps > 63u64 || !uart_trailing_space(line, len, pe) {
+        return (0u64, 0u64, 0u64, 0u64, false)
+    }
+    (ss, se - ss, ps, pe - ps, true)
+}
+
 /// Parses `T x y down`, `P x y`, `S`, `H`, `L`, `Z` (Thread self-test), or
 /// `R` (Thread C6 radio probe), `V` (Thread timer-loop smoke), `W` (C6 Thread
 /// secure radio attach probe), or `U` (Thread UDP/IPv6 provider smoke) from a
@@ -1454,6 +1473,11 @@ pub fn parse_uart_command(line: [u8], len: u64) -> UartCommand {
     if op == 'D' {
         if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
         return UartCommand { kind: 16u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
+    if op == 'C' {
+        let (ss, sl, ps, pl, ok) = uart_wifi_args(line, len)
+        if !ok { return uart_bad() }
+        return UartCommand { kind: 17u32, x: ss.to_i32(), y: sl.to_i32(), down: (ps * 1000u64 + pl).to_u32() }
     }
     if op != 'T' && op != 'P' { return uart_bad() }
     let i0 = uart_skip_spaces(line, len, 1u64)
@@ -1520,7 +1544,7 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|lp|thread|thread_radio|thread_loop|thread_c6_loop|thread_udp|coex|txpwr|blepwr|wifimode|basicscan|wifirates|help\r\n")
+        put("ack help cmd=touch|tap|status|lp|thread|thread_radio|thread_loop|thread_c6_loop|thread_udp|coex|txpwr|blepwr|wifimode|basicscan|wifirates|wificonnect|help\r\n")
         return st
     }
     if cmd.kind == 5u32 {
@@ -1699,6 +1723,42 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         put(" zb_hi="); put(if zb_hi_ok { "1" } else { "0" })
         put(" us="); put_u64(us); put("\r\n")
         return st
+    }
+    if cmd.kind == 17u32 {
+        if !phy_calibrated {
+            put("ack wificonnect ok=0 phy_fallback=1\r\n")
+            return st
+        }
+        let ss: u64 = cmd.x.to_u64()
+        let sl: u64 = cmd.y.to_u64()
+        let ps: u64 = cmd.down.to_u64() / 1000u64
+        let pl: u64 = cmd.down.to_u64() % 1000u64
+        let cr = wifi_connect_c6(phy, line[ss..ss + sl], sl.to_u32(), line[ps..ps + pl], pl.to_u32())
+        let out = apply_wifi_connect(st, cr.connected)
+        put("ack wificonnect ok="); put(if cr.connected { "1" } else { "0" })
+        put(" stage="); put_u64(cr.stage.to_u64())
+        put(" auth="); put(if cr.auth_ok { "1" } else { "0" })
+        put(" assoc="); put(if cr.assoc_ok { "1" } else { "0" })
+        put(" wpa2="); put(if cr.wpa2_ok { "1" } else { "0" })
+        put(" status="); put_u64(cr.status.to_u64())
+        put(" tx="); put(if cr.tx_ok { "1" } else { "0" })
+        put(" ch="); put_u64(cr.channel.to_u64())
+        put(" basic_rates="); put_u64(cr.basic_rates.to_u64())
+        put(" rt_rate_500k="); put_u64(wifi_rate_500kbps(cr.rt_rate_code).to_u64())
+        put(" bssid=")
+        let bi: u64 = 0u64
+        while bi < 6u64 {
+            put_u64(cr.bssid[bi].to_u64())
+            if bi + 1u64 < 6u64 { put(":") }
+            bi += 1u64
+        }
+        put(" ssid=")
+        let si: u64 = 0u64
+        while si < sl { put_ascii(line[ss + si..ss + si + 1u64], 1u64); si += 1u64 }
+        put(" ssid_len="); put_u64(sl)
+        put(" attempts="); put_u64(out.wifi_attempts.to_u64())
+        put("\r\n")
+        return out
     }
     if cmd.kind == 16u32 {
         if !phy_calibrated {
@@ -2113,6 +2173,19 @@ test "uart command parser handles touch tap status and rejects bad lines" {
     assert parse_uart_command(b[0..2u64], 2u64).kind == 15u32
     let d: [u8; 2] = ['D', ' ']
     assert parse_uart_command(d[0..2u64], 2u64).kind == 16u32
+    let cgood: [u8; 19] = ['C', ' ', 'A', 'T', 'T', '3', '5', '7', ' ', '4', '0', '1', '9', '0', '7', '2', '1', '2', '0']
+    let cg = parse_uart_command(cgood[0..19u64], 19u64)
+    assert cg.kind == 17u32 && cg.x == 2i32 && cg.y == 6i32
+    let (cs, cl, cp, cpl, cok) = uart_wifi_args(cgood[0..19u64], 19u64)
+    assert cok && cs == 2u64 && cl == 6u64 && cp == 9u64 && cpl == 10u64
+    let cshort: [u8; 9] = ['C', ' ', 'A', ' ', '1', '2', '3', '4', '5']
+    assert parse_uart_command(cshort[0..9u64], 9u64).kind == 0u32
+    let cbad: [u8; 8] = ['C', ' ', 'A', ' ', '1', '2', '3', '4']
+    assert parse_uart_command(cbad[0..8u64], 8u64).kind == 0u32
+    let cjunk: [u8; 22] = ['C', ' ', 'A', 'T', 'T', '3', '5', '7', ' ', '4', '0', '1', '9', '0', '7', '2', '1', '2', '0', ' ', 'x', ' ']
+    assert parse_uart_command(cjunk[0..22u64], 22u64).kind == 0u32
+    let clong: [u8; 44] = ['C', ' ', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A',  ' ', '1', '2', '3', '4', '5', '6', '7', '8']
+    assert parse_uart_command(clong[0..44u64], 44u64).kind == 0u32
     let zbad: [u8; 4] = ['Z', ' ', '1', ' ']
     assert parse_uart_command(zbad[0..4u64], 4u64).kind == 0u32
     let rbad: [u8; 3] = ['R', 'x', ' ']
