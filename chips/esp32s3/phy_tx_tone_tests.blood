@@ -1,0 +1,97 @@
+/// Tests for ESP32-S3 TX tone helpers.
+namespace esp32s3
+
+@derive(Copy)
+priv struct TxToneMockState {
+    regs: [u32; 6],
+}
+
+priv fn tx_tone_idx(addr: u64) -> u64 {
+    match addr {
+        0x6000_6000u64 => 0u64,
+        0x6000_61E4u64 => 1u64,
+        0x6000_6040u64 => 2u64,
+        0x6000_6044u64 => 3u64,
+        0x6000_604Cu64 => 4u64,
+        0x6000_6050u64 => 5u64,
+        _ => { assert false; 0u64 },
+    }
+}
+
+priv service TxToneMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+}
+
+priv layer TxToneMockMmio: soc.Mmio, TxToneMock {
+    let state: std.sync.Shared<std.sync.Mutex<TxToneMockState>> =
+        std.sync.Shared.new_mutex<TxToneMockState>(TxToneMockState { regs: [0u32; 6] })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TxToneMockState, u32>(state, |mut s: TxToneMockState| -> u32 {
+            s.regs[tx_tone_idx(addr)]
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<TxToneMockState, ()>(state, |mut s: TxToneMockState| {
+            s.regs[tx_tone_idx(addr)] = value
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<TxToneMockState, ()>(state, |mut s: TxToneMockState| {
+            s.regs = [0u32; 6]
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<TxToneMockState, ()>(state, |mut s: TxToneMockState| {
+            s.regs[tx_tone_idx(addr)] = v
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TxToneMockState, u32>(state, |mut s: TxToneMockState| -> u32 {
+            s.regs[tx_tone_idx(addr)]
+        })
+    }
+}
+
+test "S3 PHY start/stop TX tone register sequences" {
+    provide { TxToneMockMmio } {
+        TxToneMock.reset()
+        s3_phy_start_tx_tone_step(1u8, 100i16, 0u8, 0u8, 200i16, 0u8)
+        assert TxToneMock.get(0x6000_6000u64) == 0u32
+        assert TxToneMock.get(0x6000_61E4u64) == 0x0000_0400u32
+        assert TxToneMock.get(0x6000_6040u64) == 0x0004_0064u32
+        assert TxToneMock.get(0x6000_6044u64) == 0x0000_00C8u32
+        TxToneMock.reset()
+        TxToneMock.set(0x6000_6040u64, 0x2000_0000u32)
+        s3_phy_start_tx_tone_step(0x12u8, 0x1234i16, 3u8, 0x56u8, 0x2345i16, 7u8)
+        assert TxToneMock.get(0x6000_6040u64) == 0x204B_F48Du32
+        assert TxToneMock.get(0x6000_6044u64) == 0x015B_ECD1u32
+        assert TxToneMock.get(0x6000_6050u64) == 4u32
+        TxToneMock.reset()
+        s3_phy_start_tx_tone(1u8, 100i16, 0u8, 0u8, 200i16, 0u8)
+        assert TxToneMock.get(0x6000_6040u64) == 0x0004_0280u32
+        assert TxToneMock.get(0x6000_6044u64) == 0x0000_0100u32
+        TxToneMock.reset()
+        TxToneMock.set(0x6000_6040u64, 0x0004_0000u32)
+        TxToneMock.set(0x6000_6044u64, 0x0004_0000u32)
+        TxToneMock.set(0x6000_604Cu64, 0x0004_0000u32)
+        TxToneMock.set(0x6000_6000u64, 0u32)
+        TxToneMock.set(0x6000_61E4u64, 0x0000_0400u32)
+        s3_phy_stop_tx_tone(2u8)
+        assert TxToneMock.get(0x6000_6040u64) == 0x0004_0000u32
+        assert TxToneMock.get(0x6000_6044u64) == 0u32
+        assert TxToneMock.get(0x6000_604Cu64) == 0x0004_0000u32
+        assert TxToneMock.get(0x6000_6000u64) == 0x0400_0000u32
+        assert TxToneMock.get(0x6000_61E4u64) == 0u32
+        TxToneMock.reset()
+        TxToneMock.set(0x6000_6040u64, 0x0004_0000u32)
+        TxToneMock.set(0x6000_6044u64, 0x0004_0000u32)
+        TxToneMock.set(0x6000_604Cu64, 0x0004_0000u32)
+        s3_phy_stop_tx_tone(0u8)
+        assert TxToneMock.get(0x6000_6040u64) == 0u32
+        assert TxToneMock.get(0x6000_6044u64) == 0u32
+        assert TxToneMock.get(0x6000_604Cu64) == 0u32
+    }
+}

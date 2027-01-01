@@ -1,0 +1,88 @@
+/// ESP32-S3 TX tone helpers from libphy `phy_reg.o`: `start_tx_tone_step`,
+/// `start_tx_tone`, and `stop_tx_tone`.
+namespace esp32s3
+
+/// `start_tx_tone_step(a2,a3,a4,a5,a6,a7)` from phy_reg.o: programs tone
+/// generator registers 0x60006000/60E4/6040/6044/6050 according to the bit29
+/// mode of 0x60006040 and the six caller parameters.
+pub fn s3_phy_start_tx_tone_step(a2: u8, a3: i16, a4: u8, a5: u8, a6: i16, a7: u8) needs { soc.Mmio } {
+    let d13: u32 = (soc.reg_read32(0x6000_6040u64) >> 29u32) & 1u32
+    let a8: u32 = (0u32.wrapping_sub(a7.to_u32())) & 0xFFu32
+    let a4n: u32 = (0u32.wrapping_sub(a4.to_u32())) & 0xFFu32
+    if (a2 | a5) != 0u8 {
+        let r6000: u32 = soc.reg_read32(0x6000_6000u64)
+        soc.reg_write32(0x6000_6000u64, r6000 & 0xFBFF_FFFFu32)
+        let r61e4: u32 = soc.reg_read32(0x6000_61E4u64)
+        soc.reg_write32(0x6000_61E4u64, r61e4 | 0x0000_0400u32)
+    } else {
+        let r6000: u32 = soc.reg_read32(0x6000_6000u64)
+        soc.reg_write32(0x6000_6000u64, r6000 | 0x0400_0000u32)
+        let r61e4: u32 = soc.reg_read32(0x6000_61E4u64)
+        soc.reg_write32(0x6000_61E4u64, r61e4 & 0xFFFF_FBFFu32)
+    }
+    let a2s: u32 = a2.to_u32() << 18u32
+    let a4s: u32 = a4n << 10u32
+    let a5s: u32 = a5.to_u32() << 18u32
+    let a8s: u32 = a8 << 10u32
+    if d13 == 0u32 {
+        let v1: u32 = ((a2s | a3.to_u32()) | a4s) & 0x0FFF_FFFFu32
+        let hi1: u32 = soc.reg_read32(0x6000_6040u64) & 0xF000_0000u32
+        soc.reg_write32(0x6000_6040u64, v1 | hi1)
+        let v2: u32 = ((a5s | a6.to_u32()) | a8s) & 0x0FFF_FFFFu32
+        let hi2: u32 = soc.reg_read32(0x6000_6044u64) & 0xF000_0000u32
+        soc.reg_write32(0x6000_6044u64, v2 | hi2)
+    } else {
+        let p50: u32 = soc.reg_read32(0x6000_6050u64)
+        soc.reg_write32(0x6000_6050u64, (p50 & 0xFFFF_FFFCu32) | (a3.to_u32() & 3u32))
+        let p50b: u32 = soc.reg_read32(0x6000_6050u64)
+        soc.reg_write32(0x6000_6050u64, (p50b & 0xFFFF_FFF3u32) | ((a6.to_u32() & 3u32) << 2u32))
+        let v1: u32 = ((a2s | (a3.to_i32() >> 2i32).to_u32()) | a4s) & 0x0FFF_FFFFu32
+        let hi1: u32 = soc.reg_read32(0x6000_6040u64) & 0xF000_0000u32
+        soc.reg_write32(0x6000_6040u64, v1 | hi1)
+        let v2: u32 = ((a5s | (a6.to_i32() >> 2i32).to_u32()) | a8s) & 0x0FFF_FFFFu32
+        let hi2: u32 = soc.reg_read32(0x6000_6044u64) & 0xF000_0000u32
+        soc.reg_write32(0x6000_6044u64, v2 | hi2)
+    }
+    soc.reg_fence()
+}
+
+/// `start_tx_tone(freq, amp, a4, a5, a6, a7)` from phy_reg.o: scales a3/a6 by
+/// 2^7 (when 0x60006040 bit29 is set, mask 0xFFF) or 2^5 (clear, mask 0x3FF),
+/// divides by 5, and calls `start_tx_tone_step`.
+pub fn s3_phy_start_tx_tone(a2: u8, a3: i16, a4: u8, a5: u8, a6: i16, a7: u8) needs { soc.Mmio } {
+    let bit29: bool = (soc.reg_read32(0x6000_6040u64) & 0x2000_0000u32) != 0u32
+    let shift: u32 = if bit29 { 7u32 } else { 5u32 }
+    let mask: i32 = if bit29 { 0xFFFi32 } else { 0x3FFi32 }
+    let q1: i16 = (((a3.to_i32() << shift.to_i32()) / 5i32) & mask).to_i16()
+    let q2: i16 = (((a6.to_i32() << shift.to_i32()) / 5i32) & mask).to_i16()
+    s3_phy_start_tx_tone_step(a2, q1, a4, a5, q2, a7)
+}
+
+/// `stop_tx_tone(mode)` from phy_reg.o: clears bit18 of 0x60006040 (mode 1),
+/// 0x60006044 (mode 2 / 0 / other), or 0x6000604c (mode 3), then sets bit26 of
+/// 0x60006000 and clears bit10 of 0x600061e4.
+pub fn s3_phy_stop_tx_tone(mode: u8) needs { soc.Mmio } {
+    let mask: u32 = 0xFFFB_FFFFu32
+    if mode == 2u8 {
+        let a: u32 = soc.reg_read32(0x6000_6044u64)
+        soc.reg_write32(0x6000_6044u64, a & mask)
+    } else if mode == 3u8 {
+        let a: u32 = soc.reg_read32(0x6000_604Cu64)
+        soc.reg_write32(0x6000_604Cu64, a & mask)
+    } else if mode == 1u8 {
+        let a: u32 = soc.reg_read32(0x6000_6040u64)
+        soc.reg_write32(0x6000_6040u64, a & mask)
+    } else {
+        let a: u32 = soc.reg_read32(0x6000_6040u64)
+        soc.reg_write32(0x6000_6040u64, a & mask)
+        let b: u32 = soc.reg_read32(0x6000_6044u64)
+        soc.reg_write32(0x6000_6044u64, b & mask)
+        let c: u32 = soc.reg_read32(0x6000_604Cu64)
+        soc.reg_write32(0x6000_604Cu64, c & mask)
+    }
+    let r6000: u32 = soc.reg_read32(0x6000_6000u64)
+    soc.reg_write32(0x6000_6000u64, r6000 | 0x0400_0000u32)
+    let r61e4: u32 = soc.reg_read32(0x6000_61E4u64)
+    soc.reg_write32(0x6000_61E4u64, r61e4 & 0xFFFF_FBFFu32)
+    soc.reg_fence()
+}
