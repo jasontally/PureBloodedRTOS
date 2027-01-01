@@ -200,6 +200,33 @@ pub fn s3_phy_i2c_write_reg_mask(host_id: u32, reg_addr: u32, msb: u32, lsb: u32
     s3_phy_i2c_write_reg(host_id, reg_addr, new_val, max_polls)
 }
 
+
+@derive(Copy, Eq, Show)
+pub struct S3PhyBbpllData {
+    pub p209: u8,
+    pub p210: u8,
+    pub p161: u8,
+}
+
+/// `i2c_bbpll_set` from libphy phy_i2c.o (enable branch): three masked block
+/// 0x66 writes (reg9 bits3:2=3, reg9 bits5:4=2, reg10 bits1:0=1), reads reg9
+/// and reg10, clears reg5 bit7 when phy_param[0x2A6]==0, reads reg5, and
+/// returns the bytes stored into phy_param[209]/[210]/[161]. Returns None on
+/// any failed I2C operation.
+pub fn s3_phy_i2c_bbpll_set(p2a6_is_zero: bool, max_polls: u64) -> Option<S3PhyBbpllData> needs { soc.Mmio } {
+    let b: u32 = 0x66u32
+    if !s3_phy_i2c_write_reg_mask(b, 9u32, 3u32, 2u32, 3u32, max_polls) { return Option<S3PhyBbpllData>.None }
+    if !s3_phy_i2c_write_reg_mask(b, 9u32, 5u32, 4u32, 2u32, max_polls) { return Option<S3PhyBbpllData>.None }
+    if !s3_phy_i2c_write_reg_mask(b, 10u32, 1u32, 0u32, 1u32, max_polls) { return Option<S3PhyBbpllData>.None }
+    let p209 = s3_phy_i2c_read_reg(b, 9u32, max_polls) ?? return Option<S3PhyBbpllData>.None
+    let p210 = s3_phy_i2c_read_reg(b, 10u32, max_polls) ?? return Option<S3PhyBbpllData>.None
+    if p2a6_is_zero {
+        if !s3_phy_i2c_write_reg_mask(b, 5u32, 7u32, 7u32, 0u32, max_polls) { return Option<S3PhyBbpllData>.None }
+    }
+    let p161 = s3_phy_i2c_read_reg(b, 5u32, max_polls) ?? return Option<S3PhyBbpllData>.None
+    Option<S3PhyBbpllData>.Some(S3PhyBbpllData { p209: p209.to_u8(), p210: p210.to_u8(), p161: p161.to_u8() })
+}
+
 /// `bias_reg_set(enable)` from libphy phy_i2c.o: two block 0x6A writes.
 /// enable=false -> reg0=119, reg1=119; enable=true -> reg0=252 and
 /// reg1=127 when phy_param[0x20D]==1 else 124.
@@ -285,6 +312,7 @@ priv service PhyI2cMock {
     fn set_fail_at(n: u32)
     fn write_count() -> u32
     fn reg(reg: u32) -> u32
+    fn set_reg(reg: u32, value: u32)
 }
 
 priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
@@ -339,6 +367,11 @@ priv layer PhyI2cMockMmio: soc.Mmio, PhyI2cMock {
         std.sync.Shared.with_mutex<PhyI2cMockState, u32>(state, |mut s: PhyI2cMockState| -> u32 {
             if reg >= 64u32 { return 0u32 }
             s.regs[reg.to_u64()]
+        })
+    }
+    fn set_reg(reg: u32, value: u32) {
+        std.sync.Shared.with_mutex<PhyI2cMockState, ()>(state, |mut s: PhyI2cMockState| {
+            if reg < 64u32 { s.regs[reg.to_u64()] = value }
         })
     }
 }
@@ -405,5 +438,31 @@ test "PHY I2C init2 and bias write order in fake MMIO" {
         assert !s3_phy_i2c_write_reg_mask(0x67u32, 28u32, 9u32, 1u32, 1u32, 8u64)
         assert !s3_phy_i2c_write_reg_mask(0x67u32, 28u32, 15u32, 8u32, 1u32, 8u64)
         assert !s3_phy_i2c_write_reg_mask(0x67u32, 28u32, 3u32, 2u32, 4u32, 8u64)
+    }
+    provide { PhyI2cMockMmio } {
+        PhyI2cMock.reset()
+        PhyI2cMock.set_reg(5u32, 0x80u32)
+        match s3_phy_i2c_bbpll_set(true, 8u64) {
+            Option.Some(r) => {
+                assert r.p209 == 0x2Cu8 && r.p210 == 1u8 && r.p161 == 0u8
+            },
+            Option.None => { assert false },
+        }
+        assert PhyI2cMock.reg(9u32) == 0x2Cu32 && PhyI2cMock.reg(10u32) == 1u32 && PhyI2cMock.reg(5u32) == 0u32
+        PhyI2cMock.reset()
+        PhyI2cMock.set_reg(5u32, 0x80u32)
+        match s3_phy_i2c_bbpll_set(false, 8u64) {
+            Option.Some(r2) => {
+                assert r2.p209 == 0x2Cu8 && r2.p210 == 1u8 && r2.p161 == 0x80u8
+            },
+            Option.None => { assert false },
+        }
+        assert PhyI2cMock.reg(5u32) == 0x80u32
+        PhyI2cMock.reset()
+        PhyI2cMock.set_fail_at(1u32)
+        match s3_phy_i2c_bbpll_set(true, 4u64) {
+            Option.Some(_) => { assert false },
+            Option.None => (),
+        }
     }
 }
