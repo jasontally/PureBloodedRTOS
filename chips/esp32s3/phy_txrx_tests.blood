@@ -1,0 +1,100 @@
+/// Tests for ESP32-S3 TX/RX force-off and RF power helpers.
+namespace esp32s3
+
+priv struct TxrxMockState {
+    nreg: u64,
+    addrs: [u64; 16],
+    vals: [u32; 16],
+}
+
+priv service TxrxMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+}
+
+priv layer TxrxMockMmio: soc.Mmio, TxrxMock {
+    let state: std.sync.Shared<std.sync.Mutex<TxrxMockState>> =
+        std.sync.Shared.new_mutex<TxrxMockState>(TxrxMockState {
+            nreg: 0u64, addrs: [0u64; 16], vals: [0u32; 16],
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TxrxMockState, u32>(state, |mut s: TxrxMockState| -> u32 {
+            let i: u64 = 0u64
+            while i < s.nreg {
+                if s.addrs[i] == addr { return s.vals[i] }
+                i += 1u64
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<TxrxMockState, ()>(state, |mut s: TxrxMockState| {
+            let i: u64 = 0u64
+            while i < s.nreg {
+                if s.addrs[i] == addr { s.vals[i] = value; return }
+                i += 1u64
+            }
+            assert s.nreg < 16u64
+            s.addrs[s.nreg] = addr
+            s.vals[s.nreg] = value
+            s.nreg += 1u64
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<TxrxMockState, ()>(state, |mut s: TxrxMockState| {
+            s.nreg = 0u64
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<TxrxMockState, ()>(state, |mut s: TxrxMockState| {
+            let i: u64 = 0u64
+            while i < s.nreg {
+                if s.addrs[i] == addr { s.vals[i] = v; return }
+                i += 1u64
+            }
+            assert s.nreg < 16u64
+            s.addrs[s.nreg] = addr
+            s.vals[s.nreg] = v
+            s.nreg += 1u64
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TxrxMockState, u32>(state, |mut s: TxrxMockState| -> u32 {
+            let i: u64 = 0u64
+            while i < s.nreg {
+                if s.addrs[i] == addr { return s.vals[i] }
+                i += 1u64
+            }
+            0u32
+        })
+    }
+}
+
+priv fn txrx_no_delay(_us: u32) {}
+
+test "S3 PHY force_txrx_off and rom_phy_xpd_rf sequences" {
+    provide { TxrxMockMmio } {
+        TxrxMock.reset()
+        TxrxMock.set(0x6000_6110u64, 0xFFFF_FFFFu32)
+        s3_phy_force_txrx_off(true, txrx_no_delay)
+        assert TxrxMock.get(0x6000_6110u64) == 0xFFFF_FAFFu32
+        TxrxMock.reset()
+        TxrxMock.set(0x6000_6110u64, 0xFFFF_FFFFu32)
+        s3_phy_force_txrx_off(false, txrx_no_delay)
+        assert TxrxMock.get(0x6000_6110u64) == 0xFFFF_F0FFu32
+        TxrxMock.reset()
+        assert s3_rom_phy_xpd_rf(txrx_no_delay, 4u64)
+        assert TxrxMock.get(0x6001_C030u64) == 0x0000_0100u32
+        assert TxrxMock.get(0x6000_610Cu64) == 0x0800_0000u32
+        assert TxrxMock.get(0x6000_6104u64) == 0x0000_8004u32
+        assert TxrxMock.get(0x6000_61C0u64) == 0x0000_5555u32
+        TxrxMock.reset()
+        TxrxMock.set(0x6000_8034u64, 0xFFFF_FFFFu32)
+        TxrxMock.set(0x6000_61C0u64, 0xFFFF_ABCDu32)
+        assert s3_rom_phy_xpd_rf(txrx_no_delay, 4u64)
+        assert TxrxMock.get(0x6000_8034u64) == 0x27FF_FFFFu32
+        assert TxrxMock.get(0x6000_61C0u64) == 0xFFFF_5555u32
+    }
+}

@@ -1,0 +1,53 @@
+/// ESP32-S3 TX/RX force-off and critical/RF power helpers: `force_txrx_off`
+/// from phy_reg.o and ROM `enter/exit_critical_phy` and `rom_phy_xpd_rf`.
+namespace esp32s3
+
+/// `rom_enter_critical_phy` at ROM 0x40055BB8: returns 0 (no-op token).
+pub fn s3_rom_enter_critical_phy() -> u32 {
+    0u32
+}
+
+/// `rom_exit_critical_phy` at ROM 0x40055BC0: no-op.
+pub fn s3_rom_exit_critical_phy(_token: u32) {}
+
+/// `force_txrx_off(enable, delay)` from phy_reg.o: updates 0x60006110 bits
+/// 11..8. Enable sets bit11, delays, then writes bits11 and 9; disable sets
+/// bit9, delays, then clears bits11..8; both delay(1) at the end.
+pub fn s3_phy_force_txrx_off(enable: bool, delay: fn(u32) -> ()) needs { soc.Mmio } {
+    let mask: u32 = 0xFFFF_F0FFu32
+    let a: u32 = soc.reg_read32(0x6000_6110u64) & mask
+    if enable {
+        soc.reg_write32(0x6000_6110u64, a | 0x0000_0800u32)
+        delay(1u32)
+        let b: u32 = soc.reg_read32(0x6000_6110u64) & mask
+        soc.reg_write32(0x6000_6110u64, b | 0x0000_0A00u32)
+    } else {
+        soc.reg_write32(0x6000_6110u64, a | 0x0000_0200u32)
+        delay(1u32)
+        let b: u32 = soc.reg_read32(0x6000_6110u64) & mask
+        soc.reg_write32(0x6000_6110u64, b)
+    }
+    delay(1u32)
+    soc.reg_fence()
+}
+
+/// `rom_phy_xpd_rf(delay, max_polls)` at ROM 0x40038EAC: enters critical,
+/// disables AGC, clears SYSCON 0x6002600C bit1, PBUS debug, force_test
+/// (1,1,0), PBUS work, clears RTC_CNTL ANA_CONF 0x60008034 bits 28..31 except
+/// bit29, writes 0x5555 low half of 0x600061C0, and exits critical.
+pub fn s3_rom_phy_xpd_rf(delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let token: u32 = s3_rom_enter_critical_phy()
+    s3_rom_disable_agc()
+    let sys: u32 = soc.reg_read32(0x6002_600Cu64)
+    soc.reg_write32(0x6002_600Cu64, sys & 0xFFFF_FFFDu32)
+    s3_rom_pbus_debugmode(delay)
+    let ok: bool = s3_rom_pbus_force_test(1u8, 1u8, 0u16, max_polls)
+    s3_rom_pbus_workmode(delay)
+    let ana: u32 = soc.reg_read32(0x6000_8034u64)
+    soc.reg_write32(0x6000_8034u64, ana & 0x27FF_FFFFu32)
+    let top: u32 = soc.reg_read32(0x6000_61C0u64)
+    soc.reg_write32(0x6000_61C0u64, (top & 0xFFFF_0000u32) | 0x0000_5555u32)
+    s3_rom_exit_critical_phy(token)
+    soc.reg_fence()
+    ok
+}
