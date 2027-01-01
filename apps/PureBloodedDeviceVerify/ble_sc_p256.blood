@@ -363,6 +363,102 @@ pub fn p256_ecdh(priv_le: [u8; 32], peer: P256Public, mut secret: [u8; 32]) -> b
     true
 }
 
+pub const P256_SQRT_EXP: [u32; 8] = [0u32, 0u32, 0x4000_0000u32, 0u32, 0u32, 0x4000_0000u32,
+    0xC000_0000u32, 0x3FFF_FFFFu32]
+
+/// Big-endian (IEEE 802.11 wire) 32-byte scalar/coordinate to internal words.
+pub fn p256_from_be(b: [u8; 32]) -> [u32; 8] {
+    let le: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 { le[i] = b[31u64 - i]; i += 1u64 }
+    p256_from_le(le)
+}
+
+pub fn p256_to_be(v: [u32; 8], mut out: [u8; 32]) {
+    let le: [u8; 32] = [0u8; 32]
+    p256_to_le(v, mut le)
+    let i: u64 = 0u64
+    while i < 32u64 { out[i] = le[31u64 - i]; i += 1u64 }
+}
+
+pub fn p256_fe_add(a: [u32; 8], b: [u32; 8]) -> [u32; 8] { fe_add(a, b) }
+pub fn p256_fe_sub(a: [u32; 8], b: [u32; 8]) -> [u32; 8] { fe_sub(a, b) }
+pub fn p256_fe_mul(a: [u32; 8], b: [u32; 8]) -> [u32; 8] { fe_mul(a, b) }
+pub fn p256_fe_sqr(a: [u32; 8]) -> [u32; 8] { fe_sqr(a) }
+pub fn p256_fe_neg(a: [u32; 8]) -> [u32; 8] { fe_sub(p256_zero(), a) }
+
+/// a^exp mod p using the little-endian word exponent.
+pub fn p256_fe_pow(a: [u32; 8], exp: [u32; 8]) -> [u32; 8] {
+    let result: [u32; 8] = p256_one()
+    let base: [u32; 8] = a
+    let i: u64 = 0u64
+    while i < 256u64 {
+        let wi: u64 = i / 32u64
+        let sh: u32 = (i % 32u64).to_u32()
+        if ((exp[wi] >> sh) & 1u32) != 0u32 { result = fe_mul(result, base) }
+        base = fe_sqr(base)
+        i += 1u64
+    }
+    result
+}
+
+/// Square root mod p for p = 3 mod 4: returns None when `a` is not a QR.
+pub fn p256_fe_sqrt(a: [u32; 8]) -> Option<[u32; 8]> {
+    let r: [u32; 8] = p256_fe_pow(a, P256_SQRT_EXP)
+    if fe_sqr(r) == a { Option<[u32; 8]>.Some(r) } else { Option<[u32; 8]>.None }
+}
+
+/// (a + b) mod n for scalars already reduced below n.
+pub fn p256_scalar_add_mod(a: [u32; 8], b: [u32; 8]) -> [u32; 8] {
+    let out: [u32; 8] = p256_zero()
+    let carry: u32 = u256_add_raw(a, b, mut out)
+    if carry != 0u32 || u256_cmp(out, P256_N) >= 0i32 {
+        let red: [u32; 8] = p256_zero()
+        let _ = u256_sub_raw(out, P256_N, mut red)
+        return red
+    }
+    out
+}
+
+pub fn p256_scalar_is_valid(s: [u32; 8]) -> bool {
+    u256_cmp(s, P256_N) < 0i32 && !u256_is_zero(s)
+}
+
+pub fn p256_affine_on_curve(x: [u32; 8], y: [u32; 8]) -> bool {
+    p256_on_curve(x, y)
+}
+
+/// Scalar multiplication of an arbitrary affine point, returning Jacobian
+/// coordinates (infinity has z == 0).
+pub fn p256_point_mul(k: [u32; 8], px: [u32; 8], py: [u32; 8]) -> P256Point {
+    let r: P256Point = p256_infinity()
+    let q: P256Point = p256_point_affine(px, py)
+    let i: u64 = 256u64
+    while i > 0u64 {
+        i -= 1u64
+        r = point_double(r)
+        let wi: u64 = i / 32u64
+        let sh: u32 = (i % 32u64).to_u32()
+        if ((k[wi] >> sh) & 1u32) != 0u32 { r = point_add(r, q) }
+    }
+    r
+}
+
+pub fn p256_point_add_raw(p: P256Point, q: P256Point) -> P256Point { point_add(p, q) }
+pub fn p256_point_neg_raw(p: P256Point) -> P256Point {
+    if u256_is_zero(p.z) { return p }
+    P256Point { x: p.x, y: fe_sub(p256_zero(), p.y), z: p.z }
+}
+pub fn p256_point_is_infinity(p: P256Point) -> bool { u256_is_zero(p.z) }
+
+pub fn p256_point_to_affine_checked(p: P256Point) -> Option<P256Affine> {
+    if u256_is_zero(p.z) { return Option<P256Affine>.None }
+    let zi: [u32; 8] = fe_inv(p.z)
+    let z2: [u32; 8] = fe_sqr(zi)
+    let z3: [u32; 8] = fe_mul(z2, zi)
+    Option<P256Affine>.Some(P256Affine { x: fe_mul(p.x, z2), y: fe_mul(p.y, z3) })
+}
+
 test "P-256 scalar multiplication matches generator multiples 1, 2, 3" {
     let one: [u32; 8] = [1u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
     let p1 = scalar_mul(one, P256_GX, P256_GY)
@@ -420,4 +516,29 @@ test "P-256 ECDH matches shared secret and rejects off-curve peer" {
     assert !p256_ecdh(a, bad, mut out)
     let zero_priv: [u8; 32] = [0u8; 32]
     assert p256_public_from_private(zero_priv) is .None
+}
+
+test "P-256 field sqrt, scalar add and point helpers" {
+    let x: [u32; 8] = [1u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let r = p256_fe_sqrt(x)
+    match r {
+        Option.Some(v) => assert v == x || p256_fe_neg(v) == x || p256_fe_sqr(v) == x,
+        Option.None => assert false,
+    }
+    let one: [u32; 8] = [1u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let two: [u32; 8] = [2u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    assert p256_scalar_add_mod(one, one) == two && p256_scalar_is_valid(two)
+    let neg = p256_point_neg_raw(p256_point_affine(P256_GX, P256_GY))
+    let sum = p256_point_add_raw(p256_point_affine(P256_GX, P256_GY), neg)
+    assert p256_point_is_infinity(sum)
+    let p = p256_point_mul(two, P256_GX, P256_GY)
+    let a = p256_point_to_affine_checked(p)
+    match a {
+        Option.Some(v) => assert p256_affine_on_curve(v.x, v.y),
+        Option.None => assert false,
+    }
+    let be: [u8; 32] = [0u8; 32]
+    p256_to_be(one, mut be)
+    assert be[31u64] == 1u8 && be[0u64] == 0u8
+    assert p256_from_be(be) == one
 }

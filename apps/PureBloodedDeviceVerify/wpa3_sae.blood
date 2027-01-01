@@ -1,0 +1,476 @@
+/// Pure-Blood WPA3-SAE (Dragonfly, P-256 group 19) and PMF RSN helpers for
+/// DeviceVerify. Uses the local P-256 arithmetic and std.crypto SHA-256/
+/// HMAC-SHA256. Ceiling: P-256 arithmetic is not side-channel hardened and
+/// SAE hunting-and-pecking stops at the first valid PWE; upgrade path is a
+/// constant-time loop and hardened field arithmetic before long-term secrets.
+namespace purebloodeddeviceverify
+
+pub const SAE_GROUP_P256: u16 = 19u16
+
+@derive(Eq, Show)
+pub struct SaePwe {
+    pub x_be: [u8; 32],
+    pub y_be: [u8; 32],
+}
+
+@derive(Eq, Show)
+pub struct SaeCommit {
+    pub scalar_be: [u8; 32],
+    pub ex_be: [u8; 32],
+    pub ey_be: [u8; 32],
+}
+
+@derive(Eq, Copy, Show)
+pub struct SaeConfirmMsg {
+    pub send_confirm: u16,
+    pub hash: [u8; 32],
+}
+
+@derive(Eq, Show)
+pub struct SaeState {
+    pub pwe: SaePwe,
+    pub rand_be: [u8; 32],
+    pub own: SaeCommit,
+    pub peer: SaeCommit,
+    pub have_peer: bool,
+    pub kck: [u8; 32],
+    pub pmk: [u8; 32],
+    pub pmkid: [u8; 16],
+}
+
+pub fn sae_state_empty() -> SaeState {
+    SaeState {
+        pwe: SaePwe { x_be: [0u8; 32], y_be: [0u8; 32] },
+        rand_be: [0u8; 32],
+        own: SaeCommit { scalar_be: [0u8; 32], ex_be: [0u8; 32], ey_be: [0u8; 32] },
+        peer: SaeCommit { scalar_be: [0u8; 32], ex_be: [0u8; 32], ey_be: [0u8; 32] },
+        have_peer: false,
+        kck: [0u8; 32],
+        pmk: [0u8; 32],
+        pmkid: [0u8; 16],
+    }
+}
+
+fn be_cmp(a: [u8; 32], b: [u8; 32]) -> i32 {
+    let i: u64 = 0u64
+    while i < 32u64 {
+        if a[i] > b[i] { return 1i32 }
+        if a[i] < b[i] { return -1i32 }
+        i += 1u64
+    }
+    0i32
+}
+
+fn words_zero(v: [u32; 8]) -> bool {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        if v[i] != 0u32 { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn words_one(v: [u32; 8]) -> bool {
+    if v[0u64] != 1u32 { return false }
+    let i: u64 = 1u64
+    while i < 8u64 {
+        if v[i] != 0u32 { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// SAE password-seed key: MAX(STA-A-MAC, STA-B-MAC) || MIN(...).
+pub fn sae_pwd_seed_key(sta: [u8; 6], ap: [u8; 6]) -> [u8; 12] {
+    let key: [u8; 12] = [0u8; 12]
+    let lo: i32 = 0i32
+    let i: u64 = 0u64
+    while i < 6u64 {
+        lo = sta[i].to_i32() - ap[i].to_i32()
+        if lo != 0i32 { break }
+        i += 1u64
+    }
+    let k: u64 = 0u64
+    if lo > 0i32 {
+        while k < 6u64 { key[k] = sta[k]; key[6u64 + k] = ap[k]; k += 1u64 }
+    } else {
+        while k < 6u64 { key[k] = ap[k]; key[6u64 + k] = sta[k]; k += 1u64 }
+    }
+    key
+}
+
+/// IEEE 802.11 SHA-256 PRF (KDF) with 16-bit little-endian counter and output
+/// bit length suffix. `out` is limited to 64 bytes (two HMAC blocks).
+fn sae_prf(key: [u8], label: [u8], data: [u8], mut out: [u8]) -> bool {
+    if out.len() == 0u64 || out.len() > 64u64 { return false }
+    let bits: u16 = (out.len() * 8u64).to_u16()
+    let pos: u64 = 0u64
+    let ctr: u16 = 1u16
+    while pos < out.len() {
+        let msg: [u8; 96] = [0u8; 96]
+        let n: u64 = 2u64 + label.len() + data.len() + 2u64
+        if n > 96u64 { return false }
+        msg[0u64] = (ctr & 0xFFu16).to_u8()
+        msg[1u64] = ((ctr >> 8u16) & 0xFFu16).to_u8()
+        let l: u64 = 0u64
+        while l < label.len() { msg[2u64 + l] = label[l]; l += 1u64 }
+        let d: u64 = 0u64
+        while d < data.len() { msg[2u64 + label.len() + d] = data[d]; d += 1u64 }
+        msg[2u64 + label.len() + data.len()] = (bits & 0xFFu16).to_u8()
+        msg[3u64 + label.len() + data.len()] = ((bits >> 8u16) & 0xFFu16).to_u8()
+        let h: [u8; 32] = std.crypto.hmac_sha256(key, msg[0..n])
+        let take: u64 = if out.len() - pos < 32u64 { out.len() - pos } else { 32u64 }
+        let j: u64 = 0u64
+        while j < take { out[pos + j] = h[j]; j += 1u64 }
+        pos += take
+        ctr += 1u16
+    }
+    true
+}
+
+/// Derives the PWE by SAE hunting-and-pecking on P-256. Returns None after
+/// 200 counter attempts without a valid point.
+pub fn sae_derive_pwe(password: [u8], sta: [u8; 6], ap: [u8; 6]) -> Option<SaePwe> {
+    if password.len() == 0u64 || password.len() > 63u64 { return Option<SaePwe>.None }
+    let key: [u8; 12] = sae_pwd_seed_key(sta, ap)
+    let p_be: [u8; 32] = [0u8; 32]
+    p256_to_be(P256_P, mut p_be)
+    let b_x: [u32; 8] = P256_B
+    let i: u32 = 1u32
+    while i <= 200u32 {
+        let pw: [u8; 64] = [0u8; 64]
+        let k: u64 = 0u64
+        while k < password.len() { pw[k] = password[k]; k += 1u64 }
+        pw[password.len()] = i.to_u8()
+        let seed: [u8; 32] = std.crypto.hmac_sha256(key, pw[0..password.len() + 1u64])
+        let pv: [u8; 32] = [0u8; 32]
+        if !sae_prf(seed, "SAE Hunting and Pecking", p_be, mut pv) { return Option<SaePwe>.None }
+        if be_cmp(pv, p_be) < 0i32 {
+            let x: [u32; 8] = p256_from_be(pv)
+            let x2: [u32; 8] = p256_fe_sqr(x)
+            let x3: [u32; 8] = p256_fe_mul(x2, x)
+            let three_x: [u32; 8] = p256_fe_add(p256_fe_add(x, x), x)
+            let rhs: [u32; 8] = p256_fe_add(p256_fe_sub(x3, three_x), b_x)
+            match p256_fe_sqrt(rhs) {
+                Option.Some(y0) => {
+                    let y: [u32; 8] = if (y0[0u64] & 1u32) != (seed[31u64] & 1u8).to_u32() {
+                        p256_fe_neg(y0)
+                    } else {
+                        y0
+                    }
+                    let xb: [u8; 32] = [0u8; 32]
+                    let yb: [u8; 32] = [0u8; 32]
+                    p256_to_be(x, mut xb)
+                    p256_to_be(y, mut yb)
+                    return Option<SaePwe>.Some(SaePwe { x_be: xb, y_be: yb })
+                },
+                Option.None => (),
+            }
+        }
+        i += 1u32
+    }
+    Option<SaePwe>.None
+}
+
+/// Builds our SAE commit from rand and mask (1 < rand,mask < n, scalar > 1).
+pub fn sae_make_commit(pwe: SaePwe, rand_be: [u8; 32], mask_be: [u8; 32]) -> Option<SaeCommit> {
+    let r: [u32; 8] = p256_scalar_reduce(p256_from_be(rand_be))
+    let m: [u32; 8] = p256_scalar_reduce(p256_from_be(mask_be))
+    if !p256_scalar_is_valid(r) || !p256_scalar_is_valid(m) ||
+        words_one(r) || words_one(m) {
+        return Option<SaeCommit>.None
+    }
+    let scalar: [u32; 8] = p256_scalar_add_mod(r, m)
+    if words_one(scalar) || words_zero(scalar) { return Option<SaeCommit>.None }
+    let sb: [u8; 32] = [0u8; 32]
+    p256_to_be(scalar, mut sb)
+    let px: [u32; 8] = p256_from_be(pwe.x_be)
+    let py: [u32; 8] = p256_from_be(pwe.y_be)
+    if !p256_affine_on_curve(px, py) { return Option<SaeCommit>.None }
+    let me = p256_point_mul(m, px, py)
+    let maff = match p256_point_to_affine_checked(me) {
+        Option.Some(v) => v,
+        Option.None => return Option<SaeCommit>.None,
+    }
+    let ey: [u32; 8] = p256_fe_neg(maff.y)
+    let exb: [u8; 32] = [0u8; 32]
+    let eyb: [u8; 32] = [0u8; 32]
+    p256_to_be(maff.x, mut exb)
+    p256_to_be(ey, mut eyb)
+    Option<SaeCommit>.Some(SaeCommit { scalar_be: sb, ex_be: exb, ey_be: eyb })
+}
+
+pub fn sae_start(move pwe: SaePwe, rand_be: [u8; 32], mask_be: [u8; 32]) -> Option<SaeState> {
+    match sae_make_commit(pwe, rand_be, mask_be) {
+        Option.Some(c) => {
+            let s = sae_state_empty()
+            s.pwe = pwe
+            s.rand_be = rand_be
+            s.own = c
+            Option<SaeState>.Some(s)
+        },
+        Option.None => Option<SaeState>.None,
+    }
+}
+
+/// Validates the peer commit, computes the Dragonfly shared point and derives
+/// KCK, PMK and PMKID. Returns false for bad scalar/element or infinity.
+pub fn sae_process_peer(mut s: SaeState, move peer: SaeCommit) -> bool {
+    // Reflection attack: peer repeating our exact scalar and element.
+    if peer.scalar_be == s.own.scalar_be && peer.ex_be == s.own.ex_be &&
+        peer.ey_be == s.own.ey_be {
+        return false
+    }
+    let ps: [u32; 8] = p256_scalar_reduce(p256_from_be(peer.scalar_be))
+    if !p256_scalar_is_valid(ps) { return false }
+    let ex: [u32; 8] = p256_from_be(peer.ex_be)
+    let ey: [u32; 8] = p256_from_be(peer.ey_be)
+    if !p256_affine_on_curve(ex, ey) { return false }
+    let px: [u32; 8] = p256_from_be(s.pwe.x_be)
+    let py: [u32; 8] = p256_from_be(s.pwe.y_be)
+    let t1 = p256_point_mul(ps, px, py)
+    let t2 = p256_point_add_raw(t1, p256_point_affine(ex, ey))
+    let t2a = match p256_point_to_affine_checked(t2) {
+        Option.Some(v) => v,
+        Option.None => return false,
+    }
+    let r: [u32; 8] = p256_scalar_reduce(p256_from_be(s.rand_be))
+    let k = p256_point_mul(r, t2a.x, t2a.y)
+    let ka = match p256_point_to_affine_checked(k) {
+        Option.Some(v) => v,
+        Option.None => return false,
+    }
+    let kb: [u8; 32] = [0u8; 32]
+    p256_to_be(ka.x, mut kb)
+    let zero: [u8; 32] = [0u8; 32]
+    let keyseed: [u8; 32] = std.crypto.hmac_sha256(zero, kb)
+    let ss: [u32; 8] = p256_scalar_add_mod(p256_scalar_reduce(p256_from_be(s.own.scalar_be)), ps)
+    let val: [u8; 32] = [0u8; 32]
+    p256_to_be(ss, mut val)
+    let keys: [u8; 64] = [0u8; 64]
+    if !sae_prf(keyseed, "SAE KCK and PMK", val, mut keys) { return false }
+    let k: u64 = 0u64
+    while k < 16u64 { s.pmkid[k] = val[k]; k += 1u64 }
+    k = 0u64
+    while k < 32u64 { s.kck[k] = keys[k]; k += 1u64 }
+    let m: u64 = 0u64
+    while m < 32u64 { s.pmk[m] = keys[32u64 + m]; m += 1u64 }
+    s.peer = peer
+    s.have_peer = true
+    true
+}
+
+/// Computes the SAE confirm hash over send-confirm, own scalar/element and peer
+/// scalar/element (RFC/802.11 CN with HMAC-SHA256 keyed by KCK).
+pub fn sae_confirm_hash(kck: [u8; 32], send_confirm: u16, scalar1: [u8; 32],
+        ex1: [u8; 32], ey1: [u8; 32], scalar2: [u8; 32], ex2: [u8; 32], ey2: [u8; 32]) -> [u8; 32] {
+    let msg: [u8; 224] = [0u8; 224]
+    msg[0u64] = (send_confirm & 0xFFu16).to_u8()
+    msg[1u64] = ((send_confirm >> 8u16) & 0xFFu16).to_u8()
+    let k: u64 = 0u64
+    while k < 32u64 {
+        msg[2u64 + k] = scalar1[k]
+        msg[34u64 + k] = ex1[k]
+        msg[66u64 + k] = ey1[k]
+        msg[98u64 + k] = scalar2[k]
+        msg[130u64 + k] = ex2[k]
+        msg[162u64 + k] = ey2[k]
+        k += 1u64
+    }
+    std.crypto.hmac_sha256(kck, msg[0..194u64])
+}
+
+pub fn sae_own_confirm(s: SaeState, send_confirm: u16) -> [u8; 32] {
+    sae_confirm_hash(s.kck, send_confirm, s.own.scalar_be, s.own.ex_be, s.own.ey_be,
+        s.peer.scalar_be, s.peer.ex_be, s.peer.ey_be)
+}
+
+pub fn sae_check_confirm(s: SaeState, peer_msg: SaeConfirmMsg) -> bool {
+    if !s.have_peer { return false }
+    let want = sae_confirm_hash(s.kck, peer_msg.send_confirm, s.peer.scalar_be,
+        s.peer.ex_be, s.peer.ey_be, s.own.scalar_be, s.own.ex_be, s.own.ey_be)
+    let diff: u8 = 0u8
+    let i: u64 = 0u64
+    while i < 32u64 {
+        diff = diff | (want[i] ^ peer_msg.hash[i])
+        i += 1u64
+    }
+    diff == 0u8
+}
+
+/// Builds an SAE Commit authentication frame (alg 3, seq 1, group 19, P-256).
+pub fn sae_build_commit_frame(bssid: [u8; 6], sta: [u8; 6], commit: SaeCommit, mut out: [u8; 160]) -> u64 {
+    let z: u64 = 0u64
+    while z < 128u64 { out[z] = 0u8; z += 1u64 }
+    out[0u64] = 0xB0u8
+    let a: u64 = 0u64
+    while a < 6u64 {
+        out[4u64 + a] = bssid[a]
+        out[10u64 + a] = sta[a]
+        out[16u64 + a] = bssid[a]
+        a += 1u64
+    }
+    out[24u64] = 3u8; out[25u64] = 0u8          // auth algorithm 3 (SAE)
+    out[26u64] = 1u8; out[27u64] = 0u8          // transaction seq 1 (commit)
+    out[28u64] = 0u8; out[29u64] = 0u8          // status 0
+    out[30u64] = 19u8; out[31u64] = 0u8         // group 19 (P-256)
+    let k: u64 = 0u64
+    while k < 32u64 {
+        out[32u64 + k] = commit.scalar_be[k]
+        out[64u64 + k] = commit.ex_be[k]
+        out[96u64 + k] = commit.ey_be[k]
+        k += 1u64
+    }
+    128u64
+}
+
+/// Builds an SAE Confirm authentication frame (alg 3, seq 2, send-confirm and
+/// 32-byte confirm hash). Returns 0 when `out` is too small.
+pub fn sae_build_confirm_frame(bssid: [u8; 6], sta: [u8; 6], send_confirm: u16,
+        hash: [u8; 32], mut out: [u8; 160]) -> u64 {
+    if out.len() < 64u64 { return 0u64 }
+    let z: u64 = 0u64
+    while z < 64u64 { out[z] = 0u8; z += 1u64 }
+    out[0u64] = 0xB0u8
+    let a: u64 = 0u64
+    while a < 6u64 {
+        out[4u64 + a] = bssid[a]
+        out[10u64 + a] = sta[a]
+        out[16u64 + a] = bssid[a]
+        a += 1u64
+    }
+    out[24u64] = 3u8; out[25u64] = 0u8
+    out[26u64] = 2u8; out[27u64] = 0u8
+    out[28u64] = 0u8; out[29u64] = 0u8
+    out[30u64] = (send_confirm & 0xFFu16).to_u8()
+    out[31u64] = ((send_confirm >> 8u16) & 0xFFu16).to_u8()
+    let k: u64 = 0u64
+    while k < 32u64 { out[32u64 + k] = hash[k]; k += 1u64 }
+    64u64
+}
+
+/// Parses an SAE Commit authentication frame from `bssid` (status 0, group 19).
+pub fn sae_parse_commit(frame: [u8], len: u64, bssid: [u8; 6]) -> Option<SaeCommit> {
+    if len < 128u64 || len > frame.len() { return Option<SaeCommit>.None }
+    if frame[0u64] != 0xB0u8 { return Option<SaeCommit>.None }
+    let b: u64 = 0u64
+    while b < 6u64 {
+        if frame[10u64 + b] != bssid[b] { return Option<SaeCommit>.None }
+        b += 1u64
+    }
+    if frame[24u64] != 3u8 || frame[25u64] != 0u8 { return Option<SaeCommit>.None }
+    if frame[26u64] != 1u8 || frame[27u64] != 0u8 { return Option<SaeCommit>.None }
+    if frame[28u64] != 0u8 || frame[29u64] != 0u8 { return Option<SaeCommit>.None }
+    if frame[30u64] != 19u8 || frame[31u64] != 0u8 { return Option<SaeCommit>.None }
+    let c: SaeCommit = SaeCommit { scalar_be: [0u8; 32], ex_be: [0u8; 32], ey_be: [0u8; 32] }
+    let k: u64 = 0u64
+    while k < 32u64 {
+        c.scalar_be[k] = frame[32u64 + k]
+        c.ex_be[k] = frame[64u64 + k]
+        c.ey_be[k] = frame[96u64 + k]
+        k += 1u64
+    }
+    Option<SaeCommit>.Some(c)
+}
+
+/// Parses an SAE Confirm authentication frame from `bssid`.
+pub fn sae_parse_confirm(frame: [u8], len: u64, bssid: [u8; 6]) -> Option<SaeConfirmMsg> {
+    if len < 64u64 || len > frame.len() { return Option<SaeConfirmMsg>.None }
+    if frame[0u64] != 0xB0u8 { return Option<SaeConfirmMsg>.None }
+    let b: u64 = 0u64
+    while b < 6u64 {
+        if frame[10u64 + b] != bssid[b] { return Option<SaeConfirmMsg>.None }
+        b += 1u64
+    }
+    if frame[24u64] != 3u8 || frame[25u64] != 0u8 { return Option<SaeConfirmMsg>.None }
+    if frame[26u64] != 2u8 || frame[27u64] != 0u8 { return Option<SaeConfirmMsg>.None }
+    if frame[28u64] != 0u8 || frame[29u64] != 0u8 { return Option<SaeConfirmMsg>.None }
+    let m: SaeConfirmMsg = SaeConfirmMsg {
+        send_confirm: frame[30u64].to_u16() | (frame[31u64].to_u16() << 8u16),
+        hash: [0u8; 32],
+    }
+    let k: u64 = 0u64
+    while k < 32u64 { m.hash[k] = frame[32u64 + k]; k += 1u64 }
+    Option<SaeConfirmMsg>.Some(m)
+}
+
+/// RSN IE for WPA3-SAE association: CCMP group/pairwise, AKM 00-0F-AC:8,
+/// RSN capabilities MFPC+MFPR (0x00C0).
+pub const WPA3_RSNE: [u8; 22] = [
+    0x30u8, 20u8, 1u8, 0u8, 0u8, 0x0Fu8, 0xACu8, 4u8, 1u8, 0u8,
+    0u8, 0x0Fu8, 0xACu8, 4u8, 1u8, 0u8, 0u8, 0x0Fu8, 0xACu8, 8u8, 0xC0u8, 0x00u8,
+]
+
+test "WPA3 SAE P-256 PWE, commit, shared keys and confirm match reference vectors" {
+    let sta: [u8; 6] = [0xC6u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x06u8]
+    let ap: [u8; 6] = [0x84u8, 0xC7u8, 0xBBu8, 0x60u8, 0x2Au8, 0x39u8]
+    let pw: [u8; 10] = ['4', '0', '1', '9', '0', '7', '2', '1', '2', '0']
+    let pwe_opt = sae_derive_pwe(pw, sta, ap)
+    let pwe = match pwe_opt {
+        Option.Some(v) => v,
+        Option.None => { assert false; return },
+    }
+    let ex: [u8; 32] = [0x5Au8, 0x1Au8, 0x32u8, 0x73u8, 0x26u8, 0xD4u8, 0xD9u8, 0xAEu8, 0xC2u8, 0xAAu8, 0x07u8, 0x15u8, 0x71u8, 0xC2u8, 0xAAu8, 0xFFu8, 0x27u8, 0x78u8, 0x76u8, 0x7Eu8, 0x0Au8, 0x74u8, 0xA2u8, 0x56u8, 0x45u8, 0xB6u8, 0x60u8, 0x8Au8, 0xB8u8, 0x84u8, 0x75u8, 0x25u8]
+    let ey: [u8; 32] = [0xF3u8, 0x2Cu8, 0x57u8, 0xC4u8, 0x7Eu8, 0x46u8, 0x23u8, 0xF9u8, 0x4Eu8, 0x44u8, 0x15u8, 0xCDu8, 0xE9u8, 0xDCu8, 0x78u8, 0x3Fu8, 0xBCu8, 0x20u8, 0xBEu8, 0xCEu8, 0xB8u8, 0xF5u8, 0x5Fu8, 0x20u8, 0x36u8, 0xC1u8, 0x58u8, 0x64u8, 0x87u8, 0xE9u8, 0xA2u8, 0x57u8]
+    assert pwe.x_be == ex && pwe.y_be == ey
+    let r: [u8; 32] = [0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8]
+    let m: [u8; 32] = [0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8, 0x22u8]
+    let pr: [u8; 32] = [0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8]
+    let pm: [u8; 32] = [0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8, 0x44u8]
+    let peer_pwe = SaePwe { x_be: pwe.x_be, y_be: pwe.y_be }
+    let st_opt = sae_start(move pwe, r, m)
+    let s = match st_opt {
+        Option.Some(v) => v,
+        Option.None => { assert false; return },
+    }
+    let os: [u8; 32] = [0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8, 0x33u8]
+    let ox: [u8; 32] = [0x2Bu8, 0x9Bu8, 0x75u8, 0x80u8, 0x6Cu8, 0xB8u8, 0x16u8, 0x98u8, 0x48u8, 0x89u8, 0x64u8, 0x77u8, 0x0Bu8, 0x2Fu8, 0x55u8, 0x35u8, 0x62u8, 0x34u8, 0xE5u8, 0xFCu8, 0x78u8, 0xC8u8, 0xECu8, 0x3Bu8, 0x2Eu8, 0x77u8, 0x0Fu8, 0x45u8, 0xA0u8, 0x75u8, 0x2Bu8, 0x7Eu8]
+    let oy: [u8; 32] = [0x1Fu8, 0xDEu8, 0x73u8, 0x91u8, 0x56u8, 0x06u8, 0xF8u8, 0x51u8, 0x1Fu8, 0x88u8, 0x28u8, 0xDCu8, 0xA4u8, 0xE5u8, 0x5Fu8, 0x91u8, 0xACu8, 0xFCu8, 0x55u8, 0x6Bu8, 0x64u8, 0x2Du8, 0xF5u8, 0x58u8, 0x8Au8, 0x46u8, 0x71u8, 0xD5u8, 0x3Fu8, 0xFDu8, 0xB0u8, 0x43u8]
+    assert s.own.scalar_be == os && s.own.ex_be == ox && s.own.ey_be == oy
+    let peer_opt = sae_make_commit(peer_pwe, pr, pm)
+    let peer = match peer_opt {
+        Option.Some(v) => v,
+        Option.None => { assert false; return },
+    }
+    let ps: [u8; 32] = [0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x77u8]
+    let px: [u8; 32] = [0x68u8, 0x3Fu8, 0x03u8, 0xACu8, 0x69u8, 0x0Eu8, 0x77u8, 0xE1u8, 0xABu8, 0xE5u8, 0xE0u8, 0x4Cu8, 0x47u8, 0x2Eu8, 0xDEu8, 0xD2u8, 0x46u8, 0x93u8, 0x11u8, 0x1Eu8, 0xC0u8, 0xB4u8, 0x0Eu8, 0xA1u8, 0x05u8, 0x30u8, 0x6Fu8, 0xEBu8, 0x42u8, 0xBDu8, 0x05u8, 0x91u8]
+    let py: [u8; 32] = [0x30u8, 0x9Du8, 0x4Du8, 0x3Eu8, 0xEFu8, 0xCCu8, 0x3Fu8, 0x68u8, 0xE2u8, 0xB8u8, 0x81u8, 0x5Eu8, 0xCDu8, 0x02u8, 0xAEu8, 0x67u8, 0xF1u8, 0xDCu8, 0x6Du8, 0x7Cu8, 0xFBu8, 0x73u8, 0xB5u8, 0xCFu8, 0x3Bu8, 0x61u8, 0x28u8, 0xA4u8, 0xC0u8, 0x72u8, 0x4Cu8, 0x28u8]
+    assert peer.scalar_be == ps && peer.ex_be == px && peer.ey_be == py
+    assert sae_process_peer(mut s, move peer)
+    let kck: [u8; 32] = [0x0Bu8, 0xB2u8, 0xC6u8, 0xEDu8, 0x7Cu8, 0x0Bu8, 0x1Fu8, 0xC3u8, 0xC4u8, 0xB3u8, 0x2Bu8, 0xE4u8, 0x1Au8, 0xE0u8, 0x84u8, 0x43u8, 0x4Cu8, 0xBDu8, 0xB9u8, 0x08u8, 0xA0u8, 0x43u8, 0x1Au8, 0x08u8, 0x46u8, 0x7Du8, 0x09u8, 0xA9u8, 0x4Eu8, 0xE9u8, 0xC8u8, 0x27u8]
+    let pmk: [u8; 32] = [0xA8u8, 0x9Au8, 0xA8u8, 0xCFu8, 0x6Cu8, 0x86u8, 0x7Fu8, 0xC7u8, 0x11u8, 0xBEu8, 0xF2u8, 0xB7u8, 0xE6u8, 0x4Au8, 0x78u8, 0x0Bu8, 0x36u8, 0x7Du8, 0xF1u8, 0xCDu8, 0x8Fu8, 0x8Au8, 0xCCu8, 0x94u8, 0xAFu8, 0xFDu8, 0x2Eu8, 0xF7u8, 0x76u8, 0x21u8, 0x7Du8, 0xFDu8]
+    let pmkid: [u8; 16] = [0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8, 0xAAu8]
+    assert s.kck == kck && s.pmk == pmk && s.pmkid == pmkid
+    let own = sae_own_confirm(s, 1u16)
+    let co: [u8; 32] = [0x91u8, 0x09u8, 0xAFu8, 0xDBu8, 0xFDu8, 0xF4u8, 0x7Eu8, 0xA3u8, 0x93u8, 0x41u8, 0x3Eu8, 0x51u8, 0xCDu8, 0x41u8, 0x19u8, 0x6Eu8, 0xF1u8, 0x0Bu8, 0xE9u8, 0xFFu8, 0x68u8, 0x6Au8, 0x5Au8, 0x12u8, 0x02u8, 0xABu8, 0xCBu8, 0xEBu8, 0x46u8, 0x02u8, 0xAFu8, 0xE5u8]
+    assert own == co
+    let cp: [u8; 32] = [0x1Fu8, 0x16u8, 0xCAu8, 0x95u8, 0xFDu8, 0x23u8, 0xE3u8, 0xD4u8, 0x8Au8, 0x1Eu8, 0x55u8, 0x5Bu8, 0x91u8, 0xC8u8, 0x61u8, 0x1Eu8, 0xE9u8, 0x6Cu8, 0x5Au8, 0x68u8, 0x31u8, 0xC1u8, 0x63u8, 0x19u8, 0x67u8, 0x39u8, 0x92u8, 0x82u8, 0x00u8, 0x48u8, 0x7Fu8, 0xB0u8]
+    assert sae_check_confirm(s, SaeConfirmMsg { send_confirm: 1u16, hash: cp })
+    // Reflection: peer repeating our own commit must be rejected.
+    let self_peer = SaeCommit { scalar_be: s.own.scalar_be, ex_be: s.own.ex_be, ey_be: s.own.ey_be }
+    let refl = SaeState {
+        pwe: SaePwe { x_be: s.pwe.x_be, y_be: s.pwe.y_be },
+        rand_be: s.rand_be,
+        own: SaeCommit { scalar_be: s.own.scalar_be, ex_be: s.own.ex_be, ey_be: s.own.ey_be },
+        peer: SaeCommit { scalar_be: [0u8; 32], ex_be: [0u8; 32], ey_be: [0u8; 32] },
+        have_peer: false, kck: [0u8; 32], pmk: [0u8; 32], pmkid: [0u8; 16],
+    }
+    assert !sae_process_peer(mut refl, move self_peer)
+    // Frame round-trip for commit and confirm.
+    let cf: [u8; 160] = [0u8; 160]
+    let clen = sae_build_commit_frame(sta, ap, s.own, mut cf)
+    assert clen == 128u64
+    let parsed = sae_parse_commit(cf[0..clen], clen, ap)
+    match parsed {
+        Option.Some(v) => assert v.scalar_be == os && v.ex_be == ox && v.ey_be == oy,
+        Option.None => assert false,
+    }
+    let ff: [u8; 160] = [0u8; 160]
+    let flen = sae_build_confirm_frame(sta, ap, 1u16, cp, mut ff)
+    assert flen == 64u64
+    let pm2 = sae_parse_confirm(ff[0..flen], flen, ap)
+    match pm2 {
+        Option.Some(v) => assert v.send_confirm == 1u16 && v.hash == cp,
+        Option.None => assert false,
+    }
+}
