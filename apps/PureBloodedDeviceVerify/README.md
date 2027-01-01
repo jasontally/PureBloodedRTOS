@@ -66,7 +66,7 @@ Current milestone:
     liveness (`ack lp ok=1 counter=... us=...`); measured ~3-6 us for the check.
   - UART harness (USB-Serial-JTAG, 115200 8N1, newline-terminated):
     `H` help, `S` status, `K` PCF85063 RTC self-test (`ack rtc ok=1 ...`),
-    `A` AXP2101 battery probe, `L` LP-core check, `T <x> <y> <down>` single touch
+    `A` AXP2101 battery probe, `G` live BOOT button + raw touch sample, `L` LP-core check, `T <x> <y> <down>` single touch
     down/up, `P <x> <y>` simulated tap. Commands use the same touch shim/state machine
     as the panel and reply `ack ... us=<first-byte-to-ack> draw_us=<redraw>`
     (or `err ...`). Measured on C6: status ~0.03 ms, full redraw ~151 ms

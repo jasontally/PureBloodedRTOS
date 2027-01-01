@@ -25,6 +25,15 @@ priv fn motion_probe() -> bool needs { drivers.I2c } {
     }
 }
 
+priv fn put_i32(v: i32) needs { soc.Mmio } {
+    if v < 0i32 {
+        put("-")
+        put_u64((0i32 - v).to_u64())
+    } else {
+        put_u64(v.to_u64())
+    }
+}
+
 priv fn screen_code(s: purebloodeddeviceverify.Screen) -> u64 {
     match s {
         .Menu => 0u64,
@@ -282,7 +291,7 @@ priv fn dispatch(s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.Ve
     out
 }
 
-priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.VerifyLayout, audio_ok: bool) -> purebloodeddeviceverify.State needs { bsp.Audio, bsp.Display, drivers.Adc, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio } {
+priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify.State, l: purebloodeddeviceverify.VerifyLayout, audio_ok: bool) -> purebloodeddeviceverify.State needs { bsp.Audio, bsp.Display, bsp.Touch, drivers.Adc, drivers.Gpio, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio } {
     let cmd = purebloodeddeviceverify.parse_uart_command(line, len)
     let st = s
     let t0: u64 = if rx_t0 == 0u64 { runtime.now_ns() } else { rx_t0 }
@@ -291,7 +300,28 @@ priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|rtc|battery|help backend=s3-partial\r\n")
+        put("ack help cmd=touch|tap|status|rtc|battery|input|help backend=s3-partial\r\n")
+        return st
+    }
+    if cmd.kind == 20u32 {
+        put("ack input button=")
+        match boot_button_released() {
+            Option.Some(up) => put(if up { "1" } else { "0" }),
+            Option.None => put("err"),
+        }
+        put(" touch=")
+        let ts = try { bsp.Touch.read_sample()? } catch {
+            bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => Option<bsp.TouchSample>.None,
+        }
+        match ts {
+            Option.Some(t) => {
+                put(if t.pressed { "1" } else { "0" })
+                put(" x="); put_i32(t.x)
+                put(" y="); put_i32(t.y)
+            },
+            Option.None => put("err"),
+        }
+        put("\r\n")
         return st
     }
     if cmd.kind == 19u32 {

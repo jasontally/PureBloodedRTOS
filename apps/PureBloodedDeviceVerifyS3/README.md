@@ -16,7 +16,7 @@ rtc=1 year=2027 month=1 day=1 hour=12 min=34 sec=56
 battery mv=8316
 mp3=1
 silent=1
-H -> ack help cmd=touch|tap|status|help backend=s3-partial
+H -> ack help cmd=touch|tap|status|rtc|battery|input|help backend=s3-partial
 S -> ack status screen=0 frame=...
 P 93 117 -> touch_sim runs=1 hits=2 ok=1 (TOUCH tile)
 P 265 117 -> reg_start points=5 tol=40 (REG tile)
@@ -44,7 +44,7 @@ board reads ~8.3 V with no battery connected, so the raw value is reported
 rather than a percentage).
 
 UART (USB-Serial-JTAG, 115200 8N1): `H` help, `S` status, `K` RTC self-test,
-`A` battery ADC, `T <x> <y> <down>`, `P <x> <y>` simulated tap.
+`A` battery ADC, `G` live BOOT button + raw CST816 touch sample, `T <x> <y> <down>`, `P <x> <y>` simulated tap.
 
 Board scan also logs the CST816 chip ID (`touch_id=181` = 0xB5) and BOOT
 button GPIO0 idle level (`button=1`, released high; 0 pressed; `err` on GPIO failure).

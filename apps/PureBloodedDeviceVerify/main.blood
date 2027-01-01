@@ -1557,6 +1557,10 @@ pub fn parse_uart_command(line: [u8], len: u64) -> UartCommand {
         if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
         return UartCommand { kind: 19u32, x: 0i32, y: 0i32, down: 0u32 }
     }
+    if op == 'G' {
+        if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
+        return UartCommand { kind: 20u32, x: 0i32, y: 0i32, down: 0u32 }
+    }
     if op == 'Z' {
         if !uart_trailing_space(line, len, 1u64) { return uart_bad() }
         return UartCommand { kind: 6u32, x: 0i32, y: 0i32, down: 0u32 }
@@ -1648,6 +1652,16 @@ priv fn lp_core_check() -> (bool, u32, u32) needs { soc.Mmio } {
     (ok, c1, c2)
 }
 
+/// Configures the C6 BOOT button (GPIO9) as input with pull-up and returns
+/// Some(true) released high, Some(false) pressed low, None on GPIO failure.
+priv fn c6_boot_button_released() -> Option<bool> needs { drivers.Gpio } {
+    let cfg_ok = try { drivers.Gpio.configure(waveshare_esp32c6_touch_amoled_1_8.BOOT_BUTTON_PIN, drivers.GpioConfig { mode: .Input, pull: .Up })?; true } catch {
+        drivers.GpioError.InvalidPin { .. } => false,
+    }
+    if !cfg_ok { return Option<bool>.None }
+    try { Option<bool>.Some(drivers.Gpio.read(waveshare_esp32c6_touch_amoled_1_8.BOOT_BUTTON_PIN)?) } catch { drivers.GpioError.InvalidPin { .. } => Option<bool>.None }
+}
+
 priv fn screen_code(s: Screen) -> u64 {
     match s {
         .Menu => 0u64,
@@ -1662,7 +1676,7 @@ priv fn screen_code(s: Screen) -> u64 {
 /// real touch, redraws if needed, and prints an ack with latency in microseconds
 /// from the first command byte to ack (`us`) and the display draw portion
 /// (`draw_us`).
-priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: VerifyLayout, mut phy: esp32c6.PhyParam, mut coex: esp32c6.C6RadioCoex, phy_calibrated: bool) -> State needs { bsp.Audio, bsp.Motion, bsp.Display, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio, std.sys.Random } {
+priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: VerifyLayout, mut phy: esp32c6.PhyParam, mut coex: esp32c6.C6RadioCoex, phy_calibrated: bool) -> State needs { bsp.Audio, bsp.Motion, bsp.Display, bsp.Touch, drivers.Gpio, drivers.I2c, drivers.I2s, runtime.Time, soc.Mmio, std.sys.Random } {
     let cmd = parse_uart_command(line, len)
     let st: State = s
     let t0: u64 = if rx_t0 == 0u64 { runtime.now_ns() } else { rx_t0 }
@@ -1671,7 +1685,7 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|rtc|battery|lp|thread|thread_radio|thread_loop|thread_c6_loop|thread_udp|coex|txpwr|blepwr|wifimode|basicscan|wifirates|wificonnect|help\r\n")
+        put("ack help cmd=touch|tap|status|rtc|battery|input|lp|thread|thread_radio|thread_loop|thread_c6_loop|thread_udp|coex|txpwr|blepwr|wifimode|basicscan|wifirates|wificonnect|help\r\n")
         return st
     }
     if cmd.kind == 18u32 {
@@ -1699,6 +1713,27 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         put("ack battery mv="); put_u64(mv.to_u64())
         put(" pct="); put_i32(pct)
         put(" ok="); put(if mv >= 2500u32 && mv <= 5000u32 && pct >= 0i32 { "1" } else { "0" })
+        put("\r\n")
+        return st
+    }
+    if cmd.kind == 20u32 {
+        put("ack input button=")
+        match c6_boot_button_released() {
+            Option.Some(up) => put(if up { "1" } else { "0" }),
+            Option.None => put("err"),
+        }
+        put(" touch=")
+        let ts = try { bsp.Touch.read_sample()? } catch {
+            bsp.BoardError.NotReady | bsp.BoardError.I2c | bsp.BoardError.Gpio | bsp.BoardError.GpioPin { .. } | bsp.BoardError.Spi | bsp.BoardError.Lcd | bsp.BoardError.Ledc | bsp.BoardError.I2s | bsp.BoardError.Device | bsp.BoardError.InvalidConfig | bsp.BoardError.Unsupported | bsp.BoardError.Timeout => Option<bsp.TouchSample>.None,
+        }
+        match ts {
+            Option.Some(t) => {
+                put(if t.pressed { "1" } else { "0" })
+                put(" x="); put_i32(t.x)
+                put(" y="); put_i32(t.y)
+            },
+            Option.None => put("err"),
+        }
         put("\r\n")
         return st
     }
@@ -2325,6 +2360,8 @@ test "uart command parser handles touch tap status and rejects bad lines" {
     assert parse_uart_command(k[0..1u64], 1u64).kind == 18u32
     let a: [u8; 1] = ['A']
     assert parse_uart_command(a[0..1u64], 1u64).kind == 19u32
+    let g: [u8; 1] = ['G']
+    assert parse_uart_command(g[0..1u64], 1u64).kind == 20u32
     let p: [u8; 5] = ['P', ' ', '7', ' ', '9']
     let c2 = parse_uart_command(p[0..5u64], 5u64)
     assert c2.kind == 2u32 && c2.x == 7i32 && c2.y == 9i32
