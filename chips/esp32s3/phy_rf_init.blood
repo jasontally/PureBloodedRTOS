@@ -1,0 +1,176 @@
+/// ESP32-S3 PHY RF init orchestration ported from libphy `phy_init.o rf_init`,
+/// plus the `phy_i2c_init2` field extractor used by the init chain.
+namespace esp32s3
+
+/// Reads the eight analog-init calibration fields phy_param[0x167..0x16E]
+/// into the S3PhyI2cInit2Fields struct consumed by `s3_phy_i2c_init2`.
+pub fn s3_phy_i2c_init2_fields_from_param(p: PhyParam) -> S3PhyI2cInit2Fields {
+    S3PhyI2cInit2Fields {
+        p167: s3_phy_param_get8(p, 0x167u64),
+        p168: s3_phy_param_get8(p, 0x168u64),
+        p169: s3_phy_param_get8(p, 0x169u64),
+        p16a: s3_phy_param_get8(p, 0x16Au64),
+        p16b: s3_phy_param_get8(p, 0x16Bu64),
+        p16c: s3_phy_param_get8(p, 0x16Cu64),
+        p16d: s3_phy_param_get8(p, 0x16Du64),
+        p16e: s3_phy_param_get8(p, 0x16Eu64),
+    }
+}
+
+/// `rf_init` from libphy phy_init.o: runs the ROM/PHY RF bring-up sequence
+/// in order using the pure-Blood PHY helpers. Returns false if any helper
+/// reports a failure (the libphy function is void and continues).
+pub fn s3_phy_rf_init(mut p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    // get_chip_version returns the encoded efuse version and always succeeds;
+    // the value is stored in phy_param[0x20D] for bias_reg_set.
+    let _ = s3_phy_get_chip_version(mut p)
+    // bbpll_cal is a void MMIO helper (no failure return).
+    s3_phy_bbpll_cal(true)
+    if !s3_phy_i2c_bias_reg_set(true, s3_phy_param_get8(p, 0x20Du64) == 1u8, max_polls) { return false }
+    s3_phy_open_i2c_xpd()
+    let p2a6_is_zero: bool = s3_phy_param_get8(p, 0x2A6u64) == 0u8
+    let bb = s3_phy_i2c_bbpll_set(p2a6_is_zero, max_polls) ?? return false
+    s3_phy_param_set8(mut p, 0xD1u64, bb.p209)
+    s3_phy_param_set8(mut p, 0xD2u64, bb.p210)
+    s3_phy_param_set8(mut p, 0x2A1u64, bb.p161)
+    s3_phy_freq_module_resetn()
+    s3_rom_i2cmst_reg_init()
+    s3_rom_fe_reg_init()
+    s3_phy_tsens_read_init_new()
+    s3_rom_tx_pwctrl_bg_init()
+    if !s3_phy_fe_i2c_reg_renew(s3_phy_param_get8(p, 0x2A1u64), max_polls) { return false }
+    let v6110: u32 = soc.reg_read32(0x6000_6110u64)
+    soc.reg_write32(0x6000_6110u64, v6110 & 0xFFFF_FCFFu32)
+    s3_rom_pbus_debugmode(delay)
+    let dco: [u16; 4] = [0x0100u16, 0x0100u16, 0x0100u16, 0x0100u16]
+    if !s3_rom_pbus_set_dco(dco[0..4u64], max_polls) { return false }
+    if !s3_rom_pbus_xpd_tx_off(max_polls) { return false }
+    if !s3_rom_pbus_xpd_rx_off(max_polls) { return false }
+    s3_rom_pbus_workmode(delay)
+    s3_phy_get_i2c_data(mut p)
+    if !s3_phy_i2c_init1(p, max_polls) { return false }
+    if !s3_phy_rc_cal(mut p, delay, max_polls) { return false }
+    let fields = s3_phy_i2c_init2_fields_from_param(p)
+    if !s3_phy_i2c_init2(fields, max_polls) { return false }
+    s3_phy_set_chan_freq_hw_init(mut p, 2u8, 4u8, delay, max_polls)
+}
+
+priv struct RfInitMockState {
+    nreg: u64,
+    addrs: [u64; 512],
+    vals: [u32; 512],
+    i2c: [u32; 3328],
+    cmd0: u32,
+    cmd1: u32,
+}
+
+priv service RfInitMock {
+    fn reset()
+    fn set_i2c(block: u32, reg: u32, v: u32)
+    fn get_i2c(block: u32, reg: u32) -> u32
+}
+
+priv fn rf_block_idx(block: u32) -> u64 {
+    if block < 0x61u32 || block > 0x6Du32 { return 0u64 }
+    (block - 0x61u32).to_u64() * 256u64
+}
+
+priv layer RfInitMockMmio: soc.Mmio, RfInitMock {
+    let state: std.sync.Shared<std.sync.Mutex<RfInitMockState>> =
+        std.sync.Shared.new_mutex<RfInitMockState>(RfInitMockState {
+            nreg: 0u64, addrs: [0u64; 512], vals: [0u32; 512],
+            i2c: [0u32; 3328], cmd0: 0u32, cmd1: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<RfInitMockState, u32>(state, |mut s: RfInitMockState| -> u32 {
+            if addr == 0x6000_E000u64 { return s.cmd0 }
+            if addr == 0x6000_E004u64 { return s.cmd1 }
+            let i: u64 = 0u64
+            while i < s.nreg {
+                if s.addrs[i] == addr {
+                    let v: u32 = s.vals[i]
+                    if addr == 0x6000_E050u64 { return v | 0x0700_0000u32 }
+                    return v
+                }
+                i += 1u64
+            }
+            if addr == 0x6000_E050u64 { return 0x0700_0000u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<RfInitMockState, ()>(state, |mut s: RfInitMockState| {
+            if addr == 0x6000_E000u64 || addr == 0x6000_E004u64 {
+                let is_write: bool = (value & 0x0500_0000u32) == 0x0500_0000u32
+                let is_read: bool = (value & 0x0500_0000u32) == 0x0400_0000u32
+                if is_write || is_read {
+                    let block: u32 = value & 0xFFu32
+                    let reg: u32 = (value >> 8u32) & 0xFFu32
+                    let idx: u64 = rf_block_idx(block) + reg.to_u64()
+                    if is_write {
+                        if idx < 3328u64 { s.i2c[idx] = (value >> 16u32) & 0xFFu32 }
+                        if addr == 0x6000_E000u64 { s.cmd0 = 0u32 } else { s.cmd1 = 0u32 }
+                    } else {
+                        let rv: u32 = if idx < 3328u64 { s.i2c[idx] & 0xFFu32 } else { 0u32 }
+                        let res: u32 = rv << 16u32
+                        if addr == 0x6000_E000u64 { s.cmd0 = res } else { s.cmd1 = res }
+                    }
+                    return
+                }
+                if addr == 0x6000_E000u64 { s.cmd0 = 0u32 } else { s.cmd1 = 0u32 }
+                return
+            }
+            let i: u64 = 0u64
+            while i < s.nreg {
+                if s.addrs[i] == addr { s.vals[i] = value; return }
+                i += 1u64
+            }
+            assert s.nreg < 512u64
+            s.addrs[s.nreg] = addr
+            s.vals[s.nreg] = value
+            s.nreg += 1u64
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<RfInitMockState, ()>(state, |mut s: RfInitMockState| {
+            s.nreg = 0u64
+            s.cmd0 = 0u32
+            s.cmd1 = 0u32
+            let i: u64 = 0u64
+            while i < 3328u64 { s.i2c[i] = 0u32; i += 1u64 }
+        })
+    }
+    fn set_i2c(block: u32, reg: u32, v: u32) {
+        std.sync.Shared.with_mutex<RfInitMockState, ()>(state, |mut s: RfInitMockState| {
+            let idx: u64 = rf_block_idx(block) + reg.to_u64()
+            if idx < 3328u64 { s.i2c[idx] = v & 0xFFu32 }
+        })
+    }
+    fn get_i2c(block: u32, reg: u32) -> u32 {
+        std.sync.Shared.with_mutex<RfInitMockState, u32>(state, |mut s: RfInitMockState| -> u32 {
+            let idx: u64 = rf_block_idx(block) + reg.to_u64()
+            if idx < 3328u64 { s.i2c[idx] & 0xFFu32 } else { 0u32 }
+        })
+    }
+}
+
+priv fn rf_no_delay(_us: u32) {}
+
+test "S3 PHY rf_init orchestration sequence with permissive mock" {
+    provide { RfInitMockMmio } {
+        RfInitMock.reset()
+        RfInitMock.set_i2c(0x62u32, 7u32, 2u32)
+        RfInitMock.set_i2c(0x6Au32, 5u32, 21u32)
+        let p = s3_phy_param_default()
+        s3_phy_param_set8(mut p, 0xF3u64, 1u8)
+        let f0 = s3_phy_i2c_init2_fields_from_param(p)
+        assert f0.p167 == s3_phy_param_get8(p, 0x167u64)
+        assert f0.p16e == s3_phy_param_get8(p, 0x16Eu64)
+        assert s3_phy_rf_init(mut p, rf_no_delay, 8u64)
+        assert s3_phy_param_get8(p, 0x166u64) == 21u8
+        assert s3_phy_param_get8(p, 0x16Bu64) == 16u8
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x0080_0000u32) == 0x0080_0000u32
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x20u32) == 0x20u32
+    }
+}
