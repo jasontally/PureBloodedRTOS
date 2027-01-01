@@ -1,0 +1,113 @@
+/// ESP32-S3 modem power-domain and Wi-Fi/BT/PHY clock foundation, ported from
+/// ESP-IDF `esp_phy_enable` / `esp_wifi_bt_power_domain_on` and S3
+/// `periph_ctrl`/`clk_gate_ll` register sequences. This is the first pure-Blood
+/// S3 radio bring-up step; PHY calibration/init and MAC/controller paths are
+/// still to be ported.
+namespace esp32s3
+
+pub const S3_SYSCON_BASE: u64 = 0x6002_6000u64
+pub const S3_SYSCON_WIFI_CLK_EN_REG: u64 = S3_SYSCON_BASE + 0x14u64
+pub const S3_SYSCON_WIFI_RST_EN_REG: u64 = S3_SYSCON_BASE + 0x18u64
+pub const S3_RTC_CNTL_BASE: u64 = 0x6000_8000u64
+pub const S3_RTC_CNTL_DIG_PWC_REG: u64 = S3_RTC_CNTL_BASE + 0x90u64
+pub const S3_RTC_CNTL_DIG_ISO_REG: u64 = S3_RTC_CNTL_BASE + 0x94u64
+
+/// SYSCON_WIFI_CLK_EN bits (ESP32-S3 system/syscon headers).
+pub const S3_WIFI_CLK_COMMON_MASK: u32 = 0x0078_078Fu32
+pub const S3_WIFI_CLK_PHY_MASK: u32 = 0x0040_0000u32
+pub const S3_WIFI_CLK_RNG_MASK: u32 = 0x0000_8000u32
+/// SYSCON_WIFI_RST_EN bits.
+pub const S3_MODEM_RESET_FIELD: u32 = 0x0000_2A1Fu32
+pub const S3_BT_RESET_MASK: u32 = 0x0000_3E08u32
+/// RTC_CNTL_DIG_PWC / RTC_CNTL_DIG_ISO WIFI bits.
+pub const S3_RTC_WIFI_FORCE_PD: u32 = 1u32 << 17u32
+pub const S3_RTC_WIFI_FORCE_ISO: u32 = 1u32 << 28u32
+
+@derive(Copy, Eq, Show)
+pub struct S3RadioProbe {
+    pub ok: bool,
+    pub powered: bool,
+    pub iso_off: bool,
+    pub clocks_on: bool,
+    pub bt_resets_off: bool,
+    pub pwc: u32,
+    pub iso: u32,
+    pub clk: u32,
+    pub rst: u32,
+}
+
+/// Short MMIO spin used as a heuristic power-domain settle delay (not a
+/// measured 10 us; IDF uses esp_rom_delay_us(10) on the same path).
+priv fn s3_radio_delay() needs { soc.Mmio } {
+    let i: u32 = 0u32
+    while i < 4000u32 {
+        let _ = soc.reg_read32(S3_SYSCON_WIFI_CLK_EN_REG)
+        i += 1u32
+    }
+}
+
+/// Mirrors IDF `esp_wifi_bt_power_domain_on`: release modem power-down and
+/// isolation, pulse the modem reset field while the common clock is
+/// temporarily enabled, then return to common-clock-off like the IDF path.
+pub fn s3_wifi_bt_power_domain_on() needs { soc.Mmio } {
+    let pwc: u32 = soc.reg_read32(S3_RTC_CNTL_DIG_PWC_REG)
+    soc.reg_write32(S3_RTC_CNTL_DIG_PWC_REG, pwc & ~S3_RTC_WIFI_FORCE_PD)
+    s3_radio_delay()
+    let clk: u32 = soc.reg_read32(S3_SYSCON_WIFI_CLK_EN_REG)
+    soc.reg_write32(S3_SYSCON_WIFI_CLK_EN_REG, clk | S3_WIFI_CLK_COMMON_MASK)
+    let r0: u32 = soc.reg_read32(S3_SYSCON_WIFI_RST_EN_REG)
+    soc.reg_write32(S3_SYSCON_WIFI_RST_EN_REG, r0 | S3_MODEM_RESET_FIELD)
+    let r1: u32 = soc.reg_read32(S3_SYSCON_WIFI_RST_EN_REG)
+    soc.reg_write32(S3_SYSCON_WIFI_RST_EN_REG, r1 & ~S3_MODEM_RESET_FIELD)
+    let iso: u32 = soc.reg_read32(S3_RTC_CNTL_DIG_ISO_REG)
+    soc.reg_write32(S3_RTC_CNTL_DIG_ISO_REG, iso & ~S3_RTC_WIFI_FORCE_ISO)
+    let clk2: u32 = soc.reg_read32(S3_SYSCON_WIFI_CLK_EN_REG)
+    soc.reg_write32(S3_SYSCON_WIFI_CLK_EN_REG, clk2 & ~S3_WIFI_CLK_COMMON_MASK)
+    soc.reg_fence()
+}
+
+/// Mirrors IDF `esp_phy_common_clock_enable` + `phy_module_enable`: common
+/// Wi-Fi/BT clock, PHY calibration clock, RNG clock, and BT baseband/MAC/LP
+/// reset release. WiFi MAC stays out of reset (mask is 0 on S3).
+pub fn s3_radio_clock_enable() needs { soc.Mmio } {
+    let clk: u32 = soc.reg_read32(S3_SYSCON_WIFI_CLK_EN_REG)
+    soc.reg_write32(S3_SYSCON_WIFI_CLK_EN_REG, clk | S3_WIFI_CLK_COMMON_MASK | S3_WIFI_CLK_PHY_MASK | S3_WIFI_CLK_RNG_MASK)
+    let rst: u32 = soc.reg_read32(S3_SYSCON_WIFI_RST_EN_REG)
+    soc.reg_write32(S3_SYSCON_WIFI_RST_EN_REG, rst & ~S3_BT_RESET_MASK)
+    soc.reg_fence()
+}
+
+/// Runs the pure-Blood S3 modem power/clock foundation and reports the
+/// resulting register state for hardware verification.
+pub fn s3_radio_power_probe() -> S3RadioProbe needs { soc.Mmio } {
+    s3_wifi_bt_power_domain_on()
+    s3_radio_clock_enable()
+    let pwc: u32 = soc.reg_read32(S3_RTC_CNTL_DIG_PWC_REG)
+    let iso: u32 = soc.reg_read32(S3_RTC_CNTL_DIG_ISO_REG)
+    let clk: u32 = soc.reg_read32(S3_SYSCON_WIFI_CLK_EN_REG)
+    let rst: u32 = soc.reg_read32(S3_SYSCON_WIFI_RST_EN_REG)
+    let powered: bool = (pwc & S3_RTC_WIFI_FORCE_PD) == 0u32
+    let iso_off: bool = (iso & S3_RTC_WIFI_FORCE_ISO) == 0u32
+    let want_clk: u32 = S3_WIFI_CLK_COMMON_MASK | S3_WIFI_CLK_PHY_MASK | S3_WIFI_CLK_RNG_MASK
+    let clocks_on: bool = (clk & want_clk) == want_clk
+    let bt_resets_off: bool = (rst & S3_BT_RESET_MASK) == 0u32
+    S3RadioProbe {
+        ok: powered && iso_off && clocks_on && bt_resets_off,
+        powered: powered, iso_off: iso_off, clocks_on: clocks_on,
+        bt_resets_off: bt_resets_off, pwc: pwc, iso: iso, clk: clk, rst: rst,
+    }
+}
+
+test "S3 radio power/clock register addresses and masks" {
+    assert S3_SYSCON_WIFI_CLK_EN_REG == 0x6002_6014u64
+    assert S3_SYSCON_WIFI_RST_EN_REG == 0x6002_6018u64
+    assert S3_RTC_CNTL_DIG_PWC_REG == 0x6000_8090u64
+    assert S3_RTC_CNTL_DIG_ISO_REG == 0x6000_8094u64
+    assert S3_WIFI_CLK_COMMON_MASK == 0x0078_078Fu32
+    assert S3_WIFI_CLK_PHY_MASK == 0x0040_0000u32
+    assert S3_WIFI_CLK_RNG_MASK == 0x0000_8000u32
+    assert S3_MODEM_RESET_FIELD == 0x0000_2A1Fu32
+    assert S3_BT_RESET_MASK == 0x0000_3E08u32
+    assert S3_RTC_WIFI_FORCE_PD == 0x0002_0000u32
+    assert S3_RTC_WIFI_FORCE_ISO == 0x1000_0000u32
+}

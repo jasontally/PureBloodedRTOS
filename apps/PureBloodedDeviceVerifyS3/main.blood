@@ -344,7 +344,21 @@ priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify
         return st
     }
     if cmd.kind == 4u32 {
-        put("ack help cmd=touch|tap|status|rtc|battery|input|lp|help backend=s3-partial\r\n")
+        put("ack help cmd=touch|tap|status|rtc|battery|input|lp|radio|help backend=s3-partial\r\n")
+        return st
+    }
+    if cmd.kind == 7u32 {
+        let r = esp32s3.s3_radio_power_probe()
+        put("ack radio ok="); put(if r.ok { "1" } else { "0" })
+        put(" powered="); put(if r.powered { "1" } else { "0" })
+        put(" iso_off="); put(if r.iso_off { "1" } else { "0" })
+        put(" clocks="); put(if r.clocks_on { "1" } else { "0" })
+        put(" bt_resets_off="); put(if r.bt_resets_off { "1" } else { "0" })
+        put(" pwc="); put_u64(r.pwc.to_u64())
+        put(" iso="); put_u64(r.iso.to_u64())
+        put(" clk="); put_u64(r.clk.to_u64())
+        put(" rst="); put_u64(r.rst.to_u64())
+        put("\r\n")
         return st
     }
     if cmd.kind == 5u32 {

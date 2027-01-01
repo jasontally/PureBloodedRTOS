@@ -18,7 +18,8 @@ battery mv=8301
 lp_core=1 lp_counter=1285
 mp3=1 pcm=46080
 silent=1
-H -> ack help cmd=touch|tap|status|rtc|battery|input|lp|help backend=s3-partial
+H -> ack help cmd=touch|tap|status|rtc|battery|input|lp|radio|help backend=s3-partial
+R -> ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=0 iso=128 clk=4294764479 rst=0
 S -> ack status screen=0 frame=...
 P 93 117 -> touch_sim runs=1 hits=2 ok=1 (TOUCH tile)
 P 265 117 -> reg_start points=5 tol=40 (REG tile)
@@ -48,7 +49,16 @@ board reads ~8.3 V with no battery connected, so the raw value is reported
 rather than a percentage).
 
 UART (USB-Serial-JTAG, 115200 8N1): `H` help, `S` status, `K` RTC self-test,
-`A` battery ADC, `L` ULP-RISC-V liveness self-test (`ack lp ok=1 counter=... us=...`, ~7.5 ms), `G` live BOOT button + raw CST816 touch sample, `T <x> <y> <down>`, `P <x> <y>` simulated tap.
+`A` battery ADC, `L` ULP-RISC-V liveness self-test (`ack lp ok=1 counter=... us=...`, ~7.5 ms), `R` radio modem power/clock probe, `G` live BOOT button + raw CST816 touch sample, `T <x> <y> <down>`, `P <x> <y>` simulated tap.
+
+Radio power/clock foundation: `chips/esp32s3/radio.blood` ports the
+ESP-IDF S3 modem power-domain and Wi-Fi/BT/PHY clock/reset sequence (clear
+RTC_CNTL WIFI_FORCE_PD/FORCE_ISO, pulse the SYSCON modem reset field while the
+common clock is on, then enable common/PHY/RNG clocks and release BT
+baseband/MAC/LP resets). UART `R` replays it and verifies the register state:
+`ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=0 iso=128
+clk=4294764479 rst=0`. This is only the clock/power foundation: PHY
+calibration/init and the Wi-Fi/BLE MAC/controller paths are not ported yet.
 
 LP-core check: loads the carried Blood ULP-RISC-V self-test image into RTC
 slow memory (HP 0x5000_0000, ULP offsets 0..0x1FFF), resets and starts the ULP
@@ -69,8 +79,9 @@ Motion tile probes the QMI8658 address 0x6B and logs
 `motion ok=0 backend=absent-imu` on this board (no IMU populated); if a sensor
 ever responds it reports `unsupported-imu` instead of faking a reading.
 
-Not yet ported on S3: Wi-Fi and BLE. Those tiles or commands log
-`ok=0 backend=missing`; no success is reported without hardware evidence.
+Not yet ported on S3: PHY calibration/init and the Wi-Fi/BLE MAC/controller
+paths. Those tiles or commands still log `ok=0 backend=missing`; no success is
+reported without hardware evidence.
 
 Build (the linker reserves a 64 KiB main stack for the boot-time MP3 decode):
 
