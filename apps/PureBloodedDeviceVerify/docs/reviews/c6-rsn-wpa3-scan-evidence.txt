@@ -1,0 +1,25 @@
+ESP32-C6 DeviceVerify RSN IE / WPA3 capability scan evidence
+Image: /tmp/deviceverify.bin at 0x100000 on /dev/cu.usbmodem3101
+SHA256: e09d8c4b7ac48feeae8a3333ac2e68bb822bee00e06451e006c8f5b141ee6148
+Compiler: /tmp/blood-dev-v29-final + /tmp/stdstore-v29-final (merged 0.0.29 fork)
+Host gate: check ok, 476 passed, 0 lint findings.
+60 s reboot gate: bytes=1963, boot thread_attach=1, panic=0, WDT=0,
+backtrace=0; phy_init=1 status=1 flags=26269352 cal0=89 cal1=1.
+
+Live scan (UART `B` basicscan):
+ack basicscan ok=1 found=1 frames=1 ch=10 basic_rates=15
+  supported_rates=15 rt_rate_500k=22 rsn=1 psk=1 sae=0 mfpc=0 mfpr=0
+  ssid=2WIRE657 us=4217610
+ATT357 connect ack during scan/auth/assoc:
+  ... psk=1 sae=0 mfpc=0 mfpr=0 bssid=240:129:117:4:15:254
+  ssid=ATT357 ...
+Meaning: both visible APs advertise RSN with PSK AKM only (no SAE, no MFPC/
+MFPR). They are WPA2-only; WPA3-SAE/PMF cannot be validated against these
+APs. The parser tracks RSN presence, AKM 00-0F-AC:2 (PSK) and :8 (SAE), and
+RSN capabilities bit7 MFPC / bit6 MFPR; unit tests cover WPA2+SAE synthetic
+frame and a truncated RSN IE.
+
+Remaining blocker for WPA3: a WPA3-SAE/PMF-capable AP (or a test AP such as
+a temporary ESP32-S3 WPA3 softAP if supported) is needed before implementing
+and validating the SAE/PMF handshake. Remaining blocker for Thread: a second
+802.15.4/Thread peer.

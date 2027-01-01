@@ -176,6 +176,10 @@ priv fn wifi_connect_c6(phy: esp32c6.PhyParam, ssid: [u8], ssid_len: u32, pass: 
     res.bssid = scan.bss.bssid
     res.basic_rates = scan.bss.basic_rates
     res.rt_rate_code = wifi_rt_basic_rate_code(scan.bss)
+    res.rsn_psk = scan.bss.akm_psk
+    res.rsn_sae = scan.bss.akm_sae
+    res.mfpc = scan.bss.mfpc
+    res.mfpr = scan.bss.mfpr
     let tx_rate: u32 = esp32c6.c6_wifi_rate_index(res.rt_rate_code)
     if !scan.bss.privacy { res.stage = 10u32; return res }
     // Derive PMK (4096 PBKDF2 rounds) and SNonce before bringing RX up so the
@@ -1250,6 +1254,10 @@ priv fn dispatch(s: State, l: VerifyLayout, phy: esp32c6.PhyParam) -> State need
             put(" ch="); put_u64(cr.channel.to_u64())
             put(" basic_rates="); put_u64(cr.basic_rates.to_u64())
             put(" rt_rate_500k="); put_u64(wifi_rate_500kbps(cr.rt_rate_code).to_u64())
+            put(" psk="); put(if cr.rsn_psk { "1" } else { "0" })
+            put(" sae="); put(if cr.rsn_sae { "1" } else { "0" })
+            put(" mfpc="); put(if cr.mfpc { "1" } else { "0" })
+            put(" mfpr="); put(if cr.mfpr { "1" } else { "0" })
             put(" bssid=")
             let bi: u64 = 0u64
             while bi < 6u64 {
@@ -1745,6 +1753,10 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         put(" ch="); put_u64(cr.channel.to_u64())
         put(" basic_rates="); put_u64(cr.basic_rates.to_u64())
         put(" rt_rate_500k="); put_u64(wifi_rate_500kbps(cr.rt_rate_code).to_u64())
+        put(" psk="); put(if cr.rsn_psk { "1" } else { "0" })
+        put(" sae="); put(if cr.rsn_sae { "1" } else { "0" })
+        put(" mfpc="); put(if cr.mfpc { "1" } else { "0" })
+        put(" mfpr="); put(if cr.mfpr { "1" } else { "0" })
         put(" bssid=")
         let bi: u64 = 0u64
         while bi < 6u64 {
@@ -1809,6 +1821,11 @@ priv fn handle_uart_command(line: [u8], len: u64, rx_t0: u64, s: State, l: Verif
         put(" basic_rates="); put_u64(ws.bss.basic_rates.to_u64())
         put(" supported_rates="); put_u64(ws.bss.supported_rates.to_u64())
         put(" rt_rate_500k="); put_u64(wifi_rate_500kbps(rt).to_u64())
+        put(" rsn="); put(if ws.bss.rsn { "1" } else { "0" })
+        put(" psk="); put(if ws.bss.akm_psk { "1" } else { "0" })
+        put(" sae="); put(if ws.bss.akm_sae { "1" } else { "0" })
+        put(" mfpc="); put(if ws.bss.mfpc { "1" } else { "0" })
+        put(" mfpr="); put(if ws.bss.mfpr { "1" } else { "0" })
         put(" ssid=")
         let si: u64 = 0u64
         while si < ws.bss.ssid_len.to_u64() { put_ascii(ws.bss.ssid[si..si+1u64], 1u64); si += 1u64 }

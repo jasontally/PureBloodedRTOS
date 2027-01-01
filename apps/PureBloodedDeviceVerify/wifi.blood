@@ -133,6 +133,11 @@ pub struct WifiBss {
     pub bssid: [u8; 6],
     pub supported_rates: u8,
     pub basic_rates: u8,
+    pub rsn: bool,
+    pub mfpc: bool,
+    pub mfpr: bool,
+    pub akm_psk: bool,
+    pub akm_sae: bool,
 }
 
 pub fn wifi_bss_empty() -> WifiBss {
@@ -145,6 +150,11 @@ pub fn wifi_bss_empty() -> WifiBss {
         bssid: [0u8; 6],
         supported_rates: 0u8,
         basic_rates: 0u8,
+        rsn: false,
+        mfpc: false,
+        mfpr: false,
+        akm_psk: false,
+        akm_sae: false,
     }
 }
 
@@ -185,6 +195,43 @@ pub fn wifi_parse_bss(frame: [u8], len: u64) -> WifiBss {
                 }
                 ri += 1u64
             }
+        } else if typ == 48u8 && elen >= 2u64 {
+            // RSN IE: version(2), group cipher(4), pairwise count/suites,
+            // AKM count/suites, RSN capabilities(2). OUI 00-0F-AC AKM 2=PSK,
+            // 8=SAE; capability bit7 MFPC, bit6 MFPR.
+            out.rsn = true
+            let rp: u64 = p + 2u64
+            let rend: u64 = rp + elen
+            let q: u64 = rp + 2u64
+            if q + 4u64 <= rend { q += 4u64; if q + 2u64 <= rend {
+                let pc: u64 = frame[q].to_u64() | (frame[q + 1u64].to_u64() << 8u64)
+                q += 2u64
+                if pc <= 32u64 && q + pc * 4u64 <= rend {
+                    q += pc * 4u64
+                    if q + 2u64 <= rend {
+                        let ac: u64 = frame[q].to_u64() | (frame[q + 1u64].to_u64() << 8u64)
+                        q += 2u64
+                        if ac <= 32u64 && q + ac * 4u64 <= rend {
+                            let ai: u64 = 0u64
+                            while ai < ac {
+                                if frame[q + ai * 4u64] == 0u8 && frame[q + ai * 4u64 + 1u64] == 0x0Fu8 &&
+                                    frame[q + ai * 4u64 + 2u64] == 0xACu8 {
+                                    let at: u8 = frame[q + ai * 4u64 + 3u64]
+                                    if at == 2u8 { out.akm_psk = true }
+                                    if at == 8u8 { out.akm_sae = true }
+                                }
+                                ai += 1u64
+                            }
+                            q += ac * 4u64
+                            if q + 2u64 <= rend {
+                                let cap: u64 = frame[q].to_u64() | (frame[q + 1u64].to_u64() << 8u64)
+                                out.mfpc = (cap & 0x80u64) != 0u64
+                                out.mfpr = (cap & 0x40u64) != 0u64
+                            }
+                        }
+                    }
+                }
+            } }
         }
         p += 2u64 + elen
     }
@@ -236,6 +283,33 @@ test "Wi-Fi beacon parser extracts SSID channel privacy and BSSID" {
     assert wifi_rt_basic_rate_code(br2) == WIFI_RATE_2MBPS
     // No rate IE: fallback to 1 Mbps.
     assert wifi_rt_basic_rate_code(b) == WIFI_RATE_1MBPS
+    // RSN IE: version 1, group CCMP, 1 pairwise CCMP, AKM PSK + SAE, MFPC+MFPR.
+    let rsnf: [u8; 77] = [
+        0x80u8, 0x00u8, 0x00u8, 0x00u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+        0x02u8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8, 0x99u8,
+        0xAAu8, 0xBBu8, 0x10u8, 0x00u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0x64u8, 0x00u8, 0x11u8, 0x04u8,
+        0x00u8, 0x0Au8, 'B', 'L', 'O', 'O', 'D', '-', 'C', '6', 'T', 'E',
+        0x03u8, 0x01u8, 0x06u8,
+        0x30u8, 0x18u8, 0x01u8, 0x00u8, 0x00u8, 0x0Fu8, 0xACu8, 0x04u8,
+        0x01u8, 0x00u8, 0x00u8, 0x0Fu8, 0xACu8, 0x04u8, 0x02u8, 0x00u8,
+        0x00u8, 0x0Fu8, 0xACu8, 0x02u8, 0x00u8, 0x0Fu8, 0xACu8, 0x08u8,
+        0xC0u8, 0x00u8,
+    ]
+    let rb = wifi_parse_bss(rsnf[0..77u64], 77u64)
+    assert rb.rsn && rb.akm_psk && rb.akm_sae && rb.mfpc && rb.mfpr
+    // Truncated RSN body (version only): rsn is present but no AKM/caps flags.
+    let badrsn: [u8; 40] = [
+        0x80u8, 0x00u8, 0x00u8, 0x00u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+        0x02u8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8, 0x99u8,
+        0xAAu8, 0xBBu8, 0x10u8, 0x00u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0x64u8, 0x00u8, 0x11u8, 0x04u8,
+        0x30u8, 0x02u8, 0x01u8, 0x00u8,
+    ]
+    let rr = wifi_parse_bss(badrsn[0..40u64], 40u64)
+    assert rr.rsn && !rr.akm_psk && !rr.akm_sae && !rr.mfpc && !rr.mfpr
     let empty = wifi_parse_bss(f[0..20u64], 20u64)
     assert !empty.found
     let w3: [u8; 3] = ['a', 'a', 'a']
@@ -246,7 +320,7 @@ test "Wi-Fi beacon parser extracts SSID channel privacy and BSSID" {
     assert wifi_ssid_eq(b.ssid, wa[0..6u64], 6u32) == false
 }
 
-@derive(Eq, Copy, Show)
+@derive(Eq, Show)
 pub struct WifiScanResult {
     pub found: bool,
     pub bss: WifiBss,
@@ -409,6 +483,10 @@ pub struct WifiConnectResult {
     pub status: u16,
     pub basic_rates: u8,
     pub rt_rate_code: u8,
+    pub rsn_psk: bool,
+    pub rsn_sae: bool,
+    pub mfpc: bool,
+    pub mfpr: bool,
 }
 
 pub fn wifi_connect_empty() -> WifiConnectResult {
@@ -416,5 +494,6 @@ pub fn wifi_connect_empty() -> WifiConnectResult {
         connected: false, stage: 0u32, bssid: [0u8; 6], channel: 0u32,
         auth_ok: false, assoc_ok: false, tx_ok: false, wpa2_ok: false, status: 0u16,
         basic_rates: 0u8, rt_rate_code: WIFI_RATE_1MBPS,
+        rsn_psk: false, rsn_sae: false, mfpc: false, mfpr: false,
     }
 }
