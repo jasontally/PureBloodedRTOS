@@ -102,7 +102,7 @@ pub fn s3_phy_i2c_write_reg(host_id: u32, reg_addr: u32, value: u32, max_polls: 
     s3_phy_i2c_wait_ready(addr, max_polls)
 }
 
-/// `phy_get_i2c_data` default bytes for phy_param[189..209] (20 bytes) from
+/// `phy_get_i2c_data` default bytes for phy_param[189..208] (0xBD..0xD0, 20 bytes) from
 /// S3 libphy phy_i2c.o. The two conditional bytes depend on phy_param[0x20D]
 /// being 1: p[191]=7, p[192]=148 when true, else 8 and 164.
 pub fn s3_phy_i2c_data(p20d_is_one: bool) -> [u8; 20] {
@@ -375,6 +375,18 @@ pub fn s3_phy_i2c_bias_reg_set(enable: bool, p20d_is_one: bool, max_polls: u64) 
     } else {
         if !s3_phy_i2c_write_reg(b, 0u32, 119u32, max_polls) { return false }
         return s3_phy_i2c_write_reg(b, 1u32, 119u32, max_polls)
+    }
+}
+
+/// `phy_get_i2c_data` from libphy phy_i2c.o: fills `phy_param` bytes
+/// 0xBD..0xD0 with the tuning table from `s3_phy_i2c_data`.
+pub fn s3_phy_get_i2c_data(mut p: PhyParam) {
+    let p20d_is_one: bool = s3_phy_param_get8(p, 0x20Du64) == 1u8
+    let d: [u8; 20] = s3_phy_i2c_data(p20d_is_one)
+    let i: u64 = 0u64
+    while i < 20u64 {
+        s3_phy_param_set8(mut p, 0xBDu64 + i, d[i])
+        i += 1u64
     }
 }
 
@@ -755,4 +767,52 @@ test "PHY I2C init2 and bias write order in fake MMIO" {
         assert r[3u64] == 0xC800u32 && r[4u64] == 0x000F_000Bu32
         assert PhyI2cMock.reg(5u32) == 0xAAu32
     }
+}
+
+test "S3 PHY get_i2c_data fills tuning table for bitmap variants" {
+    let p = s3_phy_param_default()
+    s3_phy_param_set8(mut p, 0x20Du64, 0u8)
+    s3_phy_get_i2c_data(mut p)
+    assert s3_phy_param_get8(p, 0xBDu64) == 27u8
+    assert s3_phy_param_get8(p, 0xBEu64) == 119u8
+    assert s3_phy_param_get8(p, 0xBFu64) == 8u8
+    assert s3_phy_param_get8(p, 0xC0u64) == 164u8
+    assert s3_phy_param_get8(p, 0xC1u64) == 10u8
+    assert s3_phy_param_get8(p, 0xC2u64) == 8u8
+    assert s3_phy_param_get8(p, 0xC3u64) == 95u8
+    assert s3_phy_param_get8(p, 0xC4u64) == 10u8
+    assert s3_phy_param_get8(p, 0xC5u64) == 116u8
+    assert s3_phy_param_get8(p, 0xC6u64) == 5u8
+    assert s3_phy_param_get8(p, 0xC7u64) == 127u8
+    assert s3_phy_param_get8(p, 0xC8u64) == 0u8
+    assert s3_phy_param_get8(p, 0xC9u64) == 240u8
+    assert s3_phy_param_get8(p, 0xCAu64) == 2u8
+    assert s3_phy_param_get8(p, 0xCBu64) == 63u8
+    assert s3_phy_param_get8(p, 0xCCu64) == 168u8
+    assert s3_phy_param_get8(p, 0xCDu64) == 243u8
+    assert s3_phy_param_get8(p, 0xCEu64) == 148u8
+    assert s3_phy_param_get8(p, 0xCFu64) == 68u8
+    assert s3_phy_param_get8(p, 0xD0u64) == 38u8
+    s3_phy_param_set8(mut p, 0x20Du64, 1u8)
+    s3_phy_get_i2c_data(mut p)
+    assert s3_phy_param_get8(p, 0xBDu64) == 27u8
+    assert s3_phy_param_get8(p, 0xBEu64) == 119u8
+    assert s3_phy_param_get8(p, 0xBFu64) == 7u8
+    assert s3_phy_param_get8(p, 0xC0u64) == 148u8
+    assert s3_phy_param_get8(p, 0xC1u64) == 10u8
+    assert s3_phy_param_get8(p, 0xC2u64) == 8u8
+    assert s3_phy_param_get8(p, 0xC3u64) == 95u8
+    assert s3_phy_param_get8(p, 0xC4u64) == 10u8
+    assert s3_phy_param_get8(p, 0xC5u64) == 116u8
+    assert s3_phy_param_get8(p, 0xC6u64) == 5u8
+    assert s3_phy_param_get8(p, 0xC7u64) == 127u8
+    assert s3_phy_param_get8(p, 0xC8u64) == 0u8
+    assert s3_phy_param_get8(p, 0xC9u64) == 240u8
+    assert s3_phy_param_get8(p, 0xCAu64) == 2u8
+    assert s3_phy_param_get8(p, 0xCBu64) == 63u8
+    assert s3_phy_param_get8(p, 0xCCu64) == 168u8
+    assert s3_phy_param_get8(p, 0xCDu64) == 243u8
+    assert s3_phy_param_get8(p, 0xCEu64) == 148u8
+    assert s3_phy_param_get8(p, 0xCFu64) == 68u8
+    assert s3_phy_param_get8(p, 0xD0u64) == 38u8
 }

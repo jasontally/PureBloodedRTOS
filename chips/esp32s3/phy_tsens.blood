@@ -1,0 +1,104 @@
+/// ESP32-S3 TSENS helpers from libphy `phy_tsens.o`: `phy_set_tsens_power`
+/// and `tsens_read_init_new`.
+namespace esp32s3
+
+/// `phy_set_tsens_power(enable)`: in 0x60008850 replace bits23..22 with
+/// 0xC00000 when enable, else 0 (other bits preserved).
+pub fn s3_phy_set_tsens_power(enable: bool) needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6000_8850u64)
+    let base: u32 = a & 0xFF3F_FFFFu32
+    let bits: u32 = if enable { 0x00C0_0000u32 } else { 0u32 }
+    soc.reg_write32(0x6000_8850u64, base | bits)
+    soc.reg_fence()
+}
+
+/// `tsens_read_init_new`: sets RTC_CNTL ANA_CONF bit22 (`0x60008034`), sets
+/// bits31 and 29 of `0x60008904`, calls `phy_set_tsens_power(true)`, then
+/// clears bit24 of `0x60008850`.
+pub fn s3_phy_tsens_read_init_new() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6000_8034u64)
+    soc.reg_write32(0x6000_8034u64, a | 0x0040_0000u32)
+    let b: u32 = soc.reg_read32(0x6000_8904u64)
+    soc.reg_write32(0x6000_8904u64, b | 0x8000_0000u32)
+    let b1: u32 = soc.reg_read32(0x6000_8904u64)
+    soc.reg_write32(0x6000_8904u64, b1 | 0x2000_0000u32)
+    s3_phy_set_tsens_power(true)
+    let c: u32 = soc.reg_read32(0x6000_8850u64)
+    soc.reg_write32(0x6000_8850u64, c & 0xFEFF_FFFFu32)
+    soc.reg_fence()
+}
+
+@derive(Copy)
+priv struct TsensMockState {
+    regs: [u32; 3],
+}
+
+priv fn tsens_mock_idx(addr: u64) -> u64 {
+    match addr {
+        0x6000_8034u64 => 0u64,
+        0x6000_8904u64 => 1u64,
+        0x6000_8850u64 => 2u64,
+        _ => { assert false; 0u64 },
+    }
+}
+
+priv service TsensMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+}
+
+priv layer TsensMockMmio: soc.Mmio, TsensMock {
+    let state: std.sync.Shared<std.sync.Mutex<TsensMockState>> =
+        std.sync.Shared.new_mutex<TsensMockState>(TsensMockState { regs: [0u32; 3] })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TsensMockState, u32>(state, |mut s: TsensMockState| -> u32 {
+            s.regs[tsens_mock_idx(addr)]
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<TsensMockState, ()>(state, |mut s: TsensMockState| {
+            s.regs[tsens_mock_idx(addr)] = value
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<TsensMockState, ()>(state, |mut s: TsensMockState| {
+            s.regs = [0u32; 3]
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<TsensMockState, ()>(state, |mut s: TsensMockState| {
+            s.regs[tsens_mock_idx(addr)] = v
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TsensMockState, u32>(state, |mut s: TsensMockState| -> u32 {
+            s.regs[tsens_mock_idx(addr)]
+        })
+    }
+}
+
+test "S3 PHY set_tsens_power and tsens_read_init_new register operations" {
+    provide { TsensMockMmio } {
+        TsensMock.reset()
+        s3_phy_set_tsens_power(true)
+        assert TsensMock.get(0x6000_8850u64) == 0x00C0_0000u32
+        s3_phy_set_tsens_power(false)
+        assert TsensMock.get(0x6000_8850u64) == 0u32
+        TsensMock.set(0x6000_8850u64, 0xFFFF_FFFFu32)
+        s3_phy_set_tsens_power(false)
+        assert TsensMock.get(0x6000_8850u64) == 0xFF3F_FFFFu32
+        TsensMock.reset()
+        TsensMock.set(0x6000_8850u64, 0xFFFF_FFFFu32)
+        s3_phy_tsens_read_init_new()
+        assert TsensMock.get(0x6000_8034u64) == 0x0040_0000u32
+        assert TsensMock.get(0x6000_8904u64) == 0xA000_0000u32
+        assert TsensMock.get(0x6000_8850u64) == 0xFEFF_FFFFu32
+        TsensMock.reset()
+        s3_phy_tsens_read_init_new()
+        assert TsensMock.get(0x6000_8034u64) == 0x0040_0000u32
+        assert TsensMock.get(0x6000_8904u64) == 0xA000_0000u32
+        assert TsensMock.get(0x6000_8850u64) == 0x00C0_0000u32
+    }
+}
