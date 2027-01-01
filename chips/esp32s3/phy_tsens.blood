@@ -1,5 +1,5 @@
-/// ESP32-S3 TSENS helpers from libphy `phy_tsens.o`: `phy_set_tsens_power`
-/// and `tsens_read_init_new`.
+/// ESP32-S3 TSENS helpers from libphy `phy_tsens.o`: `phy_set_tsens_power`,
+/// `tsens_read_init_new`, and `ram_tsens_code_read`.
 namespace esp32s3
 
 /// `phy_set_tsens_power(enable)`: in 0x60008850 replace bits23..22 with
@@ -10,6 +10,18 @@ pub fn s3_phy_set_tsens_power(enable: bool) needs { soc.Mmio } {
     let bits: u32 = if enable { 0x00C0_0000u32 } else { 0u32 }
     soc.reg_write32(0x6000_8850u64, base | bits)
     soc.reg_fence()
+}
+
+/// `ram_tsens_code_read`: set bit24 of 0x60008850, clear it, then return the
+/// low byte of the register.
+pub fn s3_phy_ram_tsens_code_read() -> u8 needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6000_8850u64)
+    soc.reg_write32(0x6000_8850u64, a | 0x0100_0000u32)
+    let b: u32 = soc.reg_read32(0x6000_8850u64)
+    soc.reg_write32(0x6000_8850u64, b & 0xFEFF_FFFFu32)
+    let c: u32 = soc.reg_read32(0x6000_8850u64)
+    soc.reg_fence()
+    (c & 0xFFu32).to_u8()
 }
 
 /// `tsens_read_init_new`: sets RTC_CNTL ANA_CONF bit22 (`0x60008034`), sets
@@ -100,5 +112,18 @@ test "S3 PHY set_tsens_power and tsens_read_init_new register operations" {
         assert TsensMock.get(0x6000_8034u64) == 0x0040_0000u32
         assert TsensMock.get(0x6000_8904u64) == 0xA000_0000u32
         assert TsensMock.get(0x6000_8850u64) == 0x00C0_0000u32
+    }
+}
+
+test "S3 PHY ram_tsens_code_read sequencing" {
+    provide { TsensMockMmio } {
+        TsensMock.reset()
+        TsensMock.set(0x6000_8850u64, 0x1234_5678u32)
+        assert s3_phy_ram_tsens_code_read() == 0x78u8
+        assert TsensMock.get(0x6000_8850u64) == 0x1234_5678u32
+        TsensMock.reset()
+        TsensMock.set(0x6000_8850u64, 0x0180_00ABu32)
+        assert s3_phy_ram_tsens_code_read() == 0xABu8
+        assert TsensMock.get(0x6000_8850u64) == 0x0080_00ABu32
     }
 }
