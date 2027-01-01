@@ -1,6 +1,5 @@
-/// ESP32-S3 PHY frequency table writer from libphy `phy_hw_freq.o`:
-/// `freq_i2c_write_set`. The remaining `freq_get_i2c_data` /
-/// `freq_i2c_data_write` orchestration is still to be ported.
+/// ESP32-S3 PHY frequency table code from libphy `phy_hw_freq.o`:
+/// `freq_get_i2c_data`, `freq_i2c_write_set`, and `freq_i2c_data_write`.
 namespace esp32s3
 
 pub const S3_FREQ_TABLE_MAX: u64 = 20u64
@@ -44,6 +43,63 @@ priv fn freq_pair_reg(pair: u32) -> u64 {
         8u32 => 0x6000_E10Cu64,
         _ => 0x6000_E110u64,
     }
+}
+
+/// `freq_get_i2c_data(tables, count)` side effects and row generation from
+/// libphy phy_hw_freq.o: sets block 0x62 reg11 bit6, reads block 0x62 reg11
+/// and block 0x63 reg0 (bit4 cleared/set forms), programs block 0x6B txcap
+/// regs from `phy_param[0x15E..0x160]` via the ROM `set_txcap_reg` sequence,
+/// then fills rows 0..9 of the eight output arrays. Rows >=10 only clear the
+/// flags byte. Returns false on a failed I2C access (libphy ignores them).
+pub fn s3_phy_freq_get_i2c_data(p: PhyParam, mut t: S3FreqI2cTables, count: u8, max_polls: u64) -> bool needs { soc.Mmio } {
+    if count.to_u32() > 20u32 { return false }
+    if !s3_phy_i2c_write_reg_mask(0x62u32, 11u32, 6u32, 6u32, 1u32, max_polls) { return false }
+    let val0: u32 = s3_phy_i2c_read_reg(0x62u32, 11u32, max_polls) ?? return false
+    let raw63: u32 = s3_phy_i2c_read_reg(0x63u32, 0u32, max_polls) ?? return false
+    let val1: u32 = raw63 & 0xEFu32
+    let val2: u32 = (raw63 | 0x10u32) & 0xFFu32
+    let tx0: u32 = p.bytes[0x15Eu64].to_u32() & 0xFu32
+    let tx2: u32 = (p.bytes[0x15Fu64].to_u32() | ((p.bytes[0x160u64].to_u32() & 0xFu32) << 4u32)) & 0xFFu32
+    if !s3_phy_i2c_write_reg_mask(0x6Bu32, 1u32, 3u32, 0u32, tx0, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(0x6Bu32, 2u32, tx2, max_polls) { return false }
+    let n: u32 = count.to_u32()
+    let i: u32 = 0u32
+    while i < n {
+        t.flags[i.to_u64()] = 0u8
+        match i {
+            0u32 => {
+                t.a[0] = 1u8
+                t.b[0] = 99u8
+                t.c[0] = 0u8
+                t.d[0] = 15u8
+                t.e[0] = 0u8
+                t.f[0] = 15u8
+                t.g[0] = 0u8
+                t.flags[0] = 1u8
+            },
+            1u32 => { t.a[1] = 1u8; t.b[1] = 98u8; t.c[1] = 1u8; t.d[1] = 16u8; t.e[1] = 0u8; t.f[1] = 16u8; t.g[1] = 0u8 },
+            2u32 => { t.a[2] = 1u8; t.b[2] = 98u8; t.c[2] = 2u8; t.d[2] = 17u8; t.e[2] = 0u8; t.f[2] = 17u8; t.g[2] = 0u8 },
+            3u32 => { t.a[3] = 1u8; t.b[3] = 99u8; t.c[3] = 0u8; t.d[3] = 0u8; t.e[3] = val1.to_u8(); t.f[3] = 0u8; t.g[3] = val1.to_u8() },
+            4u32 => { t.a[4] = 1u8; t.b[4] = 99u8; t.c[4] = 3u8; t.d[4] = 22u8; t.e[4] = 0u8; t.f[4] = 22u8; t.g[4] = 0u8 },
+            5u32 => { t.a[5] = 1u8; t.b[5] = 99u8; t.c[5] = 5u8; t.d[5] = 20u8; t.e[5] = 0u8; t.f[5] = 20u8; t.g[5] = 0u8 },
+            6u32 => { t.a[6] = 1u8; t.b[6] = 99u8; t.c[6] = 4u8; t.d[6] = 21u8; t.e[6] = 0u8; t.f[6] = 21u8; t.g[6] = 0u8 },
+            7u32 => { t.a[7] = 1u8; t.b[7] = 99u8; t.c[7] = 0u8; t.d[7] = 1u8; t.e[7] = val2.to_u8(); t.f[7] = 1u8; t.g[7] = val2.to_u8() },
+            8u32 => { t.a[8] = 1u8; t.b[8] = 98u8; t.c[8] = 11u8; t.d[8] = 2u8; t.e[8] = val0.to_u8(); t.f[8] = 2u8; t.g[8] = val0.to_u8() },
+            9u32 => { t.a[9] = 0u8; t.b[9] = 103u8; t.c[9] = 3u8; t.d[9] = 3u8; t.e[9] = 0xF0u8; t.f[9] = 4u8; t.g[9] = 0xF4u8 },
+            _ => {},
+        }
+        i += 1u32
+    }
+    true
+}
+
+/// `freq_i2c_data_write`: gather 10 frequency table rows with
+/// `freq_get_i2c_data` and program them with `freq_i2c_write_set`.
+pub fn s3_phy_freq_i2c_data_write(p: PhyParam, max_polls: u64) -> bool needs { soc.Mmio } {
+    let t = s3_phy_freq_tables_zero()
+    if !s3_phy_freq_get_i2c_data(p, mut t, 10u8, max_polls) { return false }
+    s3_phy_freq_i2c_write_set(t, 10u8)
+    true
 }
 
 /// `freq_i2c_write_set(tables, count)`: programs PHY frequency table
@@ -117,6 +173,9 @@ pub fn s3_phy_freq_i2c_write_set(t: S3FreqI2cTables, count: u8) needs { soc.Mmio
 
 priv struct FreqWriteMockState {
     regs: [u32; 64],
+    i2c: [u8; 48],
+    pending: bool,
+    last: u8,
 }
 
 priv fn freq_write_mock_idx(addr: u64) -> u64 { (addr - 0x6000_E0C0u64) / 4u64 }
@@ -125,13 +184,22 @@ priv service FreqWriteMock {
     fn reset()
     fn set(addr: u64, v: u32)
     fn get(addr: u64) -> u32
+    fn set_i2c(block: u32, reg: u32, v: u8)
+    fn i2c(block: u32, reg: u32) -> u8
 }
 
 priv layer FreqWriteMockMmio: soc.Mmio, FreqWriteMock {
     let state: std.sync.Shared<std.sync.Mutex<FreqWriteMockState>> =
-        std.sync.Shared.new_mutex<FreqWriteMockState>(FreqWriteMockState { regs: [0u32; 64] })
+        std.sync.Shared.new_mutex<FreqWriteMockState>(FreqWriteMockState {
+            regs: [0u32; 64], i2c: [0u8; 48], pending: false, last: 0u8,
+        })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<FreqWriteMockState, u32>(state, |mut s: FreqWriteMockState| -> u32 {
+            if addr == S3_PHY_I2C_CONF2_REG { return 0u32 }
+            if addr == S3_PHY_I2C_BASE || addr == S3_PHY_I2C_BASE + 4u64 {
+                if s.pending { return s.last.to_u32() << 16u32 }
+                return 0u32
+            }
             if addr < 0x6000_E0C0u64 || addr >= 0x6000_E0C0u64 + 256u64 || ((addr - 0x6000_E0C0u64) & 3u64) != 0u64 {
                 assert false
                 return 0u32
@@ -141,6 +209,27 @@ priv layer FreqWriteMockMmio: soc.Mmio, FreqWriteMock {
     }
     fn write32(addr: u64, value: u32) {
         std.sync.Shared.with_mutex<FreqWriteMockState, ()>(state, |mut s: FreqWriteMockState| {
+            if addr == S3_PHY_I2C_CONF2_REG { return }
+            if addr == S3_PHY_I2C_BASE || addr == S3_PHY_I2C_BASE + 4u64 {
+                let is_write: bool = (value & 0x0100_0000u32) != 0u32
+                let is_read: bool = (value & 0x0400_0000u32) != 0u32
+                let block: u32 = value & 0xFFu32
+                let reg: u32 = (value >> 8u32) & 0xFFu32
+                let bidx: u32 = if block == 0x62u32 { 0u32 } else if block == 0x63u32 { 1u32 } else if block == 0x6Bu32 { 2u32 } else { 3u32 }
+                let slot: u64 = (bidx * 16u32 + reg).to_u64()
+                if bidx < 3u32 && reg < 16u32 {
+                    if is_write && is_read {
+                        s.i2c[slot] = ((value >> 16u32) & 0xFFu32).to_u8()
+                        s.pending = false
+                    } else if is_read && !is_write {
+                        s.last = s.i2c[slot]
+                        s.pending = true
+                    }
+                } else {
+                    s.pending = false
+                }
+                return
+            }
             if addr < 0x6000_E0C0u64 || addr >= 0x6000_E0C0u64 + 256u64 || ((addr - 0x6000_E0C0u64) & 3u64) != 0u64 {
                 assert false
                 return
@@ -150,7 +239,12 @@ priv layer FreqWriteMockMmio: soc.Mmio, FreqWriteMock {
     }
     fn fence() {}
     fn reset() {
-        std.sync.Shared.with_mutex<FreqWriteMockState, ()>(state, |mut s: FreqWriteMockState| { s.regs = [0u32; 64] })
+        std.sync.Shared.with_mutex<FreqWriteMockState, ()>(state, |mut s: FreqWriteMockState| {
+            s.regs = [0u32; 64]
+            s.i2c = [0u8; 48]
+            s.pending = false
+            s.last = 0u8
+        })
     }
     fn set(addr: u64, v: u32) {
         std.sync.Shared.with_mutex<FreqWriteMockState, ()>(state, |mut s: FreqWriteMockState| {
@@ -160,6 +254,18 @@ priv layer FreqWriteMockMmio: soc.Mmio, FreqWriteMock {
     fn get(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<FreqWriteMockState, u32>(state, |mut s: FreqWriteMockState| -> u32 {
             s.regs[freq_write_mock_idx(addr)]
+        })
+    }
+    fn set_i2c(block: u32, reg: u32, v: u8) {
+        std.sync.Shared.with_mutex<FreqWriteMockState, ()>(state, |mut s: FreqWriteMockState| {
+            let bidx: u32 = if block == 0x62u32 { 0u32 } else if block == 0x63u32 { 1u32 } else { 2u32 }
+            if reg < 16u32 { s.i2c[(bidx * 16u32 + reg).to_u64()] = v }
+        })
+    }
+    fn i2c(block: u32, reg: u32) -> u8 {
+        std.sync.Shared.with_mutex<FreqWriteMockState, u8>(state, |mut s: FreqWriteMockState| -> u8 {
+            let bidx: u32 = if block == 0x62u32 { 0u32 } else if block == 0x63u32 { 1u32 } else { 2u32 }
+            if reg < 16u32 { s.i2c[(bidx * 16u32 + reg).to_u64()] } else { 0u8 }
         })
     }
 }
@@ -214,5 +320,42 @@ test "S3 PHY freq_i2c_write_set register programming" {
         assert FreqWriteMock.get(0x6000_E124u64) == 0xCBA9_8765u32
         assert FreqWriteMock.get(0x6000_E0C4u64) == 0x1234_5000u32
         assert FreqWriteMock.get(0x6000_E164u64) == 0x0000_000Au32
+    }
+}
+
+test "S3 PHY freq_get_i2c_data and freq_i2c_data_write" {
+    provide { FreqWriteMockMmio } {
+        FreqWriteMock.reset()
+        FreqWriteMock.set_i2c(0x62u32, 11u32, 0x5Au8)
+        FreqWriteMock.set_i2c(0x63u32, 0u32, 0xAFu8)
+        let p = s3_phy_param_default()
+        s3_phy_param_set8(mut p, 0x15Eu64, 5u8)
+        s3_phy_param_set8(mut p, 0x15Fu64, 0x11u8)
+        s3_phy_param_set8(mut p, 0x160u64, 0x22u8)
+        let t = s3_phy_freq_tables_zero()
+        assert s3_phy_freq_get_i2c_data(p, mut t, 10u8, 8u64)
+        assert FreqWriteMock.i2c(0x6Bu32, 1u32) == 5u8
+        assert FreqWriteMock.i2c(0x6Bu32, 2u32) == 0x31u8
+        assert t.a[0] == 1u8 && t.b[0] == 99u8 && t.c[0] == 0u8 && t.d[0] == 15u8
+        assert t.e[0] == 0u8 && t.f[0] == 15u8 && t.g[0] == 0u8 && t.flags[0] == 1u8
+        assert t.b[1] == 98u8 && t.c[1] == 1u8 && t.d[1] == 16u8 && t.f[1] == 16u8
+        assert t.b[2] == 98u8 && t.c[2] == 2u8 && t.d[2] == 17u8 && t.f[2] == 17u8
+        assert t.b[3] == 99u8 && t.e[3] == 0xAFu8 && t.g[3] == 0xAFu8
+        assert t.c[4] == 3u8 && t.d[4] == 22u8 && t.f[4] == 22u8
+        assert t.c[5] == 5u8 && t.d[5] == 20u8 && t.f[5] == 20u8
+        assert t.c[6] == 4u8 && t.d[6] == 21u8 && t.f[6] == 21u8
+        assert t.d[7] == 1u8 && t.e[7] == 0xBFu8 && t.g[7] == 0xBFu8
+        assert t.b[8] == 98u8 && t.c[8] == 11u8 && t.d[8] == 2u8 && t.e[8] == 0x5Au8
+        assert t.g[8] == 0x5Au8
+        assert t.a[9] == 0u8 && t.b[9] == 103u8 && t.c[9] == 3u8 && t.d[9] == 3u8
+        assert t.e[9] == 0xF0u8 && t.f[9] == 4u8 && t.g[9] == 0xF4u8 && t.flags[9] == 0u8
+        FreqWriteMock.reset()
+        FreqWriteMock.set_i2c(0x62u32, 11u32, 0x5Au8)
+        FreqWriteMock.set_i2c(0x63u32, 0u32, 0xAFu8)
+        assert s3_phy_freq_i2c_data_write(p, 8u64)
+        assert FreqWriteMock.get(0x6000_E0C4u64) == 0x0000_2800u32
+        assert FreqWriteMock.get(0x6000_E164u64) == 0x0000_0001u32
+        assert FreqWriteMock.get(0x6000_E0D8u64) == 0x0162_0063u32
+        assert FreqWriteMock.get(0x6000_E0DCu64) == 0x0063_0262u32
     }
 }
