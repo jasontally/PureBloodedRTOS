@@ -99,12 +99,12 @@ button GPIO0 idle level (`button=1`, released high; 0 pressed; `err` on GPIO fai
 
 Motion tile probes the QMI8658 address 0x6B and logs
 `motion ok=0 backend=absent-imu` on this board (no IMU populated); if a sensor
-ever responds it reports `unsupported-imu` instead of faking a reading.
+responds it reports `unsupported-imu`.
 
 Not yet ported on S3: the remaining PHY calibration/frequency-init steps and
 the Wi-Fi/BLE MAC/controller paths (init1, analog-I2C, radio power/clock, and
-PHY helper probes are ported and hardware-verified). Wi-Fi and BLE tiles still
-log `ok=0 backend=missing`; no success is reported without hardware evidence.
+PHY helper probes are ported and hardware-verified). Wi-Fi and BLE tiles log
+`ok=0 backend=missing`.
 
 Build (the linker reserves a 64 KiB main stack for the boot-time MP3 decode):
 

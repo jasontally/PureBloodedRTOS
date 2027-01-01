@@ -1,7 +1,8 @@
 # QEMU RISC-V Blood demo kit
 
 Shared implementation for the QEMU UART Blood demo entries
-(`apps/QemuBloodDemo`, `apps/QemuSifiveUBloodDemo`). It runs the same shared
+(`apps/QemuBloodDemo`, `apps/QemuSifiveUBloodDemo`,
+`apps/QemuShaktiCBloodDemo`). It runs the same shared
 `blooddemocore` frame/game engine as the ESP32-S3/C6 Blood demos and renders
 the 360x360 core canvas as a 40x20 ANSI truecolor half-block terminal image
 over the machine UART.

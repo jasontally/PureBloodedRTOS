@@ -27,9 +27,8 @@ Then build with `/path/to/blood-dev` and `BLOOD_STD_STORE=/path/to/stdstore`.
 
 - **Tested:** ESP32-S3 (dual-core Xtensa LX7) on the Waveshare
   ESP32-S3-Touch-LCD-1.85C board.
-- **In progress:** ESP32-C6 (single-core 32-bit RISC-V, RV32IMAC). Not
-  verified yet.
-- Only the live layers for ESP32-S3 are provided here.
+- This package provides the ESP32-S3 live layers; the ESP32-C6 (single-core
+  32-bit RISC-V, RV32IMAC) live layers are in `chips/esp32c6`.
 
 ## Interface
 

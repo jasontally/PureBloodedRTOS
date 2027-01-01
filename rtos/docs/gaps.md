@@ -1,11 +1,13 @@
-# Pure-Blood ESP32-S3 and ESP32-C6 port status and gaps
+# Pure-Blood port status and gaps
 
 The kernel core is pure Blood and target-independent. The port implementation
 is shared in `port/common.blood`; `port/esp32s3.blood` and
-`port/esp32c6.blood` supply target facts. Both ports use the pure-Blood target
+`port/esp32c6.blood` supply target facts. The QEMU RISC-V machines reuse the
+shared port with `std.port.select_machine`. All ports use the pure-Blood target
 interface (`std.target`, `std.port`, `@section`), with no C, assembly, FFI, or
 hand-written shims. Verified on ESP32-S3 (Xtensa LX7) and ESP32-C6 (RISC-V
-RV32IMAC) hardware.
+RV32IMAC) hardware, and on the QEMU RISC-V machines in
+`docs/qemu-riscv-platforms.md`.
 
 ## Landed by Blood target support
 
@@ -58,21 +60,23 @@ check ok, lint 0. Evidence:
 ## Remaining gaps
 
 1. **Release/upstream:** no released compiler has `std.port`, `std.target`,
-   `@section`, or the ESP32 targets yet. They are published on the public fork
-   [jasontally/blood](https://github.com/jasontally/blood): branch
-   `pureblooded-target` for `esp32s3`, and branch `riscv-port` for
-   `riscv32imac`/`riscv32imafc`. `package.blood` loads `port/` unconditionally,
-   so device builds need a compiler built from the matching branch and its
-   sealed std store until those primitives reach a release.
+   `@section`, or the ESP32/QEMU RISC-V targets yet. They are published on the
+   public fork [jasontally/blood](https://github.com/jasontally/blood): branch
+   `pureblooded-target` for `esp32s3`, branch `riscv-port` for
+   `riscv32imac`/`riscv32imafc`, and branch `riscv64-port-v0.0.29` for
+   `riscv64imac`/`riscv64imafdc`/`riscv64imafdcv`. `package.blood` loads
+   `port/` unconditionally, so device builds need a compiler built from the
+   matching branch and its sealed std store until those primitives reach a
+   release.
 2. **ESP32-C6 coverage limits:** the probe ran single-core with timers enabled
    and exercised wake from a software-timer callback (timer daemon task). It
    did not route a separate hardware peripheral ISR wake path. Only the
    Waveshare ESP32-C6-Touch-AMOLED-1.8 (V2) board is verified.
-3. **Other targets and boards:** not tested; the verified boards are the
-   Waveshare ESP32-S3-Touch-LCD-1.85C (ESP32-S3, dual-core Xtensa LX7) and
-   Waveshare ESP32-C6-Touch-AMOLED-1.8 V2 (ESP32-C6, RISC-V RV32IMAC).
+3. **QEMU RISC-V coverage:** the verified machines are listed in
+   `docs/qemu-riscv-platforms.md`. `shakti_c` is deprecated in QEMU, has no
+   wired PLIC source or NIC, and is UART-only (IRQ check skipped).
 4. **Hardware-only FreeRTOS tests:** FPU/PIE/DSP/watchpoints, spinlock timing,
-   and tickless idle tests are not ported or claimed.
+   and tickless idle tests are not ported.
 
 ## Design constraints kept
 

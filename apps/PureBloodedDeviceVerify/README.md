@@ -10,7 +10,7 @@ use, so bring-up, compiler rebases, and board changes have one repeatable "is
 this board healthy?" check that is independent of any one demo. It can be driven
 entirely over USB-Serial/JTAG (`P x y`, `T x y down`, `H`, `S`, `C ssid pass`),
 which is how the touch indicators in the clip above were recorded. Paths that
-are not ported yet report `ok=0` rather than a false success.
+are not ported yet report `ok=0`.
 
 Cross-device hardware verification image for the PureBlooded board family,
 first running on the Waveshare ESP32-C6-Touch-AMOLED-1.8 (368x448 CO5300/CST820).
@@ -57,7 +57,7 @@ Current milestone:
     (`stage=9 paired=1 err=0`, `status=0`), and peripheral-initiated Security
     Request pairing (`encryption change event; status=0`, same GATT checks).
     macOS CoreBluetooth connected but timed out during pairing in this test
-    environment, so it is not yet listed as validated.
+    environment.
   - Wi-Fi (`wifi.blood`, `wpa2.blood`, `wpa3_sae.blood`, `c6_dhcp.blood`):
     raw C6 probe/scan and UART `C <ssid> <password>` connect. WPA3-SAE
     (hunting-and-pecking P-256, PMF-required RSNE, commit/confirm auth,

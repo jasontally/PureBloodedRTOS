@@ -1,4 +1,4 @@
-[![PureBloodedPlatform — soc, runtime, drivers and boot](assets/og.svg)](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform)
+[![PureBloodedPlatform — soc, runtime, drivers, boot, net, radio and audio](assets/og.svg)](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform)
 
 # PureBloodedPlatform
 
@@ -11,11 +11,14 @@ repository path/revision (tag the release for stability).
 
 ## Platform status
 
-- **Tested:** ESP32-S3 (dual-core Xtensa LX7), on the Waveshare
-  ESP32-S3-Touch-LCD-1.85C board, with the live layers from
-  [PureBloodedESP32S3](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32s3).
-- **In progress:** ESP32-C6 (single-core 32-bit RISC-V, RV32IMAC). Do not
-  assume ESP32-C6 or other ESP32 variants are verified yet.
+- **Tested:** ESP32-S3 (dual-core Xtensa LX7) on the Waveshare
+  ESP32-S3-Touch-LCD-1.85C board via
+  [PureBloodedESP32S3](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32s3),
+  and ESP32-C6 (single-core 32-bit RISC-V, RV32IMAC) on the Waveshare
+  ESP32-C6-Touch-AMOLED-1.8 (V2) board via
+  [PureBloodedESP32C6](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32c6).
+- `net`, `radio`, and `audio` also support QEMU RISC-V and host/device reuse
+  through the same service layers.
 - The packages are host-testable with fake `soc.Mmio` and service layers.
 
 ## Packages
@@ -26,6 +29,9 @@ repository path/revision (tag the release for stability).
 | `runtime` | above `soc` | Bare-metal startup/link entry, heap/PSRAM allocator, panic, TLS/atomics/thread state, interrupt dispatch registration, clock/tick/delay, capability-checked fixed memory (`Memory` / `std.mem.OwnedMemory`), and adapters for Blood `std` services. | [runtime/docs/interface.md](runtime/docs/interface.md) |
 | `drivers` | above `soc` + `runtime` | Generic hardware driver service interfaces and ESP32-S3 implementations: GPIO, I2C, SPI, LCD panel IO, I2S, LEDC, ADC, timers, USB-Serial/JTAG. No board or game knowledge. | [drivers/docs/interface.md](drivers/docs/interface.md) |
 | `boot` | above `soc` | Second-stage Blood bootloader, flash/partition/image format and loading, boot-time startup, recovery. Minimal dependencies; no app runtime or drivers. | [boot/docs/interface.md](boot/docs/interface.md) |
+| `net` | standalone | Pure network protocol codecs (Ethernet/ARP, IPv4/IPv6, ICMP, UDP, TCP, DHCPv4/v6, DNS, AES-CCM/CCMP, 6LoWPAN), the `net.Nic` seam, and wired-Ethernet verification. | `net/` |
+| `radio` | above `soc` | Shared analog-I2C PHY primitives, BLE PHY helpers, and a radio time-slicing scheduler. | `radio/` |
+| `audio` | standalone | Pure-Blood MP3 decode, PCM frame assembly, and audio tables. | `audio/` |
 
 The [PureBloodedRTOS](https://github.com/jasontally/PureBloodedRTOS) kernel is
 a separate project. Platform packages do not depend on the kernel; drivers
@@ -39,8 +45,8 @@ entry or `std.Unsafe` in applications.
 
 | Project | Repository | Role in the stack |
 | --- | --- | --- |
-| PureBloodedRTOS | [jasontally/PureBloodedRTOS](https://github.com/jasontally/PureBloodedRTOS) | Kernel and ESP32-S3 / ESP32-C6 ports (tasks, scheduler, queues, timers, synchronization) |
-| PureBloodedPlatform | this repository | `soc`, `runtime`, `drivers`, `boot` |
+| PureBloodedRTOS | [jasontally/PureBloodedRTOS](https://github.com/jasontally/PureBloodedRTOS) | Kernel and ESP32-S3 / ESP32-C6 / QEMU RISC-V ports (tasks, scheduler, queues, timers, synchronization) |
+| PureBloodedPlatform | this repository | `soc`, `runtime`, `drivers`, `boot`, `net`, `radio`, `audio` |
 | PureBloodedESP32S3 | [jasontally/PureBloodedESP32S3](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32s3) | Live ESP32-S3 layers over `soc`/`runtime`/`boot` services |
 | PureBloodedBSP | [jasontally/PureBloodedBSP](https://github.com/jasontally/PureBloodedRTOS/tree/main/bsp) | Generic board services, reusable device components, and the Waveshare board package |
 | blood-esp32-demo | [jasontally/blood-esp32-demo](https://github.com/jasontally/PureBloodedRTOS/tree/main/apps/blood-esp32-demo) | Complete application example using the full stack |
@@ -59,8 +65,11 @@ Each package's `docs/interface.md` gives the exact services, layers, and
 ```text
 soc -> runtime -> drivers
 soc -> boot
-soc + runtime + boot -> PureBloodedESP32S3 live layers
-soc + runtime + boot + drivers -> PureBloodedESP32C6 live layers
+soc -> radio
+net, audio -> standalone
+soc + runtime + boot + drivers + radio -> PureBloodedESP32S3 live layers
+soc + runtime + boot + drivers + radio -> PureBloodedESP32C6 live layers
+soc + runtime + net -> QEMU live layers
 drivers -> PureBloodedBSP bsp -> board packages (+ components; the C6 board also composes esp32c6)
 board package + matching live layers + Platform packages + optional PureBloodedRTOS -> application
 ```
@@ -76,11 +85,13 @@ blood check
 blood test
 ```
 
-ESP32-S3 target builds need a Blood compiler with the `esp32s3` target and
-the `std.hw`, `std.target`, `std.port`, and `@section` primitives. These are
+Device target builds need a Blood compiler with the target and the
+`std.hw`, `std.target`, `std.port`, and `@section` primitives. These are
 not in a released compiler yet. They are published on the public fork
-[jasontally/blood](https://github.com/jasontally/blood), branch
-`pureblooded-target` (based on Blood v0.0.29). Build it and seal its std store:
+[jasontally/blood](https://github.com/jasontally/blood): branch
+`pureblooded-target` for `esp32s3` (based on Blood v0.0.29), branch
+`riscv-port` for ESP32-C6, and branch `riscv64-port-v0.0.29` for QEMU RISC-V.
+Build the matching branch and seal its std store:
 
 ```sh
 git clone https://github.com/jasontally/blood.git

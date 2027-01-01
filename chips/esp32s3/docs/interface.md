@@ -7,7 +7,7 @@ the `std.hw`/`std.target`/`std.port`/`@section` primitives from the public fork
 `pureblooded-target` (based on Blood v0.0.29). Host checks use a matching
 sealed std store (`BLOOD_STD_STORE=DIR` with a compiler built from that
 branch); host tests provide the in-memory `Mock` layer. Verified on ESP32-S3
-(Xtensa LX7); ESP32-C6 (RISC-V) support and testing is in progress.
+(Xtensa LX7); the ESP32-C6 (RISC-V) live layers are provided by `chips/esp32c6`.
 
 This package is the single owner of the ESP32-S3 live layers behind the stable
 `soc`, `runtime`, and `boot` contracts. It is chip-level (no board/game/RTOS

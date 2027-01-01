@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="PureBloodedDeviceVerify logo: a red drop pass seal inside a six-segment proof ring, four segments verified red and two radio segments marked with cream X">
   <title>PureBloodedDeviceVerify — Proof Ring</title>
-  <desc>Six thick ring segments surround a red drop pass seal. Four working segments draw red one by one as the checks verify; the two right-hand radio segments stay dim cream with cream X marks, the honest no-radio state. Once the four real checks pass, the drop gains a cream check mark.</desc>
+  <desc>Six thick ring segments surround a red drop pass seal. Four working segments draw red one by one as the checks verify; the two right-hand radio segments stay dim cream with cream X marks. Once the four real checks pass, the drop gains a cream check mark.</desc>
 
   <!-- shared platform furniture -->
   <rect x="0" y="0" width="256" height="256" rx="36" fill="#0b0a0a"/>

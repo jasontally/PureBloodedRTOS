@@ -24,8 +24,9 @@ The firmware pins Blood **0.0.29** and builds against the public
 `pureblooded-target`.
 
 **Platform status:** tested on the Waveshare ESP32-S3-Touch-LCD-1.85C board
-with an **ESP32-S3 (dual-core Xtensa LX7)**. Testing for ESP32-C6 (single-core
-32-bit RISC-V, RV32IMAC) is in progress. No other board or chip is claimed.
+with an **ESP32-S3 (dual-core Xtensa LX7)** and the Waveshare
+ESP32-C6-Touch-AMOLED-1.8 V2 board with an **ESP32-C6 (single-core 32-bit
+RISC-V, RV32IMAC)**.
 
 See [docs/performance.md](docs/performance.md) for the latest hardware profile:
 about 49 FPS at frame 60 with a ~20-25 ms frame, unchanged frame hashes, and
@@ -216,8 +217,8 @@ This demo builds on and takes inspiration from these projects:
 - The board's standard version may not include a battery; see the battery note above.
 - Sound-reactive behavior requires the ES7210 microphones and is intentionally active
   only at 0% volume to avoid speaker feedback.
-- Only the Waveshare ESP32-S3-Touch-LCD-1.85C with ESP32-S3 (Xtensa LX7) is
-  verified. ESP32-C6 (RISC-V) support and testing is in progress.
+- Both Waveshare boards are verified: ESP32-S3 (Xtensa LX7) on the round
+  360×360 LCD and ESP32-C6 (RISC-V RV32IMAC) on the 368×448 AMOLED.
 
 ## Stack layers
 

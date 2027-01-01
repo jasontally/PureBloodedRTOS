@@ -12,8 +12,8 @@ interfaces from [PureBloodedPlatform](https://github.com/jasontally/PureBloodedR
 - **Tested:** the Waveshare ESP32-S3-Touch-LCD-1.85C board with an ESP32-S3
   (dual-core Xtensa LX7) and the Waveshare ESP32-C6-Touch-AMOLED-1.8 (V2)
   board with an ESP32-C6 (single-core 32-bit RISC-V, RV32IMAC).
-- **In progress:** additional ESP32-C6 features and more boards. No other board
-  or chip is claimed.
+- Both board packages run full hardware verification; the C6 board also runs
+  the adaptive demo, and the S3 board runs the Blood demo.
 
 ## Layout
 
@@ -24,6 +24,8 @@ interfaces from [PureBloodedPlatform](https://github.com/jasontally/PureBloodedR
 | [`components/cst816/`](components/cst816/docs/interface.md) | Reusable CST816 capacitive touch controller (single-point). |
 | [`components/st77916/`](components/st77916/docs/interface.md) | Reusable ST77916 QSPI panel protocol/init/window helpers. |
 | [`components/es8311/`](components/es8311/docs/interface.md) | Reusable ES8311 audio codec register/init sequence. |
+| [`components/es7210/`](components/es7210/docs/interface.md) | Reusable ES7210 dual-microphone ADC component. |
+| [`components/pcf85063/`](components/pcf85063/docs/interface.md) | Reusable PCF85063 RTC component. |
 | [`boards/waveshare_esp32s3_touch_lcd_1_85c/`](boards/waveshare_esp32s3_touch_lcd_1_85c/docs/interface.md) | Board package for the Waveshare ESP32-S3-Touch-LCD-1.85C board: pin map, component composition, board services. |
 | [`boards/waveshare_esp32c6_touch_amoled_1_8/`](boards/waveshare_esp32c6_touch_amoled_1_8/) | Board package for the Waveshare ESP32-C6-Touch-AMOLED-1.8 (V2) board: 368x448 CO5300 AMOLED, CST820 touch, ES8311 audio, TCA9554 expander, AXP2101 PMIC; composes the `esp32c6` live layers. |
 
@@ -35,8 +37,8 @@ Driver service fakes let the board and component logic run in host tests.
 
 | Project | Repository | Role |
 | --- | --- | --- |
-| PureBloodedRTOS | [jasontally/PureBloodedRTOS](https://github.com/jasontally/PureBloodedRTOS) | Kernel and ESP32-S3 / ESP32-C6 ports |
-| PureBloodedPlatform | [jasontally/PureBloodedPlatform](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform) | `soc`, `runtime`, `drivers`, `boot` contracts and ESP32-S3 driver layers |
+| PureBloodedRTOS | [jasontally/PureBloodedRTOS](https://github.com/jasontally/PureBloodedRTOS) | Kernel and ESP32-S3 / ESP32-C6 / QEMU RISC-V ports |
+| PureBloodedPlatform | [jasontally/PureBloodedPlatform](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform) | `soc`, `runtime`, `drivers`, `boot`, `net`, `radio`, `audio` contracts and ESP32-S3 driver layers |
 | PureBloodedESP32S3 | [jasontally/PureBloodedESP32S3](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32s3) | Live ESP32-S3 layers for `soc.Mmio`, CPU, time, console, interrupts, flash, and boot |
 | PureBloodedESP32C6 | [jasontally/PureBloodedESP32C6](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32c6) | Live ESP32-C6 (RISC-V) layers: MMIO, console, GPIO/I2C/SPI, CO5300 AMOLED, CST820 touch, AXP2101 PMIC, I2S |
 | PureBloodedBSP | this repository | Generic board services, components, and board packages |
@@ -66,7 +68,7 @@ blood test
 Host tests use fake driver layers and need no hardware. Device integration
 with the pure-Blood platform/RTOS needs the target compiler described in
 [PureBloodedPlatform](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform):
-branch `pureblooded-target` for ESP32-S3 and branch `riscv-port` for ESP32-C6.
+branch `pureblooded-target` for ESP32-S3, branch `riscv-port` for ESP32-C6, and branch `riscv64-port-v0.0.29` for QEMU RISC-V.
 
 ## Stack layers
 

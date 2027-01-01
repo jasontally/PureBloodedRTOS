@@ -8,7 +8,7 @@ release.
 
 | Stage | Required before cutting |
 |---|---|
-| Alpha | `blood check`, `blood test`, `blood lint`, target builds, hardware validation on each claimed board, and recorded architecture reviews. |
+| Alpha | `blood check`, `blood test`, `blood lint`, target builds, hardware validation on each supported board, and recorded architecture reviews. |
 | Beta | All alpha gates plus a `tear` fuzzing campaign on every untrusted boundary parser, with zero open crashes, traps, out-of-memory failures, or hangs. |
 | Release | All beta gates rerun on the release candidate, including an extended `tear` soak, with evidence attached to the release notes. |
 

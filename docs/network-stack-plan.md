@@ -171,7 +171,7 @@ receive offload, and any vendor-specific frame aggregation.
 - Verification image additions (owner: `apps/PureBloodedDeviceVerify` with board
   packages in `bsp`): loopback socket/HTTP test; Wi-Fi connect
   through compact GUI; DHCP/DNS; UDP and TCP client/server checks; throughput
-  and offload on/off test; report honest `backend=` values (the existing
+  and offload on/off test; report `backend=` values (the existing
   DeviceVerify convention that names the active provider/layer, e.g.
   `backend=missing` or `backend=mac-event`).
 

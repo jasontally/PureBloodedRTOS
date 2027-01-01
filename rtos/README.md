@@ -101,7 +101,6 @@ difference; every difference is documented in
   notifications, event groups, stream/message buffers, software timers,
   critical sections, and a 180 s smoke run at 1000 Hz.
   [Probe evidence](../chips/esp32c6/docs/reviews/c6-rtos-probe.md).
-- Other ESP32 variants and host operating systems are not claimed.
 
 ## Status
 
@@ -159,13 +158,14 @@ projects:
 
 | Project | Repository | Provides |
 | --- | --- | --- |
-| PureBloodedRTOS | [jasontally/PureBloodedRTOS](https://github.com/jasontally/PureBloodedRTOS) | Pure-Blood kernel (tasks, scheduler, queues, timers, synchronization) and ESP32-S3 port |
-| PureBloodedPlatform | [jasontally/PureBloodedPlatform](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform) | `soc` (registers/memory map), `runtime` (startup, console, time, heap, panic, interrupts), `drivers`, and `boot` |
+| PureBloodedRTOS | [jasontally/PureBloodedRTOS](https://github.com/jasontally/PureBloodedRTOS) | Pure-Blood kernel (tasks, scheduler, queues, timers, synchronization), ESP32-S3/C6 ports, and QEMU RISC-V support |
+| PureBloodedPlatform | [jasontally/PureBloodedPlatform](https://github.com/jasontally/PureBloodedRTOS/tree/main/platform) | `soc` (registers/memory map), `runtime` (startup, console, time, heap, panic, interrupts), `drivers`, `boot`, `net`, `radio`, and `audio` |
 | PureBloodedESP32S3 | [jasontally/PureBloodedESP32S3](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32s3) | Live ESP32-S3 layers for `soc.Mmio`, `runtime.Cpu`/`Time`/`Console`, interrupts, `boot.Flash`, and `boot.BootTarget` |
+| PureBloodedESP32C6 | [jasontally/PureBloodedESP32C6](https://github.com/jasontally/PureBloodedRTOS/tree/main/chips/esp32c6) | Live ESP32-C6 layers for MMIO, console, GPIO/I2C/SPI/I2S/GDMA, SYSTIMER, CO5300, CST820, AXP2101, PHY/RF/BLE |
 | PureBloodedBSP | [jasontally/PureBloodedBSP](https://github.com/jasontally/PureBloodedRTOS/tree/main/bsp) | Generic board services, reusable device components, and the Waveshare ESP32-S3-Touch-LCD-1.85C board package |
 | blood-esp32-demo | [jasontally/blood-esp32-demo](https://github.com/jasontally/PureBloodedRTOS/tree/main/apps/blood-esp32-demo) | Complete application example and game using the full PureBlooded stack on ESP32-S3 |
 
-PureBloodedRTOS is an optional kernel layer above the compiler port primitives. ESP32-S3 applications such as `blood-esp32-demo` depend on it; `PureBloodedDeviceVerify` and `PureBloodedAdaptiveDemo` on ESP32-C6 do not. Platform packages never depend on the RTOS kernel. See [Stack layers](../README.md#stack-layers) in the root README for the layer map and dependency rules.
+PureBloodedRTOS is an optional kernel layer above the compiler port primitives. Applications such as `blood-esp32-demo`, `PureBloodedDeviceVerify`, `PureBloodedAdaptiveDemo`, and the QEMU demo/verify entries depend on it; platform and chip packages never depend on the RTOS kernel. See [Stack layers](../README.md#stack-layers) in the root README for the layer map and dependency rules.
 
 ## Build and test
 
@@ -182,9 +182,11 @@ Host kernel tests use the installed Blood compiler. Building the ESP32-S3 port
 and device images needs a Blood compiler with the `esp32s3` target and the
 `std.hw`, `std.target`, `std.port`, and `@section` primitives (not in the
 released compiler yet). They are published on the public fork
-[jasontally/blood](https://github.com/jasontally/blood), branch
-`pureblooded-target` (based on Blood v0.0.29). Build it with a bootstrap Blood
-compiler and seal its std store:
+[jasontally/blood](https://github.com/jasontally/blood): branch
+`pureblooded-target` for ESP32-S3 (based on Blood v0.0.29), branch
+`riscv-port` for ESP32-C6, and branch `riscv64-port-v0.0.29` for QEMU RISC-V.
+Build the matching branch with a bootstrap Blood compiler and seal its std
+store:
 
 ```sh
 git clone https://github.com/jasontally/blood.git

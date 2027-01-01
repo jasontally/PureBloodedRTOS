@@ -22,8 +22,8 @@
 > capability-checked through `runtime.Memory` and `std.mem.OwnedMemory` over a
 > root-owned `std.mem.MemoryMap`. `std.hw.mmio_read32` / `mmio_write32` /
 > `mmio_fence` provide volatile MMIO over `volatile_load_at` /
-> `volatile_store_at` intrinsics. Only ESP32-S3 (Xtensa LX7) is tested;
-> ESP32-C6 (RISC-V) support and testing is in progress. The sections below are
+> `volatile_store_at` intrinsics. This document covers ESP32-S3 (Xtensa LX7);
+> the ESP32-C6 (RISC-V) port lives in `chips/esp32c6`. The sections below are
 > the original plan; where they say "proposed", "no volatile primitive",
 > "staticlib refused", "C shim", or "recommended libLLVM route", this status
 > block and [README.md](README.md) supersede them.
@@ -291,8 +291,8 @@ Status: risks 1-6 were resolved by the bare-metal target + Espressif
 is an operator step before flashing; the remaining risks are the
 single-threaded fixed-heap runtime, unvalidated float C ABI, untried
 Wi-Fi/BLE, TF card and low-power paths, and standalone ELF not booting through
-the ROM bootloader by itself. Only ESP32-S3 (Xtensa LX7) is tested; ESP32-C6
-(RISC-V) support and testing is in progress.
+the ROM bootloader by itself. This document covers ESP32-S3 (Xtensa LX7); the
+ESP32-C6 (RISC-V) port lives in `chips/esp32c6`.
 
 1. **Is Espressif's Xtensa LLVM backend mature enough for all Blood IR?**
    ESP-IDF ships GCC for Xtensa; LLVM Xtensa is less exercised. Test byval

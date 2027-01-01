@@ -60,8 +60,9 @@ in internal SRAM; use 8 MB octal PSRAM for large buffers/assets.
   `volatile_store_at` intrinsics; PureBloodedPlatform drivers use them directly
   for GPIO, I2C, SPI/DMA, LCD, audio, and other peripherals.
 - Platform status: tested on the Waveshare ESP32-S3-Touch-LCD-1.85C board with
-  an **ESP32-S3 (dual-core Xtensa LX7)**. ESP32-C6 (single-core 32-bit RISC-V,
-  RV32IMAC) support and testing is in progress.
+  an **ESP32-S3 (dual-core Xtensa LX7)** and the Waveshare
+  ESP32-C6-Touch-AMOLED-1.8 V2 board with an **ESP32-C6 (single-core 32-bit
+  RISC-V, RV32IMAC)**.
 
 **Demo proof:** the ICHOR firmware (`blood-esp32-demo/`) runs its renderer,
 touch UI, RTC, battery, backlight policy, audio synth, game and panel protocol

@@ -119,4 +119,4 @@ codec IDs/register sequence, device scan, and backlight policy.
 This package declares host-testable board logic; hardware flashing and
 on-device runs use the PureBlooded platform and live layers on an ESP32-S3
 board, with a flash backup and ROM download recovery on hand. ESP32-C6
-(RISC-V) support and testing is in progress.
+(RISC-V) board support is in the `waveshare_esp32c6_touch_amoled_1_8` package.
