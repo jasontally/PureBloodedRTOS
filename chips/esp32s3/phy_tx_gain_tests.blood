@@ -1,0 +1,26 @@
+/// Tests for ESP32-S3 TX gain table helper.
+namespace esp32s3
+
+test "S3 PHY tx_gain_set both phy_param[0x20D] table variants" {
+    let p0 = s3_phy_param_default()
+    s3_phy_param_set8(mut p0, 0x20Du64, 0u8)
+    s3_phy_tx_gain_set(mut p0)
+    assert s3_phy_param_get8(p0, 0x0Eu64) == 127u8
+    assert s3_phy_param_get8(p0, 0x1Fu64) == 0u8
+    assert s3_phy_param_get16(p0, 0x20u64) == 160u16
+    assert s3_phy_param_get16(p0, 0x26u64) == 128u16
+    assert s3_phy_param_get16(p0, 0x44u64).to_i16() == 55i16
+    assert s3_phy_param_get16(p0, 0x46u64).to_i16() == 47i16
+    assert s3_phy_param_get16(p0, 0x66u64).to_i16() == -141i16
+    assert s3_phy_param_get8(p0, 0x20Cu64) == 8u8
+    let p1 = s3_phy_param_default()
+    s3_phy_param_set8(mut p1, 0x20Du64, 1u8)
+    s3_phy_tx_gain_set(mut p1)
+    assert s3_phy_param_get8(p1, 0x12u64) == 111u8
+    assert s3_phy_param_get8(p1, 0x1Fu64) == 2u8
+    assert s3_phy_param_get16(p1, 0x20u64) == 32u16
+    assert s3_phy_param_get16(p1, 0x26u64) == 0u16
+    assert s3_phy_param_get16(p1, 0x44u64).to_i16() == 40i16
+    assert s3_phy_param_get16(p1, 0x66u64).to_i16() == -112i16
+    assert s3_phy_param_get8(p1, 0x20Cu64) == 6u8
+}

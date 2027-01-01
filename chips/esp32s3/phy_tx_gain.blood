@@ -1,0 +1,44 @@
+/// ESP32-S3 TX gain helpers from libphy `phy_tx_gain.o`: `tx_gain_set`.
+namespace esp32s3
+
+/// `tx_gain_set(p)` from libphy phy_tx_gain.o: loads the two calibration table
+/// sets (selected by whether phy_param[0x20D] == 1) into phy_param bytes
+/// 0x0E..0x1F, u16 entries 0x20..0x43, and i16 entries 0x44..0x67, sets
+/// phy_param[0x20C] to 6 (selected) or 8, then subtracts entry index 6/8 of
+/// the 0x44 table from all 18 entries (two's-complement wrapping).
+pub fn s3_phy_tx_gain_set(mut p: PhyParam) {
+    let sel: bool = s3_phy_param_get8(p, 0x20Du64) == 1u8
+    let feat: [u8; 18] = [127u8, 127u8, 127u8, 127u8, 127u8, 111u8, 95u8, 107u8,
+        119u8, 87u8, 115u8, 82u8, 81u8, 49u8, 48u8, 32u8, 16u8, 0u8]
+    let feat1: [u8; 18] = [127u8, 127u8, 127u8, 127u8, 111u8, 95u8, 79u8, 75u8,
+        71u8, 55u8, 54u8, 67u8, 51u8, 50u8, 19u8, 6u8, 3u8, 2u8]
+    let u16_0: [u16; 18] = [160u16, 32u16, 256u16, 128u16, 0u16, 0u16, 0u16, 0u16,
+        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+    let u16_1: [u16; 18] = [32u16, 256u16, 128u16, 0u16, 0u16, 0u16, 0u16, 0u16,
+        0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+    let i16_0: [i16; 18] = [48i16, 40i16, 32i16, 24i16, 16i16, 12i16, 6i16, 0i16,
+        -7i16, -16i16, -30i16, -53i16, -63i16, -78i16, -99i16, -110i16, -124i16, -148i16]
+    let i16_1: [i16; 18] = [40i16, 32i16, 24i16, 16i16, 12i16, 6i16, 0i16, -10i16,
+        -24i16, -31i16, -40i16, -47i16, -55i16, -64i16, -79i16, -88i16, -103i16, -112i16]
+    let i: u64 = 0u64
+    while i < 18u64 {
+        let b: u8 = if sel { feat1[i] } else { feat[i] }
+        s3_phy_param_set8(mut p, 0x0Eu64 + i, b)
+        let w: u16 = if sel { u16_1[i] } else { u16_0[i] }
+        s3_phy_param_set16(mut p, 0x20u64 + i * 2u64, w)
+        let s: i16 = if sel { i16_1[i] } else { i16_0[i] }
+        s3_phy_param_set16(mut p, 0x44u64 + i * 2u64, s.to_u16())
+        i += 1u64
+    }
+    let idx: u64 = if sel { 6u64 } else { 8u64 }
+    s3_phy_param_set8(mut p, 0x20Cu64, idx.to_u8())
+    let base: i16 = s3_phy_param_get16(p, 0x44u64 + idx * 2u64).to_i16()
+    let j: u64 = 0u64
+    while j < 18u64 {
+        let off: u64 = 0x44u64 + j * 2u64
+        let cur: i16 = s3_phy_param_get16(p, off).to_i16()
+        let nv: i16 = cur.wrapping_sub(base)
+        s3_phy_param_set16(mut p, off, nv.to_u16())
+        j += 1u64
+    }
+}
