@@ -1,8 +1,8 @@
 /// ESP32-S3 Wi-Fi MAC foundation (MAC block 0x60033000; measured register map
-/// from esp-open-radio S3 captures e204/e206, MIT). Register definitions and
-/// an RX descriptor-list pointer latch probe are ported; the MAC power/clock
-/// init sequence needed before the block responds on hardware is still to be
-/// ported (hardware probe currently reads RX_NEXT=0 after the radio probe).
+/// from esp-open-radio S3 captures e204/e206, MIT). The MAC clock enable bit6
+/// lives in `radio.blood` (S3_WIFI_CLK_MAC_MASK); after the radio power/clock
+/// bring-up the RX descriptor-list pointer latch probe is hardware-validated.
+/// MAC DMA, scan, TX and RX paths remain to be ported.
 namespace esp32s3
 
 pub const S3_WIFI_MAC_BASE: u64 = 0x6003_3000u64
@@ -14,6 +14,17 @@ pub const S3_WIFI_MAC_DMA_LATCH_BIT: u32 = 1u32 << 4u32
 pub const S3_SYSCON_WIFI_RST_MAC_BIT: u32 = 1u32 << 2u32
 priv const WIFI_MOCK_OLD_BASE: u32 = 0x000A_BCDEu32
 
+/// Pulses the RX descriptor-list reload latch (+0xC00 bit4 high then low).
+/// On S3 hardware the clear transition arms +0x08C to take the next +0x088
+/// value and clears the held pointer (same pattern as the validated C6 path).
+pub fn s3_wifi_mac_rx_latch_reset() needs { soc.Mmio } {
+    let r0: u32 = soc.reg_read32(S3_WIFI_MAC_DMA_LATCH_REG)
+    soc.reg_write32(S3_WIFI_MAC_DMA_LATCH_REG, r0 | S3_WIFI_MAC_DMA_LATCH_BIT)
+    let r1: u32 = soc.reg_read32(S3_WIFI_MAC_DMA_LATCH_REG)
+    soc.reg_write32(S3_WIFI_MAC_DMA_LATCH_REG, r1 & ~S3_WIFI_MAC_DMA_LATCH_BIT)
+    soc.reg_fence()
+}
+
 /// Toggles the SYSCON Wi-Fi MAC reset bit (bit 2).
 pub fn s3_wifi_mac_reset() needs { soc.Mmio } {
     let old: u32 = soc.reg_read32(S3_SYSCON_WIFI_RST_EN_REG)
@@ -22,36 +33,32 @@ pub fn s3_wifi_mac_reset() needs { soc.Mmio } {
     soc.reg_fence()
 }
 
-/// Resets the MAC, loads a probe RX-list base (0x00012340), pulses the RX-list
-/// reload bit (0xC00 bit4), verifies RX_NEXT (0x08C) latched it, then restores
-/// the original base and pulses reload again. Returns true only when the latch
-/// matches the written base. The MAC receive enable is never set.
+/// Resets the MAC, pulses the RX-list reload latch, loads probe base
+/// 0x00012340 into +0x088, settles briefly, and reads RX_NEXT (+0x08C). Per
+/// the e206 S3 capture and attached-S3 hardware, the first base written after
+/// the reload pulse is latched into +0x08C. Then pulses reload again and writes
+/// the original base back (restore is best-effort and not checked). Returns
+/// true only when the latched pointer matches the probe base low 20 bits.
+/// Requires the radio power/clock bring-up first (see radio.blood). MAC
+/// receive is never enabled.
 pub fn s3_wifi_mac_pointer_probe() -> bool needs { soc.Mmio } {
     let got: u32 = s3_wifi_mac_pointer_probe_value()
     (got & 0x000F_FFFFu32) == 0x0001_2340u32
 }
 
 /// Returns the RX_NEXT value observed after loading probe base 0x00012340
-/// and pulsing the reload latch (restores original base afterwards).
+/// following an RX-list reload pulse (restores the original base afterwards).
 pub fn s3_wifi_mac_pointer_probe_value() -> u32 needs { soc.Mmio } {
     s3_wifi_mac_reset()
     let old_base: u32 = soc.reg_read32(S3_WIFI_MAC_RX_BASE_REG)
     let test_base: u32 = 0x0001_2340u32
+    s3_wifi_mac_rx_latch_reset()
     soc.reg_write32(S3_WIFI_MAC_RX_BASE_REG, test_base)
-    let r0: u32 = soc.reg_read32(S3_WIFI_MAC_DMA_LATCH_REG)
-    soc.reg_write32(S3_WIFI_MAC_DMA_LATCH_REG, r0 & ~S3_WIFI_MAC_DMA_LATCH_BIT)
-    let r0b: u32 = soc.reg_read32(S3_WIFI_MAC_DMA_LATCH_REG)
-    soc.reg_write32(S3_WIFI_MAC_DMA_LATCH_REG, r0b | S3_WIFI_MAC_DMA_LATCH_BIT)
-    let r1: u32 = soc.reg_read32(S3_WIFI_MAC_DMA_LATCH_REG)
-    soc.reg_write32(S3_WIFI_MAC_DMA_LATCH_REG, r1 & ~S3_WIFI_MAC_DMA_LATCH_BIT)
+    let spin: u32 = 0u32
+    while spin < 100u32 { let _ = soc.reg_read32(S3_WIFI_MAC_RX_BASE_REG); spin += 1u32 }
     let got: u32 = soc.reg_read32(S3_WIFI_MAC_RX_NEXT_REG)
+    s3_wifi_mac_rx_latch_reset()
     soc.reg_write32(S3_WIFI_MAC_RX_BASE_REG, old_base)
-    let r2: u32 = soc.reg_read32(S3_WIFI_MAC_DMA_LATCH_REG)
-    soc.reg_write32(S3_WIFI_MAC_DMA_LATCH_REG, r2 & ~S3_WIFI_MAC_DMA_LATCH_BIT)
-    let r2b: u32 = soc.reg_read32(S3_WIFI_MAC_DMA_LATCH_REG)
-    soc.reg_write32(S3_WIFI_MAC_DMA_LATCH_REG, r2b | S3_WIFI_MAC_DMA_LATCH_BIT)
-    let r3: u32 = soc.reg_read32(S3_WIFI_MAC_DMA_LATCH_REG)
-    soc.reg_write32(S3_WIFI_MAC_DMA_LATCH_REG, r3 & ~S3_WIFI_MAC_DMA_LATCH_BIT)
     soc.reg_fence()
     got
 }
@@ -63,6 +70,7 @@ priv struct WifiMockState {
     latch: u32,
     rst_en: u32,
     ignore_latch: bool,
+    latch_armed: bool,
 }
 
 priv service WifiMock {
@@ -77,7 +85,7 @@ priv layer WifiMockMmio: soc.Mmio, WifiMock {
     let state: std.sync.Shared<std.sync.Mutex<WifiMockState>> =
         std.sync.Shared.new_mutex<WifiMockState>(WifiMockState {
             rx_base: WIFI_MOCK_OLD_BASE, rx_next: 0u32, latch: 0u32, rst_en: 0u32,
-            ignore_latch: false,
+            ignore_latch: false, latch_armed: false,
         })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<WifiMockState, u32>(state, |mut s: WifiMockState| -> u32 {
@@ -90,14 +98,23 @@ priv layer WifiMockMmio: soc.Mmio, WifiMock {
     }
     fn write32(addr: u64, value: u32) {
         std.sync.Shared.with_mutex<WifiMockState, ()>(state, |mut s: WifiMockState| {
-            if addr == S3_WIFI_MAC_RX_BASE_REG { s.rx_base = value }
+            if addr == S3_WIFI_MAC_RX_BASE_REG {
+                s.rx_base = value
+                if s.latch_armed && !s.ignore_latch {
+                    s.rx_next = value & 0x000F_FFFFu32
+                    s.latch_armed = false
+                }
+            }
             else if addr == S3_WIFI_MAC_RX_NEXT_REG { s.rx_next = value }
             else if addr == S3_SYSCON_WIFI_RST_EN_REG { s.rst_en = value }
             else if addr == S3_WIFI_MAC_DMA_LATCH_REG {
-                let rising: bool = (value & S3_WIFI_MAC_DMA_LATCH_BIT) != 0u32 &&
-                    (s.latch & S3_WIFI_MAC_DMA_LATCH_BIT) == 0u32
+                let falling: bool = (value & S3_WIFI_MAC_DMA_LATCH_BIT) == 0u32 &&
+                    (s.latch & S3_WIFI_MAC_DMA_LATCH_BIT) != 0u32
                 s.latch = value
-                if rising && !s.ignore_latch { s.rx_next = s.rx_base & 0x000F_FFFFu32 }
+                if falling {
+                    s.rx_next = 0u32
+                    s.latch_armed = true
+                }
             }
         })
     }
@@ -109,6 +126,7 @@ priv layer WifiMockMmio: soc.Mmio, WifiMock {
             s.latch = 0u32
             s.rst_en = 0u32
             s.ignore_latch = false
+            s.latch_armed = false
         })
     }
     fn rx_base() -> u32 {

@@ -19,6 +19,10 @@ pub const S3_WIFI_CLK_RNG_MASK: u32 = 0x0000_8000u32
 /// S3 Bluetooth baseband/LC clocks outside the wifi/bt common mask
 /// (SYSTEM_BT_BASEBAND_EN bit11, SYSTEM_BT_LC_EN bits16/17).
 pub const S3_WIFI_CLK_BT_EXTRA_MASK: u32 = 0x0003_0800u32
+/// S3 Wi-Fi MAC clock bit6 (syscon header comment: all Wifi clock bits are
+/// bit 6) plus legacy bit12 set in stock S3 clock state (e203 before and after
+/// init). Hardware writes to the MAC block are ignored without these.
+pub const S3_WIFI_CLK_MAC_MASK: u32 = 0x0000_1040u32
 /// SYSCON_WIFI_RST_EN bits.
 pub const S3_MODEM_RESET_FIELD: u32 = 0x0000_2A1Fu32
 pub const S3_BT_RESET_MASK: u32 = 0x0000_3E08u32
@@ -74,7 +78,7 @@ pub fn s3_wifi_bt_power_domain_on() needs { soc.Mmio } {
 /// reset release. WiFi MAC stays out of reset (mask is 0 on S3).
 pub fn s3_radio_clock_enable() needs { soc.Mmio } {
     let clk: u32 = soc.reg_read32(S3_SYSCON_WIFI_CLK_EN_REG)
-    soc.reg_write32(S3_SYSCON_WIFI_CLK_EN_REG, clk | S3_WIFI_CLK_COMMON_MASK | S3_WIFI_CLK_PHY_MASK | S3_WIFI_CLK_RNG_MASK | S3_WIFI_CLK_BT_EXTRA_MASK)
+    soc.reg_write32(S3_SYSCON_WIFI_CLK_EN_REG, clk | S3_WIFI_CLK_COMMON_MASK | S3_WIFI_CLK_PHY_MASK | S3_WIFI_CLK_RNG_MASK | S3_WIFI_CLK_BT_EXTRA_MASK | S3_WIFI_CLK_MAC_MASK)
     let rst: u32 = soc.reg_read32(S3_SYSCON_WIFI_RST_EN_REG)
     soc.reg_write32(S3_SYSCON_WIFI_RST_EN_REG, rst & ~S3_BT_RESET_MASK)
     soc.reg_fence()
@@ -91,7 +95,7 @@ pub fn s3_radio_power_probe() -> S3RadioProbe needs { soc.Mmio } {
     let rst: u32 = soc.reg_read32(S3_SYSCON_WIFI_RST_EN_REG)
     let powered: bool = (pwc & S3_RTC_WIFI_FORCE_PD) == 0u32
     let iso_off: bool = (iso & S3_RTC_WIFI_FORCE_ISO) == 0u32
-    let want_clk: u32 = S3_WIFI_CLK_COMMON_MASK | S3_WIFI_CLK_PHY_MASK | S3_WIFI_CLK_RNG_MASK | S3_WIFI_CLK_BT_EXTRA_MASK
+    let want_clk: u32 = S3_WIFI_CLK_COMMON_MASK | S3_WIFI_CLK_PHY_MASK | S3_WIFI_CLK_RNG_MASK | S3_WIFI_CLK_BT_EXTRA_MASK | S3_WIFI_CLK_MAC_MASK
     let clocks_on: bool = (clk & want_clk) == want_clk
     let bt_resets_off: bool = (rst & S3_BT_RESET_MASK) == 0u32
     S3RadioProbe {
@@ -110,6 +114,7 @@ test "S3 radio power/clock register addresses and masks" {
     assert S3_WIFI_CLK_PHY_MASK == 0x0040_0000u32
     assert S3_WIFI_CLK_RNG_MASK == 0x0000_8000u32
     assert S3_WIFI_CLK_BT_EXTRA_MASK == 0x0003_0800u32
+    assert S3_WIFI_CLK_MAC_MASK == 0x0000_1040u32
     assert S3_MODEM_RESET_FIELD == 0x0000_2A1Fu32
     assert S3_BT_RESET_MASK == 0x0000_3E08u32
     assert S3_RTC_WIFI_FORCE_PD == 0x0002_0000u32

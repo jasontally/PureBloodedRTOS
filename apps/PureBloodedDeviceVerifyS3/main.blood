@@ -409,6 +409,7 @@ priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify
         esp32s3.disable_watchdogs()
         put(" rf_init="); put(if rf_ok { "1" } else { "0" })
         put(" bb_init="); put(if bb_ok { "1" } else { "0" })
+        put(" wifi_mac="); put(if esp32s3.s3_wifi_mac_pointer_probe() { "1" } else { "0" })
         put("\r\n")
         return st
     }
