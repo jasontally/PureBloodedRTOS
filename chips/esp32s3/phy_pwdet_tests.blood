@@ -296,3 +296,12 @@ test "S3 PHY rfcal_txcap scans caps and reports constant SAR choices" {
         assert !s3_phy_rfcal_txcap(128u8, 80u8, 0u8, mut out[0..3u64], pwdet_no_delay, 3u64)
     }
 }
+
+test "S3 PHY tx_cap_init skips when already calibrated" {
+    provide { PwdetMockMmio } {
+        let p = s3_phy_param_default()
+        s3_phy_param_set32(mut p, 0x120u64, 0x0004_0000u32)
+        assert s3_phy_tx_cap_init(mut p, pwdet_no_delay, 4u64)
+        assert s3_phy_param_get32(p, 0x120u64) == 0x0004_0000u32
+    }
+}

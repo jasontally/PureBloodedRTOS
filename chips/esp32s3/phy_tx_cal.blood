@@ -217,3 +217,51 @@ pub fn s3_phy_rfcal_txcap(arg2: u8, arg3: u8, _debug: u8, mut out: [u8],
     s3_phy_stop_tx_tone(1u8)
     true
 }
+
+/// `tx_cap_init()` from libphy phy_tx_cap.o: returns true if phy_param[0x120]
+/// bit18 is already set; otherwise runs txcal_debuge_mode, initializes block
+/// 0x6B TX cap fields, measures power attenuation on channel 1, scans TX caps
+/// for channels 1/6/11 into phy_param[0x158 + 3*round], runs txcal_work_mode,
+/// and sets bit18. Returns false on bounded I2C/rfpll/SAR failure after
+/// restoring work mode.
+pub fn s3_phy_tx_cap_init(mut p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if (s3_phy_param_get32(p, 0x120u64) & 0x0004_0000u32) != 0u32 { return true }
+    s3_phy_txcal_debuge_mode(p, delay, max_polls)
+    let band: u8 = s3_phy_param_get8(p, 0xF3u64)
+    let chans: [u8; 3] = [1u8, 6u8, 11u8]
+    let power: u8 = 80u8
+    let round: u32 = 0u32
+    while round < 3u32 {
+        let ch: u8 = chans[round.to_u64()]
+        if !s3_phy_set_channel_rfpll_freq(mut p, ch, band, 0u16, delay, max_polls) {
+            s3_phy_txcal_work_mode(delay, max_polls)
+            return false
+        }
+        if !s3_phy_i2c_write_reg_mask(0x6Bu32, 1u32, 3u32, 0u32, 10u32, max_polls) {
+            s3_phy_txcal_work_mode(delay, max_polls)
+            return false
+        }
+        if !s3_phy_i2c_write_reg_mask(0x6Bu32, 2u32, 3u32, 0u32, 13u32, max_polls) {
+            s3_phy_txcal_work_mode(delay, max_polls)
+            return false
+        }
+        if !s3_phy_i2c_write_reg_mask(0x6Bu32, 2u32, 7u32, 4u32, 4u32, max_polls) {
+            s3_phy_txcal_work_mode(delay, max_polls)
+            return false
+        }
+        if round == 0u32 {
+            let atten: i16 = s3_phy_get_power_atten(p, 128i16, power, 40u8, 224u16, 0u8, delay, max_polls)
+                ?? { s3_phy_txcal_work_mode(delay, max_polls); return false }
+            power = (atten & 0xFFi16).to_u8()
+        }
+        let base: u64 = 0x158u64 + round.to_u64() * 3u64
+        if !s3_phy_rfcal_txcap(128u8, power, 0u8, mut p.bytes[base..base + 3u64], delay, max_polls) {
+            s3_phy_txcal_work_mode(delay, max_polls)
+            return false
+        }
+        round += 1u32
+    }
+    s3_phy_txcal_work_mode(delay, max_polls)
+    s3_phy_param_set32(mut p, 0x120u64, s3_phy_param_get32(p, 0x120u64) | 0x0004_0000u32)
+    true
+}
