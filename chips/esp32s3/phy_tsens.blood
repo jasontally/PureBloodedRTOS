@@ -40,6 +40,85 @@ pub fn s3_phy_tsens_read_init_new() needs { soc.Mmio } {
     soc.reg_fence()
 }
 
+/// `rom_tsens_code_read` at ROM 0x4003600C: low byte of 0x60040058.
+pub fn s3_rom_tsens_code_read() -> u8 needs { soc.Mmio } {
+    (soc.reg_read32(0x6004_0058u64) & 0xFFu32).to_u8()
+}
+
+/// `rom_tsens_index_to_dac` at ROM 0x40036020: table [10,11,15,7,5] for
+/// index<5, else 15.
+pub fn s3_rom_tsens_index_to_dac(idx: u8) -> u8 {
+    let t: [u8; 5] = [10u8, 11u8, 15u8, 7u8, 5u8]
+    if idx >= 5u8 { 15u8 } else { t[idx.to_u64()] }
+}
+
+/// `rom_tsens_index_to_offset` at ROM 0x4003603C: table [2,1,0,255,254]
+/// for index<5, else 0.
+pub fn s3_rom_tsens_index_to_offset(idx: u8) -> u8 {
+    let t: [u8; 5] = [2u8, 1u8, 0u8, 255u8, 254u8]
+    if idx >= 5u8 { 0u8 } else { t[idx.to_u64()] }
+}
+
+/// `rom_code_to_temp` at ROM 0x400360D4: computes
+/// (44*code - 2788*offset - 2052) / 100 truncated toward zero and clamps to
+/// [-200,250]. `off` is a signed 8-bit offset.
+pub fn s3_rom_code_to_temp(code: u8, off: i8) -> i16 {
+    let x: i32 = 44i32 * code.to_i32() - 2788i32 * off.to_i32() - 2052i32
+    let q: i32 = x / 100i32
+    let c: i32 = if q > 250i32 { 250i32 } else if q < -200i32 { -200i32 } else { q }
+    c.to_i16()
+}
+
+/// `rom_tsens_dac_cal(temp, idx)` at ROM 0x4003605C: compares temp against
+/// the table bounds [-200,-15,10,55,85] / [-15,10,55,85,250] for the current
+/// index; if within returns false, else adjusts idx by one (bounded 0..4),
+/// writes its DAC value (index_to_dac) to block 0x69 reg6 bits3..0, and
+/// returns true. Returns false on out-of-range index/I2C write failure.
+pub fn s3_rom_tsens_dac_cal(temp: i16, mut idx: [u8], max_polls: u64) -> bool needs { soc.Mmio } {
+    if idx.len() < 1u64 { return false }
+    let lo_t: [i16; 5] = [-200i16, -15i16, 10i16, 55i16, 85i16]
+    let hi_t: [i16; 5] = [-15i16, 10i16, 55i16, 85i16, 250i16]
+    let cur: u8 = idx[0u64]
+    let lo: i32 = 10i32
+    let hi: i32 = 55i32
+    if cur < 5u8 {
+        lo = lo_t[cur.to_u64()].to_i32()
+        hi = hi_t[cur.to_u64()].to_i32()
+    }
+    let tv: i32 = temp.to_i32()
+    if tv >= lo && tv <= hi { return false }
+    let nidx: u8 = cur
+    if tv < lo {
+        if cur == 0u8 { return false }
+        nidx = cur - 1u8
+    } else {
+        if cur >= 4u8 { return false }
+        nidx = cur + 1u8
+    }
+    idx[0u64] = nidx
+    let dac: u32 = s3_rom_tsens_index_to_dac(nidx).to_u32()
+    s3_phy_i2c_write_reg_mask(0x69u32, 6u32, 3u32, 0u32, dac, max_polls)
+}
+
+/// `rom_tsens_temp_read` at ROM 0x400377A4: code from C40058 low byte when
+/// bit22 is set, else p[0x92]; offset from index_to_offset(p[0xAA]) sign-
+/// extended; temp = code_to_temp(code, offset); runs tsens_dac_cal(temp,
+/// &p[0xAA]) and stores temp into p[0x92]. Returns temp.
+pub fn s3_rom_tsens_temp_read(mut p: PhyParam, max_polls: u64) -> i16 needs { soc.Mmio } {
+    let code: u8 = if (soc.reg_read32(0x6004_0058u64) & 0x0040_0000u32) != 0u32 {
+        s3_rom_tsens_code_read()
+    } else { p.bytes[0x92u64] }
+    let off_raw: u32 = s3_rom_tsens_index_to_offset(p.bytes[0xAAu64]).to_u32()
+    let off_i: i8 = if off_raw >= 128u32 { (off_raw.to_i32() - 256i32).to_i8() } else { off_raw.to_i8() }
+    let temp: i16 = s3_rom_code_to_temp(code, off_i)
+    let idx: [u8; 1] = [p.bytes[0xAAu64]]
+    let _ = s3_rom_tsens_dac_cal(temp, mut idx[0..1u64], max_polls)
+    s3_phy_param_set8(mut p, 0xAAu64, idx[0u64])
+    s3_phy_param_set16(mut p, 0x92u64, temp.to_u16())
+    soc.reg_fence()
+    temp
+}
+
 @derive(Copy)
 priv struct TsensMockState {
     regs: [u32; 3],
@@ -126,4 +205,16 @@ test "S3 PHY ram_tsens_code_read sequencing" {
         assert s3_phy_ram_tsens_code_read() == 0xABu8
         assert TsensMock.get(0x6000_8850u64) == 0x0080_00ABu32
     }
+}
+
+test "S3 ROM tsens index tables and code_to_temp" {
+    assert s3_rom_tsens_index_to_dac(0u8) == 10u8
+    assert s3_rom_tsens_index_to_dac(4u8) == 5u8
+    assert s3_rom_tsens_index_to_dac(9u8) == 15u8
+    assert s3_rom_tsens_index_to_offset(3u8) == 255u8
+    assert s3_rom_tsens_index_to_offset(9u8) == 0u8
+    assert s3_rom_code_to_temp(0u8, 0i8) == -20i16
+    assert s3_rom_code_to_temp(100u8, 0i8) == 23i16
+    assert s3_rom_code_to_temp(0u8, 10i8) == -200i16
+    assert s3_rom_code_to_temp(0u8, -10i8) == 250i16
 }

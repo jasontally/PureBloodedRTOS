@@ -952,3 +952,67 @@ pub fn s3_phy_set_rx_gain_cal_iq(p: PhyParam, arg0: u8, freq: i16,
     soc.reg_fence()
     ok && rest_ok && lrok
 }
+
+/// `phy_2448m_spur_pwr(flag)` from libphy phy_rx_cal.o: tunes channel 7 with
+/// chip_v7_set_chan, sets frequency 0x98B, forces gain (1,54), starts a
+/// 128-code tone and loops up to 10 IQ-measure iterations: enable IQ est
+/// with count 0xFFF, compute linear_to_db from the high 32 bits of
+/// (C148+C154)^2+(C14C-C150)^2 shifted >>6 and from s32(C164)>>9
+/// (the latter shifted (db+8)>>4), disable estimator; update stored (a6,a7)
+/// with (db1+8)>>4 and db2 when db2<a7 or first iteration; stop when
+/// db2<=24 or 10 iterations. Stops the tone with code 0, forces gain (0,54),
+/// and stores a6/a7 low bytes into p[0x2D7]/p[0x2D8]. Logging is omitted.
+/// Returns false on bounded helper failure (libphy is void).
+pub fn s3_phy_2448m_spur_pwr(mut p: PhyParam, _flag: u8, delay: fn(u32) -> (),
+        max_polls: u64) -> bool needs { soc.Mmio } {
+    if !s3_phy_chip_v7_set_chan(mut p, 7u8, 0u8, delay, max_polls) { return false }
+    if !s3_phy_set_freq(p, 0x98Bu16, 0u16, delay, max_polls) { return false }
+    s3_rom_rx_gain_force(1u8, 54u8)
+    s3_phy_start_tx_tone_step(1u8, 128i16, 0u8, 0u8, 0i16, 0u8)
+    let a6: i32 = 0i32
+    let a7: i32 = 0i32
+    let a4: u32 = 0u32
+    let done: bool = false
+    let ok: bool = true
+    while ok && !done && a4 < 10u32 {
+        if !s3_rom_iq_est_enable(0xFFFu16, delay, max_polls) {
+            ok = false
+        } else {
+            let x: i32 = spur_s32(soc.reg_read32(0x6000_6148u64)).wrapping_add(
+                spur_s32(soc.reg_read32(0x6000_6154u64)))
+            let y: i32 = spur_s32(soc.reg_read32(0x6000_614Cu64)).wrapping_sub(
+                spur_s32(soc.reg_read32(0x6000_6150u64)))
+            let xu: u64 = spur_u32(x).to_u64()
+            let yu: u64 = spur_u32(y).to_u64()
+            let sum64: u64 = xu.wrapping_mul(xu).wrapping_add(yu.wrapping_mul(yu))
+            let hi_u: u32 = (sum64 >> 32u64).to_u32()
+            let arg1: i32 = spur_s32(hi_u) >> 6i32
+            let db1: i32 = s3_rom_linear_to_db(spur_u32(arg1), 0u8).to_i32()
+            let v2: i32 = spur_s32(soc.reg_read32(0x6000_6164u64)) >> 9i32
+            let db2: i32 = (s3_rom_linear_to_db(spur_u32(v2), 0u8).to_i32() + 8i32) >> 4i32
+            s3_rom_iq_est_disable(delay)
+            let update: bool = (db2.to_u32() < a7.to_u32()) || (a4 == 0u32)
+            if update {
+                a6 = (db1 + 8i32) >> 4i32
+                a7 = db2
+            } else if a4 != 0u32 {
+                done = true
+            }
+            if !done {
+                // Exit compare is unsigned in the ROM (bgeu 24,a7).
+                if a7.to_u32() <= 24u32 {
+                    done = true
+                } else {
+                    a4 += 1u32
+                }
+            }
+        }
+    }
+    s3_phy_start_tx_tone_step(0u8, 128i16, 0u8, 0u8, 0i16, 0u8)
+    s3_rom_rx_gain_force(0u8, 54u8)
+    if !ok { return false }
+    s3_phy_param_set8(mut p, 0x2D7u64, (spur_u32(a6) & 0xFFu32).to_u8())
+    s3_phy_param_set8(mut p, 0x2D8u64, (spur_u32(a7) & 0xFFu32).to_u8())
+    soc.reg_fence()
+    true
+}
