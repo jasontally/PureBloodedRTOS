@@ -1,7 +1,7 @@
 /// ESP32-S3 ROM PHY register helpers from the ROM ELF: `rom_bb_reg_init`,
 /// `rom_mac_enable_bb`, `rom_bb_wdg_cfg`, `rom_tx_paon_set`,
 /// `rom_noise_floor_auto_set`, `rom_write_gain_mem`, `rom_set_txclk_en`,
-/// `rom_set_rxclk_en`, and `rom_txbbgain_to_index`.
+/// `rom_set_rxclk_en`, `rom_loopback_mode_en`, and `rom_txbbgain_to_index`.
 namespace esp32s3
 
 /// `rom_bb_reg_init` at ROM 0x40038CFC: write 0x170433AF to 0x6001CC48.
@@ -75,6 +75,19 @@ pub fn s3_rom_set_rxclk_en(enable: bool) needs { soc.Mmio } {
     let base: u32 = a & 0xFFFF_3FFFu32
     soc.reg_write32(0x6000_6110u64, if enable { base | 0x0000_C000u32 } else { base })
     soc.reg_fence()
+}
+
+/// `rom_loopback_mode_en(enable)` at ROM 0x40038194: sets block 0x67
+/// register 0 bit6 to `enable`, then enables or disables both TX and RX
+/// clock gates with `rom_set_txclk_en`/`rom_set_rxclk_en`. Returns false if
+/// the bounded I2C write fails (libphy is void).
+pub fn s3_rom_loopback_mode_en(enable: bool, max_polls: u64) -> bool needs { soc.Mmio } {
+    if !s3_phy_i2c_write_reg_mask(0x67u32, 0u32, 6u32, 6u32, if enable { 1u32 } else { 0u32 }, max_polls) {
+        return false
+    }
+    s3_rom_set_txclk_en(enable)
+    s3_rom_set_rxclk_en(enable)
+    true
 }
 
 /// `rom_abs_temp` at ROM 0x40055BF4: signed 32-bit absolute value;

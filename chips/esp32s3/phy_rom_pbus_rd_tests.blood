@@ -1,0 +1,161 @@
+/// Tests for ROM PBUS read helpers and loopback mode enable.
+namespace esp32s3
+
+priv struct PbusRdMockState {
+    r6110: u32,
+    r6118: u32,
+    r611c: u32,
+    r6120: u32,
+    r6124: u32,
+    regs: [u32; 32],
+    cmd: u32,
+}
+
+priv service PbusRdMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+    fn set_i2c(reg: u32, v: u32)
+    fn get_i2c(reg: u32) -> u32
+}
+
+priv layer PbusRdMockMmio: soc.Mmio, PbusRdMock {
+    let state: std.sync.Shared<std.sync.Mutex<PbusRdMockState>> =
+        std.sync.Shared.new_mutex<PbusRdMockState>(PbusRdMockState {
+            r6110: 0u32, r6118: 0u32, r611c: 0u32, r6120: 0u32, r6124: 0u32,
+            regs: [0u32; 32], cmd: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PbusRdMockState, u32>(state, |mut s: PbusRdMockState| -> u32 {
+            if addr == 0x6000_6110u64 { return s.r6110 }
+            if addr == 0x6000_6118u64 { return s.r6118 }
+            if addr == 0x6000_611Cu64 { return s.r611c }
+            if addr == 0x6000_6120u64 { return s.r6120 }
+            if addr == 0x6000_6124u64 { return s.r6124 }
+            if addr == 0x6000_E048u64 { return 0x0001_FE00u32 }
+            if addr == 0x6000_E044u64 { return 0u32 }
+            if addr == 0x6000_E004u64 || addr == 0x6000_E000u64 { return s.cmd }
+            assert false
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PbusRdMockState, ()>(state, |mut s: PbusRdMockState| {
+            if addr == 0x6000_6110u64 { s.r6110 = value; return }
+            if addr == 0x6000_6118u64 { s.r6118 = value; return }
+            if addr == 0x6000_611Cu64 { s.r611c = value; return }
+            if addr == 0x6000_6120u64 { s.r6120 = value; return }
+            if addr == 0x6000_6124u64 { s.r6124 = value; return }
+            if addr == 0x6000_E048u64 || addr == 0x6000_E044u64 { return }
+            if addr == 0x6000_E004u64 || addr == 0x6000_E000u64 {
+                if (value & 0x0500_0000u32) == 0x0500_0000u32 {
+                    let reg: u32 = (value >> 8u32) & 0x1Fu32
+                    s.regs[reg.to_u64()] = (value >> 16u32) & 0xFFu32
+                    s.cmd = 0u32
+                } else if (value & 0x0400_0000u32) == 0x0400_0000u32 {
+                    let reg: u32 = (value >> 8u32) & 0x1Fu32
+                    s.cmd = (s.regs[reg.to_u64()] & 0xFFu32) << 16u32
+                } else { assert false }
+                return
+            }
+            assert false
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PbusRdMockState, ()>(state, |mut s: PbusRdMockState| {
+            s.r6110 = 0u32
+            s.r6118 = 0u32
+            s.r611c = 0u32
+            s.r6120 = 0u32
+            s.r6124 = 0u32
+            s.regs = [0u32; 32]
+            s.cmd = 0u32
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<PbusRdMockState, ()>(state, |mut s: PbusRdMockState| {
+            if addr == 0x6000_6110u64 { s.r6110 = v }
+            else if addr == 0x6000_6118u64 { s.r6118 = v }
+            else if addr == 0x6000_611Cu64 { s.r611c = v }
+            else if addr == 0x6000_6120u64 { s.r6120 = v }
+            else if addr == 0x6000_6124u64 { s.r6124 = v }
+            else { assert false }
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PbusRdMockState, u32>(state, |mut s: PbusRdMockState| -> u32 {
+            if addr == 0x6000_6110u64 { return s.r6110 }
+            if addr == 0x6000_6118u64 { return s.r6118 }
+            if addr == 0x6000_611Cu64 { return s.r611c }
+            if addr == 0x6000_6120u64 { return s.r6120 }
+            if addr == 0x6000_6124u64 { return s.r6124 }
+            assert false
+            0u32
+        })
+    }
+    fn set_i2c(reg: u32, v: u32) {
+        std.sync.Shared.with_mutex<PbusRdMockState, ()>(state, |mut s: PbusRdMockState| {
+            s.regs[reg.to_u64()] = v
+        })
+    }
+    fn get_i2c(reg: u32) -> u32 {
+        std.sync.Shared.with_mutex<PbusRdMockState, u32>(state, |mut s: PbusRdMockState| -> u32 {
+            s.regs[reg.to_u64()]
+        })
+    }
+}
+
+test "S3 ROM pbus_rd address and shift tables" {
+    assert s3_rom_pbus_rd_addr(0u8, 0u8) == 0x6000_6118u64
+    assert s3_rom_pbus_rd_addr(1u8, 1u8) == 0x6000_6118u64
+    assert s3_rom_pbus_rd_addr(1u8, 0u8) == 0x6000_611Cu64
+    assert s3_rom_pbus_rd_addr(2u8, 0u8) == 0x6000_611Cu64
+    assert s3_rom_pbus_rd_addr(3u8, 0u8) == 0x6000_6120u64
+    assert s3_rom_pbus_rd_addr(4u8, 1u8) == 0x6000_6120u64
+    assert s3_rom_pbus_rd_addr(4u8, 2u8) == 0x6000_6124u64
+    assert s3_rom_pbus_rd_addr(6u8, 1u8) == 0x6000_6124u64
+    assert s3_rom_pbus_rd_shift(0u8, 0u8) == 9u8
+    assert s3_rom_pbus_rd_shift(1u8, 1u8) == 0u8
+    assert s3_rom_pbus_rd_shift(1u8, 0u8) == 18u8
+    assert s3_rom_pbus_rd_shift(2u8, 1u8) == 9u8
+    assert s3_rom_pbus_rd_shift(2u8, 0u8) == 0u8
+    assert s3_rom_pbus_rd_shift(3u8, 1u8) == 18u8
+    assert s3_rom_pbus_rd_shift(3u8, 0u8) == 9u8
+    assert s3_rom_pbus_rd_shift(4u8, 1u8) == 0u8
+    assert s3_rom_pbus_rd_shift(4u8, 0u8) == 9u8
+    assert s3_rom_pbus_rd_shift(5u8, 0u8) == 0u8
+}
+
+test "S3 ROM pbus_rd extracts 9-bit fields" {
+    provide { PbusRdMockMmio } {
+        PbusRdMock.reset()
+        PbusRdMock.set(0x6000_6118u64, 0x0000_0000u32 | (0x155u32 << 9u32))
+        assert s3_rom_pbus_rd(0u8, 0u8) == 0x155u16
+        PbusRdMock.set(0x6000_6118u64, 0x0000_01ABu32)
+        assert s3_rom_pbus_rd(1u8, 1u8) == 0x1ABu16
+        PbusRdMock.set(0x6000_611Cu64, (0x0F0u32 << 18u32) | 0x0000_00AAu32)
+        assert s3_rom_pbus_rd(1u8, 0u8) == 0x0F0u16
+        assert s3_rom_pbus_rd(2u8, 0u8) == 0x0AAu16
+        PbusRdMock.set(0x6000_6124u64, (0x1FFu32 << 9u32) | (0x001u32 << 18u32))
+        assert s3_rom_pbus_rd(4u8, 0u8) == 0x1FFu16
+        assert s3_rom_pbus_rd(4u8, 1u8) == 0u16
+        assert s3_rom_pbus_rd(5u8, 0u8) == 0u16
+    }
+}
+
+test "S3 ROM loopback_mode_en toggles block 0x67 bit6 and TX/RX clocks" {
+    provide { PbusRdMockMmio } {
+        PbusRdMock.reset()
+        PbusRdMock.set_i2c(0u32, 0x0000_0000u32)
+        PbusRdMock.set(0x6000_6110u64, 0u32)
+        assert s3_rom_loopback_mode_en(true, 4u64)
+        assert PbusRdMock.get_i2c(0u32) == 0x0000_0040u32
+        assert PbusRdMock.get(0x6000_6110u64) == 0x0003_C000u32
+        PbusRdMock.set_i2c(0u32, 0x0000_00FFu32)
+        PbusRdMock.set(0x6000_6110u64, 0xFFFF_FFFFu32)
+        assert s3_rom_loopback_mode_en(false, 4u64)
+        assert PbusRdMock.get_i2c(0u32) == 0x0000_00BFu32
+        assert PbusRdMock.get(0x6000_6110u64) == 0xFFFC_3FFFu32
+    }
+}

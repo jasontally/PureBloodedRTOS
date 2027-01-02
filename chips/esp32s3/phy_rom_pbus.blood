@@ -1,7 +1,37 @@
-/// ESP32-S3 ROM PBUS helpers ported from the ROM ELF: `rom_pbus_force_test`,
+/// ESP32-S3 ROM PBUS helpers ported from the ROM ELF: `rom_pbus_rd_addr`,
+/// `rom_pbus_rd_shift`, `rom_pbus_rd`, `rom_pbus_force_test`,
 /// `rom_pbus_force_mode`, `rom_pbus_debugmode`, `rom_pbus_workmode`,
 /// `rom_pbus_xpd_rx_off`, `rom_pbus_xpd_tx_off`, and `rom_pbus_set_dco`.
 namespace esp32s3
+
+/// `rom_pbus_rd_addr(block, reg)` at ROM 0x40035A2C: selects one of the
+/// PBUS read registers 0x60006118/611C/6120/6124 from the block and register.
+pub fn s3_rom_pbus_rd_addr(block: u8, reg: u8) -> u64 {
+    if block == 0u8 { return 0x6000_6118u64 }
+    if block == 1u8 { return if reg == 1u8 { 0x6000_6118u64 } else { 0x6000_611Cu64 } }
+    if block == 2u8 { return 0x6000_611Cu64 }
+    if block == 3u8 { return 0x6000_6120u64 }
+    if block == 4u8 { return if reg == 1u8 { 0x6000_6120u64 } else { 0x6000_6124u64 } }
+    0x6000_6124u64
+}
+
+/// `rom_pbus_rd_shift(block, reg)` at ROM 0x40035A78: bit offset (0/9/18)
+/// for the 9-bit PBUS read field in the selected register.
+pub fn s3_rom_pbus_rd_shift(block: u8, reg: u8) -> u8 {
+    if block == 0u8 { return 9u8 }
+    if block == 1u8 { return if reg == 1u8 { 0u8 } else { 18u8 } }
+    if block == 2u8 { return if reg == 1u8 { 9u8 } else { 0u8 } }
+    if block == 3u8 { return if reg == 1u8 { 18u8 } else { 9u8 } }
+    if block == 4u8 { return if reg == 1u8 { 0u8 } else { 9u8 } }
+    0u8
+}
+
+/// `rom_pbus_rd(block, reg)` at ROM 0x40035B28: reads the selected PBUS
+/// register and extracts the 9-bit field at `rom_pbus_rd_shift`.
+pub fn s3_rom_pbus_rd(block: u8, reg: u8) -> u16 needs { soc.Mmio } {
+    let v: u32 = soc.reg_read32(s3_rom_pbus_rd_addr(block, reg))
+    ((v >> s3_rom_pbus_rd_shift(block, reg).to_u32()) & 0x1FFu32).to_u16()
+}
 
 /// `rom_pbus_force_test(idx, field, value, max_polls)`: writes the PBUS test
 /// word to 0x60006104, waits until 0x60006110 bit31 clears (bounded by
