@@ -1,10 +1,12 @@
-/// Tests for ESP32-S3 txdc_cal_v70.
+/// Tests for ESP32-S3 txdc_cal_v70 and txdc_cal_init.
 namespace esp32s3
 
 @derive(Copy)
 priv struct TxDcMockState {
     r6104: u32,
     r6110: u32,
+    r610c: u32,
+    r_sys: u32,
     e04c: u32,
     resp: u32,
     last_e04c_write: u32,
@@ -15,17 +17,22 @@ priv service TxDcMock {
     fn set_resp(v: u32)
     fn get_e04c() -> u32
     fn get_write() -> u32
+    fn get(addr: u64) -> u32
 }
 
 priv layer TxDcMockMmio: soc.Mmio, TxDcMock {
     let state: std.sync.Shared<std.sync.Mutex<TxDcMockState>> =
         std.sync.Shared.new_mutex<TxDcMockState>(TxDcMockState {
-            r6104: 0u32, r6110: 0u32, e04c: 0u32, resp: 0x0100_0000u32, last_e04c_write: 0u32,
+            r6104: 0u32, r6110: 0u32, r610c: 0u32, r_sys: 0u32,
+            e04c: 0u32, resp: 0x0100_0000u32, last_e04c_write: 0u32,
         })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<TxDcMockState, u32>(state, |mut s: TxDcMockState| -> u32 {
             if addr == 0x6000_6104u64 { return s.r6104 }
             if addr == 0x6000_6110u64 { return s.r6110 }
+            if addr == 0x6000_610Cu64 { return s.r610c }
+            if addr == 0x6000_6118u64 { return 0u32 }
+            if addr == 0x6002_600Cu64 { return s.r_sys }
             if addr == S3_PHY_TXDC_E04C_REG { return s.resp }
             assert false
             0u32
@@ -35,6 +42,8 @@ priv layer TxDcMockMmio: soc.Mmio, TxDcMock {
         std.sync.Shared.with_mutex<TxDcMockState, ()>(state, |mut s: TxDcMockState| {
             if addr == 0x6000_6104u64 { s.r6104 = value; return }
             if addr == 0x6000_6110u64 { s.r6110 = value; return }
+            if addr == 0x6000_610Cu64 { s.r610c = value; return }
+            if addr == 0x6002_600Cu64 { s.r_sys = value; return }
             if addr == S3_PHY_TXDC_E04C_REG {
                 s.e04c = value
                 s.last_e04c_write = value
@@ -48,6 +57,8 @@ priv layer TxDcMockMmio: soc.Mmio, TxDcMock {
         std.sync.Shared.with_mutex<TxDcMockState, ()>(state, |mut s: TxDcMockState| {
             s.r6104 = 0u32
             s.r6110 = 0u32
+            s.r610c = 0u32
+            s.r_sys = 0u32
             s.e04c = 0u32
             s.resp = 0x0100_0000u32
             s.last_e04c_write = 0u32
@@ -61,6 +72,16 @@ priv layer TxDcMockMmio: soc.Mmio, TxDcMock {
     }
     fn get_write() -> u32 {
         std.sync.Shared.with_mutex<TxDcMockState, u32>(state, |mut s: TxDcMockState| -> u32 { s.last_e04c_write })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TxDcMockState, u32>(state, |mut s: TxDcMockState| -> u32 {
+            if addr == 0x6000_6104u64 { return s.r6104 }
+            if addr == 0x6000_6110u64 { return s.r6110 }
+            if addr == 0x6000_610Cu64 { return s.r610c }
+            if addr == S3_PHY_TXDC_E04C_REG { return s.e04c }
+            assert false
+            0u32
+        })
     }
 }
 
@@ -113,5 +134,47 @@ test "S3 PHY txdc_cal_v70 timeout restores command and rejects short buffer" {
         assert TxDcMock.get_write() == S3_PHY_TXDC_CMD_BASE
         let short: [u8; 4] = [0u8; 4]
         assert !s3_phy_txdc_cal_v70(mut short[0..4u64], txdc_no_delay, 3u64)
+    }
+}
+
+priv fn txdc_init_read16(p: PhyParam, off: u64) -> i16 {
+    s3_phy_param_get16(p, off).to_i16()
+}
+
+test "S3 PHY txdc_cal_init writes five 8-byte rows and restores work mode" {
+    provide { TxDcMockMmio } {
+        TxDcMock.reset()
+        TxDcMock.set_resp(0x0100_0000u32)
+        let p = s3_phy_param_default()
+        assert s3_phy_txdc_cal_init(mut p, 0x124u64, 15u16, 32u16, 0u8,
+            txdc_no_delay, 4u64)
+        let i: u64 = 0u64
+        while i < 5u64 {
+            let base: u64 = 0x124u64 + i * 8u64
+            assert txdc_init_read16(p, base) == 511i16
+            assert txdc_init_read16(p, base + 2u64) == 511i16
+            assert txdc_init_read16(p, base + 4u64) == 511i16
+            assert txdc_init_read16(p, base + 6u64) == 511i16
+            i += 1u64
+        }
+        // workmode leaves bit27 set in 0x610C and clears bit0 of 0x6104.
+        assert (TxDcMock.get(0x6000_610Cu64) & 0x0800_0000u32) != 0u32
+        assert (TxDcMock.get(0x6000_6104u64) & 1u32) == 0u32
+    }
+}
+
+test "S3 PHY txdc_cal_init flag path and failure cleanup" {
+    provide { TxDcMockMmio } {
+        TxDcMock.reset()
+        TxDcMock.set_resp(0x0100_0000u32)
+        let p = s3_phy_param_default()
+        assert s3_phy_txdc_cal_init(mut p, 0x124u64, 15u16, 32u16, 1u8,
+            txdc_no_delay, 4u64)
+        TxDcMock.reset()
+        TxDcMock.set_resp(0u32)
+        let p2 = s3_phy_param_default()
+        assert !s3_phy_txdc_cal_init(mut p2, 0x124u64, 15u16, 32u16, 0u8,
+            txdc_no_delay, 3u64)
+        assert (TxDcMock.get(0x6000_6104u64) & 1u32) == 0u32
     }
 }

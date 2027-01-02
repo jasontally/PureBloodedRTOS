@@ -1,5 +1,6 @@
 /// ESP32-S3 TX DC calibration from libphy `phy_tx_cal.o`:
-/// `txdc_cal_v70` (writes four signed 16-bit calibration values).
+/// `txdc_cal_v70` (writes four signed 16-bit calibration values) and
+/// `txdc_cal_init` (five TX gain rows).
 namespace esp32s3
 
 pub const S3_PHY_TXDC_E04C_REG: u64 = 0x6000_E04Cu64
@@ -109,5 +110,45 @@ pub fn s3_phy_txdc_cal_v70(mut out: [u8], delay: fn(u32) -> (), max_polls: u64) 
         loop_i += 1u32
     }
     txdc_restore_cmd()
+    true
+}
+
+/// `txdc_cal_init(out, arg3, arg4, flag)` from libphy phy_tx_cal.o: enters
+/// PBUS debug mode, runs xpd_tx_on(arg3, arg4), optionally (flag nonzero)
+/// updates force_test(1,1,pbus_rd(1,1)|2), then for TX gain indices 0..4
+/// programs force_test(1,2,rom_index_to_txbbgain(index)) and runs
+/// txdc_cal_v70 into five consecutive 8-byte rows (40 bytes total). Finally
+/// calls xpd_rx_on(0) and restores PBUS work mode. Returns false after
+/// restoring work mode on bounded force-test/txdc failure (libphy is void).
+pub fn s3_phy_txdc_cal_init(mut p: PhyParam, out_off: u64, arg3: u16, arg4: u16,
+        flag: u8, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    s3_rom_pbus_debugmode(delay)
+    if !s3_rom_pbus_xpd_tx_on(arg3, arg4, max_polls) {
+        s3_rom_pbus_workmode(delay)
+        return false
+    }
+    if flag != 0u8 {
+        let v: u16 = s3_rom_pbus_rd(1u8, 1u8)
+        if !s3_rom_pbus_force_test(1u8, 1u8, v | 2u16, max_polls) {
+            s3_rom_pbus_workmode(delay)
+            return false
+        }
+    }
+    let i: u32 = 0u32
+    while i < 5u32 {
+        let gain: u16 = s3_rom_index_to_txbbgain(i.to_u8())
+        if !s3_rom_pbus_force_test(1u8, 2u8, gain, max_polls) {
+            s3_rom_pbus_workmode(delay)
+            return false
+        }
+        let off: u64 = out_off + i.to_u64() * 8u64
+        if !s3_phy_txdc_cal_v70(mut p.bytes[off..off + 8u64], delay, max_polls) {
+            s3_rom_pbus_workmode(delay)
+            return false
+        }
+        i += 1u32
+    }
+    let _ = s3_rom_pbus_xpd_rx_on(0u16, max_polls)
+    s3_rom_pbus_workmode(delay)
     true
 }
