@@ -125,3 +125,21 @@ pub fn s3_phy_txtone_linear_pwr(p: PhyParam, delay: fn(u32) -> (), max_polls: u6
     }
     Option<i16>.Some(sum.to_i16())
 }
+
+/// `get_fm_sar_dout()` from libphy phy_pwdet.o: reads
+/// get_tone_sar_dout(2), then returns the two get_sar_sig_ref deltas.
+/// Returns None if the tone/SAR read fails (libphy writes through pointers).
+pub fn s3_phy_get_fm_sar_dout(p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> Option<(i16, i16)> needs { soc.Mmio } {
+    let val: u16 = s3_phy_get_tone_sar_dout(2u8, delay, max_polls) ?? return Option<(i16, i16)>.None
+    Option<(i16, i16)>.Some(s3_phy_get_sar_sig_ref(p, val))
+}
+
+/// `get_power_db()` from libphy phy_pwdet.o: reads the FM SAR deltas and
+/// returns rom_linear_to_db(delta0, 3) - rom_linear_to_db(delta1, 3).
+/// Returns None if the FM SAR read fails.
+pub fn s3_phy_get_power_db(p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> Option<i16> needs { soc.Mmio } {
+    let (d0, d1) = s3_phy_get_fm_sar_dout(p, delay, max_polls) ?? return Option<i16>.None
+    let db0: i32 = s3_rom_linear_to_db(d0.to_i32().to_u32(), 3u8).to_i32()
+    let db1: i32 = s3_rom_linear_to_db(d1.to_i32().to_u32(), 3u8).to_i32()
+    Option<i16>.Some((db0 - db1).to_i16())
+}
