@@ -33,3 +33,22 @@ pub fn s3_phy_pwdet_tone_start(delay: fn(u32) -> (), max_polls: u64) -> bool nee
     soc.reg_fence()
     true
 }
+
+/// `get_tone_sar_dout(count)` from libphy phy_pwdet.o: repeats tone start
+/// and SAR sampling `count` times and returns the average of sample[1] as
+/// u16. Returns 0 on count=0, tone-start timeout, or read failure (libphy
+/// loops unbounded and assumes valid inputs).
+pub fn s3_phy_get_tone_sar_dout(count: u8, delay: fn(u32) -> (), max_polls: u64) -> u16 needs { soc.Mmio } {
+    if count == 0u8 { return 0u16 }
+    let n: u32 = count.to_u32()
+    let sum: u32 = 0u32
+    let i: u32 = 0u32
+    let dout: [u16; 8] = [0u16; 8]
+    while i < n {
+        if !s3_phy_pwdet_tone_start(delay, max_polls) { return 0u16 }
+        if !s3_phy_rom_read_sar_dout(mut dout[0..8u64]) { return 0u16 }
+        sum += dout[1u64].to_u32()
+        i += 1u32
+    }
+    (sum / n).to_u16()
+}

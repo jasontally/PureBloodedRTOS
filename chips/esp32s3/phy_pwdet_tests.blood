@@ -6,20 +6,25 @@ priv struct PwdetMockState {
     r6040: u32,
     e050: u32,
     ready: bool,
+    dout: [u32; 8],
 }
 
 priv service PwdetMock {
     fn reset()
     fn set_ready(v: bool)
+    fn set_dout(i: u64, v: u32)
     fn get(addr: u64) -> u32
 }
 
 priv layer PwdetMockMmio: soc.Mmio, PwdetMock {
     let state: std.sync.Shared<std.sync.Mutex<PwdetMockState>> =
-        std.sync.Shared.new_mutex<PwdetMockState>(PwdetMockState { r6040: 0u32, e050: 0u32, ready: true })
+        std.sync.Shared.new_mutex<PwdetMockState>(PwdetMockState { r6040: 0u32, e050: 0u32, ready: true, dout: [0u32; 8] })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PwdetMockState, u32>(state, |mut s: PwdetMockState| -> u32 {
             if addr == 0x6000_6040u64 { return s.r6040 }
+            if addr >= 0x6000_E080u64 && addr < 0x6000_E0A0u64 {
+                return s.dout[((addr - 0x6000_E080u64) / 4u64)]
+            }
             if addr == 0x6000_E050u64 {
                 let base: u32 = s.e050 & 0x00FF_FFFFu32
                 if s.ready { return base | 0x0700_0000u32 }
@@ -39,11 +44,16 @@ priv layer PwdetMockMmio: soc.Mmio, PwdetMock {
     fn fence() {}
     fn reset() {
         std.sync.Shared.with_mutex<PwdetMockState, ()>(state, |mut s: PwdetMockState| {
-            s.r6040 = 0u32; s.e050 = 0u32; s.ready = true
+            s.r6040 = 0u32; s.e050 = 0u32; s.ready = true; s.dout = [0u32; 8]
         })
     }
     fn set_ready(v: bool) {
         std.sync.Shared.with_mutex<PwdetMockState, ()>(state, |mut s: PwdetMockState| { s.ready = v })
+    }
+    fn set_dout(i: u64, v: u32) {
+        std.sync.Shared.with_mutex<PwdetMockState, ()>(state, |mut s: PwdetMockState| {
+            if i < 8u64 { s.dout[i] = v } else { assert false }
+        })
     }
     fn get(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PwdetMockState, u32>(state, |mut s: PwdetMockState| -> u32 {
@@ -73,5 +83,25 @@ test "S3 PHY pwdet_tone_start returns false on status timeout" {
         PwdetMock.set_ready(false)
         assert !s3_phy_pwdet_tone_start(pwdet_no_delay, 3u64)
         assert (PwdetMock.get(0x6000_6040u64) & 0x0004_0000u32) != 0u32
+    }
+}
+
+test "S3 PHY get_tone_sar_dout averages sample 1 and handles failures" {
+    provide { PwdetMockMmio } {
+        PwdetMock.reset()
+        PwdetMock.set_dout(0u64, 100u32)
+        PwdetMock.set_dout(1u64, 1000u32)
+        // Second iteration needs a different sample value; the mock returns
+        // the same dout each call, so average of one value is still checked by
+        // sample 1 selection. Use count=1 for exact sample1 check and count=2
+        // for repeat count behavior.
+        assert s3_phy_get_tone_sar_dout(1u8, pwdet_no_delay, 4u64) == 1000u16
+        assert s3_phy_get_tone_sar_dout(2u8, pwdet_no_delay, 4u64) == 1000u16
+        PwdetMock.set_dout(1u64, 0x3FFFu32)
+        assert s3_phy_get_tone_sar_dout(1u8, pwdet_no_delay, 4u64) == 0x1FFFu16
+        assert s3_phy_get_tone_sar_dout(0u8, pwdet_no_delay, 4u64) == 0u16
+        PwdetMock.set_ready(false)
+        assert s3_phy_get_tone_sar_dout(1u8, pwdet_no_delay, 3u64) == 0u16
+        assert s3_phy_get_tone_sar_dout(1u8, pwdet_no_delay, 0u64) == 0u16
     }
 }
