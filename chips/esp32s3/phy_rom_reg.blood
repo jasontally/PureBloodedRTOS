@@ -91,6 +91,59 @@ pub fn s3_rom_loopback_mode_en(enable: bool, max_polls: u64) -> bool needs { soc
     true
 }
 
+/// `rom_phy_disable_cca` at ROM 0x400380B4: set bits21/19 of 0x6001C074,
+/// then clear bits20/22.
+pub fn s3_rom_phy_disable_cca() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6001_C074u64)
+    soc.reg_write32(0x6001_C074u64, a | 0x0028_0000u32)
+    let b: u32 = soc.reg_read32(0x6001_C074u64)
+    soc.reg_write32(0x6001_C074u64, b & 0xFFAF_FFFFu32)
+    soc.reg_fence()
+}
+
+/// `rom_phy_enable_cca` at ROM 0x400380E0: clear bits21/19 of 0x6001C074.
+pub fn s3_rom_phy_enable_cca() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6001_C074u64)
+    soc.reg_write32(0x6001_C074u64, a & 0xFFD7_FFFFu32)
+    soc.reg_fence()
+}
+
+/// `rom_set_loopback_gain(arg2, arg3, arg4)` at ROM 0x400380F8: runs five
+/// force_test writes (4,1,0x7F), (5,1,arg2), (0,1,arg3), (1,1,0x1F9),
+/// (1,2,arg4). Returns false on bounded poll timeout (ROM is void).
+pub fn s3_rom_set_loopback_gain(arg2: u16, arg3: u16, arg4: u16,
+        max_polls: u64) -> bool needs { soc.Mmio } {
+    if !s3_rom_pbus_force_test(4u8, 1u8, 0x7Fu16, max_polls) { return false }
+    if !s3_rom_pbus_force_test(5u8, 1u8, arg2, max_polls) { return false }
+    if !s3_rom_pbus_force_test(0u8, 1u8, arg3, max_polls) { return false }
+    if !s3_rom_pbus_force_test(1u8, 1u8, 0x1F9u16, max_polls) { return false }
+    s3_rom_pbus_force_test(1u8, 2u8, arg4, max_polls)
+}
+
+/// `rom_rx_gain_force(arg2, arg3)` at ROM 0x40038254: writes arg3 low8 into
+/// bits31..24 of 0x6001C02C, then writes bit0 of arg2 into bit23 preserving
+/// other bits.
+pub fn s3_rom_rx_gain_force(arg2: u8, arg3: u8) needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6001_C02Cu64)
+    soc.reg_write32(0x6001_C02Cu64, (a & 0x00FF_FFFFu32) | (arg3.to_u32() << 24u32))
+    let b: u32 = soc.reg_read32(0x6001_C02Cu64)
+    let bit: u32 = (arg2.to_u32() << 23u32) & 0x0080_0000u32
+    soc.reg_write32(0x6001_C02Cu64, (b & 0xFF7F_FFFFu32) | bit)
+    soc.reg_fence()
+}
+
+/// `rom_pow_usr(base, exp)` at ROM 0x40055CC8: repeated 32-bit multiply
+/// returning base^exp (1 when exp==0).
+pub fn s3_rom_pow_usr(base: i32, exp: i32) -> i32 {
+    let acc: i32 = 1i32
+    let e: i32 = exp
+    while e > 0i32 {
+        acc = acc.wrapping_mul(base)
+        e -= 1i32
+    }
+    acc
+}
+
 /// `rom_set_txcap_reg(table, channel)` at ROM 0x40036714: selects one of the
 /// three 3-byte TX cap rows at `table_off + 3*group` (group 0 for channel <4,
 /// 1 for channel <=8, 2 otherwise), writes block 0x6B reg1 bits3:0 from the

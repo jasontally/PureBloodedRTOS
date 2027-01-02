@@ -1,0 +1,92 @@
+/// Tests for ESP32-S3 ROM CCA/loopback/force/pow helpers.
+namespace esp32s3
+
+priv service CalRegMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+}
+
+priv layer CalRegMockMmio: soc.Mmio, CalRegMock {
+    let reg_c074: std.sync.Shared<std.sync.Mutex<u32>> =
+        std.sync.Shared.new_mutex<u32>(0u32)
+    let reg_c02c: std.sync.Shared<std.sync.Mutex<u32>> =
+        std.sync.Shared.new_mutex<u32>(0u32)
+    let reg_6110: std.sync.Shared<std.sync.Mutex<u32>> =
+        std.sync.Shared.new_mutex<u32>(0u32)
+    fn read32(addr: u64) -> u32 {
+        if addr == 0x6001_C074u64 {
+            return std.sync.Shared.with_mutex<u32, u32>(reg_c074, |mut v: u32| -> u32 { v })
+        }
+        if addr == 0x6001_C02Cu64 {
+            return std.sync.Shared.with_mutex<u32, u32>(reg_c02c, |mut v: u32| -> u32 { v })
+        }
+        if addr == 0x6000_6110u64 {
+            return std.sync.Shared.with_mutex<u32, u32>(reg_6110, |mut v: u32| -> u32 { v })
+        }
+        0u32
+    }
+    fn write32(addr: u64, value: u32) {
+        if addr == 0x6001_C074u64 {
+            std.sync.Shared.with_mutex<u32, ()>(reg_c074, |mut v: u32| { v = value })
+            return
+        }
+        if addr == 0x6001_C02Cu64 {
+            std.sync.Shared.with_mutex<u32, ()>(reg_c02c, |mut v: u32| { v = value })
+            return
+        }
+        if addr == 0x6000_6110u64 {
+            std.sync.Shared.with_mutex<u32, ()>(reg_6110, |mut v: u32| { v = value })
+        }
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<u32, ()>(reg_c074, |mut v: u32| { v = 0u32 })
+        std.sync.Shared.with_mutex<u32, ()>(reg_c02c, |mut v: u32| { v = 0u32 })
+        std.sync.Shared.with_mutex<u32, ()>(reg_6110, |mut v: u32| { v = 0u32 })
+    }
+    fn set(addr: u64, v: u32) {
+        if addr == 0x6001_C074u64 {
+            std.sync.Shared.with_mutex<u32, ()>(reg_c074, |mut x: u32| { x = v })
+        } else if addr == 0x6001_C02Cu64 {
+            std.sync.Shared.with_mutex<u32, ()>(reg_c02c, |mut x: u32| { x = v })
+        } else if addr == 0x6000_6110u64 {
+            std.sync.Shared.with_mutex<u32, ()>(reg_6110, |mut x: u32| { x = v })
+        }
+    }
+    fn get(addr: u64) -> u32 {
+        if addr == 0x6001_C074u64 {
+            return std.sync.Shared.with_mutex<u32, u32>(reg_c074, |mut x: u32| -> u32 { x })
+        }
+        if addr == 0x6001_C02Cu64 {
+            return std.sync.Shared.with_mutex<u32, u32>(reg_c02c, |mut x: u32| -> u32 { x })
+        }
+        if addr == 0x6000_6110u64 {
+            return std.sync.Shared.with_mutex<u32, u32>(reg_6110, |mut x: u32| -> u32 { x })
+        }
+        0u32
+    }
+}
+
+test "S3 ROM CCA enable/disable and rx_gain_force register fields" {
+    provide { CalRegMockMmio } {
+        CalRegMock.reset()
+        CalRegMock.set(0x6001_C074u64, 0xFFFF_FFFFu32)
+        s3_rom_phy_disable_cca()
+        assert (CalRegMock.get(0x6001_C074u64) & 0x0050_0000u32) == 0u32
+        assert (CalRegMock.get(0x6001_C074u64) & 0x0028_0000u32) == 0x0028_0000u32
+        s3_rom_phy_enable_cca()
+        assert (CalRegMock.get(0x6001_C074u64) & 0x0028_0000u32) == 0u32
+        CalRegMock.set(0x6001_C02Cu64, 0xAABB_CCDDu32)
+        s3_rom_rx_gain_force(1u8, 0x5Au8)
+        assert CalRegMock.get(0x6001_C02Cu64) == 0x5ABB_CCDDu32
+        s3_rom_rx_gain_force(0u8, 0x5Au8)
+        assert CalRegMock.get(0x6001_C02Cu64) == 0x5A3B_CCDDu32
+    }
+}
+
+test "S3 ROM pow_usr multiplies and wraps" {
+    assert s3_rom_pow_usr(3i32, 4i32) == 81i32
+    assert s3_rom_pow_usr(7i32, 0i32) == 1i32
+    assert s3_rom_pow_usr(0x10000i32, 2i32) == 0i32
+}

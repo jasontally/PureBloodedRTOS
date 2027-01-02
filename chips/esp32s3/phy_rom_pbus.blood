@@ -57,6 +57,23 @@ pub fn s3_rom_pbus_force_test(idx: u8, field: u8, value: u16, max_polls: u64) ->
     true
 }
 
+/// `rom_pbus_set_rxgain(gain)` at ROM 0x40035B94: packs gain bits into two
+/// force_test calls: value from gain bits0..2/bit8/bit4/bit3/bit5/bit6/bit7
+/// via force_test(1,2,value), then ((gain>>8)|0x180) via
+/// force_test(0,1,value). Returns false on bounded poll timeout (ROM is void).
+pub fn s3_rom_pbus_set_rxgain(gain: u16, max_polls: u64) -> bool needs { soc.Mmio } {
+    let g: u32 = gain.to_u32()
+    let hi: u32 = (g >> 8u32) & 0xFFFFu32
+    let v: u32 = ((g & 7u32) << 6u32) | (hi & 1u32)
+    v = v | (g & 0x10u32)
+    v = v | (((g >> 3u32) & 1u32) << 5u32)
+    v = v | (((g >> 5u32) & 1u32) << 3u32)
+    v = v | (((g >> 6u32) & 1u32) << 2u32)
+    v = v | (((g >> 7u32) & 1u32) << 1u32)
+    if !s3_rom_pbus_force_test(1u8, 2u8, v.to_u16(), max_polls) { return false }
+    s3_rom_pbus_force_test(0u8, 1u8, (hi | 0x180u32).to_u16(), max_polls)
+}
+
 /// `rom_pbus_force_mode(debug, delay)` from ROM 0x40035964: when debug is true
 /// and SYSCON 0x6002600C bit1 is clear, clears 0x6000610C bit27, then sets
 /// 0x60006104 bit0. When debug is false clears bit0, sets 0x6000610C bit27,
@@ -267,5 +284,23 @@ test "S3 ROM pbus force_test, force_mode, debug/work, xpd off, set_dco" {
         assert RomPbusMock.get_addr(0x6000_6104u64) == 0x0001_110Cu32
         let short: [u16; 3] = [0u16, 0u16, 0u16]
         assert !s3_rom_pbus_set_dco(short[0..3u64], 4u64)
+    }
+}
+
+test "S3 ROM pbus_set_rxgain packs two force_test values" {
+    provide { RomPbusMockMmio } {
+        RomPbusMock.reset()
+        assert s3_rom_pbus_set_rxgain(0x02A5u16, 4u64)
+        // First write from v bits expected in C104 high word; then second overwrites.
+        assert RomPbusMock.get_addr(0x6000_6104u64) == 0x0000_E080u32
+    }
+}
+
+test "S3 ROM set_loopback_gain runs five force_test writes" {
+    provide { RomPbusMockMmio } {
+        RomPbusMock.reset()
+        assert s3_rom_set_loopback_gain(1u16, 2u16, 3u16, 4u64)
+        // Last call is force_test(1,2,3): w=((3<<6)|(1<<2)|(2<<15))=0x100C4.
+        assert RomPbusMock.get_addr(0x6000_6104u64) == 0x0001_00C4u32
     }
 }
