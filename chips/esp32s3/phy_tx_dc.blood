@@ -1,0 +1,113 @@
+/// ESP32-S3 TX DC calibration from libphy `phy_tx_cal.o`:
+/// `txdc_cal_v70` (writes four signed 16-bit calibration values).
+namespace esp32s3
+
+pub const S3_PHY_TXDC_E04C_REG: u64 = 0x6000_E04Cu64
+pub const S3_PHY_TXDC_CMD_MASK: u32 = 0xFF00_0000u32
+pub const S3_PHY_TXDC_CMD_BASE: u32 = 0x0011_3CF0u32
+pub const S3_PHY_TXDC_CMD_STEP0: u32 = 0x0011_3CF1u32
+pub const S3_PHY_TXDC_CMD_STEP1: u32 = 0x0011_3CF3u32
+pub const S3_PHY_TXDC_READY_BIT: u32 = 0x0100_0000u32
+
+priv fn txdc_put16(mut out: [u8], off: u64, v: i16) {
+    let u: u16 = v.to_u16()
+    out[off] = (u & 0xFFu16).to_u8()
+    out[off + 1u64] = (u >> 8u16).to_u8()
+}
+
+priv fn txdc_restore_cmd() needs { soc.Mmio } {
+    let c: u32 = soc.reg_read32(S3_PHY_TXDC_E04C_REG)
+    soc.reg_write32(S3_PHY_TXDC_E04C_REG,
+        (c & S3_PHY_TXDC_CMD_MASK) | S3_PHY_TXDC_CMD_BASE)
+    soc.reg_fence()
+}
+
+/// `txdc_cal_v70(void *out)` from libphy phy_tx_cal.o: for two loop indices
+/// (1 and 2), runs 12 inner PBUS force-test steps. Each step writes the
+/// E04C command sequence 0x113CF1/0x113CF3, waits (bounded) for bit24, uses
+/// the two status reads' bit31/bit30 to move the two 9-bit codes by a
+/// decaying step (124 -> 63 -> ... -> 1) within [0,511], averages the last
+/// four samples, programs them back with force-test, and writes two signed
+/// 16-bit values to `out` (4 values total, 8 bytes). The E04C command field
+/// is restored to 0x113CF0 on success or bounded failure. Returns false on
+/// force-test or ready timeout (libphy loops unbounded and is void).
+pub fn s3_phy_txdc_cal_v70(mut out: [u8], delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if out.len() < 8u64 { return false }
+    let loop_i: u32 = 1u32
+    while loop_i < 3u32 {
+        let a3: i32 = 0x100i32
+        let a12: i32 = 0x100i32
+        let sum_a2: i32 = 0i32
+        let sum_a5: i32 = 0i32
+        let step: i32 = 124i32
+        let iter: u32 = 0u32
+        while iter < 12u32 {
+            if !s3_rom_pbus_force_test(3u8, loop_i.to_u8(), (a12 & 0xFFFFi32).to_u16(), max_polls) {
+                txdc_restore_cmd()
+                return false
+            }
+            if !s3_rom_pbus_force_test(2u8, loop_i.to_u8(), (a3 & 0xFFFFi32).to_u16(), max_polls) {
+                txdc_restore_cmd()
+                return false
+            }
+            delay(2u32)
+            let c0: u32 = soc.reg_read32(S3_PHY_TXDC_E04C_REG)
+            soc.reg_write32(S3_PHY_TXDC_E04C_REG,
+                (c0 & S3_PHY_TXDC_CMD_MASK) | S3_PHY_TXDC_CMD_STEP0)
+            let c1: u32 = soc.reg_read32(S3_PHY_TXDC_E04C_REG)
+            soc.reg_write32(S3_PHY_TXDC_E04C_REG,
+                (c1 & S3_PHY_TXDC_CMD_MASK) | S3_PHY_TXDC_CMD_STEP1)
+            let polls: u64 = 0u64
+            let ready: bool = false
+            while polls < max_polls {
+                if (soc.reg_read32(S3_PHY_TXDC_E04C_REG) & S3_PHY_TXDC_READY_BIT) != 0u32 {
+                    ready = true
+                    break
+                }
+                polls += 1u64
+            }
+            if !ready {
+                txdc_restore_cmd()
+                return false
+            }
+            let r1: u32 = soc.reg_read32(S3_PHY_TXDC_E04C_REG)
+            let r2: u32 = soc.reg_read32(S3_PHY_TXDC_E04C_REG)
+            if (r1 & 0x8000_0000u32) != 0u32 {
+                let n: i32 = a3 - step
+                a3 = if n < 0i32 { 0i32 } else { n }
+            } else {
+                let n: i32 = a3 + step
+                a3 = if n > 511i32 { 511i32 } else { n }
+            }
+            if (r2 & 0x4000_0000u32) != 0u32 {
+                let n: i32 = a12 - step
+                a12 = if n < 0i32 { 0i32 } else { n }
+            } else {
+                let n: i32 = a12 + step
+                a12 = if n > 511i32 { 511i32 } else { n }
+            }
+            if step == 2i32 { step = 1i32 } else { step = (step >> 1i32) + 1i32 }
+            if iter >= 8u32 {
+                sum_a2 += a3
+                sum_a5 += a12
+            }
+            iter += 1u32
+        }
+        let avg_a2: i16 = ((sum_a2 + 2i32) >> 2i32).to_i16()
+        let avg_a5: i16 = ((sum_a5 + 2i32) >> 2i32).to_i16()
+        if !s3_rom_pbus_force_test(3u8, loop_i.to_u8(), avg_a5.to_u16(), max_polls) {
+            txdc_restore_cmd()
+            return false
+        }
+        if !s3_rom_pbus_force_test(2u8, loop_i.to_u8(), avg_a2.to_u16(), max_polls) {
+            txdc_restore_cmd()
+            return false
+        }
+        let off: u64 = ((loop_i - 1u32) * 4u32).to_u64()
+        txdc_put16(mut out, off, avg_a2)
+        txdc_put16(mut out, off + 2u64, avg_a5)
+        loop_i += 1u32
+    }
+    txdc_restore_cmd()
+    true
+}

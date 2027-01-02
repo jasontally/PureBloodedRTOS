@@ -1,0 +1,205 @@
+/// Tests for ESP32-S3 rfcal_txiq and txiq_cal_init.
+namespace esp32s3
+
+priv struct TxiqMockState {
+    addrs: [u64; 96],
+    vals: [u32; 96],
+    n: u64,
+    regs: [u32; 32],
+    cmd4: u32,
+    dout: [u32; 8],
+    e04c: u32,
+    ready: bool,
+}
+
+priv service TxiqMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+    fn set_dout(i: u64, v: u32)
+    fn set_i2c(reg: u32, v: u32)
+    fn get_i2c(reg: u32) -> u32
+    fn set_ready(v: bool)
+}
+
+priv layer TxiqMockMmio: soc.Mmio, TxiqMock {
+    let state: std.sync.Shared<std.sync.Mutex<TxiqMockState>> =
+        std.sync.Shared.new_mutex<TxiqMockState>(TxiqMockState {
+            addrs: [0u64; 96], vals: [0u32; 96], n: 0u64, regs: [0u32; 32],
+            cmd4: 0u32, dout: [0u32; 8], e04c: 0x0100_0000u32, ready: true,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TxiqMockState, u32>(state, |mut s: TxiqMockState| -> u32 {
+            if addr == 0x6000_E050u64 {
+                let base: u32 = 0u32
+                let i: u64 = 0u64
+                while i < s.n {
+                    if s.addrs[i] == addr { base = s.vals[i] & 0x00FF_FFFFu32; break }
+                    i += 1u64
+                }
+                return if s.ready { base | 0x0700_0000u32 } else { base }
+            }
+            if addr == 0x6000_E004u64 || addr == 0x6000_E000u64 { return s.cmd4 }
+            if addr == 0x6000_E044u64 { return 0u32 }
+            if addr == 0x6000_E04Cu64 { return s.e04c }
+            if addr >= 0x6000_E080u64 && addr < 0x6000_E0A0u64 {
+                return s.dout[((addr - 0x6000_E080u64) / 4u64)]
+            }
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { return s.vals[i] }
+                i += 1u64
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<TxiqMockState, ()>(state, |mut s: TxiqMockState| {
+            if addr == 0x6000_E044u64 || addr == 0x6000_E04Cu64 { return }
+            if addr == 0x6000_E004u64 || addr == 0x6000_E000u64 {
+                if (value & 0x0500_0000u32) == 0x0500_0000u32 {
+                    let reg: u32 = (value >> 8u32) & 0xFFu32
+                    if reg < 32u32 { s.regs[reg.to_u64()] = (value >> 16u32) & 0xFFu32 }
+                    s.cmd4 = 0u32
+                } else if (value & 0x0400_0000u32) == 0x0400_0000u32 {
+                    let reg: u32 = (value >> 8u32) & 0xFFu32
+                    let rv: u32 = if reg < 32u32 { s.regs[reg.to_u64()] } else { 0u32 }
+                    s.cmd4 = (rv & 0xFFu32) << 16u32
+                } else { assert false }
+                return
+            }
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { s.vals[i] = value; return }
+                i += 1u64
+            }
+            assert s.n < 96u64
+            s.addrs[s.n] = addr
+            s.vals[s.n] = value
+            s.n += 1u64
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<TxiqMockState, ()>(state, |mut s: TxiqMockState| {
+            s.n = 0u64
+            s.regs = [0u32; 32]
+            s.cmd4 = 0u32
+            s.dout = [0u32; 8]
+            s.e04c = 0x0100_0000u32
+            s.ready = true
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<TxiqMockState, ()>(state, |mut s: TxiqMockState| {
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { s.vals[i] = v; return }
+                i += 1u64
+            }
+            assert s.n < 96u64
+            s.addrs[s.n] = addr
+            s.vals[s.n] = v
+            s.n += 1u64
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TxiqMockState, u32>(state, |mut s: TxiqMockState| -> u32 {
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { return s.vals[i] }
+                i += 1u64
+            }
+            0u32
+        })
+    }
+    fn set_dout(i: u64, v: u32) {
+        std.sync.Shared.with_mutex<TxiqMockState, ()>(state, |mut s: TxiqMockState| {
+            assert i < 8u64
+            s.dout[i] = v
+        })
+    }
+    fn set_i2c(reg: u32, v: u32) {
+        std.sync.Shared.with_mutex<TxiqMockState, ()>(state, |mut s: TxiqMockState| {
+            assert reg < 32u32
+            s.regs[reg.to_u64()] = v
+        })
+    }
+    fn get_i2c(reg: u32) -> u32 {
+        std.sync.Shared.with_mutex<TxiqMockState, u32>(state, |mut s: TxiqMockState| -> u32 {
+            assert reg < 32u32
+            s.regs[reg.to_u64()]
+        })
+    }
+    fn set_ready(v: bool) {
+        std.sync.Shared.with_mutex<TxiqMockState, ()>(state, |mut s: TxiqMockState| { s.ready = v })
+    }
+}
+
+priv fn txiq_no_delay(_us: u32) {}
+
+test "S3 PHY rfcal_txiq mode 1 packs zero cover result and restores registers" {
+    provide { TxiqMockMmio } {
+        TxiqMock.reset()
+        TxiqMock.set_dout(1u64, 300u32)
+        TxiqMock.set(0x6000_607Cu64, 0x0000_0000u32)
+        TxiqMock.set(0x6000_6040u64, 0x2000_0000u32)
+        TxiqMock.set(0x6000_6118u64, 0x0000_0004u32)
+        let p = s3_phy_param_default()
+        s3_phy_param_set16(mut p, 0xDAu64, 0u16)
+        s3_phy_param_set16(mut p, 0xDCu64, 100u16)
+        s3_phy_param_set16(mut p, 0x180u64, 0x0100u16)
+        assert s3_phy_rfcal_txiq(mut p, 0u16, 0x180u64, 0x182u64, 128u8, 0i16, 1u8,
+            txiq_no_delay, 4u64) == Option<u32>.Some(0x0000_1800u32)
+        assert s3_phy_param_get16(p, 0x182u64) == 0u16
+        assert s3_phy_param_get16(p, 0x180u64) == 0x0100u16
+        assert TxiqMock.get(0x6000_6040u64) == 0x2000_0000u32
+        assert TxiqMock.get(0x6000_607Cu64) == 0x0000_1800u32
+    }
+}
+
+test "S3 PHY txiq_cal_init runs mode 0 and mode 2 and skips when set" {
+    provide { TxiqMockMmio } {
+        TxiqMock.reset()
+        TxiqMock.set_dout(1u64, 300u32)
+        TxiqMock.set(0x6000_607Cu64, 0u32)
+        TxiqMock.set(0x6000_6040u64, 0x2000_0000u32)
+        let p = s3_phy_param_default()
+        s3_phy_param_set16(mut p, 0xDAu64, 0u16)
+        s3_phy_param_set16(mut p, 0xDCu64, 100u16)
+        assert s3_phy_txiq_cal_init(mut p, txiq_no_delay, 4u64)
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x0000_4000u32) == 0x0000_4000u32
+        assert s3_phy_param_get16(p, 0x14Cu64) == 0u16
+        assert s3_phy_param_get16(p, 0x162u64) == 0u16
+        assert TxiqMock.get(0x6000_6040u64) == 0x2000_0000u32
+        // Mode 2 disables loopback bit6 of block 0x67 reg0 again; the mock's
+        // zero cover result is deliberate for this balanced SAR input.
+        assert TxiqMock.get_i2c(0u32) == 0u32
+        assert (TxiqMock.get(0x6000_6110u64) & 0x0003_C000u32) == 0u32
+        // Already calibrated: skip returns true without changing registers.
+        let p2 = s3_phy_param_default()
+        s3_phy_param_set32(mut p2, 0x120u64, 0x0000_4000u32)
+        assert s3_phy_txiq_cal_init(mut p2, txiq_no_delay, 4u64)
+        assert s3_phy_param_get16(p2, 0x162u64) == 0u16
+    }
+}
+
+test "S3 PHY rfcal_txiq bounded PWDET failure restores mode" {
+    provide { TxiqMockMmio } {
+        TxiqMock.reset()
+        TxiqMock.set_dout(1u64, 300u32)
+        TxiqMock.set(0x6000_607Cu64, 0x0000_0001u32)
+        TxiqMock.set(0x6000_6040u64, 0x2000_0000u32)
+        let p = s3_phy_param_default()
+        s3_phy_param_set16(mut p, 0xDAu64, 0u16)
+        s3_phy_param_set16(mut p, 0xDCu64, 100u16)
+        // Make tone startup timeout by clearing E050 ready high bits.
+        TxiqMock.set_ready(false)
+        // Mode 0 path should fail gracefully and restore 0x6040/0x607C.
+        let r = s3_phy_rfcal_txiq(mut p, 0u16, 0x124u64, 0x14Cu64, 128u8, 0i16, 0u8,
+            txiq_no_delay, 1u64)
+        assert r == Option<u32>.None
+        assert TxiqMock.get(0x6000_6040u64) == 0x2000_0000u32
+        assert TxiqMock.get(0x6000_607Cu64) == 0x0000_0001u32
+    }
+}

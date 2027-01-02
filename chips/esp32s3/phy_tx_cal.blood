@@ -265,3 +265,123 @@ pub fn s3_phy_tx_cap_init(mut p: PhyParam, delay: fn(u32) -> (), max_polls: u64)
     s3_phy_param_set32(mut p, 0x120u64, s3_phy_param_get32(p, 0x120u64) | 0x0004_0000u32)
     true
 }
+
+priv fn rfcal_txiq_cleanup(old7c: u32, old40: u32, mode: u8,
+        delay: fn(u32) -> (), max_polls: u64) needs { soc.Mmio } {
+    s3_phy_txcal_work_mode(delay, max_polls)
+    soc.reg_write32(0x6000_6040u64, old40)
+    if mode == 2u8 { let _ = s3_rom_loopback_mode_en(false, max_polls) }
+    soc.reg_write32(0x6000_607Cu64, old7c)
+    soc.reg_fence()
+}
+
+/// `rfcal_txiq(arg2, arg3, arg4, arg5, arg6, mode)` from libphy
+/// phy_tx_cal.o: saves 0x60006040 and 0x6000607C, sets 0x607C bit11 and clears
+/// bit12, enters TX cal debug mode, runs force_test(1,2,arg2), then mode 1
+/// does PBUS read/force-test setup, mode 2 enables loopback and runs
+/// txdc_cal_v70, and modes 0/1 program DCO words from phy_param[a3_off..].
+/// It measures power attenuation with gain `arg6` low 8 bits, runs
+/// txiq_cover, restores work mode, clamps the two cover results to
+/// [-15,15]/[-31,31], stores the packed u16 at phy_param[a4_off], restores
+/// 0x6040, disables loopback for mode 2, sets 0x607C bit12 and returns the
+/// new 0x607C value. Returns None on bounded failure after restoring state
+/// (libphy is void on errors and simply ignores failed status).
+pub fn s3_phy_rfcal_txiq(mut p: PhyParam, arg2: u16, a3_off: u64, a4_off: u64,
+        arg5: u8, arg6: i16, mode: u8, delay: fn(u32) -> (), max_polls: u64) -> Option<u32> needs { soc.Mmio } {
+    let old40: u32 = soc.reg_read32(0x6000_6040u64)
+    let old7c: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, old7c | 0x0000_0800u32)
+    let mid: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, mid & 0xFFFF_EFFFu32)
+    s3_phy_txcal_debuge_mode(p, delay, max_polls)
+    if !s3_rom_pbus_force_test(1u8, 2u8, arg2 & 0xFFFFu16, max_polls) {
+        rfcal_txiq_cleanup(old7c, old40, mode, delay, max_polls)
+        return Option<u32>.None
+    }
+    if mode == 1u8 {
+        let v: u16 = s3_rom_pbus_rd(1u8, 1u8)
+        if !s3_rom_pbus_force_test(1u8, 1u8, v | 2u16, max_polls) {
+            rfcal_txiq_cleanup(old7c, old40, mode, delay, max_polls)
+            return Option<u32>.None
+        }
+        if !s3_rom_pbus_force_test(4u8, 2u8, 24u16, max_polls) {
+            rfcal_txiq_cleanup(old7c, old40, mode, delay, max_polls)
+            return Option<u32>.None
+        }
+    } else if mode == 2u8 {
+        if !s3_rom_loopback_mode_en(true, max_polls) {
+            rfcal_txiq_cleanup(old7c, old40, mode, delay, max_polls)
+            return Option<u32>.None
+        }
+        let buf: [u8; 8] = [0u8; 8]
+        if !s3_phy_txdc_cal_v70(mut buf[0..8u64], delay, max_polls) {
+            rfcal_txiq_cleanup(old7c, old40, mode, delay, max_polls)
+            return Option<u32>.None
+        }
+    }
+    if mode != 2u8 {
+        let dco: [u16; 4] = [
+            s3_phy_param_get16(p, a3_off),
+            s3_phy_param_get16(p, a3_off + 2u64),
+            s3_phy_param_get16(p, a3_off + 4u64),
+            s3_phy_param_get16(p, a3_off + 6u64),
+        ]
+        if !s3_rom_pbus_set_dco(dco[0..4u64], max_polls) {
+            rfcal_txiq_cleanup(old7c, old40, mode, delay, max_polls)
+            return Option<u32>.None
+        }
+    }
+    let gain_byte: u8 = (arg6 & 0xFFi16).to_u8()
+    let atten: i16 = s3_phy_get_power_atten(p, arg5.to_i16(), gain_byte, 56u8,
+        224u16, 0u8, delay, max_polls) ?? {
+        rfcal_txiq_cleanup(old7c, old40, mode, delay, max_polls)
+        return Option<u32>.None
+    }
+    let (rx, ry) = s3_phy_txiq_cover(p, (atten & 0xFFi16).to_u8(), arg5.to_i16(),
+        delay, max_polls) ?? {
+        rfcal_txiq_cleanup(old7c, old40, mode, delay, max_polls)
+        return Option<u32>.None
+    }
+    s3_phy_txcal_work_mode(delay, max_polls)
+    let o0: i32 = txcal_sext8(rx)
+    if o0 > 15i32 { o0 = 15i32 } else if o0 < -15i32 { o0 = -15i32 }
+    let o1: i32 = txcal_sext8(ry)
+    if o1 > 31i32 { o1 = 31i32 } else if o1 < -31i32 { o1 = -31i32 }
+    let packed: u16 = (((o0 & 0x1Fi32) << 6i32) | (o1 & 0x3Fi32)).to_u16()
+    s3_phy_param_set16(mut p, a4_off, packed)
+    soc.reg_write32(0x6000_6040u64, old40)
+    if mode == 2u8 {
+        if !s3_rom_loopback_mode_en(false, max_polls) {
+            soc.reg_write32(0x6000_607Cu64, old7c)
+            soc.reg_fence()
+            return Option<u32>.None
+        }
+    }
+    let r: u32 = soc.reg_read32(0x6000_607Cu64)
+    let ret: u32 = r | 0x0000_1000u32
+    soc.reg_write32(0x6000_607Cu64, ret)
+    soc.reg_fence()
+    Option<u32>.Some(ret)
+}
+
+/// `txiq_cal_init()` from libphy phy_tx_cal.o: skips when phy_param[0x120]
+/// bit14 is set; otherwise runs rfcal_txiq mode 0 with gain seeded from
+/// `max(sext8(phy_param[0xD8]), 0)` storing DCO at [0x124] and result at
+/// [0x14C], then runs mode 2 with gain `max(sext16(result - 20), 0)` storing
+/// result at [0x162], and sets bit14. Returns false on bounded rfcal failure
+/// without setting bit14 (libphy is void).
+pub fn s3_phy_txiq_cal_init(mut p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if (s3_phy_param_get32(p, 0x120u64) & 0x0000_4000u32) != 0u32 { return true }
+    let first: i32 = txcal_sext8(s3_phy_param_get8(p, 0xD8u64))
+    let g1: i16 = (if first < 0i32 { 0i32 } else { first }).to_i16()
+    let ret: u32 = s3_phy_rfcal_txiq(mut p, 0u16, 0x124u64, 0x14Cu64, 128u8, g1,
+        0u8, delay, max_polls) ?? return false
+    let diff: u32 = ret.wrapping_sub(20u32)
+    let low: u32 = diff & 0xFFFFu32
+    let sx: i32 = if low >= 0x8000u32 { low.to_i32() - 65536i32 } else { low.to_i32() }
+    let g2: i16 = (if sx < 0i32 { 0i32 } else { sx }).to_i16()
+    let _ = s3_phy_rfcal_txiq(mut p, 0u16, 0u64, 0x162u64, 128u8, g2,
+        2u8, delay, max_polls) ?? return false
+    s3_phy_param_set32(mut p, 0x120u64, s3_phy_param_get32(p, 0x120u64) | 0x0000_4000u32)
+    true
+}
