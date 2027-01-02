@@ -409,3 +409,40 @@ test "S3 PHY get_rfrx_sat counts samples equal to 49" {
         assert s3_phy_get_rfrx_sat() == 0u8
     }
 }
+
+test "S3 PHY rxiq_get_mis computes signed IQ mismatch bytes" {
+    provide { DcCalMockMmio } {
+        DcCalMock.reset()
+        // shift=4 -> >>2; x1=100,x2=40,y1=30,y2=70.
+        DcCalMock.set(0x6000_6148u64, 400u32)
+        DcCalMock.set(0x6000_6154u64, 160u32)
+        DcCalMock.set(0x6000_6150u64, 120u32)
+        DcCalMock.set(0x6000_614Cu64, 280u32)
+        let out: [u8; 2] = [0u8; 2]
+        assert s3_phy_rxiq_get_mis(4u8, mut out[0..2u64], 0u8)
+        assert out[0u64] == 53u8
+        assert out[1u64] == 198u8
+    }
+}
+
+test "S3 PHY rxiq_cover_mg_mp and rfcal_rxiq transform mismatch bytes" {
+    provide { DcCalMockMmio } {
+        DcCalMock.reset()
+        DcCalMock.set(0x6000_6148u64, 200u32)
+        DcCalMock.set(0x6000_6154u64, 160u32)
+        DcCalMock.set(0x6000_6150u64, 80u32)
+        DcCalMock.set(0x6000_614Cu64, 120u32)
+        let a: [u8; 1] = [0u8]
+        let b: [u8; 1] = [0u8]
+        assert s3_phy_rxiq_cover_mg_mp(4u8, mut a[0..1u64], mut b[0..1u64],
+            0u8, dco_no_delay, 8u64)
+        assert a[0u64] == 23u8
+        assert b[0u64] == 225u8
+        let out: [u8; 2] = [0u8, 0u8]
+        assert s3_phy_rfcal_rxiq(4u8, 100i16, 2u8, mut out[0..2u64], 0u8,
+            dco_no_delay, 8u64)
+        assert out[0u64] == 23u8
+        assert out[1u64] == 225u8
+        assert (DcCalMock.get(0x6000_607Cu64) & 0x1800_0000u32) == 0x0800_0000u32
+    }
+}

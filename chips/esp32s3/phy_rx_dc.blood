@@ -647,3 +647,122 @@ pub fn s3_phy_get_rfrx_sat() -> u8 needs { soc.Mmio } {
     }
     count.to_u8()
 }
+
+priv fn dco_sext8_i32(v: i32) -> i32 {
+    let u: u32 = spur_u32(v) & 0xFFu32
+    if u >= 128u32 { u.to_i32() - 256i32 } else { u.to_i32() }
+}
+
+/// `rxiq_get_mis(shift, out[2], debug)` from libphy phy_rx_cal.o: reads
+/// C148/C154/C150/C14C, sign-shifts each right by (shift-2)&31, and computes
+/// i_sum=x1+x2, i_diff=x1-x2, q_sum=y1+y2, q_diff=y2-y1. It forms 64-bit
+/// denom=i_sum^2+q_diff^2 (1 if zero), num1=i_sum*i_diff-q_diff*q_sum,
+/// num2=q_diff*i_diff+i_sum*q_sum, shifts each numerator left 9 bits, does
+/// signed 64-bit truncating division, sign-extends each quotient from 8 bits,
+/// adds 1, shifts arithmetic right 1, and stores the two bytes into out.
+/// Debug logging is omitted. Returns false on short out.
+pub fn s3_phy_rxiq_get_mis(shift: u8, mut out: [u8], debug: u8) -> bool needs { soc.Mmio } {
+    if out.len() < 2u64 { return false }
+    let sh: i32 = ((shift.to_i32() - 2i32) & 31i32)
+    let x1: i32 = spur_s32(soc.reg_read32(0x6000_6148u64)) >> sh
+    let x2: i32 = spur_s32(soc.reg_read32(0x6000_6154u64)) >> sh
+    let y1: i32 = spur_s32(soc.reg_read32(0x6000_6150u64)) >> sh
+    let y2: i32 = spur_s32(soc.reg_read32(0x6000_614Cu64)) >> sh
+    let i_sum: i32 = x1.wrapping_add(x2)
+    let i_diff: i32 = x1.wrapping_sub(x2)
+    let q_sum: i32 = y1.wrapping_add(y2)
+    let q_diff: i32 = y2.wrapping_sub(y1)
+    let isum64: i64 = i_sum.to_i64()
+    let idiff64: i64 = i_diff.to_i64()
+    let qsum64: i64 = q_sum.to_i64()
+    let qdiff64: i64 = q_diff.to_i64()
+    let denom_raw: i64 = isum64 * isum64 + qdiff64 * qdiff64
+    let denom: i64 = if denom_raw == 0i64 { 1i64 } else { denom_raw }
+    let num1: i64 = isum64 * idiff64 - qdiff64 * qsum64
+    let num2: i64 = qdiff64 * idiff64 + isum64 * qsum64
+    let num1s: i64 = num1 << 9i64
+    let num2s: i64 = num2 << 9i64
+    let q1: i32 = dco_sext8_i32((num1s / denom).to_i32())
+    let q2: i32 = dco_sext8_i32((num2s / denom).to_i32())
+    let b0: i32 = (q1 + 1i32) >> 1i32
+    let b1: i32 = (q2 + 1i32) >> 1i32
+    out[0u64] = (spur_u32(b0) & 0xFFu32).to_u8()
+    out[1u64] = (spur_u32(b1) & 0xFFu32).to_u8()
+    soc.reg_fence()
+    true
+}
+
+/// `rxiq_cover_mg_mp(shift, out_a, out_b, mode)` from libphy phy_rx_cal.o:
+/// runs two IQ-estimate iterations. Each iteration computes d13=((sext8(reg_a)^2+128)>>8),
+/// calls rxiq_set_reg for the I/Q values, enables IQ estimation with count=(1<<shift)&0xffff,
+/// runs rxiq_get_mis(shift, out2, mode), accumulates (reg_a + d13 + out2[0]) and
+/// (reg_b - out2[1]) mod 256, and disables the estimator. After two passes it
+/// clamps both signed bytes to [-31,31], programs them through rxiq_set_reg
+/// (modes 1 and 0), and writes the two bytes to out_a[0] and out_b[0].
+/// Returns false on short output or bounded helper failure (libphy is void).
+pub fn s3_phy_rxiq_cover_mg_mp(shift: u8, mut out_a: [u8], mut out_b: [u8],
+        mode: u8, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if out_a.len() < 1u64 || out_b.len() < 1u64 { return false }
+    let count: u16 = (((1u32 << (shift.to_u32() & 31u32)) & 0xFFFFu32)).to_u16()
+    let reg_a: u32 = 0u32
+    let reg_b: u32 = 0u32
+    let passes: u32 = 2u32
+    while passes > 0u32 {
+        let s8: i32 = dco_sext8_i32(reg_a.to_i32())
+        let d13: u32 = (((s8.wrapping_mul(s8).wrapping_add(128i32)) >> 8i32) & 0xFFi32).to_u32()
+        let diff: u32 = reg_a.wrapping_sub(d13) & 0xFFu32
+        reg_a = s3_phy_rxiq_set_reg(diff.to_u8(), 1u8).to_u32()
+        reg_b = s3_phy_rxiq_set_reg(reg_b.to_u8(), 0u8).to_u32()
+        if !s3_rom_iq_est_enable(count, delay, max_polls) {
+            s3_rom_iq_est_disable(delay)
+            return false
+        }
+        let mis: [u8; 2] = [0u8, 0u8]
+        if !s3_phy_rxiq_get_mis(shift, mut mis[0..2u64], mode) {
+            s3_rom_iq_est_disable(delay)
+            return false
+        }
+        reg_a = (reg_a.wrapping_add(d13).wrapping_add(mis[0u64].to_u32())) & 0xFFu32
+        reg_b = reg_b.wrapping_sub(mis[1u64].to_u32()) & 0xFFu32
+        s3_rom_iq_est_disable(delay)
+        passes -= 1u32
+    }
+    let a6s: i32 = dco_sext8_i32(reg_a.to_i32())
+    let a8s: i32 = dco_sext8_i32(reg_b.to_i32())
+    let c6: i32 = if a6s > 31i32 { 31i32 } else if a6s < -31i32 { -31i32 } else { a6s }
+    let c8: i32 = if a8s > 31i32 { 31i32 } else if a8s < -31i32 { -31i32 } else { a8s }
+    let b6: u8 = (spur_u32(c6) & 0xFFu32).to_u8()
+    let b8: u8 = (spur_u32(c8) & 0xFFu32).to_u8()
+    let _ = s3_phy_rxiq_set_reg(b6, 1u8)
+    let _ = s3_phy_rxiq_set_reg(b8, 0u8)
+    out_a[0u64] = b6
+    out_b[0u64] = b8
+    soc.reg_fence()
+    true
+}
+
+/// `rfcal_rxiq(shift, freq, arg4, out[2], mode)` from libphy phy_rx_cal.o:
+/// sets bit27 then clears bit28 of 0x6000607C, starts a TX tone with
+/// start_tx_tone_step(1, freq, arg4, 0, 0, 0), runs rxiq_cover_mg_mp
+/// (cover out_a -> caller out[0], cover out_b -> caller out[1]),
+/// and stops the tone with stop_tx_tone(1). Always stops the tone after a
+/// cover failure. Returns false on short out or cover failure (ROM void).
+pub fn s3_phy_rfcal_rxiq(shift: u8, freq: i16, arg4: u8, mut out: [u8],
+        mode: u8, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if out.len() < 2u64 { return false }
+    let r0: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, r0 | 0x0800_0000u32)
+    let r1: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, r1 & 0xEFFF_FFFFu32)
+    s3_phy_start_tx_tone_step(1u8, freq, arg4, 0u8, 0i16, 0u8)
+    let oa: [u8; 1] = [0u8]
+    let ob: [u8; 1] = [0u8]
+    let ok: bool = s3_phy_rxiq_cover_mg_mp(shift, mut oa[0..1u64],
+        mut ob[0..1u64], mode, delay, max_polls)
+    s3_phy_stop_tx_tone(1u8)
+    if !ok { return false }
+    out[0u64] = oa[0u64]
+    out[1u64] = ob[0u64]
+    soc.reg_fence()
+    true
+}
