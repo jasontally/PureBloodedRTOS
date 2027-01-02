@@ -830,3 +830,125 @@ pub fn s3_phy_get_rfcal_rxiq_data(freq: i16, arg1: u8, log_flag: u8,
     assert false
     Option<u16>.None
 }
+
+@derive(Copy)
+priv struct S3RxIqCalState {
+    saved: u32,
+    cleared: bool,
+}
+
+priv fn dco_cal_iq_body(p: PhyParam, freq: i16, mut out: [u16],
+        log_flag: u8, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let array_a: [u8; 7] = [0x3Fu8, 0x1Fu8, 0x0Fu8, 0x07u8, 0x03u8, 0x01u8, 0x00u8]
+    let array_b: [u8; 2] = [0x3Fu8, 0x1Fu8]
+    if !s3_rom_loopback_mode_en(true, max_polls) { return false }
+    s3_rom_set_rxclk_en(true)
+    s3_rom_set_txclk_en(true)
+    let c0: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, c0 | 0x0800_0000u32)
+    let c1: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, c1 & 0xEFFF_FFFFu32)
+    let c2: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, c2 & 0xFFFF_EFFFu32)
+    let p14c: u16 = s3_phy_param_get16(p, 0x14Cu64)
+    let x5r: u32 = (p14c.to_u32() >> 6u32) & 0x1Fu32
+    let x5: i32 = if x5r > 15u32 { x5r.to_i32() - 32i32 } else { x5r.to_i32() }
+    let y6r: u32 = p14c.to_u32() & 0x3Fu32
+    let y6: i32 = if y6r > 31u32 { y6r.to_i32() - 64i32 } else { y6r.to_i32() }
+    let _ = s3_phy_txiq_set_reg((spur_u32(x5) & 0xFFu32).to_u8(), 1u8)
+    let _ = s3_phy_txiq_set_reg((spur_u32(y6) & 0xFFu32).to_u8(), 0u8)
+    let dco: [i16; 4] = [0x100i16, 0x100i16, 0i16, 0i16]
+    let chunk: u32 = 0u32
+    while chunk < 2u32 {
+        let a5: u8 = (chunk + 2u32).to_u8()
+        let code: i32 = 0x100i32
+        let loopback_arg: u16 = (array_b[chunk.to_u64()].to_u32() + 128u32).to_u16()
+        let inner_total: u32 = 4u32
+        let inner: u32 = 0u32
+        let target: bool = false
+        while inner < inner_total && !target {
+            if a5.to_u64() >= array_a.len() { return false }
+            let gain_val: u16 = array_a[a5.to_u64()].to_u16()
+            if !s3_rom_set_loopback_gain(gain_val, 0x104u16, loopback_arg, max_polls) {
+                return false
+            }
+            if !s3_phy_pbus_rx_dco_cal(0xFA0u16, mut dco[0..4u64], 10u16, 0u8, 0u8,
+                delay, max_polls) { return false }
+            if !s3_rom_pbus_force_test(1u8, 1u8, 0x1F1u16, max_polls) { return false }
+            if !s3_rom_pbus_force_test(1u8, 1u8, 0x1F9u16, max_polls) { return false }
+            s3_phy_start_tx_tone_step(1u8, freq, (spur_u32(code) & 0xFFu32).to_u8(),
+                0u8, 0i16, 0u8)
+            if !s3_rom_iq_est_enable(0x3FFu16, delay, max_polls) { return false }
+            let level: i32 = spur_s32(soc.reg_read32(0x6000_6164u64)) >> 7i32
+            s3_rom_iq_est_disable(delay)
+            s3_phy_stop_tx_tone(1u8)
+            if level > 20000i32 {
+                if dco_sext8_i32(a5.to_i32()) < 6i32 {
+                    a5 = a5.wrapping_add(1u8)
+                } else {
+                    code = (code + 20i32).to_i16().to_i32()
+                }
+            } else if level > 16383i32 {
+                target = true
+            } else {
+                if dco_sext8_i32(a5.to_i32()) >= 1i32 {
+                    a5 = a5.wrapping_sub(1u8)
+                } else {
+                    code = (code - 20i32).to_i16().to_i32()
+                }
+            }
+            if !target {
+                code = if code > 120i32 { 120i32 } else if code < 0i32 { 0i32 } else { code }
+                inner += 1u32
+            }
+        }
+        let res = s3_phy_get_rfcal_rxiq_data(freq,
+            (spur_u32(code) & 0xFFu32).to_u8(), log_flag, delay, max_polls)
+        let packed = res ?? return false
+        out[chunk.to_u64()] = packed
+        chunk += 1u32
+    }
+    true
+}
+
+/// `set_rx_gain_cal_iq(arg0, freq, out[2], log_flag)` from libphy
+/// phy_rx_cal.o: runs two gain chunks through the loopback-DC, tone and IQ
+/// estimator sequence, adjusting the 7-entry coarse table index and tone
+/// code from 0x60006164>>7 until the level is in (16383,20000] (or four
+/// inner iterations), then stores get_rfcal_rxiq_data outputs. Enables
+/// loopback and clocks, seeds C07C bit27/clear bit28/clear bit12 and txiq
+/// from p[0x14C], saves/clears block 0x67 reg3 bit2 when arg0!=0, and the
+/// wrapper always restores that bit, disables loopback/clocks, and sets C07C
+/// bits28 and12 on every structured exit. Logging is omitted. Returns false
+/// on short out or bounded helper failure (libphy is void).
+pub fn s3_phy_set_rx_gain_cal_iq(p: PhyParam, arg0: u8, freq: i16,
+        mut out: [u16], log_flag: u8, delay: fn(u32) -> (),
+        max_polls: u64) -> bool needs { soc.Mmio } {
+    if out.len() < 2u64 { return false }
+    let st: S3RxIqCalState = S3RxIqCalState { saved: 0u32, cleared: false }
+    if arg0 != 0u8 {
+        let rv = s3_phy_i2c_read_reg(103u32, 3u32, max_polls) ?? return false
+        st.saved = (rv >> 2u32) & 1u32
+        st.cleared = true
+        if !s3_phy_i2c_write_reg_mask(103u32, 3u32, 2u32, 2u32, 0u32, max_polls) {
+            let _ = s3_phy_i2c_write_reg_mask(103u32, 3u32, 2u32, 2u32,
+                st.saved, max_polls)
+            soc.reg_fence()
+            return false
+        }
+    }
+    let ok: bool = dco_cal_iq_body(p, freq, mut out[0..2u64], log_flag,
+        delay, max_polls)
+    let rest_ok: bool = true
+    if st.cleared {
+        rest_ok = s3_phy_i2c_write_reg_mask(103u32, 3u32, 2u32, 2u32,
+            st.saved, max_polls)
+    }
+    let lrok: bool = s3_rom_loopback_mode_en(false, max_polls)
+    let c0: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, c0 | 0x1000_0000u32)
+    let c1: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, c1 | 0x0000_1000u32)
+    soc.reg_fence()
+    ok && rest_ok && lrok
+}
