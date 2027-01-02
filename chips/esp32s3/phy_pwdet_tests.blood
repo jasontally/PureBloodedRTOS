@@ -7,6 +7,11 @@ priv struct PwdetMockState {
     e050: u32,
     ready: bool,
     dout: [u32; 8],
+    r6000: u32,
+    r61e4: u32,
+    r6044: u32,
+    r6050: u32,
+    e05c: u32,
 }
 
 priv service PwdetMock {
@@ -18,10 +23,15 @@ priv service PwdetMock {
 
 priv layer PwdetMockMmio: soc.Mmio, PwdetMock {
     let state: std.sync.Shared<std.sync.Mutex<PwdetMockState>> =
-        std.sync.Shared.new_mutex<PwdetMockState>(PwdetMockState { r6040: 0u32, e050: 0u32, ready: true, dout: [0u32; 8] })
+        std.sync.Shared.new_mutex<PwdetMockState>(PwdetMockState { r6040: 0u32, e050: 0u32, ready: true, dout: [0u32; 8], r6000: 0u32, r61e4: 0u32, r6044: 0u32, r6050: 0u32, e05c: 0u32 })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PwdetMockState, u32>(state, |mut s: PwdetMockState| -> u32 {
+            if addr == 0x6000_6000u64 { return s.r6000 }
+            if addr == 0x6000_61E4u64 { return s.r61e4 }
             if addr == 0x6000_6040u64 { return s.r6040 }
+            if addr == 0x6000_6044u64 { return s.r6044 }
+            if addr == 0x6000_6050u64 { return s.r6050 }
+            if addr == 0x6000_E05Cu64 { return s.e05c }
             if addr >= 0x6000_E080u64 && addr < 0x6000_E0A0u64 {
                 return s.dout[((addr - 0x6000_E080u64) / 4u64)]
             }
@@ -36,7 +46,12 @@ priv layer PwdetMockMmio: soc.Mmio, PwdetMock {
     }
     fn write32(addr: u64, value: u32) {
         std.sync.Shared.with_mutex<PwdetMockState, ()>(state, |mut s: PwdetMockState| {
-            if addr == 0x6000_6040u64 { s.r6040 = value }
+            if addr == 0x6000_6000u64 { s.r6000 = value }
+            else if addr == 0x6000_61E4u64 { s.r61e4 = value }
+            else if addr == 0x6000_6040u64 { s.r6040 = value }
+            else if addr == 0x6000_6044u64 { s.r6044 = value }
+            else if addr == 0x6000_6050u64 { s.r6050 = value }
+            else if addr == 0x6000_E05Cu64 { s.e05c = value }
             else if addr == 0x6000_E050u64 { s.e050 = value }
             else { assert false }
         })
@@ -45,6 +60,7 @@ priv layer PwdetMockMmio: soc.Mmio, PwdetMock {
     fn reset() {
         std.sync.Shared.with_mutex<PwdetMockState, ()>(state, |mut s: PwdetMockState| {
             s.r6040 = 0u32; s.e050 = 0u32; s.ready = true; s.dout = [0u32; 8]
+            s.r6000 = 0u32; s.r61e4 = 0u32; s.r6044 = 0u32; s.r6050 = 0u32; s.e05c = 0u32
         })
     }
     fn set_ready(v: bool) {
@@ -58,6 +74,7 @@ priv layer PwdetMockMmio: soc.Mmio, PwdetMock {
     fn get(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PwdetMockState, u32>(state, |mut s: PwdetMockState| -> u32 {
             if addr == 0x6000_6040u64 { s.r6040 }
+            else if addr == 0x6000_E05Cu64 { s.e05c }
             else if addr == 0x6000_E050u64 { s.e050 }
             else { assert false; 0u32 }
         })
@@ -95,13 +112,37 @@ test "S3 PHY get_tone_sar_dout averages sample 1 and handles failures" {
         // the same dout each call, so average of one value is still checked by
         // sample 1 selection. Use count=1 for exact sample1 check and count=2
         // for repeat count behavior.
-        assert s3_phy_get_tone_sar_dout(1u8, pwdet_no_delay, 4u64) == 1000u16
-        assert s3_phy_get_tone_sar_dout(2u8, pwdet_no_delay, 4u64) == 1000u16
+        assert s3_phy_get_tone_sar_dout(1u8, pwdet_no_delay, 4u64) == Option<u16>.Some(1000u16)
+        assert s3_phy_get_tone_sar_dout(2u8, pwdet_no_delay, 4u64) == Option<u16>.Some(1000u16)
         PwdetMock.set_dout(1u64, 0x3FFFu32)
-        assert s3_phy_get_tone_sar_dout(1u8, pwdet_no_delay, 4u64) == 0x1FFFu16
-        assert s3_phy_get_tone_sar_dout(0u8, pwdet_no_delay, 4u64) == 0u16
+        assert s3_phy_get_tone_sar_dout(1u8, pwdet_no_delay, 4u64) == Option<u16>.Some(0x1FFFu16)
+        assert s3_phy_get_tone_sar_dout(0u8, pwdet_no_delay, 4u64) == Option<u16>.None
         PwdetMock.set_ready(false)
-        assert s3_phy_get_tone_sar_dout(1u8, pwdet_no_delay, 3u64) == 0u16
-        assert s3_phy_get_tone_sar_dout(1u8, pwdet_no_delay, 0u64) == 0u16
+        assert s3_phy_get_tone_sar_dout(1u8, pwdet_no_delay, 3u64) == Option<u16>.None
+        assert s3_phy_get_tone_sar_dout(1u8, pwdet_no_delay, 0u64) == Option<u16>.None
+    }
+}
+
+test "S3 PHY pwdet_ref_code sets E05C sequence and stores SAR averages" {
+    provide { PwdetMockMmio } {
+        PwdetMock.reset()
+        PwdetMock.set_dout(1u64, 0x123u32)
+        let p = s3_phy_param_default()
+        assert s3_phy_pwdet_ref_code(mut p, 7u8, pwdet_no_delay, 4u64)
+        assert s3_phy_param_get16(p, 0xDAu64) == 0x123u16
+        assert s3_phy_param_get16(p, 0xDCu64) == 0x123u16
+        assert PwdetMock.get(0x6000_E05Cu64) == 0x0000_AAAAu32
+    }
+}
+
+test "S3 PHY pwdet_ref_code returns false on SAR timeout and leaves param unchanged" {
+    provide { PwdetMockMmio } {
+        PwdetMock.reset()
+        PwdetMock.set_ready(false)
+        let p = s3_phy_param_default()
+        let before: u16 = s3_phy_param_get16(p, 0xDAu64)
+        assert !s3_phy_pwdet_ref_code(mut p, 7u8, pwdet_no_delay, 3u64)
+        assert s3_phy_param_get16(p, 0xDAu64) == before
+        assert PwdetMock.get(0x6000_E05Cu64) == 0u32
     }
 }

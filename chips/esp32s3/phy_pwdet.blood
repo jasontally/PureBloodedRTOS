@@ -35,20 +35,43 @@ pub fn s3_phy_pwdet_tone_start(delay: fn(u32) -> (), max_polls: u64) -> bool nee
 }
 
 /// `get_tone_sar_dout(count)` from libphy phy_pwdet.o: repeats tone start
-/// and SAR sampling `count` times and returns the average of sample[1] as
-/// u16. Returns 0 on count=0, tone-start timeout, or read failure (libphy
-/// loops unbounded and assumes valid inputs).
-pub fn s3_phy_get_tone_sar_dout(count: u8, delay: fn(u32) -> (), max_polls: u64) -> u16 needs { soc.Mmio } {
-    if count == 0u8 { return 0u16 }
+/// and SAR sampling `count` times and returns the average of sample[1].
+/// Returns None on count=0, tone-start timeout, or read failure (libphy loops
+/// unbounded and assumes valid inputs).
+pub fn s3_phy_get_tone_sar_dout(count: u8, delay: fn(u32) -> (), max_polls: u64) -> Option<u16> needs { soc.Mmio } {
+    if count == 0u8 { return Option<u16>.None }
     let n: u32 = count.to_u32()
     let sum: u32 = 0u32
     let i: u32 = 0u32
     let dout: [u16; 8] = [0u16; 8]
     while i < n {
-        if !s3_phy_pwdet_tone_start(delay, max_polls) { return 0u16 }
-        if !s3_phy_rom_read_sar_dout(mut dout[0..8u64]) { return 0u16 }
+        if !s3_phy_pwdet_tone_start(delay, max_polls) { return Option<u16>.None }
+        if !s3_phy_rom_read_sar_dout(mut dout[0..8u64]) { return Option<u16>.None }
         sum += dout[1u64].to_u32()
         i += 1u32
     }
-    (sum / n).to_u16()
+    Option<u16>.Some((sum / n).to_u16())
+}
+
+/// `pwdet_ref_code(gain)` from libphy phy_tx_cal.o: starts a TX tone step
+/// (1,128,gain,0,0,0), sets 0x6000E05C low16 to 0, reads get_tone_sar_dout(4)
+/// into phy_param[0xDA], sets low16 to 0x5555, reads again into
+/// phy_param[0xDC], then sets low16 to 0xAAAA. On bounded SAR read failure
+/// it returns false immediately: the first failure leaves E05C low16=0 and
+/// p[0xDA] unchanged; the second leaves E05C low16=0x5555, p[0xDA] updated,
+/// and p[0xDC] unchanged (libphy is void).
+pub fn s3_phy_pwdet_ref_code(mut p: PhyParam, gain: u8, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    s3_phy_start_tx_tone_step(1u8, 128i16, gain, 0u8, 0i16, 0u8)
+    let e: u32 = soc.reg_read32(0x6000_E05Cu64)
+    soc.reg_write32(0x6000_E05Cu64, e & 0xFFFF_0000u32)
+    let v0: u16 = s3_phy_get_tone_sar_dout(4u8, delay, max_polls) ?? return false
+    s3_phy_param_set16(mut p, 0xDAu64, v0)
+    let e1: u32 = soc.reg_read32(0x6000_E05Cu64)
+    soc.reg_write32(0x6000_E05Cu64, (e1 & 0xFFFF_0000u32) | 0x0000_5555u32)
+    let v1: u16 = s3_phy_get_tone_sar_dout(4u8, delay, max_polls) ?? return false
+    s3_phy_param_set16(mut p, 0xDCu64, v1)
+    let e2: u32 = soc.reg_read32(0x6000_E05Cu64)
+    soc.reg_write32(0x6000_E05Cu64, (e2 & 0xFFFF_0000u32) | 0x0000_AAAAu32)
+    soc.reg_fence()
+    true
 }
