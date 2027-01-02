@@ -597,3 +597,53 @@ pub fn s3_phy_set_rx_gain_cal_dc(mut p: PhyParam, arg0: u8, arg1: u8, arg2: u8,
     soc.reg_fence()
     ok && rest_ok
 }
+
+/// `ram_iq_est_enable(count, delay)` from libphy phy_rx_cal.o: clears
+/// phy_param[0x2E0], programs IQ estimator C140/C144 like the ROM helper,
+/// calls delay(1), starts the estimator, runs phy_force_rx_gain_trig, then polls
+/// 0x60006174 bit16 counting iterations while 0x6000C08C bits12..18 <= 69
+/// (each count masked to u16) and stores the count into phy_param[0x2E0].
+/// Returns false if the ready poll exceeds max_polls (ROM spins forever).
+pub fn s3_rom_ram_iq_est_enable(mut p: PhyParam, count: u16,
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    s3_phy_param_set16(mut p, 0x2E0u64, 0u16)
+    let r140: u32 = soc.reg_read32(0x6000_6140u64)
+    soc.reg_write32(0x6000_6140u64, (r140 & 0xF3FF_FFFFu32) | 0x0400_0000u32)
+    let r144a: u32 = soc.reg_read32(0x6000_6144u64)
+    soc.reg_write32(0x6000_6144u64, (r144a & 0xFFE7_FFFFu32) | 0x0010_0000u32)
+    let r144b: u32 = soc.reg_read32(0x6000_6144u64)
+    let shifted: u32 = (count.to_u32() & 0x7FFFu32) << 2u32
+    soc.reg_write32(0x6000_6144u64, (r144b & 0xFFFE_0003u32) | shifted)
+    let r144c: u32 = soc.reg_read32(0x6000_6144u64)
+    soc.reg_write32(0x6000_6144u64, r144c | 1u32)
+    delay(1u32)
+    let r144d: u32 = soc.reg_read32(0x6000_6144u64)
+    soc.reg_write32(0x6000_6144u64, r144d | 2u32)
+    s3_phy_force_rx_gain_trig(delay)
+    let retries: u16 = 0u16
+    let polls: u64 = 0u64
+    while polls < max_polls {
+        if (soc.reg_read32(0x6000_6174u64) & 0x0001_0000u32) != 0u32 {
+            s3_phy_param_set16(mut p, 0x2E0u64, retries)
+            soc.reg_fence()
+            return true
+        }
+        let bits: u32 = (soc.reg_read32(0x6001_C08Cu64) >> 12u32) & 0x7Fu32
+        if bits <= 69u32 { retries = retries.wrapping_add(1u16) }
+        polls += 1u64
+    }
+    false
+}
+
+/// `get_rfrx_sat()` from libphy phy_rx_cal.o: reads 0x6001C08C bits12..18
+/// 100 times and returns the count (mod 256) of samples equal to 49.
+pub fn s3_phy_get_rfrx_sat() -> u8 needs { soc.Mmio } {
+    let count: u32 = 0u32
+    let i: u32 = 0u32
+    while i < 100u32 {
+        let bits: u32 = (soc.reg_read32(0x6001_C08Cu64) >> 12u32) & 0x7Fu32
+        if bits == 49u32 { count = (count + 1u32) & 0xFFu32 }
+        i += 1u32
+    }
+    count.to_u8()
+}

@@ -217,6 +217,7 @@ priv struct DcCalMockState {
     pending: bool,
     last: u8,
     i2c_regs: [u8; 256],
+    c174_wait: u32,
 }
 
 priv service DcCalMock {
@@ -225,13 +226,14 @@ priv service DcCalMock {
     fn get(addr: u64) -> u32
     fn get_i2c(block: u32, reg: u32) -> u8
     fn set_i2c(block: u32, reg: u32, v: u8)
+    fn set_c174_wait(n: u32)
 }
 
 priv layer DcCalMockMmio: soc.Mmio, DcCalMock {
     let state: std.sync.Shared<std.sync.Mutex<DcCalMockState>> =
         std.sync.Shared.new_mutex<DcCalMockState>(DcCalMockState {
             addrs: [0u64; 64], vals: [0u32; 64], n: 0u64,
-            pending: false, last: 0u8, i2c_regs: [0u8; 256],
+            pending: false, last: 0u8, i2c_regs: [0u8; 256], c174_wait: 0u32,
         })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<DcCalMockState, u32>(state, |mut s: DcCalMockState| -> u32 {
@@ -240,7 +242,10 @@ priv layer DcCalMockMmio: soc.Mmio, DcCalMock {
                 return 0u32
             }
             if addr == 0x6000_E044u64 || addr == 0x6000_E048u64 { return 0u32 }
-            if addr == 0x6000_6174u64 { return 0x0001_0000u32 }
+            if addr == 0x6000_6174u64 {
+                if s.c174_wait > 0u32 { s.c174_wait -= 1u32; return 0u32 }
+                return 0x0001_0000u32
+            }
             if addr == 0x6000_E148u64 { return 0x1000_0000u32 }
             if addr == 0x6000_E0C4u64 { return 0x0040_0000u32 }
             let i: u64 = 0u64
@@ -289,6 +294,7 @@ priv layer DcCalMockMmio: soc.Mmio, DcCalMock {
             s.pending = false
             s.last = 0u8
             s.i2c_regs = [0u8; 256]
+            s.c174_wait = 0u32
         })
     }
     fn set(addr: u64, v: u32) {
@@ -322,6 +328,11 @@ priv layer DcCalMockMmio: soc.Mmio, DcCalMock {
     fn set_i2c(block: u32, reg: u32, v: u8) {
         std.sync.Shared.with_mutex<DcCalMockState, ()>(state, |mut s: DcCalMockState| {
             s.i2c_regs[((block & 0xFu32) * 16u32 + (reg & 0xFu32)).to_u64()] = v
+        })
+    }
+    fn set_c174_wait(n: u32) {
+        std.sync.Shared.with_mutex<DcCalMockState, ()>(state, |mut s: DcCalMockState| {
+            s.c174_wait = n
         })
     }
 }
@@ -372,5 +383,29 @@ test "S3 PHY set_rx_gain_cal_dc restores clocks and i2c bit on failure" {
             empty[0..1u64], 9u8, 0u8, dco_no_delay, 8u64)
         assert (DcCalMock.get_i2c(0x67u32, 3u32) & 4u8) == 4u8
         assert (DcCalMock.get(0x6000_6110u64) & 0x0003_C000u32) == 0u32
+    }
+}
+
+test "S3 PHY ram_iq_est_enable programs estimator and stores retry count" {
+    provide { DcCalMockMmio } {
+        DcCalMock.reset()
+        let p = s3_phy_param_default()
+        s3_phy_param_set16(mut p, 0x2E0u64, 0x1234u16)
+        assert s3_rom_ram_iq_est_enable(mut p, 2u16, dco_no_delay, 8u64)
+        assert s3_phy_param_get16(p, 0x2E0u64) == 0u16
+        assert (DcCalMock.get(0x6000_6140u64) & 0x0C00_0000u32) == 0x0400_0000u32
+        assert (DcCalMock.get(0x6000_6144u64) & 0x3u32) == 3u32
+        assert (DcCalMock.get(0x6000_6144u64) & 0x0001_FFFCu32) == (2u32 << 2u32)
+        assert (DcCalMock.get(0x6000_6144u64) & 0x0010_0000u32) == 0x0010_0000u32
+    }
+}
+
+test "S3 PHY get_rfrx_sat counts samples equal to 49" {
+    provide { DcCalMockMmio } {
+        DcCalMock.reset()
+        DcCalMock.set(0x6001_C08Cu64, 49u32 << 12u32)
+        assert s3_phy_get_rfrx_sat() == 100u8
+        DcCalMock.set(0x6001_C08Cu64, 48u32 << 12u32)
+        assert s3_phy_get_rfrx_sat() == 0u8
     }
 }
