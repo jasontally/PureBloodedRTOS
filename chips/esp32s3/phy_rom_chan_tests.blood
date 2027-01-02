@@ -1,0 +1,119 @@
+/// Tests for ESP32-S3 ROM RX compensation and noise floor helpers.
+namespace esp32s3
+
+@derive(Copy)
+priv struct ChanMockState {
+    regs: [u32; 4],
+}
+
+priv service ChanMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+}
+
+priv fn chan_mock_idx(addr: u64) -> u64 {
+    match addr {
+        0x6001_C02Cu64 => 0u64,
+        0x6001_C0A0u64 => 1u64,
+        0x6001_C0D0u64 => 2u64,
+        0x6001_C018u64 => 3u64,
+        _ => { assert false; 0u64 },
+    }
+}
+
+priv layer ChanMockMmio: soc.Mmio, ChanMock {
+    let state: std.sync.Shared<std.sync.Mutex<ChanMockState>> =
+        std.sync.Shared.new_mutex<ChanMockState>(ChanMockState { regs: [0u32; 4] })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<ChanMockState, u32>(state, |mut s: ChanMockState| -> u32 {
+            s.regs[chan_mock_idx(addr)]
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<ChanMockState, ()>(state, |mut s: ChanMockState| {
+            s.regs[chan_mock_idx(addr)] = value
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<ChanMockState, ()>(state, |mut s: ChanMockState| {
+            s.regs = [0u32; 4]
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<ChanMockState, ()>(state, |mut s: ChanMockState| {
+            s.regs[chan_mock_idx(addr)] = v
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<ChanMockState, u32>(state, |mut s: ChanMockState| -> u32 {
+            s.regs[chan_mock_idx(addr)]
+        })
+    }
+}
+
+test "S3 ROM set_rx_comp selects channel groups and updates registers" {
+    provide { ChanMockMmio } {
+        ChanMock.reset()
+        ChanMock.set(0x6001_C02Cu64, 0xFFFF_FF00u32)
+        ChanMock.set(0x6001_C0A0u64, 0x1234_5678u32)
+        ChanMock.set(0x6001_C0D0u64, 0xFFFF_FFFFu32)
+        let p = s3_phy_param_default()
+        s3_phy_param_set8(mut p, 0xB6u64, 0x10u8)
+        s3_phy_param_set8(mut p, 0xB7u64, 0x20u8)
+        s3_phy_param_set8(mut p, 0xB8u64, 0x30u8)
+        s3_phy_param_set8(mut p, 0xB9u64, 0x05u8)
+        s3_phy_param_set8(mut p, 0xBAu64, 0x06u8)
+        s3_phy_param_set8(mut p, 0xBBu64, 0x07u8)
+        s3_rom_set_rx_comp(p, 1u8, 0xB6u64, 0xB9u64, 0xF0u8)
+        assert ChanMock.get(0x6001_C02Cu64) == 0xFFFF_FF10u32
+        assert ChanMock.get(0x6001_C0A0u64) == 0x0034_5678u32
+        assert ChanMock.get(0x6001_C0D0u64) == 0xFFFE_2BFFu32
+        ChanMock.set(0x6001_C02Cu64, 0xFFFF_FF00u32)
+        ChanMock.set(0x6001_C0A0u64, 0x1234_5678u32)
+        ChanMock.set(0x6001_C0D0u64, 0x0u32)
+        s3_rom_set_rx_comp(p, 6u8, 0xB6u64, 0xB9u64, 0xF0u8)
+        assert ChanMock.get(0x6001_C02Cu64) == 0xFFFF_FF20u32
+        assert ChanMock.get(0x6001_C0A0u64) == 0x1034_5678u32
+        assert ChanMock.get(0x6001_C0D0u64) == 0x0000_4C00u32
+        s3_rom_set_rx_comp(p, 11u8, 0xB6u64, 0xB9u64, 0xF0u8)
+        assert ChanMock.get(0x6001_C02Cu64) == 0xFFFF_FF30u32
+        assert ChanMock.get(0x6001_C0A0u64) == 0x2034_5678u32
+        assert ChanMock.get(0x6001_C0D0u64) == 0x0000_6E00u32
+        // Negative table_a byte is sign-extended before addition.
+        s3_phy_param_set8(mut p, 0xB6u64, 0xF0u8)
+        ChanMock.set(0x6001_C02Cu64, 0u32)
+        ChanMock.set(0x6001_C0A0u64, 0u32)
+        ChanMock.set(0x6001_C0D0u64, 0u32)
+        s3_rom_set_rx_comp(p, 1u8, 0xB6u64, 0xB9u64, 0x10u8)
+        assert ChanMock.get(0x6001_C02Cu64) == 0x0000_00F0u32
+        assert ChanMock.get(0x6001_C0A0u64) == 0u32
+        assert ChanMock.get(0x6001_C0D0u64) == 0x0001_EA00u32
+    }
+}
+
+test "S3 ROM set_noise_floor clamps and sets C018 fields" {
+    provide { ChanMockMmio } {
+        ChanMock.reset()
+        s3_rom_set_noise_floor(-352i16)
+        assert ChanMock.get(0x6001_C018u64) == 0x0000_5410u32
+        ChanMock.reset()
+        ChanMock.set(0x6001_C018u64, 0xFFFF_FFFFu32)
+        s3_rom_set_noise_floor(-300i16)
+        assert ChanMock.get(0x6001_C018u64) == 0xFFFF_D41Fu32
+        ChanMock.reset()
+        s3_rom_set_noise_floor(-500i16)
+        assert ChanMock.get(0x6001_C018u64) == 0x0000_4F10u32
+        // Boundary values: -351 clamps to -352, -391 unchanged, -392 unchanged.
+        ChanMock.reset()
+        s3_rom_set_noise_floor(-351i16)
+        assert ChanMock.get(0x6001_C018u64) == 0x0000_5410u32
+        ChanMock.reset()
+        s3_rom_set_noise_floor(-391i16)
+        assert ChanMock.get(0x6001_C018u64) == 0x0000_4F30u32
+        ChanMock.reset()
+        s3_rom_set_noise_floor(-392i16)
+        assert ChanMock.get(0x6001_C018u64) == 0x0000_4F10u32
+    }
+}

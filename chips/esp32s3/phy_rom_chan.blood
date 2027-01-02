@@ -1,0 +1,46 @@
+/// ESP32-S3 ROM channel-support helpers ported from the ROM ELF:
+/// `rom_set_rx_comp` and `rom_set_noise_floor`.
+namespace esp32s3
+
+priv fn chan_sext8(v: u32) -> i32 {
+    let x: u32 = v & 0xFFu32
+    if x >= 0x80u32 { x.to_i32() - 256i32 } else { x.to_i32() }
+}
+
+/// `rom_set_rx_comp(channel, table_a, table_b, arg5)` at ROM 0x40038DB4:
+/// selects index 0 for channel<4, 1 for channel<=8, else 2; writes
+/// 0x6001C02C low 8 bits from table_a[idx], writes
+/// 0x6001C0A0 top 8 bits from (arg5 + sext8(table_a[idx]))&0xff, and writes
+/// 0x6001C0D0 bits16..9 from (sext8(table_a[idx]) + table_b[idx])&0xff.
+/// Table arguments are phy_param offsets.
+pub fn s3_rom_set_rx_comp(p: PhyParam, channel: u8, a3_off: u64,
+        a4_off: u64, arg5: u8) needs { soc.Mmio } {
+    let sel: u64 = if channel < 4u8 { 0u64 } else if channel <= 8u8 { 1u64 } else { 2u64 }
+    let a: u32 = p.bytes[a3_off + sel].to_u32()
+    let b: u32 = p.bytes[a4_off + sel].to_u32()
+    let sa: i32 = chan_sext8(a)
+    let r0: u32 = soc.reg_read32(0x6001_C02Cu64)
+    soc.reg_write32(0x6001_C02Cu64, (r0 & 0xFFFF_FF00u32) | (a & 0xFFu32))
+    let top: u32 = (arg5.to_u32().wrapping_add(sa.to_u32())) & 0xFFu32
+    let r1: u32 = soc.reg_read32(0x6001_C0A0u64)
+    soc.reg_write32(0x6001_C0A0u64, (r1 & 0x00FF_FFFFu32) | (top << 24u32))
+    let mid: u32 = (sa.to_u32().wrapping_add(b)) & 0xFFu32
+    let r2: u32 = soc.reg_read32(0x6001_C0D0u64)
+    soc.reg_write32(0x6001_C0D0u64, (r2 & 0xFFFE_01FFu32) | (mid << 9u32))
+    soc.reg_fence()
+}
+
+/// `rom_set_noise_floor(value)` at ROM 0x4003889C: sign-extends value from
+/// 16 bits; if value >= -351 uses -352, else clamps value to [-392,-352];
+/// writes (clamped & 0x3ff)<<5 into bits14..5 of 0x6001C018 (mask 0xFFFF801F),
+/// then sets bit4.
+pub fn s3_rom_set_noise_floor(value: i16) needs { soc.Mmio } {
+    let sv: i32 = value.to_i32()
+    let clamped: i32 = if sv >= -351i32 { -352i32 } else if sv < -392i32 { -392i32 } else { sv }
+    let bits: u32 = (clamped & 0x3FFi32).to_u32()
+    let r: u32 = soc.reg_read32(0x6001_C018u64)
+    soc.reg_write32(0x6001_C018u64, (r & 0xFFFF_801Fu32) | (bits << 5u32))
+    let r2: u32 = soc.reg_read32(0x6001_C018u64)
+    soc.reg_write32(0x6001_C018u64, r2 | 0x10u32)
+    soc.reg_fence()
+}
