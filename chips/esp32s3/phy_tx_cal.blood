@@ -1,0 +1,12 @@
+/// ESP32-S3 TX calibration mode helpers from libphy `phy_pbus.o`.
+namespace esp32s3
+
+/// `txcal_work_mode()` from libphy phy_pbus.o: stops TX tone (mode 1),
+/// disables TX clock, powers RX on with value 0, and restores pbus work mode.
+pub fn s3_phy_txcal_work_mode(delay: fn(u32) -> (), max_polls: u64) needs { soc.Mmio } {
+    s3_phy_stop_tx_tone(1u8)
+    s3_rom_set_txclk_en(false)
+    // libphy txcal_work_mode is void and ignores xpd_rx_on status.
+    let _ = s3_rom_pbus_xpd_rx_on(0u16, max_polls)
+    s3_rom_pbus_workmode(delay)
+}
