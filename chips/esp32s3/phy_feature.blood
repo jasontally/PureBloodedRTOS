@@ -95,3 +95,56 @@ pub fn s3_phy_get_max_power(p: PhyParam) -> u8 {
 pub fn s3_phy_esp_tx_state_out() needs { soc.Mmio } {
     s3_phy_tx_state_set(1u8)
 }
+
+/// `phy_11p_set(enable, mode)` from libphy phy_feature.o: stores enable in
+/// phy_param[0xEF] and mode in phy_param[0xF0]. When enable is nonzero it
+/// updates SYSCON 0x6002600C bits4..2 to (mode?5:4), clears bit5 of
+/// 0x6001C030, computes val = min(quos(103*(p[0x166]+56), mode?50:100) - 8,
+/// 63), and writes val to block 0x6B regs 4,5,12,13,6,7,14,15. When enable is
+/// zero it clears SYSCON bits4..2, sets bit5 of 0x6001C030, writes p[0x167]
+/// to block 0x6B regs 4,5,12,13 and p[0x168] to regs 6,7,14,15. Returns false
+/// on the first bounded I2C write failure (libphy is void).
+pub fn s3_phy_11p_set(mut p: PhyParam, enable: u8, mode: u8, max_polls: u64) -> bool needs { soc.Mmio } {
+    s3_phy_param_set8(mut p, 0xEFu64, enable)
+    s3_phy_param_set8(mut p, 0xF0u64, mode)
+    if enable != 0u8 {
+        let sys: u32 = soc.reg_read32(S3_SYSCON_REG_0C) & 0xFFFF_FFE3u32
+        let bits: u32 = if mode != 0u8 { 5u32 } else { 4u32 }
+        soc.reg_write32(S3_SYSCON_REG_0C, sys | (bits << 2u32))
+        let r30: u32 = soc.reg_read32(0x6001_C030u64)
+        soc.reg_write32(0x6001_C030u64, r30 & 0xFFFF_FFDFu32)
+        let a2_0: i32 = p.bytes[0x166u64].to_i32() + 56i32
+        let a5a: i32 = a2_0 * 3i32
+        let a5b: i32 = a5a + (a5a << 4i32)
+        let numer: i32 = a2_0 + (a5b << 1i32)
+        let denom: i32 = if mode == 0u8 { 100i32 } else { 50i32 }
+        let q: i32 = numer / denom
+        let val_i: i32 = q - 8i32
+        let clamped: i32 = if val_i > 63i32 { 63i32 } else { val_i }
+        let val: u32 = (clamped & 0xFFi32).to_u32()
+        let regs: [u32; 8] = [4u32, 5u32, 12u32, 13u32, 6u32, 7u32, 14u32, 15u32]
+        let i: u64 = 0u64
+        while i < 8u64 {
+            if !s3_phy_i2c_write_reg(0x6Bu32, regs[i], val, max_polls) { return false }
+            i += 1u64
+        }
+        soc.reg_fence()
+        return true
+    }
+    let sys0: u32 = soc.reg_read32(S3_SYSCON_REG_0C)
+    soc.reg_write32(S3_SYSCON_REG_0C, sys0 & 0xFFFF_FFE3u32)
+    let r0: u32 = soc.reg_read32(0x6001_C030u64)
+    soc.reg_write32(0x6001_C030u64, r0 | 0x20u32)
+    let v0: u32 = p.bytes[0x167u64].to_u32()
+    let v1: u32 = p.bytes[0x168u64].to_u32()
+    let regs0: [u32; 4] = [4u32, 5u32, 12u32, 13u32]
+    let regs1: [u32; 4] = [6u32, 7u32, 14u32, 15u32]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        if !s3_phy_i2c_write_reg(0x6Bu32, regs0[i], v0, max_polls) { return false }
+        if !s3_phy_i2c_write_reg(0x6Bu32, regs1[i], v1, max_polls) { return false }
+        i += 1u64
+    }
+    soc.reg_fence()
+    true
+}

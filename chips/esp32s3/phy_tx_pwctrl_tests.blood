@@ -456,3 +456,46 @@ test "S3 PHY bt_tx_gain_init runs full BT calibration chain" {
         assert PwrCtrlMock.get(0x6000_E0C4u64) == 0x0000_00FCu32
     }
 }
+
+test "S3 PHY phy_11p_set enable branches program regs and syscon" {
+    provide { PwrCtrlMockMmio } {
+        PwrCtrlMock.reset()
+        let p = s3_phy_param_default()
+        s3_phy_param_set8(mut p, 0x166u64, 0u8)
+        assert s3_phy_11p_set(mut p, 1u8, 1u8, 8u64)
+        assert s3_phy_param_get8(p, 0xEFu64) == 1u8
+        assert s3_phy_param_get8(p, 0xF0u64) == 1u8
+        assert PwrCtrlMock.get(S3_SYSCON_REG_0C) == 0x0000_0014u32
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 4u32) == 63u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 5u32) == 63u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 12u32) == 63u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 13u32) == 63u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 6u32) == 63u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 7u32) == 63u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 14u32) == 63u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 15u32) == 63u8
+        PwrCtrlMock.set(0x6001_C030u64, 0xFFFF_FFFFu32)
+        assert s3_phy_11p_set(mut p, 1u8, 0u8, 8u64)
+        assert PwrCtrlMock.get(S3_SYSCON_REG_0C) == 0x0000_0010u32
+        assert PwrCtrlMock.get(0x6001_C030u64) == 0xFFFF_FFDFu32
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 4u32) == 49u8
+        PwrCtrlMock.reset()
+        let p2 = s3_phy_param_default()
+        s3_phy_param_set8(mut p2, 0x167u64, 0xABu8)
+        s3_phy_param_set8(mut p2, 0x168u64, 0xCDu8)
+        PwrCtrlMock.set(S3_SYSCON_REG_0C, 0xFFFF_FFFFu32)
+        assert s3_phy_11p_set(mut p2, 0u8, 0u8, 8u64)
+        assert s3_phy_param_get8(p2, 0xEFu64) == 0u8
+        assert s3_phy_param_get8(p2, 0xF0u64) == 0u8
+        assert PwrCtrlMock.get(S3_SYSCON_REG_0C) == 0xFFFF_FFE3u32
+        assert PwrCtrlMock.get(0x6001_C030u64) == 0x0000_0020u32
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 4u32) == 0xABu8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 5u32) == 0xABu8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 12u32) == 0xABu8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 13u32) == 0xABu8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 6u32) == 0xCDu8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 7u32) == 0xCDu8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 14u32) == 0xCDu8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 15u32) == 0xCDu8
+    }
+}
