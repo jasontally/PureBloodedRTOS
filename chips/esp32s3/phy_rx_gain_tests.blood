@@ -1,0 +1,43 @@
+/// Tests for ESP32-S3 RX gain table generation.
+namespace esp32s3
+
+test "S3 PHY gen_rx_gain_table packs rows and advances table position" {
+    let out: [u32; 64] = [0u32; 64]
+    let table_a: [u8; 9] = [160u8, 132u8, 134u8, 226u8, 232u8, 208u8, 244u8, 248u8, 254u8]
+    let table_b: [u8; 15] = [7u8, 9u8, 8u8, 5u8, 8u8, 12u8, 11u8, 7u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let table_c: [u8; 15] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        4u8, 8u8, 10u8, 0u8, 0u8, 0u8, 0u8]
+    let r = s3_phy_gen_rx_gain_table(mut out[0..64u64], 22u8, table_a[0..9u64],
+        table_b[0..15u64], table_c[0..15u64], 9u8, false)
+    // Golden words below come from a separate transcription of the ROM
+    // instructions (not this Blood code and not a runtime trace). Return is
+    // the last written row index: 86 for max 22; the caller caps it to 76
+    // (matching phy_rx_table_init defaults).
+    assert r is .Some(86u8)
+    // index 0/1: values 0/1; value 6 uses base16[1]*8 = 8.
+    assert out[0u64] == 0xA001_A000u32
+    assert out[1u64] == 0xA003_A002u32
+    assert out[2u64] == 0xA005_A004u32
+    // index 6/7: value 6 -> 0xA008; value matches sum 7 -> pos 1 table_c[1]=0.
+    assert out[3u64] == 0x8400_A008u32
+    assert out[4u64] == 0x8402_8401u32
+    assert out[5u64] == 0x8404_8403u32
+    assert out[6u64] == 0x8408_8405u32
+    assert out[7u64] == 0x840A_8409u32
+    assert out[8u64] == 0x8601_8600u32
+    assert out[9u64] == 0x8603_8602u32
+    let r2 = s3_phy_gen_rx_gain_table(mut out[0..64u64], 25u8, table_a[0..9u64],
+        table_b[0..15u64], table_c[0..15u64], 9u8, false)
+    // Caller caps 89 to 82 (matching phy_rx_table_init defaults).
+    assert r2 is .Some(89u8)
+}
+
+test "S3 PHY gen_rx_gain_table rejects short slices" {
+    let out: [u32; 1] = [0u32; 1]
+    let a: [u8; 1] = [0u8]
+    let b: [u8; 1] = [0u8]
+    let c: [u8; 1] = [0u8]
+    assert s3_phy_gen_rx_gain_table(mut out[0..1u64], 200u8, a[0..1u64],
+        b[0..1u64], c[0..1u64], 1u8, false) is .None
+}

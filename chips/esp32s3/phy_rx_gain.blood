@@ -121,3 +121,73 @@ pub fn s3_phy_wr_rx_gain_mem(mut p: PhyParam, arg2: u8, arg3: u8,
     soc.reg_fence()
     true
 }
+
+/// `gen_rx_gain_table(out, max_idx, table_a, table_b, table_c, count, log)`
+/// from libphy phy_rx_gain.o: generates packed 16-bit gain rows into `out`
+/// (two rows per u32) for indexes 0..126. Starts from table_c[0], computes
+/// each gain as 8*fixed16[value/6] + (value%6) ORed with table_a[pos]<<8,
+/// advances value by one after each row (stopping at 85 when 127 rows are
+/// written), and when value equals sext8(table_b[pos])+sext8(table_c[pos])
+/// advances pos to the next row where table_b is nonzero, or to count-1
+/// when none is found, selecting that row's table_c value. Stops and returns
+/// the index of the row just written when max_idx < value. count==0 makes
+/// the ROM compare wrap to 255, so slice bounds govern the advance. Logging
+/// is omitted. Returns None on out-of-range slice access.
+pub fn s3_phy_gen_rx_gain_table(mut out: [u32], max_idx: u8, table_a: [u8],
+        table_b: [u8], table_c: [u8], count: u8, log_enable: bool) -> Option<u8> {
+    let base16: [u16; 5] = [0u16, 1u16, 5u16, 13u16, 29u16]
+    if table_c.len() == 0u64 || table_b.len() == 0u64 || table_a.len() == 0u64 {
+        return Option<u8>.None
+    }
+    let last: u32 = if count == 0u8 { 255u32 } else { (count - 1u8).to_u32() }
+    let value: u32 = table_c[0u64].to_u32()
+    let pos: u32 = 0u32
+    let idx: u8 = 0u8
+    loop {
+        if pos.to_u64() >= table_b.len() || pos.to_u64() >= table_c.len() {
+            return Option<u8>.None
+        }
+        let tb: i32 = spur_sext8(table_b[pos.to_u64()].to_u32())
+        let tc: i32 = spur_sext8(table_c[pos.to_u64()].to_u32())
+        let sum: i32 = tb + tc
+        if value.to_i32() == sum && pos < last {
+            loop {
+                pos += 1u32
+                if pos.to_u64() >= table_b.len() || pos.to_u64() >= table_c.len() {
+                    return Option<u8>.None
+                }
+                if table_b[pos.to_u64()] != 0u8 {
+                    value = table_c[pos.to_u64()].to_u32()
+                    break
+                }
+                if !(pos < last) {
+                    value = table_c[pos.to_u64()].to_u32()
+                    break
+                }
+            }
+        }
+        let q: u64 = (value / 6u32).to_u64()
+        if q >= 5u64 { return Option<u8>.None }
+        let rem: u32 = value - (q.to_u32() * 6u32)
+        let gain: u32 = (base16[q].to_u32() << 3u32) + rem
+        if pos.to_u64() >= table_a.len() { return Option<u8>.None }
+        let gain16: u32 = ((table_a[pos.to_u64()].to_u32() << 8u32)
+            + gain) & 0xFFFFu32
+        let pair: u64 = (idx.to_u32() >> 1u32).to_u64()
+        if pair >= out.len() { return Option<u8>.None }
+        if (idx.to_u32() & 1u32) != 0u32 {
+            out[pair] = (out[pair] & 0x0000_FFFFu32) | (gain16 << 16u32)
+        } else {
+            out[pair] = gain16
+        }
+        if log_enable {
+            // ROM debug logging omitted (pure PHY table helper).
+        }
+        if max_idx.to_u32() < value {
+            return Option<u8>.Some(idx)
+        }
+        value = (value + 1u32) & 0xFFu32
+        idx = (idx.to_u32() + 1u32).to_u8()
+        if idx == 127u8 { return Option<u8>.Some(85u8) }
+    }
+}
