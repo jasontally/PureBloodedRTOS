@@ -1,7 +1,6 @@
 /// Tests for ESP32-S3 power-detector helpers.
 namespace esp32s3
 
-@derive(Copy)
 priv struct PwdetMockState {
     r6040: u32,
     e050: u32,
@@ -11,6 +10,7 @@ priv struct PwdetMockState {
     r61e4: u32,
     r6044: u32,
     r6050: u32,
+    r607c: u32,
     e05c: u32,
 }
 
@@ -23,7 +23,7 @@ priv service PwdetMock {
 
 priv layer PwdetMockMmio: soc.Mmio, PwdetMock {
     let state: std.sync.Shared<std.sync.Mutex<PwdetMockState>> =
-        std.sync.Shared.new_mutex<PwdetMockState>(PwdetMockState { r6040: 0u32, e050: 0u32, ready: true, dout: [0u32; 8], r6000: 0u32, r61e4: 0u32, r6044: 0u32, r6050: 0u32, e05c: 0u32 })
+        std.sync.Shared.new_mutex<PwdetMockState>(PwdetMockState { r6040: 0u32, e050: 0u32, ready: true, dout: [0u32; 8], r6000: 0u32, r61e4: 0u32, r6044: 0u32, r6050: 0u32, r607c: 0u32, e05c: 0u32 })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PwdetMockState, u32>(state, |mut s: PwdetMockState| -> u32 {
             if addr == 0x6000_6000u64 { return s.r6000 }
@@ -31,6 +31,7 @@ priv layer PwdetMockMmio: soc.Mmio, PwdetMock {
             if addr == 0x6000_6040u64 { return s.r6040 }
             if addr == 0x6000_6044u64 { return s.r6044 }
             if addr == 0x6000_6050u64 { return s.r6050 }
+            if addr == 0x6000_607Cu64 { return s.r607c }
             if addr == 0x6000_E05Cu64 { return s.e05c }
             if addr >= 0x6000_E080u64 && addr < 0x6000_E0A0u64 {
                 return s.dout[((addr - 0x6000_E080u64) / 4u64)]
@@ -51,6 +52,7 @@ priv layer PwdetMockMmio: soc.Mmio, PwdetMock {
             else if addr == 0x6000_6040u64 { s.r6040 = value }
             else if addr == 0x6000_6044u64 { s.r6044 = value }
             else if addr == 0x6000_6050u64 { s.r6050 = value }
+            else if addr == 0x6000_607Cu64 { s.r607c = value }
             else if addr == 0x6000_E05Cu64 { s.e05c = value }
             else if addr == 0x6000_E050u64 { s.e050 = value }
             else { assert false }
@@ -60,7 +62,7 @@ priv layer PwdetMockMmio: soc.Mmio, PwdetMock {
     fn reset() {
         std.sync.Shared.with_mutex<PwdetMockState, ()>(state, |mut s: PwdetMockState| {
             s.r6040 = 0u32; s.e050 = 0u32; s.ready = true; s.dout = [0u32; 8]
-            s.r6000 = 0u32; s.r61e4 = 0u32; s.r6044 = 0u32; s.r6050 = 0u32; s.e05c = 0u32
+            s.r6000 = 0u32; s.r61e4 = 0u32; s.r6044 = 0u32; s.r6050 = 0u32; s.r607c = 0u32; s.e05c = 0u32
         })
     }
     fn set_ready(v: bool) {
@@ -247,5 +249,18 @@ test "S3 PHY get_power_atten converges and clamps iteration" {
         assert s3_phy_get_power_atten(p, 0i16, 0u8, 0u8, 0u16, 0u8, pwdet_no_delay, 4u64) == Option<i16>.Some(120i16)
         PwdetMock.set_ready(false)
         assert s3_phy_get_power_atten(p, 0i16, 0u8, 0u8, 0u16, 0u8, pwdet_no_delay, 3u64) == Option<i16>.None
+    }
+}
+
+test "S3 PHY txiq_cover returns final register bytes and handles timeout" {
+    provide { PwdetMockMmio } {
+        PwdetMock.reset()
+        PwdetMock.set_dout(1u64, 300u32)
+        let p = s3_phy_param_default()
+        s3_phy_param_set16(mut p, 0xDAu64, 0u16)
+        s3_phy_param_set16(mut p, 0xDCu64, 100u16)
+        assert s3_phy_txiq_cover(p, 12u8, 0i16, pwdet_no_delay, 4u64) == Option<(u8, u8)>.Some((0u8, 0u8))
+        PwdetMock.set_ready(false)
+        assert s3_phy_txiq_cover(p, 12u8, 0i16, pwdet_no_delay, 3u64) == Option<(u8, u8)>.None
     }
 }

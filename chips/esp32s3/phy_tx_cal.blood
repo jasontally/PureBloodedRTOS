@@ -105,3 +105,66 @@ pub fn s3_phy_get_power_atten(p: PhyParam, tgt_power: i16, gain: u8, offset: u8,
     }
     Option<i16>.None
 }
+
+priv fn txcal_sext8(b: u8) -> i32 {
+    let v: i32 = b.to_i32()
+    if v >= 128i32 { v - 256i32 } else { v }
+}
+
+/// `txiq_cover(arg2, arg3)` from libphy phy_tx_cal.o: iterates IQ mismatch
+/// measurements up to seven times, updating TX IQ registers (mode 1 and 0)
+/// and returning the final two register bytes (libphy writes them through an
+/// output pointer). Returns None if a bounded measurement fails.
+pub fn s3_phy_txiq_cover(p: PhyParam, arg2: u8, arg3: i16,
+        delay: fn(u32) -> (), max_polls: u64) -> Option<(u8, u8)> needs { soc.Mmio } {
+    let raw_limit: i32 = txcal_sext8(arg2.wrapping_sub(12u8))
+    let limit: u8 = (if raw_limit < 0i32 { 0i32 } else { raw_limit }).to_u8()
+    let acc_a: u8 = 0u8
+    let acc_b: u8 = 0u8
+    let reg_x: u8 = 0u8
+    let reg_y: u8 = 0u8
+    let iter: u8 = 0u8
+    while true {
+        reg_x = s3_phy_txiq_set_reg(reg_x, 1u8)
+        reg_y = s3_phy_txiq_set_reg(reg_y, 0u8)
+        let (m1, m2) = s3_phy_txiq_get_mis_pwr(p, 1u8, limit, arg3, delay, max_polls)
+            ?? return Option<(u8, u8)>.None
+        let minv0: i16 = if m2 < m1 { m2 } else { m1 }
+        // libphy uses moveqz: only exact zero is replaced by 1.
+        let minv: i32 = if minv0 == 0i16 { 1i32 } else { minv0.to_i32() }
+        let q0: i32 = (((m2.to_i32() - m1.to_i32()) << 11i32) / minv + 16i32) >> 5i32
+        let out0: u8 = (q0 & 0xFFi32).to_u8()
+        let (n1, n2) = s3_phy_txiq_get_mis_pwr(p, 0u8, arg2, arg3, delay, max_polls)
+            ?? return Option<(u8, u8)>.None
+        let diff1: i32 = n1.to_i32() - n2.to_i32()
+        let sum1: i16 = (((n1.to_i32() + n2.to_i32()) & 0xFFFFi32).to_u16()).to_i16()
+        // libphy uses moveqz: only exact zero is replaced by 1.
+        let denom1: i32 = if sum1 == 0i16 { 1i32 } else { sum1.to_i32() }
+        let q1: i32 = ((diff1 << 12i32) / denom1 + 16i32) >> 5i32
+        let out1: u8 = (q1 & 0xFFi32).to_u8()
+        if iter < 3u8 {
+            reg_x = reg_x.wrapping_sub(out0)
+            reg_y = reg_y.wrapping_sub(out1)
+        } else {
+            acc_a = acc_a.wrapping_add(out0)
+            acc_b = acc_b.wrapping_add(out1)
+            let abs0: i32 = s3_rom_abs_temp(txcal_sext8(out0))
+            let stop: bool = if abs0 >= 2i32 { false } else {
+                s3_rom_abs_temp(txcal_sext8(out1)) < 2i32
+            }
+            if stop { break }
+            if iter == 6u8 {
+                let adjust_a: i32 = (txcal_sext8(acc_a) + 2i32) >> 2i32
+                let adjust_b: i32 = (txcal_sext8(acc_b) + 2i32) >> 2i32
+                reg_x = reg_x.wrapping_sub((adjust_a & 0xFFi32).to_u8())
+                reg_y = reg_y.wrapping_sub((adjust_b & 0xFFi32).to_u8())
+            }
+        }
+        let next_iter: u8 = iter.wrapping_add(1u8)
+        iter = next_iter
+        if iter == 7u8 { break }
+    }
+    reg_x = s3_phy_txiq_set_reg(reg_x, 1u8)
+    reg_y = s3_phy_txiq_set_reg(reg_y, 0u8)
+    Option<(u8, u8)>.Some((reg_x, reg_y))
+}
