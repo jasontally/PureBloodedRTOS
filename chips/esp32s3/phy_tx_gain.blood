@@ -42,3 +42,26 @@ pub fn s3_phy_tx_gain_set(mut p: PhyParam) {
         j += 1u64
     }
 }
+
+/// `dig_gain_check` from libphy phy_tx_gain.o: maps gain to TX BB index,
+/// decrements the digital gain byte by 8 while index < 4 and the byte is not
+/// 0/negative (up to index+4 iterations), then returns the mapped gain and
+/// sign-extended digital gain.
+pub fn s3_phy_dig_gain_check(gain: u16, dig_gain: u8) -> (u16, i16) {
+    let idx: u32 = s3_rom_txbbgain_to_index(gain).to_u32()
+    let bound: u32 = (idx + 4u32) & 0xFFu32
+    let dig: u8 = dig_gain
+    let i: u32 = idx
+    while i < 4u32 {
+        let d: u32 = dig.to_u32()
+        if (((d.wrapping_sub(1u32)) | d) & 0x80u32) != 0u32 { break }
+        i += 1u32
+        dig = (d.wrapping_sub(8u32) & 0xFFu32).to_u8()
+        // Mirrors libphy bound check; i<4 already bounds reachable indices.
+        if i == bound { break }
+    }
+    let gain_out: u16 = s3_rom_index_to_txbbgain(i.to_u8())
+    let dig_i: i32 = dig.to_i32()
+    let dig_out: i16 = if dig_i >= 128i32 { (dig_i - 256i32).to_i16() } else { dig_i.to_i16() }
+    (gain_out, dig_out)
+}

@@ -24,3 +24,18 @@ test "S3 PHY tx_gain_set both phy_param[0x20D] table variants" {
     assert s3_phy_param_get16(p1, 0x66u64).to_i16() == -112i16
     assert s3_phy_param_get8(p1, 0x20Cu64) == 6u8
 }
+
+test "S3 PHY dig_gain_check maps gain and decrements digital gain" {
+    // gain 32 -> index 3; dig 127 decrements once to 119 before i reaches 4.
+    let (g0, d0) = s3_phy_dig_gain_check(32u16, 127u8)
+    assert g0 == 160u16 && d0 == 119i16
+    // gain 128 -> index 1; dig 3 decrements once to 251, then bit7 breaks loop.
+    let (g1, d1) = s3_phy_dig_gain_check(128u16, 3u8)
+    assert g1 == 256u16 && d1 == -5i16
+    // gain 0 -> index 0; dig 80 decrements four times to 48.
+    let (g2, d2) = s3_phy_dig_gain_check(0u16, 80u8)
+    assert g2 == 160u16 && d2 == 48i16
+    // dig 0x80 -> negative -> sign-extended -128.
+    let (g3, d3) = s3_phy_dig_gain_check(0u16, 0x80u8)
+    assert g3 == 0u16 && d3 == -128i16
+}
