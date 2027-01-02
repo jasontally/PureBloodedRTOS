@@ -766,3 +766,67 @@ pub fn s3_phy_rfcal_rxiq(shift: u8, freq: i16, arg4: u8, mut out: [u8],
     soc.reg_fence()
     true
 }
+
+priv fn dco_clamp_pack_rxiq(v0: i32, v1: i32) -> u16 {
+    let s0: i32 = dco_sext8_i32(v0)
+    let s1: i32 = dco_sext8_i32(v1)
+    let c0: i32 = if s0 > 31i32 { 31i32 } else if s0 < -31i32 { -31i32 } else { s0 }
+    let c1: i32 = if s1 > 31i32 { 31i32 } else if s1 < -31i32 { -31i32 } else { s1 }
+    (((spur_u32(c0) & 0x3Fi32.to_u32()) << 6u32) | (spur_u32(c1) & 0x3Fu32)).to_u16()
+}
+
+/// `get_rfcal_rxiq_data(freq, arg1, log_flag)` from libphy phy_rx_cal.o:
+/// runs rfcal_rxiq(shift=14, freq, arg1, tmp, log_flag) up to 4 times. The
+/// first sample initializes sums; later samples are accepted when either
+/// byte differs from the previous sample by >=2, otherwise the loop ends
+/// with ((prev+current+1)>>1) for both bytes. After 4 accepted samples it
+/// returns ((sum+2)>>2) for each byte. Both bytes are sign-extended from 8
+/// bits, clamped to [-31,31], and packed as ((b0&0x3f)<<6)|(b1&0x3f).
+/// Debug logging is omitted. Returns None if rfcal_rxiq fails.
+pub fn s3_phy_get_rfcal_rxiq_data(freq: i16, arg1: u8, log_flag: u8,
+        delay: fn(u32) -> (), max_polls: u64) -> Option<u16> needs { soc.Mmio } {
+    let sum0: i32 = 0i32
+    let sum1: i32 = 0i32
+    let prev0: i32 = 0i32
+    let prev1: i32 = 0i32
+    let count: u32 = 0u32
+    while count < 4u32 {
+        let tmp: [u8; 2] = [0u8, 0u8]
+        if !s3_phy_rfcal_rxiq(14u8, freq, arg1, mut tmp[0..2u64], log_flag,
+            delay, max_polls) { return Option<u16>.None }
+        let c0: i32 = dco_sext8_i32(tmp[0u64].to_i32())
+        let c1: i32 = dco_sext8_i32(tmp[1u64].to_i32())
+        if count == 0u32 {
+            sum0 = (c0 + sum0) & 0xFFFFi32
+            sum1 = (c1 + sum1) & 0xFFFFi32
+            sum0 = spur_s32(spur_u32(sum0) << 16u32) >> 16i32
+            sum1 = spur_s32(spur_u32(sum1) << 16u32) >> 16i32
+            prev0 = c0
+            prev1 = c1
+            count += 1u32
+        } else {
+            let diff0: i32 = s3_rom_abs_temp(c0 - prev0)
+            let diff1: i32 = s3_rom_abs_temp(c1 - prev1)
+            if diff0 >= 2i32 || diff1 >= 2i32 {
+                sum0 = (c0 + sum0) & 0xFFFFi32
+                sum1 = (c1 + sum1) & 0xFFFFi32
+                sum0 = spur_s32(spur_u32(sum0) << 16u32) >> 16i32
+                sum1 = spur_s32(spur_u32(sum1) << 16u32) >> 16i32
+                prev0 = c0
+                prev1 = c1
+                count += 1u32
+                if count == 4u32 {
+                    let a0: i32 = ((sum0 + 2i32) >> 2i32) & 0xFFi32
+                    let a1v: i32 = ((sum1 + 2i32) >> 2i32) & 0xFFi32
+                    return Option<u16>.Some(dco_clamp_pack_rxiq(a0, a1v))
+                }
+            } else {
+                let av0: i32 = ((prev0 + c0 + 1i32) >> 1i32) & 0xFFi32
+                let av1: i32 = ((prev1 + c1 + 1i32) >> 1i32) & 0xFFi32
+                return Option<u16>.Some(dco_clamp_pack_rxiq(av0, av1))
+            }
+        }
+    }
+    assert false
+    Option<u16>.None
+}

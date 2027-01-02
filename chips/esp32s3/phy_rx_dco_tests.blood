@@ -446,3 +446,15 @@ test "S3 PHY rxiq_cover_mg_mp and rfcal_rxiq transform mismatch bytes" {
         assert (DcCalMock.get(0x6000_607Cu64) & 0x1800_0000u32) == 0x0800_0000u32
     }
 }
+
+test "S3 PHY get_rfcal_rxiq_data averages repeated samples" {
+    provide { DcCalMockMmio } {
+        DcCalMock.reset()
+        DcCalMock.set(0x6000_6148u64, 200u32 << 12u32)
+        DcCalMock.set(0x6000_6154u64, 160u32 << 12u32)
+        DcCalMock.set(0x6000_6150u64, 80u32 << 12u32)
+        DcCalMock.set(0x6000_614Cu64, 120u32 << 12u32)
+        let r = s3_phy_get_rfcal_rxiq_data(100i16, 2u8, 0u8, dco_no_delay, 8u64)
+        assert r is .Some(1505u16)
+    }
+}
