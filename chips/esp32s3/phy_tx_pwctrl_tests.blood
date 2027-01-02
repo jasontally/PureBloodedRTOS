@@ -499,3 +499,24 @@ test "S3 PHY phy_11p_set enable branches program regs and syscon" {
         assert PwrCtrlMock.get_i2c(0x6Bu32, 15u32) == 0xCDu8
     }
 }
+
+test "S3 PHY wr_rx_gain_mem packs gain words for chip channel" {
+    provide { PwrCtrlMockMmio } {
+        PwrCtrlMock.reset()
+        let p = s3_phy_param_default()
+        s3_phy_param_set8(mut p, 0x1F2u64, 1u8)
+        s3_phy_param_set8(mut p, 0x1F6u64, 69u8)
+        s3_phy_param_set32(mut p, 0x210u64, 0x000A_000Bu32)
+        s3_phy_param_set32(mut p, 0x294u64, 0x0014_0007u32)
+        s3_phy_param_set16(mut p, 0x150u64, 0x1111u16)
+        s3_phy_param_set16(mut p, 0x152u64, 0x00C7u16)
+        let arg4: [u8; 1] = [0xFEu8]
+        let s1: [u32; 1] = [0u32]
+        assert s3_phy_wr_rx_gain_mem(mut p, 0u8, 1u8, arg4[0..1u64],
+            0x26Cu64, 0x290u64, 0x210u64, 70u8, s1[0..1u64])
+        assert PwrCtrlMock.get_cc(0u64) == 0x02C0_E11Cu32
+        assert PwrCtrlMock.get_cc(1u64) == 0xFC14_0A0Au32
+        assert PwrCtrlMock.get(0x6000_60CCu64) == 0xFC14_0A0Au32
+        assert PwrCtrlMock.get(0x6000_60C8u64) == 0x0001_980Fu32
+    }
+}

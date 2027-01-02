@@ -1,0 +1,123 @@
+/// ESP32-S3 RX gain memory writer from libphy phy_rx_gain.o:
+/// `wr_rx_gain_mem`.
+namespace esp32s3
+
+/// `wr_rx_gain_mem(arg2, arg3, arg4, arg5, arg6, arg7, count, stack1)` from
+/// libphy phy_rx_gain.o: writes `count - start` packed gain words through
+/// rom_write_gain_mem. `arg3 != 0` starts the loop at 69 (sum of the first 8
+/// table bytes), starts the index at 8, and derives rows from the fixed
+/// table_a while packing arg4[0] in the high byte; `arg3 == 0` starts at 0
+/// and derives rows from stack1[half] and arg4[a4] mismatch matching.
+/// When `arg2 == 0` channel starts at index+83, otherwise at index; arg2
+/// also selects the arg5-table branch instead of the arg6/arg7 branch.
+/// Table pointers are phy_param offsets of 32-bit entries. Returns false
+/// only for out-of-range slice indexing (ROM uses raw pointers).
+pub fn s3_phy_wr_rx_gain_mem(mut p: PhyParam, arg2: u8, arg3: u8,
+        arg4: [u8], arg5_off: u64, arg6_off: u64, arg7_off: u64,
+        count: u8, stack1: [u32]) -> bool needs { soc.Mmio } {
+    if arg4.len() == 0u64 { return false }
+    let table_a: [u8; 10] = [0u8, 0u8, 1u8, 0u8, 5u8, 0u8, 13u8, 0u8, 29u8, 0u8]
+    let table_b: [u8; 15] = [7u8, 13u8, 10u8, 5u8, 12u8, 8u8, 5u8, 9u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let sum_b: u32 = ((table_b[0].to_u32() + table_b[1].to_u32() +
+        table_b[2].to_u32() + table_b[3].to_u32() + table_b[4].to_u32() +
+        table_b[5].to_u32() + table_b[6].to_u32() + table_b[7].to_u32()) & 0xFFu32)
+    let arg3_nz: bool = arg3 != 0u8
+    let arg2_nz: bool = arg2 != 0u8
+    let sp40: u32 = if arg2_nz { 0u32 } else { 83u32 }
+    let a5: u8 = if arg3_nz { sum_b.to_u8() } else { 0u8 }
+    let a3: u8 = 8u8
+    let a4: u8 = 0u8
+    while a5 < count {
+        let a8v: u32 = 0u32
+        if arg3_nz {
+            // Unsigned magic 0xAAAAAAAB >> 2 = floor(a3/6), so 2q stays in
+            // the 10-byte (5-entry) table for all valid a3; remainder is a3%6.
+            let q: u32 = a3.to_u32() / 6u32
+            let ta: u32 = table_a[(2u32 * q).to_u64()].to_u32()
+            let base_i: i32 = a3.to_i32() - (q.to_i32() * 6i32)
+            let raw_i: i32 = base_i + ta.to_i32() * 8i32
+            let low8: u32 = (raw_i & 0xFFi32).to_u32()
+            a8v = ((arg4[0u64].to_u32() << 8u32) | low8) & 0xFFFFu32
+        } else {
+            let half: u32 = a5.to_u32() >> 1u32
+            if half.to_u64() >= stack1.len() { return false }
+            let entry: u32 = stack1[half.to_u64()]
+            let a8w: u32 = if (a5.to_u32() & 1u32) != 0u32 {
+                (entry >> 16u32) & 0xFFFFu32
+            } else { entry & 0xFFFFu32 }
+            let pop: u32 = 0u32
+            let bit: u32 = 3u32
+            while bit < 9u32 {
+                pop = (pop + ((a8w >> bit) & 1u32)) & 0xFFu32
+                bit += 1u32
+            }
+            let low3: u32 = a8w & 7u32
+            a8v = (low3.wrapping_add(pop.wrapping_mul(6u32))) & 0xFFu32
+        }
+        let a15: u32 = 0u32
+        let a9: u32 = 0u32
+        let a13: u32 = 0x100u32
+        let a6: u32 = 0x100u32
+        let use120: bool = arg2_nz || (a5.to_u32() < sum_b)
+        if use120 {
+            let idx4: u64 = a4.to_u64()
+            if idx4 >= arg4.len() { return false }
+            loop {
+                let want: u32 = arg4[idx4].to_u32() << 8u32
+                if (a8v & 0xFFFF_FF00u32) == want { break }
+                a4 = a4.wrapping_add(1u8)
+                idx4 = a4.to_u64()
+                if idx4 >= arg4.len() { return false }
+            }
+            let entry5: u32 = s3_phy_param_get32(p, arg5_off + 4u64 * a4.to_u64())
+            a15 = (entry5 >> 16u32) & 0xFFFFu32
+            a9 = entry5 & 0xFFFFu32
+            if arg2_nz {
+                a6 = 0x100u32
+                a13 = 0x100u32
+            }
+        } else {
+            let chan_idx: u32 = p.bytes[0x1F2u64].to_u32().wrapping_sub(1u32) & 0xFFFFu32
+            let entry7: u32 = s3_phy_param_get32(p, arg7_off + 4u64 * chan_idx.to_u64())
+            a15 = (entry7 >> 16u32) & 0xFFFFu32
+            a9 = entry7 & 0xFFFFu32
+        }
+        let a14: u32 = 0u32
+        if !arg2_nz {
+            let pop2: u32 = 0u32
+            let bit: u32 = 3u32
+            while bit < 9u32 {
+                pop2 = (pop2 + ((a8v >> bit) & 1u32)) & 0xFFu32
+                bit += 1u32
+            }
+            let sel: u32 = if pop2 > 3u32 { 3u32 } else { pop2 }
+            let entry6: u32 = s3_phy_param_get32(p, arg6_off + 4u64 * sel.to_u64())
+            a6 = (entry6 >> 16u32) & 0xFFFFu32
+            a13 = entry6 & 0xFFFFu32
+            let v5: u32 = (a8v >> 3u32) & 0x1Fu32
+            let pop3: u32 = 0u32
+            let bit2: u32 = 0u32
+            while bit2 < 5u32 {
+                pop3 = (pop3 + ((v5 >> bit2) & 1u32)) & 0xFFu32
+                bit2 += 1u32
+            }
+            let flag: u32 = if pop3 > 1u32 { 1u32 } else { pop3 }
+            let pv: u32 = s3_phy_param_get16(p, 0x150u64 + 2u64 * flag.to_u64()).to_u32()
+            a14 = (((pv >> 7u32) & 0xFFFFu32) << 6u32) | (pv & 0x3Fu32)
+        }
+        let wa: u32 = (((a8v & 0x7FFFu32) << 17u32)
+            .wrapping_add((a15 & 0xFFFFu32) << 8u32))
+            .wrapping_add((a6 >> 1u32) & 0xFFFFu32)
+        let wb: u32 = (((a6 & 1u32) << 31u32)
+            .wrapping_add((a9 & 0x3FFu32) << 22u32))
+            .wrapping_add((a13 & 0x1FFFu32) << 13u32)
+            .wrapping_add(((a14 & 0x7FFu32) << 2u32))
+        let chan: u8 = ((a5.to_u32().wrapping_add(sp40)) & 0xFFu32).to_u8()
+        s3_rom_write_gain_mem(wa, wb, chan)
+        if arg3_nz { a3 = a3.wrapping_add(1u8) }
+        a5 = a5.wrapping_add(1u8)
+    }
+    soc.reg_fence()
+    true
+}
