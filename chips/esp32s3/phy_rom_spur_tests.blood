@@ -8,3 +8,88 @@ test "S3 ROM spur_cal computes signed threshold and wrapped result" {
     assert s3_rom_spur_cal(5u16, 3u8, 0u16, 9u8) == 0i32
     assert s3_rom_spur_cal(5u16, 3u8, 10u16, 0u8) == 0i32
 }
+
+@derive(Copy)
+priv struct SpurMockState {
+    regs: [u32; 7],
+}
+
+priv service SpurMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+}
+
+priv fn spur_mock_idx(addr: u64) -> u64 {
+    match addr {
+        0x6001_D014u64 => 0u64,
+        0x6001_D018u64 => 1u64,
+        0x6001_CC10u64 => 2u64,
+        0x6001_CC14u64 => 3u64,
+        0x6001_CC18u64 => 4u64,
+        0x6001_CC1Cu64 => 5u64,
+        0x6001_CCB0u64 => 6u64,
+        _ => { assert false; 0u64 },
+    }
+}
+
+priv layer SpurMockMmio: soc.Mmio, SpurMock {
+    let state: std.sync.Shared<std.sync.Mutex<SpurMockState>> =
+        std.sync.Shared.new_mutex<SpurMockState>(SpurMockState { regs: [0u32; 7] })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<SpurMockState, u32>(state, |mut s: SpurMockState| -> u32 {
+            s.regs[spur_mock_idx(addr)]
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<SpurMockState, ()>(state, |mut s: SpurMockState| {
+            s.regs[spur_mock_idx(addr)] = value
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<SpurMockState, ()>(state, |mut s: SpurMockState| {
+            s.regs = [0u32; 7]
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<SpurMockState, ()>(state, |mut s: SpurMockState| {
+            s.regs[spur_mock_idx(addr)] = v
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<SpurMockState, u32>(state, |mut s: SpurMockState| -> u32 {
+            s.regs[spur_mock_idx(addr)]
+        })
+    }
+}
+
+test "S3 ROM spur_reg_write_one_tone packs words and updates tone field" {
+    provide { SpurMockMmio } {
+        SpurMock.reset()
+        s3_rom_spur_reg_write_one_tone(0u8, 100i32)
+        assert SpurMock.get(0x6001_D014u64) == 0x0000_2064u32
+        assert SpurMock.get(0x6001_CC10u64) == 0x2FDB_F6FDu32
+        assert SpurMock.get(0x6001_CC14u64) == 0x0862_DBAEu32
+        assert SpurMock.get(0x6001_CCB0u64) == 0x0000_0003u32
+        SpurMock.reset()
+        SpurMock.set(0x6001_CCB0u64, 0xFFFF_FFFFu32)
+        s3_rom_spur_reg_write_one_tone(1u8, 100i32)
+        assert SpurMock.get(0x6001_D018u64) == 0x0000_2064u32
+        assert SpurMock.get(0x6001_CC18u64) == 0x2FDB_F6FDu32
+        assert SpurMock.get(0x6001_CC1Cu64) == 0x0862_DBAEu32
+        assert SpurMock.get(0x6001_CCB0u64) == 0xFFFF_C1FFu32
+        // value 4096 sets sign bit, quotient 127, invalid table index > 8.
+        SpurMock.reset()
+        s3_rom_spur_reg_write_one_tone(0u8, 4096i32)
+        assert SpurMock.get(0x6001_D014u64) == 0x0000_3000u32
+        assert SpurMock.get(0x6001_CC10u64) == 0u32
+        assert SpurMock.get(0x6001_CC14u64) == 0u32
+        assert SpurMock.get(0x6001_CCB0u64) == 0x0000_007Fu32
+        SpurMock.reset()
+        SpurMock.set(0x6001_CC14u64, 0xFFFF_FFFFu32)
+        s3_rom_spur_reg_write_one_tone(0u8, 4096i32)
+        // Initial word clear zeroes word2 before invalid groups write zero.
+        assert SpurMock.get(0x6001_CC14u64) == 0u32
+    }
+}

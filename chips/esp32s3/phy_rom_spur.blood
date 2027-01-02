@@ -46,3 +46,114 @@ pub fn s3_rom_spur_cal(a2_in: u16, a3: u8, a4_in: u16, a5_in: u8) -> i32 {
     let r: i32 = spur_s32(a2y)
     if r < a10 { r } else { 0i32 }
 }
+
+// 9-entry spur lookup tables indexed by table id (order matches ROM use).
+priv const SPUR_TABLES: [u8; 126] = [
+    2u8, 2u8, 2u8, 3u8, 3u8, 3u8, 3u8, 3u8, 3u8,
+    3u8, 3u8, 3u8, 3u8, 3u8, 3u8, 2u8, 2u8, 2u8,
+    0u8, 0u8, 0u8, 1u8, 2u8, 2u8, 2u8, 2u8, 2u8,
+    2u8, 2u8, 2u8, 2u8, 2u8, 1u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 1u8, 2u8, 2u8, 2u8, 2u8, 3u8, 3u8,
+    3u8, 3u8, 2u8, 2u8, 2u8, 2u8, 1u8, 0u8, 0u8,
+    2u8, 2u8, 3u8, 3u8, 3u8, 3u8, 3u8, 2u8, 2u8,
+    0u8, 0u8, 0u8, 1u8, 1u8, 2u8, 1u8, 2u8, 2u8,
+    2u8, 2u8, 1u8, 1u8, 1u8, 1u8, 0u8, 0u8, 0u8,
+    1u8, 1u8, 2u8, 2u8, 2u8, 2u8, 2u8, 1u8, 1u8,
+    0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+    1u8, 1u8, 1u8, 1u8, 1u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8,
+    1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+]
+
+priv fn spur_tab(id: u64, idx: u8) -> u32 {
+    SPUR_TABLES[id * 9u64 + idx.to_u64()].to_u32()
+}
+
+/// `rom_spur_reg_write_one_tone(tone, value)` at ROM 0x40038348: writes the
+/// low 13 bits of value and the nonzero bit13 flag to 0x6001D014+4*tone,
+/// computes the rounded quotient/remainder and writes packed table fields into
+/// 0x6001CC10+8*tone and +4 (four sequential 6/8-bit field updates), then
+/// updates the tone field at shift 7*tone of 0x6001CCB0 with the low 7 bits
+/// of the quotient. Xtensa SSL uses the low 5 bits of 7*tone, so the &31 in
+/// the shift matches hardware; callers use small tone indices (the register
+/// address formulas assume that range).
+pub fn s3_rom_spur_reg_write_one_tone(tone: u8, value: i32) needs { soc.Mmio } {
+    let vu: u32 = spur_u32(value)
+    let reg1: u64 = 0x6001_D014u64 + 4u64 * tone.to_u64()
+    let r0: u32 = soc.reg_read32(reg1)
+    let v1r: u32 = (r0 & 0xFFFF_E000u32) | (vu & 0x1FFFu32)
+    soc.reg_write32(reg1, v1r)
+    let r1: u32 = soc.reg_read32(reg1)
+    let flag13: u32 = if value != 0i32 { 0x0000_2000u32 } else { 0u32 }
+    soc.reg_write32(reg1, (r1 & 0xFFFF_DFFFu32) | flag13)
+    let sign_bit: bool = (vu & 0x0000_1000u32) != 0u32
+    let a8_i: i32 = if sign_bit { spur_s32(0u32.wrapping_sub(vu)) } else { value }
+    let t0: i32 = a8_i + 16i32
+    let t1: i32 = a8_i + 47i32
+    let chosen: i32 = if t0 < 0i32 { t1 } else { t0 }
+    let q0: i32 = chosen >> 5i32
+    let q: i32 = q0
+    let a8: i32 = 64i32
+    if value != 0i32 && q0 <= 61i32 {
+        let rem: i32 = a8_i - (q0 << 5i32)
+        let rem2: i32 = if rem < 0i32 { rem + 3i32 } else { rem }
+        a8 = rem2 >> 2i32
+        if sign_bit {
+            q = -q0
+            a8 = -a8
+        }
+    }
+    a8 += 4i32
+    let idx_ok: bool = a8 >= 0i32 && a8 <= 8i32
+    let idx: u8 = if idx_ok { a8.to_u8() } else { 0u8 }
+    let base2: u64 = 0x6001_CC10u64 + 8u64 * tone.to_u64()
+    let v1: u32 = 0u32
+    if idx_ok {
+        v1 = spur_tab(3u64, idx) | (spur_tab(1u64, idx) << 2u32) |
+            (3u32 << 4u32) | (spur_tab(0u64, idx) << 6u32) |
+            (spur_tab(2u64, idx) << 8u32)
+    }
+    let word1: u32 = v1 | (v1 << 10u32) | (v1 << 20u32)
+    soc.reg_write32(base2, word1)
+    let w2a: u32 = 0u32
+    soc.reg_write32(base2 + 4u64, w2a)
+    let v2: u32 = 0u32
+    if idx_ok {
+        v2 = spur_tab(5u64, idx) | (3u32 << 2u32) | (spur_tab(4u64, idx) << 4u32)
+    }
+    let lo12: u32 = (v2 | (v2 << 6u32)) & 0xFFFu32
+    let cur2: u32 = soc.reg_read32(base2 + 4u64)
+    soc.reg_write32(base2 + 4u64, (cur2 & 0xFFFF_F000u32) | lo12)
+    let v3: u32 = 0u32
+    if idx_ok {
+        v3 = spur_tab(8u64, idx) | (spur_tab(6u64, idx) << 2u32) |
+            (spur_tab(7u64, idx) << 4u32)
+    }
+    let cur3: u32 = soc.reg_read32(base2 + 4u64)
+    soc.reg_write32(base2 + 4u64, (cur3 & 0xFFFC_0FFFu32) |
+        ((v3 & 0x3Fu32) << 12u32))
+    let v4: u32 = 0u32
+    if idx_ok {
+        v4 = spur_tab(11u64, idx) | (spur_tab(9u64, idx) << 2u32) |
+            (spur_tab(10u64, idx) << 4u32)
+    }
+    let cur4: u32 = soc.reg_read32(base2 + 4u64)
+    soc.reg_write32(base2 + 4u64, (cur4 & 0xFF03_FFFFu32) |
+        ((v4 & 0x3Fu32) << 18u32))
+    let v5: u32 = 0u32
+    if idx_ok {
+        v5 = spur_tab(13u64, idx) | (spur_tab(9u64, idx) << 2u32) |
+            (spur_tab(12u64, idx) << 4u32)
+    }
+    let cur5: u32 = soc.reg_read32(base2 + 4u64)
+    soc.reg_write32(base2 + 4u64, (cur5 & 0xC0FF_FFFFu32) |
+        ((v5 & 0x3Fu32) << 24u32))
+    // SSL takes low 5 bits of 7*tone; &31 mirrors that hardware wrap.
+    let shift: u32 = (tone.to_u32() * 7u32) & 31u32
+    let mask: u32 = 127u32 << shift
+    let keep: u32 = 0xFFFF_FFFFu32 ^ mask
+    let rcc: u32 = soc.reg_read32(0x6001_CCB0u64)
+    let field: u32 = (spur_u32(q) & 0x7Fu32) << shift
+    soc.reg_write32(0x6001_CCB0u64, (rcc & keep) | field)
+    soc.reg_fence()
+}
