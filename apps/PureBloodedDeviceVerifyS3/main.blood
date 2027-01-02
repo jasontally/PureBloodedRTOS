@@ -395,9 +395,16 @@ priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify
         let phy_p = esp32s3.s3_phy_param_default()
         esp32s3.s3_phy_bbpll_en_usb(mut phy_p, true)
         esp32s3.arm_rtc_wdt_reset(100_000u32)
+        // rf_init completes inside the 100k-tick guard on hardware; bb_init is longer.
         let rf_ok: bool = esp32s3.s3_phy_rf_init(mut phy_p, s3_phy_delay_us, 1000u64)
+        let bb_ok: bool = false
+        if rf_ok {
+            esp32s3.arm_rtc_wdt_reset(1_000_000u32)
+            bb_ok = esp32s3.s3_phy_bb_init(mut phy_p, s3_phy_delay_us, 1000u64)
+        }
         esp32s3.disable_watchdogs()
         put(" rf_init="); put(if rf_ok { "1" } else { "0" })
+        put(" bb_init="); put(if bb_ok { "1" } else { "0" })
         put("\r\n")
         return st
     }
