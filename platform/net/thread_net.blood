@@ -110,7 +110,11 @@ pub fn thread_detach(state: ThreadState) -> ThreadState {
     out
 }
 
-/// Promotes an attached/child interface to Router with a valid Router ID.
+/// Promotes the interface to Router with a valid Router ID. Any starting role
+/// is accepted, including Detached; only `rloc16` is validated. Parent-only
+/// fields are cleared so `has_parent == false` implies `parent_ext` is zero.
+/// Found by USC ANRG's Sanguine-TL temporal model checking research project
+/// (https://github.com/ANRGUSC/sanguine-tl).
 pub fn thread_become_router(state: ThreadState, rloc16: u16) -> Option<ThreadState> {
     if rloc16 == 0u16 || !thread_rloc_canonical(rloc16) || (rloc16 & 0x01FFu16) != 0u16 { return .None }
     let out = state
@@ -118,9 +122,13 @@ pub fn thread_become_router(state: ThreadState, rloc16: u16) -> Option<ThreadSta
     out.rloc16 = rloc16
     out.has_parent = false
     out.parent_rloc16 = 0u16
+    out.parent_ext = [0u8; 8]
     .Some(out)
 }
 
+/// Promotes the interface to Leader with a valid Router ID. Any starting role
+/// is accepted, including Detached; only `rloc16` is validated. Parent-only
+/// fields are cleared so `has_parent == false` implies `parent_ext` is zero.
 pub fn thread_become_leader(state: ThreadState, rloc16: u16, leader: MleLeaderData) -> Option<ThreadState> {
     if rloc16 == 0u16 || !thread_rloc_canonical(rloc16) || (rloc16 & 0x01FFu16) != 0u16 { return .None }
     let out = state
@@ -129,6 +137,7 @@ pub fn thread_become_leader(state: ThreadState, rloc16: u16, leader: MleLeaderDa
     out.leader = leader
     out.has_parent = false
     out.parent_rloc16 = 0u16
+    out.parent_ext = [0u8; 8]
     .Some(out)
 }
 
@@ -381,6 +390,37 @@ test "Thread config, addresses, attach state, routes and context lookup" {
     assert thread_context_for_address(nd[0..nn], eid) == .Some(3u8)
     assert thread_context_for_address(nd[0..nn], offmesh) is .None
     assert thread_context_for_address(nd[0..nn - 1u64], eid) is .None
+}
+
+// Regression for stale parent_ext after promotion and the documented
+// Detached-promotion behavior. Found by USC ANRG's Sanguine-TL temporal model
+// checking research project (https://github.com/ANRGUSC/sanguine-tl).
+test "Thread promotion clears parent state and allows promotion from detached" {
+    let ext: [u8; 8] = [0x02u8, 0, 0, 0, 0, 0, 0, 1]
+    let cfg = ThreadConfig { ext_addr: ext,
+        mesh_local_prefix: [0xFD, 0, 0x0D, 0xB8, 0, 0, 0, 0],
+        pan_id: 0x1234u16, channel: 15u8, ext_pan_id: [0u8; 8],
+        network_name: [0u8; 16], network_name_len: 0u8 }
+    let st0 = thread_state_new(cfg)
+    let ld = MleLeaderData { partition_id: 0x1122_3344u32, weighting: 1u8,
+        data_version: 2u8, stable_data_version: 3u8, leader_router_id: 4u8 }
+    let parent_ext: [u8; 8] = [0x02u8, 1, 2, 3, 4, 5, 6, 7]
+    let Some(st1) = thread_apply_attach(st0, 0x1400u16, parent_ext, 0x1401u16, ld) else { assert false; return }
+    assert st1.role is .Child && st1.has_parent && st1.parent_ext == parent_ext
+    let Some(router) = thread_become_router(st1, 0x1400u16) else { assert false; return }
+    assert router.role is .Router && !router.has_parent && router.parent_rloc16 == 0u16
+    assert router.parent_ext == [0u8; 8]
+    let Some(leader) = thread_become_leader(st1, 0x1400u16, ld) else { assert false; return }
+    assert leader.role is .Leader && !leader.has_parent && leader.parent_rloc16 == 0u16
+    assert leader.parent_ext == [0u8; 8]
+    // Detached -> Router/Leader is allowed; only rloc16 is validated.
+    let Some(detached_router) = thread_become_router(st0, 0x1400u16) else { assert false; return }
+    assert detached_router.role is .Router && !detached_router.has_parent
+    assert detached_router.parent_rloc16 == 0u16 && detached_router.parent_ext == [0u8; 8]
+    let Some(detached_leader) = thread_become_leader(st0, 0x1400u16, ld) else { assert false; return }
+    assert detached_leader.role is .Leader && detached_leader.leader == ld
+    assert !detached_leader.has_parent && detached_leader.parent_rloc16 == 0u16
+    assert detached_leader.parent_ext == [0u8; 8]
 }
 
 test "Thread MLE lowpan IPv6 UDP and 802.15.4 frame roundtrip" {
