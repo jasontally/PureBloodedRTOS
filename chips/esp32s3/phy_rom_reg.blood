@@ -128,6 +128,14 @@ pub fn s3_rom_abs_temp(v: i32) -> i32 {
     if v < 0i32 { 0i32.wrapping_sub(v) } else { v }
 }
 
+/// `rom_get_data_sat(data, max, min)` at ROM 0x40055CDC: clamps signed
+/// `data` to [min, max]; when max < data returns max, else returns max(data,
+/// min).
+pub fn s3_rom_get_data_sat(data: i32, max: i32, min: i32) -> i32 {
+    if max < data { return max }
+    if data > min { data } else { min }
+}
+
 /// `rom_txbbgain_to_index` at ROM 0x40055BC8: maps 32->3, 128->1, 160->4,
 /// 256->2, and all other values to 0.
 pub fn s3_rom_txbbgain_to_index(gain: u16) -> u8 {

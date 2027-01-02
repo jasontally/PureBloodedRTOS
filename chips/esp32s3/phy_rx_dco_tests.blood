@@ -1,0 +1,162 @@
+/// Tests for ESP32-S3 pbus_rx_dco_cal_1step and get_data_sat.
+namespace esp32s3
+
+priv struct DcoMockState {
+    addrs: [u64; 32],
+    vals: [u32; 32],
+    n: u64,
+}
+
+priv service DcoMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+}
+
+priv layer DcoMockMmio: soc.Mmio, DcoMock {
+    let state: std.sync.Shared<std.sync.Mutex<DcoMockState>> =
+        std.sync.Shared.new_mutex<DcoMockState>(DcoMockState {
+            addrs: [0u64; 32], vals: [0u32; 32], n: 0u64,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<DcoMockState, u32>(state, |mut s: DcoMockState| -> u32 {
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { return s.vals[i] }
+                i += 1u64
+            }
+            if addr == 0x6000_6174u64 { return 0x0001_0000u32 }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<DcoMockState, ()>(state, |mut s: DcoMockState| {
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { s.vals[i] = value; return }
+                i += 1u64
+            }
+            assert s.n < 32u64
+            s.addrs[s.n] = addr
+            s.vals[s.n] = value
+            s.n += 1u64
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<DcoMockState, ()>(state, |mut s: DcoMockState| {
+            s.n = 0u64
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<DcoMockState, ()>(state, |mut s: DcoMockState| {
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { s.vals[i] = v; return }
+                i += 1u64
+            }
+            assert s.n < 32u64
+            s.addrs[s.n] = addr
+            s.vals[s.n] = v
+            s.n += 1u64
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<DcoMockState, u32>(state, |mut s: DcoMockState| -> u32 {
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { return s.vals[i] }
+                i += 1u64
+            }
+            0u32
+        })
+    }
+}
+
+priv fn dco_no_delay(_us: u32) {}
+
+test "S3 ROM get_data_sat clamps signed values" {
+    assert s3_rom_get_data_sat(3i32, 5i32, -5i32) == 3i32
+    assert s3_rom_get_data_sat(9i32, 5i32, -5i32) == 5i32
+    assert s3_rom_get_data_sat(-9i32, 5i32, -5i32) == -5i32
+}
+
+test "S3 PHY pbus_rx_dco_cal_1step mode1 success path" {
+    provide { DcoMockMmio } {
+        DcoMock.reset()
+        // pbus_rd(1,2) at 0x6000611C shift 18: popcount 3 -> 0b111.
+        DcoMock.set(0x6000_611Cu64, 7u32 << 18u32)
+        // DC IQ estimate values: I=0,Q=0,power=0 -> magnitude 0.
+        DcoMock.set(0x6000_615Cu64, 0u32)
+        DcoMock.set(0x6000_6160u64, 0u32)
+        DcoMock.set(0x6000_6164u64, 0u32)
+        let p = s3_phy_param_default()
+        let dco: [i16; 2] = [10i16, 20i16]
+        let out: [u32; 3] = [5u32, 6u32, 7u32]
+        let flag: [u8; 1] = [9u8]
+        assert s3_phy_pbus_rx_dco_cal_1step(p, 0u8, 1u8, 2u16,
+            mut dco[0..2u64], mut out[0..3u64], mut flag[0..1u64],
+            dco_no_delay, 8u64)
+        assert flag[0u64] == 1u8
+        assert out[0u64] == 0u32
+        assert out[1u64] == 0u32
+        assert out[2u64] == 0u32
+        assert dco[0u64] == 10i16
+        assert dco[1u64] == 20i16
+    }
+}
+
+test "S3 PHY pbus_rx_dco_cal_1step mode0 success path" {
+    provide { DcoMockMmio } {
+        DcoMock.reset()
+        let p = s3_phy_param_default()
+        let dco: [i16; 2] = [0i16, 0i16]
+        let out: [u32; 3] = [0u32, 0u32, 0u32]
+        let flag: [u8; 1] = [0u8]
+        assert s3_phy_pbus_rx_dco_cal_1step(p, 0u8, 0u8, 2u16,
+            mut dco[0..2u64], mut out[0..3u64], mut flag[0..1u64],
+            dco_no_delay, 8u64)
+        assert flag[0u64] == 1u8
+        assert out[0u64] == 0u32
+        assert out[1u64] == 0u32
+        assert out[2u64] == 0u32
+        assert dco[0u64] == 0i16
+        assert dco[1u64] == 0i16
+    }
+}
+
+test "S3 PHY pbus_rx_dco_cal_1step rejects short slices" {
+    provide { DcoMockMmio } {
+        DcoMock.reset()
+        let p = s3_phy_param_default()
+        let dco: [i16; 1] = [0i16]
+        let out: [u32; 3] = [0u32; 3]
+        let flag: [u8; 1] = [0u8]
+        assert !s3_phy_pbus_rx_dco_cal_1step(p, 0u8, 1u8, 2u16,
+            mut dco[0..1u64], mut out[0..3u64], mut flag[0..1u64],
+            dco_no_delay, 8u64)
+    }
+}
+
+test "S3 PHY pbus_rx_dco_cal_1step updates dco and stops unflagged" {
+    provide { DcoMockMmio } {
+        DcoMock.reset()
+        // popcount 1 -> threshold 1; I=8 (C15C=(24<<6)), Q=0, power=12.
+        DcoMock.set(0x6000_611Cu64, 1u32 << 18u32)
+        DcoMock.set(0x6000_615Cu64, 1536u32)
+        DcoMock.set(0x6000_6160u64, 0u32)
+        DcoMock.set(0x6000_6164u64, 36u32)
+        let p = s3_phy_param_default()
+        let dco: [i16; 2] = [20i16, 20i16]
+        let out: [u32; 3] = [0u32; 3]
+        let flag: [u8; 1] = [9u8]
+        assert s3_phy_pbus_rx_dco_cal_1step(p, 0u8, 1u8, 2u16,
+            mut dco[0..2u64], mut out[0..3u64], mut flag[0..1u64],
+            dco_no_delay, 8u64)
+        // Each failed attempt subtracts i_adj 8 from dco[0], clamped at 0.
+        assert flag[0u64] == 0u8
+        assert out[0u64] == 8u32
+        assert dco[0u64] == 0i16
+        assert dco[1u64] == 20i16
+    }
+}

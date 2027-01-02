@@ -145,3 +145,152 @@ pub fn s3_phy_rxdc_est_min(p: PhyParam, count: u16, mut out: [u32],
     out[2u64] = 56u32
     true
 }
+
+priv fn dco_sext16(raw: u32) -> i32 {
+    let x: u32 = raw & 0xFFFFu32
+    if x >= 0x8000u32 { x.to_i32() - 65536i32 } else { x.to_i32() }
+}
+
+priv fn dco_popcount6(v: u32) -> u32 {
+    let n: u32 = 0u32
+    let b: u32 = 0u32
+    while b < 6u32 {
+        n += (v >> b) & 1u32
+        b += 1u32
+    }
+    n
+}
+
+priv fn dco_max_i32(a: i32, b: i32) -> i32 {
+    if a > b { a } else { b }
+}
+
+priv fn dco_clamp_511(v: i32) -> i32 {
+    if v < 0i32 { 0i32 } else if v > 511i32 { 511i32 } else { v }
+}
+
+/// `pbus_rx_dco_cal_1step(arg0, arg1, count, dco, out, flag)` from libphy
+/// phy_rx_cal.o. Reads PBUS fields to derive the iteration count and
+/// threshold, then loops forcing dco[0]/dco[1] through PBUS test index 2/3,
+/// running rxdc_est_min (mode==1) or two offset measurements (mode!=1),
+/// adjusting dco words by shifted I/Q residuals, and finally setting flag[0]
+/// when the residual/magnitude checks pass. `out` holds three u32 words;
+/// `dco` holds two i16 words; `flag` holds one byte. The ROM's arg2 to
+/// rxdc_est_min is unused. Returns false on short slices or bounded helper
+/// failure (libphy is void).
+pub fn s3_phy_pbus_rx_dco_cal_1step(p: PhyParam, arg0: u8, arg1: u8,
+        count: u16, mut dco: [i16], mut out: [u32], mut flag: [u8],
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if dco.len() < 2u64 || out.len() < 3u64 || flag.len() < 1u64 { return false }
+    let mode: u32 = arg1.to_u32()
+    let arg0_u: u32 = arg0.to_u32()
+    let prd: u32 = s3_rom_pbus_rd(1u8, 2u8).to_u32() & 0x3Fu32
+    let pop: u32 = dco_popcount6(prd)
+    let pbus0: u32 = s3_rom_pbus_rd(0u8, 1u8).to_u32()
+    let max_iter: u32 = if mode == 1u32 { 8u32 } else { 16u32 }
+    let threshold: i32 = if mode == 1u32 {
+        if pop >= 3u32 { pop.to_i32() - 1i32 } else { 1i32 }
+    } else if arg0_u != 0u32 { 10i32 } else { 1i32 }
+    let force_i: u8 = if mode == 1u32 { 2u8 } else { 1u8 }
+    let mode_not1: bool = mode != 1u32
+    let dco_i: i32 = dco[0u64].to_i32()
+    let dco_q: i32 = dco[1u64].to_i32()
+    let mag: i32 = 0i32
+    flag[0u64] = 0u8
+    let attempts: u32 = 0u32
+    let done: bool = false
+    while !done && attempts < max_iter {
+        dco[0u64] = dco_i.to_i16()
+        dco[1u64] = dco_q.to_i16()
+        let di_u: u16 = (dco_i & 0xFFFFi32).to_u32().to_u16()
+        let dq_u: u16 = (dco_q & 0xFFFFi32).to_u32().to_u16()
+        if !s3_rom_pbus_force_test(2u8, force_i, di_u, max_polls) { return false }
+        if !s3_rom_pbus_force_test(3u8, force_i, dq_u, max_polls) { return false }
+        let shift: u32 = 0u32
+        let tmp_i: i32 = 0i32
+        let tmp_q: i32 = 0i32
+        if mode == 1u32 {
+            delay(10u32)
+            if !s3_phy_rxdc_est_min(p, count, mut out[0..3u64], delay, max_polls) { return false }
+            mag = spur_s32(out[2u64])
+            shift = if pop >= 2u32 { pop - 1u32 } else { 0u32 }
+        } else {
+            if !s3_rom_pbus_force_test(1u8, 2u8, 0u16, max_polls) { return false }
+            delay(10u32)
+            let tmp_a: [u32; 3] = [0u32, 0u32, 0u32]
+            if !s3_phy_rxdc_est_min(p, count, mut tmp_a[0..3u64], delay, max_polls) { return false }
+            if !s3_rom_pbus_force_test(1u8, 2u8, 32u16, max_polls) { return false }
+            delay(10u32)
+            let tmp_b: [u32; 3] = [0u32, 0u32, 0u32]
+            if !s3_phy_rxdc_est_min(p, count, mut tmp_b[0..3u64], delay, max_polls) { return false }
+            out[0u64] = spur_u32(spur_s32(tmp_b[0u64]) - spur_s32(tmp_a[0u64]))
+            out[1u64] = spur_u32(spur_s32(tmp_b[1u64]) - spur_s32(tmp_a[1u64]))
+            mag = dco_max_i32(spur_s32(tmp_b[2u64]), spur_s32(tmp_a[2u64]))
+            tmp_i = spur_s32(tmp_a[0u64])
+            tmp_q = spur_s32(tmp_a[1u64])
+            shift = 3u32
+            if arg0_u == 0u32 {
+                let ai: i32 = s3_rom_abs_temp(spur_s32(out[0u64]))
+                if ai < 5i32 { shift = 1u32 } else { shift = arg0_u }
+            }
+        }
+        // Xtensa SAR uses the low 5 bits of the shift count.
+        let sh: i32 = (shift & 31u32).to_i32()
+        let abs_i: i32 = s3_rom_abs_temp(spur_s32(out[0u64]))
+        let i_adj: i32 = 0i32
+        if abs_i >= threshold { i_adj = dco_sext16(spur_u32(spur_s32(out[0u64]) >> sh)) }
+        let abs_q: i32 = s3_rom_abs_temp(spur_s32(out[1u64]))
+        let q_adj: i32 = 0i32
+        if abs_q >= threshold { q_adj = dco_sext16(spur_u32(spur_s32(out[1u64]) >> sh)) }
+        if i_adj == 0i32 {
+            if s3_rom_abs_temp(tmp_i) > 49i32 {
+                i_adj = dco_sext16(spur_u32(spur_s32(spur_u32(tmp_i)) >> sh))
+            } else {
+                let o0: i32 = spur_s32(out[0u64])
+                if o0 >= 1i32 { i_adj = 1i32 } else if o0 != 0i32 { i_adj = -1i32 } else { i_adj = 0i32 }
+            }
+        }
+        if q_adj == 0i32 {
+            if s3_rom_abs_temp(tmp_q) > 49i32 {
+                q_adj = dco_sext16(spur_u32(spur_s32(spur_u32(tmp_q)) >> sh))
+            } else {
+                let o1: i32 = spur_s32(out[1u64])
+                if o1 >= 1i32 { q_adj = 1i32 } else if o1 != 0i32 { q_adj = -1i32 } else { q_adj = 0i32 }
+            }
+        }
+        if mag > 44i32 && mode_not1 { i_adj = 0i32; q_adj = 0i32 }
+        if pbus0 > 0x1B4u32 && mode_not1 {
+            i_adj = dco_sext16(spur_u32(s3_rom_get_data_sat(i_adj, 5i32, -5i32)))
+            q_adj = dco_sext16(spur_u32(s3_rom_get_data_sat(q_adj, 5i32, -5i32)))
+        }
+        let failed: bool = false
+        if s3_rom_abs_temp(spur_s32(out[0u64])) > threshold { failed = true }
+        if s3_rom_abs_temp(spur_s32(out[1u64])) > threshold { failed = true }
+        if mag > 45i32 { failed = true }
+        if !failed {
+            flag[0u64] = 1u8
+            done = true
+        } else {
+            if s3_rom_abs_temp(spur_s32(out[0u64])) > threshold {
+                let cur: u32 = (dco_i & 0xFFFFi32).to_u32()
+                dco_i = dco_sext16(cur.wrapping_sub(spur_u32(i_adj)))
+            }
+            if s3_rom_abs_temp(spur_s32(out[1u64])) > threshold {
+                let cur: u32 = (dco_q & 0xFFFFi32).to_u32()
+                dco_q = dco_sext16(cur.wrapping_sub(spur_u32(q_adj)))
+            }
+            dco_i = dco_clamp_511(dco_i)
+            dco_q = dco_clamp_511(dco_q)
+            attempts += 1u32
+        }
+    }
+    dco_i = dco_clamp_511(dco_i)
+    dco_q = dco_clamp_511(dco_q)
+    dco[0u64] = dco_i.to_i16()
+    dco[1u64] = dco_q.to_i16()
+    let di_f: u16 = (dco_i & 0xFFFFi32).to_u32().to_u16()
+    let dq_f: u16 = (dco_q & 0xFFFFi32).to_u32().to_u16()
+    if !s3_rom_pbus_force_test(2u8, force_i, di_f, max_polls) { return false }
+    if !s3_rom_pbus_force_test(3u8, force_i, dq_f, max_polls) { return false }
+    true
+}
