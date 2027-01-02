@@ -75,3 +75,18 @@ pub fn s3_phy_pwdet_ref_code(mut p: PhyParam, gain: u8, delay: fn(u32) -> (), ma
     soc.reg_fence()
     true
 }
+
+/// `pwdet_code_cal()` from libphy phy_tx_cal.o: returns true immediately if
+/// phy_param[0x120] bit24 is already set; otherwise runs txcal_debuge_mode,
+/// pwdet_ref_code(gain=80), and txcal_work_mode. On a SAR failure it still
+/// runs txcal_work_mode to restore pbus mode, leaves bit24 clear, and returns
+/// false (libphy is void and cannot report the failure).
+pub fn s3_phy_pwdet_code_cal(mut p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if (s3_phy_param_get32(p, 0x120u64) & 0x0100_0000u32) != 0u32 { return true }
+    s3_phy_txcal_debuge_mode(p, delay, max_polls)
+    let ok: bool = s3_phy_pwdet_ref_code(mut p, 80u8, delay, max_polls)
+    s3_phy_txcal_work_mode(delay, max_polls)
+    if !ok { return false }
+    s3_phy_param_set32(mut p, 0x120u64, s3_phy_param_get32(p, 0x120u64) | 0x0100_0000u32)
+    true
+}

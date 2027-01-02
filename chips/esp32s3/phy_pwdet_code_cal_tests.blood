@@ -1,0 +1,116 @@
+/// Tests for ESP32-S3 pwdet_code_cal orchestration.
+namespace esp32s3
+
+priv struct PwdetCalMockState {
+    regs: [u32; 24],
+    ready: bool,
+}
+
+priv service PwdetCalMock {
+    fn reset()
+    fn set_ready(v: bool)
+    fn set_dout1(v: u32)
+    fn get(addr: u64) -> u32
+}
+
+priv fn pc_idx(addr: u64) -> u64 {
+    match addr {
+        0x6000_6000u64 => 0u64,
+        0x6000_61E4u64 => 1u64,
+        0x6000_6040u64 => 2u64,
+        0x6000_6044u64 => 3u64,
+        0x6000_6050u64 => 4u64,
+        0x6000_6104u64 => 5u64,
+        0x6000_6110u64 => 6u64,
+        0x6000_610Cu64 => 7u64,
+        S3_SYSCON_REG_0C => 8u64,
+        S3_PHY_PBUS_TOP_REG => 9u64,
+        0x6000_6048u64 => 10u64,
+        0x6000_E050u64 => 11u64,
+        0x6000_E05Cu64 => 12u64,
+        0x6000_E060u64 => 13u64,
+        0x6000_8830u64 => 14u64,
+        0x6000_8834u64 => 15u64,
+        0x6000_E080u64 => 16u64,
+        0x6000_E084u64 => 17u64,
+        0x6000_E088u64 => 18u64,
+        0x6000_E08Cu64 => 19u64,
+        0x6000_E090u64 => 20u64,
+        0x6000_E094u64 => 21u64,
+        0x6000_E098u64 => 22u64,
+        0x6000_E09Cu64 => 23u64,
+        _ => { assert false; 0u64 },
+    }
+}
+
+priv layer PwdetCalMockMmio: soc.Mmio, PwdetCalMock {
+    let state: std.sync.Shared<std.sync.Mutex<PwdetCalMockState>> =
+        std.sync.Shared.new_mutex<PwdetCalMockState>(PwdetCalMockState { regs: [0u32; 24], ready: true })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PwdetCalMockState, u32>(state, |mut s: PwdetCalMockState| -> u32 {
+            if addr == 0x6000_E050u64 {
+                let base: u32 = s.regs[11u64] & 0x00FF_FFFFu32
+                if s.ready { return base | 0x0700_0000u32 }
+                return base
+            }
+            s.regs[pc_idx(addr)]
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PwdetCalMockState, ()>(state, |mut s: PwdetCalMockState| {
+            s.regs[pc_idx(addr)] = value
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PwdetCalMockState, ()>(state, |mut s: PwdetCalMockState| {
+            s.regs = [0u32; 24]
+            s.ready = true
+        })
+    }
+    fn set_ready(v: bool) {
+        std.sync.Shared.with_mutex<PwdetCalMockState, ()>(state, |mut s: PwdetCalMockState| { s.ready = v })
+    }
+    fn set_dout1(v: u32) {
+        std.sync.Shared.with_mutex<PwdetCalMockState, ()>(state, |mut s: PwdetCalMockState| {
+            s.regs[17u64] = v
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PwdetCalMockState, u32>(state, |mut s: PwdetCalMockState| -> u32 {
+            s.regs[pc_idx(addr)]
+        })
+    }
+}
+
+priv fn pc_no_delay(_us: u32) {}
+
+test "S3 PHY pwdet_code_cal runs calibration once and sets bit24" {
+    provide { PwdetCalMockMmio } {
+        PwdetCalMock.reset()
+        PwdetCalMock.set_dout1(0x123u32)
+        let p = s3_phy_param_default()
+        assert s3_phy_pwdet_code_cal(mut p, pc_no_delay, 4u64)
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x0100_0000u32) != 0u32
+        assert s3_phy_param_get16(p, 0xDAu64) == 0x123u16
+        assert s3_phy_param_get16(p, 0xDCu64) == 0x123u16
+        assert PwdetCalMock.get(0x6000_E05Cu64) == 0x0000_AAAAu32
+        // p still has bit24 set from the first call; ready=false proves the
+        // skip path returns true without touching hardware.
+        PwdetCalMock.reset()
+        PwdetCalMock.set_ready(false)
+        assert s3_phy_pwdet_code_cal(mut p, pc_no_delay, 3u64)
+        assert PwdetCalMock.get(0x6000_E05Cu64) == 0u32
+    }
+}
+
+test "S3 PHY pwdet_code_cal reports SAR failure and leaves bit24 clear" {
+    provide { PwdetCalMockMmio } {
+        PwdetCalMock.reset()
+        PwdetCalMock.set_ready(false)
+        let p = s3_phy_param_default()
+        assert !s3_phy_pwdet_code_cal(mut p, pc_no_delay, 3u64)
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x0100_0000u32) == 0u32
+        assert PwdetCalMock.get(0x6000_E05Cu64) == 0u32
+    }
+}
