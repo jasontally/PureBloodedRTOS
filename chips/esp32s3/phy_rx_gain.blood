@@ -283,13 +283,13 @@ pub fn s3_phy_set_rx_gain_table(mut p: PhyParam, freq_raw: u16, sel_in: u8,
     let t_a1: [u8; 9] = [160u8, 132u8, 134u8, 226u8, 232u8, 208u8, 244u8, 248u8, 254u8]
     let t_b1: [u8; 15] = [7u8, 9u8, 8u8, 5u8, 8u8, 12u8, 11u8, 7u8,
         0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
-    let t_c1: [u8; 15] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
-        4u8, 8u8, 10u8, 0u8, 0u8, 0u8, 0u8]
+    let t_c1: [u8; 15] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        4u8, 8u8, 10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
     let t_a2: [u8; 9] = [160u8, 132u8, 142u8, 232u8, 238u8, 210u8, 242u8, 248u8, 254u8]
     let t_b2: [u8; 15] = [7u8, 13u8, 10u8, 5u8, 12u8, 8u8, 5u8, 9u8,
         0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
-    let t_c2: [u8; 15] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
-        4u8, 4u8, 8u8, 0u8, 0u8, 0u8, 0u8]
+    let t_c2: [u8; 15] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        4u8, 4u8, 8u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
     let sel: u8 = 9u8.wrapping_sub(sel_in)
     let sel_u: u64 = sel.to_u64()
     if sel_u == 0u64 || sel_u > 9u64 { return false }

@@ -250,16 +250,16 @@ pub fn s3_phy_rom_phy_dig_reg_backup(enable: bool, mut regs: [u32]) -> bool need
     true
 }
 
-/// `rom_agc_reg_init(agc_gain, agc_avg)`: programs AGC gain fields in
-/// 0x6001C13C, 0x6001C094, 0x6001C0A4, 0x6001C02C (and clears its bit23), and
-/// 0x6001C05C with the libphy masks and constants.
+/// `rom_agc_reg_init(agc_gain, agc_avg)` at ROM 0x40038C5C: forces the AGC gain
+/// field in 0x6001C13C to constant 76 and 0x6001C094 bits2/5/8 to 0x124,
+/// programs 0x6001C0A4 with `(agc_avg << 15) | 0x2346`, sets the agc_gain field
+/// in 0x6001C02C and clears its bit23, and writes 0x0BB8 into 0x6001C05C.
 pub fn s3_phy_rom_agc_reg_init(agc_gain: u8, agc_avg: u8) needs { soc.Mmio } {
     let g: u32 = agc_gain.to_u32()
-    let g3: u32 = (g.wrapping_sub(3u32)) & 0x7Fu32
     let a: u32 = soc.reg_read32(0x6001_C13Cu64)
-    soc.reg_write32(0x6001_C13Cu64, (a & 0xFE03_FFFFu32) | (g3 << 18u32))
+    soc.reg_write32(0x6001_C13Cu64, (a & 0xFE03_FFFFu32) | 0x0130_0000u32)
     let b: u32 = soc.reg_read32(0x6001_C094u64)
-    soc.reg_write32(0x6001_C094u64, (b & 0xFFFF_FE03u32) | (g3 << 2u32))
+    soc.reg_write32(0x6001_C094u64, (b & 0xFFFF_FE03u32) | 0x0000_0124u32)
     soc.reg_write32(0x6001_C0A4u64, (agc_avg.to_u32() << 15u32) | 0x0000_2346u32)
     let c: u32 = soc.reg_read32(0x6001_C02Cu64)
     let c2: u32 = (c & 0x007F_80FFu32) | 0x3280_0000u32 | ((g << 8u32) & 0xCD00_7F00u32)
@@ -751,8 +751,8 @@ test "S3 PHY rom_phy_ant_init, dig_reg_backup, agc_reg_init" {
         PhyRegMock.set(0x6001_C02Cu64, 0xFFFF_FFFFu32)
         PhyRegMock.set(0x6001_C05Cu64, 0xFFFF_FFFFu32)
         s3_phy_rom_agc_reg_init(5u8, 7u8)
-        assert PhyRegMock.get(0x6001_C13Cu64) == 0xFE0B_FFFFu32
-        assert PhyRegMock.get(0x6001_C094u64) == 0xFFFF_FE0Bu32
+        assert PhyRegMock.get(0x6001_C13Cu64) == 0xFF33_FFFFu32
+        assert PhyRegMock.get(0x6001_C094u64) == 0xFFFF_FF27u32
         assert PhyRegMock.get(0x6001_C0A4u64) == 0x0003_A346u32
         assert PhyRegMock.get(0x6001_C02Cu64) == 0x327F_85FFu32
         assert PhyRegMock.get(0x6001_C05Cu64) == 0xFFF8_0BB8u32

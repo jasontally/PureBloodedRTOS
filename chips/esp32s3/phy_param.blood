@@ -80,6 +80,55 @@ pub fn s3_phy_param_default() -> PhyParam {
     PhyParam { bytes: bytes }
 }
 
+/// `register_chipv7_phy_init_param(init_data)` from libphy `phy_init.o`:
+/// copies init_data into `phy_param[0xF2..0x120]` using the chip-version
+/// specific TX-power limit array (`p[0x20D] == 1` selects the second array),
+/// clamps `init_data[2..16]` into `p[0xF4..0x102]`, copies the 9-byte block
+/// at `init_data[61..70]` into `p[0x105..0x10E]`, and writes the 8-bit rate
+/// fields at `p[0x118..0x120]` (with `init_data[73] & 0x7F` at `p[0x11C]`,
+/// matching the vendor extui). The 42-byte
+/// `chip7_phy_init_ctrl` image (`init_data[19..61]`) is returned separately.
+/// Returns false when init_data is shorter than 77 bytes.
+pub fn s3_phy_init_param_from_init_data(mut p: PhyParam, init_data: [u8]) -> bool {
+    if init_data.len() < 77u64 { return false }
+    let lim_v0: [u8; 14] = [82u8, 82u8, 80u8, 76u8, 76u8, 72u8, 76u8, 72u8,
+        72u8, 70u8, 74u8, 70u8, 70u8, 68u8]
+    let lim_v1: [u8; 14] = [80u8, 80u8, 76u8, 74u8, 74u8, 70u8, 74u8, 70u8,
+        70u8, 68u8, 72u8, 68u8, 68u8, 66u8]
+    let ver1: bool = s3_phy_param_get8(p, 0x20Du64) == 1u8
+    p.bytes[0xF2u64] = init_data[0u64]
+    p.bytes[0xF3u64] = init_data[1u64]
+    let i: u64 = 0u64
+    while i < 14u64 {
+        let lim: u8 = if ver1 { lim_v1[i] } else { lim_v0[i] }
+        let raw: u8 = init_data[2u64 + i]
+        let s: i32 = if raw >= 128u8 { raw.to_i32() - 256i32 } else { raw.to_i32() }
+        p.bytes[0xF4u64 + i] = if lim.to_i32() < s { lim } else { raw }
+        i += 1u64
+    }
+    p.bytes[0x104u64] = init_data[18u64]
+    let j: u64 = 0u64
+    while j < 9u64 { p.bytes[0x105u64 + j] = init_data[61u64 + j]; j += 1u64 }
+    p.bytes[0x118u64] = init_data[70u64]
+    p.bytes[0x119u64] = init_data[71u64]
+    p.bytes[0x11Au64] = init_data[72u64]
+    p.bytes[0x11Cu64] = init_data[73u64] & 0x7Fu8
+    p.bytes[0x11Du64] = init_data[74u64]
+    p.bytes[0x11Eu64] = init_data[75u64]
+    p.bytes[0x11Fu64] = init_data[76u64]
+    true
+}
+
+/// Builds the 42-byte vendor `chip7_phy_init_ctrl` image from
+/// `init_data[19..61]` (same source block used by the libphy init-param path).
+pub fn s3_phy_init_ctrl_from_init_data(init_data: [u8]) -> [u8; 42] {
+    let out: [u8; 42] = [0u8; 42]
+    if init_data.len() < 61u64 { return out }
+    let i: u64 = 0u64
+    while i < 42u64 { out[i] = init_data[19u64 + i]; i += 1u64 }
+    out
+}
+
 pub fn s3_phy_param_get8(p: PhyParam, off: u64) -> u8 {
     p.bytes[off]
 }
@@ -107,6 +156,35 @@ pub fn s3_phy_param_set32(mut p: PhyParam, off: u64, v: u32) {
 
 pub fn s3_phy_param_set8(mut p: PhyParam, off: u64, v: u8) {
     p.bytes[off] = v
+}
+
+test "S3 phy_init_param maps default init_data and chip-version limits" {
+    let p = s3_phy_param_default()
+    let d = s3_phy_init_data_default()
+    assert s3_phy_init_param_from_init_data(mut p, d[0..128u64])
+    assert s3_phy_param_get8(p, 0xF2u64) == 0u8
+    assert s3_phy_param_get8(p, 0xF4u64) == 0x50u8
+    assert s3_phy_param_get8(p, 0xF9u64) == 0x48u8
+    assert s3_phy_param_get8(p, 0xFFu64) == 0x46u8
+    assert s3_phy_param_get8(p, 0x101u64) == 0x42u8
+    assert s3_phy_param_get8(p, 0x104u64) == 0u8
+    assert s3_phy_param_get8(p, 0x105u64) == 0xFFu8
+    assert s3_phy_param_get8(p, 0x10Du64) == 0xFFu8
+    assert s3_phy_param_get16(p, 0x118u64) == 0u16
+    assert s3_phy_param_get8(p, 0x11Fu64) == 0u8
+    let c = s3_phy_init_ctrl_from_init_data(d[0..128u64])
+    assert c[0u64] == 0xFFu8 && c[41u64] == 0xFFu8
+    let d2 = s3_phy_init_data_default()
+    d2[2u64] = 0x52u8
+    let p0 = s3_phy_param_default()
+    assert s3_phy_init_param_from_init_data(mut p0, d2[0..128u64])
+    assert s3_phy_param_get8(p0, 0xF4u64) == 0x52u8
+    let p1 = s3_phy_param_default()
+    s3_phy_param_set8(mut p1, 0x20Du64, 1u8)
+    assert s3_phy_init_param_from_init_data(mut p1, d2[0..128u64])
+    assert s3_phy_param_get8(p1, 0xF4u64) == 0x50u8
+    let p2 = s3_phy_param_default()
+    assert !s3_phy_init_param_from_init_data(mut p2, d2[0..76u64])
 }
 
 test "S3 phy_param defaults match libphy .data.phy_param" {
