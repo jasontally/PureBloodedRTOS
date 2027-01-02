@@ -143,3 +143,32 @@ pub fn s3_phy_get_power_db(p: PhyParam, delay: fn(u32) -> (), max_polls: u64) ->
     let db1: i32 = s3_rom_linear_to_db(d1.to_i32().to_u32(), 3u8).to_i32()
     Option<i16>.Some((db0 - db1).to_i16())
 }
+
+/// `meas_tone_pwr_db(arg2, arg3, arg4)` from libphy phy_pwdet.o: starts TX
+/// tone step(1, sign_extend16(arg3), arg2, 0, 0, 0), accumulates four
+/// get_power_db() readings with 16-bit sext wrap, rounds sum/8 by libphy's
+/// (add 11 when sum+4 < 0, otherwise add 4) rule, and stops the TX tone. arg4 is passed
+/// to get_power_db in libphy, whose disassembly ignores it. Returns None on
+/// SAR failure after stopping the tone.
+pub fn s3_phy_meas_tone_pwr_db(p: PhyParam, arg2: u8, arg3: i16, _arg4: u16,
+        delay: fn(u32) -> (), max_polls: u64) -> Option<i16> needs { soc.Mmio } {
+    s3_phy_start_tx_tone_step(1u8, arg3, arg2, 0u8, 0i16, 0u8)
+    let sum: i16 = 0i16
+    let iter: u32 = 0u32
+    while iter < 4u32 {
+        match s3_phy_get_power_db(p, delay, max_polls) {
+            .Some(v) => {
+                sum = pwdet_sext16((sum.to_i32() + v.to_i32()).to_u32())
+            },
+            .None => {
+                s3_phy_stop_tx_tone(1u8)
+                return Option<i16>.None
+            },
+        }
+        iter += 1u32
+    }
+    let s32: i32 = sum.to_i32()
+    let adj: i32 = if s32 + 4i32 < 0i32 { s32 + 11i32 } else { s32 + 4i32 }
+    s3_phy_stop_tx_tone(1u8)
+    Option<i16>.Some((adj >> 3i32).to_i16())
+}
