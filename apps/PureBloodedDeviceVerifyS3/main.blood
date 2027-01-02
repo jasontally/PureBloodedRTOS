@@ -31,6 +31,19 @@ priv fn motion_probe() -> bool needs { drivers.I2c } {
     }
 }
 
+/// Microsecond delay for S3 PHY calibration helpers using the CPU cycle
+/// counter (240 cycles/us at 240 MHz). Poll cap is a hang backstop; callers
+/// use small values (milliseconds scale fits without wrapping).
+priv fn s3_phy_delay_us(us: u32) {
+    if us == 0u32 { return }
+    let start: u32 = std.port.cycle_count()
+    let want: u32 = us.wrapping_mul(240u32)
+    let polls: u32 = 0u32
+    while std.port.cycle_count().wrapping_sub(start) < want && polls < 1_000_000u32 {
+        polls += 1u32
+    }
+}
+
 priv fn put_i32(v: i32) needs { soc.Mmio } {
     if v < 0i32 {
         put("-")
@@ -379,6 +392,12 @@ priv fn handle_uart(line: [u8], len: u64, rx_t0: u64, s: purebloodeddeviceverify
         put(" i2c_rw="); put(if esp32s3.s3_phy_i2c_rw_probe() { "1" } else { "0" })
         put(" phy_regs="); put_u64(esp32s3.s3_phy_reg_probe().to_u64())
         put(" init1="); put(if esp32s3.s3_phy_init1_probe() { "1" } else { "0" })
+        let phy_p = esp32s3.s3_phy_param_default()
+        esp32s3.s3_phy_bbpll_en_usb(mut phy_p, true)
+        esp32s3.arm_rtc_wdt_reset(100_000u32)
+        let rf_ok: bool = esp32s3.s3_phy_rf_init(mut phy_p, s3_phy_delay_us, 1000u64)
+        esp32s3.disable_watchdogs()
+        put(" rf_init="); put(if rf_ok { "1" } else { "0" })
         put("\r\n")
         return st
     }

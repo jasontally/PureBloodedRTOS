@@ -19,7 +19,7 @@ lp_core=1 lp_counter=1285
 mp3=1 pcm=46080
 silent=1
 H -> ack help cmd=touch|tap|status|rtc|battery|input|lp|radio|help backend=s3-partial
-R -> ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=0 iso=128 clk=4294764479 rst=0 mac=132:199:187:96:42:56 i2c=1 i2c_r=1 reg=0 i2c_rw=1 phy_regs=15 init1=1
+R -> ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=0 iso=128 clk=4294764479 rst=0 mac=132:199:187:96:42:56 i2c=1 i2c_r=1 reg=0 i2c_rw=1 phy_regs=15 init1=1 rf_init=1
 S -> ack status screen=0 frame=...
 P 93 117 -> touch_sim runs=1 hits=2 ok=1 (TOUCH tile)
 P 265 117 -> reg_start points=5 tol=40 (REG tile)
@@ -57,7 +57,7 @@ RTC_CNTL WIFI_FORCE_PD/FORCE_ISO, pulse the SYSCON modem reset field while the
 common clock is on, then enable common/PHY/RNG clocks and release BT
 baseband/MAC/LP resets). UART `R` replays it and verifies the register state:
 `ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=0 iso=128
-clk=4294764479 rst=0 mac=132:199:187:96:42:56 i2c=1 i2c_r=1 reg=0 i2c_rw=1 phy_regs=15 init1=1` (decimal bytes of the
+clk=4294764479 rst=0 mac=132:199:187:96:42:56 i2c=1 i2c_r=1 reg=0 i2c_rw=1 phy_regs=15 init1=1 rf_init=1` (decimal bytes of the
 factory base MAC 84:c7:bb:60:2a:38, read by `chips/esp32s3/efuse.blood` from
 the S3 MAC_0/MAC_1 eFuse words; the same file derives the IDF default
 STA/AP/BT/ETH offsets +0/+1/+2/+3 for future interface setup).
@@ -77,10 +77,13 @@ open_i2c_xpd pattern is reserved and reads back zero). The radio probe then
 opens the I2C analog rails, runs the ported `ram_phy_i2c_init1` with the
 default `phy_param` image (CONF2/mst0 update, ten parallel master writes,
 CONF2 restore, block 0x69 reg4 read, SAR2 init fallback), and logs
-`init1=1` when every step succeeds; hardware reports `init1=1`. This is only the
-clock/power, MAC, and analog-I2C foundation: PHY calibration/init and the
-Wi-Fi/BLE MAC/controller paths are not ported yet; the R probe touches these
-registers read/restore only.
+`init1=1` when every step succeeds; hardware reports `init1=1`. It then sets
+`phy_param[0x2A6]` (libphy `phy_bbpll_en_usb`) so BBPLL init preserves the USB
+clock, arms the RTC watchdog, runs the ported `rf_init` sequence with the
+default `phy_param` image, disables the watchdog on completion, and logs
+`rf_init=1`; hardware reports `rf_init=1`. This is the clock/power, MAC,
+analog-I2C, and RF-init foundation: the remaining `bb_init` calibration
+helpers and Wi-Fi/BLE MAC/controller paths are not ported yet.
 
 LP-core check: loads the carried Blood ULP-RISC-V self-test image into RTC
 slow memory (HP 0x5000_0000, ULP offsets 0..0x1FFF), resets and starts the ULP
@@ -101,9 +104,9 @@ Motion tile probes the QMI8658 address 0x6B and logs
 `motion ok=0 backend=absent-imu` on this board (no IMU populated); if a sensor
 responds it reports `unsupported-imu`.
 
-Not yet ported on S3: the remaining PHY calibration/frequency-init steps and
-the Wi-Fi/BLE MAC/controller paths (init1, analog-I2C, radio power/clock, and
-PHY helper probes are ported and hardware-verified). Wi-Fi and BLE tiles log
+Not yet ported on S3: the `bb_init` calibration/init steps and the Wi-Fi/BLE
+MAC/controller paths (init1, analog-I2C, radio power/clock, `rf_init`, and PHY
+helper probes are ported and hardware-verified). Wi-Fi and BLE tiles log
 `ok=0 backend=missing`.
 
 Build (the linker reserves a 64 KiB main stack for the boot-time MP3 decode):

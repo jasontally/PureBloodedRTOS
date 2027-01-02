@@ -9,6 +9,13 @@ pub fn s3_phy_set_tx_seed(value: u8) needs { soc.Mmio } {
     soc.reg_fence()
 }
 
+/// `phy_bbpll_en_usb(enable)` from libphy phy_api.o: sets phy_param[0x2A6].
+/// When true, `i2c_bbpll_set` preserves the BBPLL EN_USB bit so the USB PHY
+/// clock keeps running; set before PHY init when USB Serial/JTAG is active.
+pub fn s3_phy_bbpll_en_usb(mut p: PhyParam, enable: bool) {
+    s3_phy_param_set8(mut p, 0x2A6u64, if enable { 1u8 } else { 0u8 })
+}
+
 priv service TxSeedMock {
     fn set(v: u32)
     fn get() -> u32
@@ -45,4 +52,13 @@ test "S3 PHY set_tx_seed masks low seven bits" {
         s3_phy_set_tx_seed(0u8)
         assert TxSeedMock.get() == 0x0000_0080u32
     }
+}
+
+test "S3 PHY bbpll_en_usb sets phy_param flag for USB clock" {
+    let p = s3_phy_param_default()
+    assert s3_phy_param_get8(p, 0x2A6u64) == 0u8
+    s3_phy_bbpll_en_usb(mut p, true)
+    assert s3_phy_param_get8(p, 0x2A6u64) == 1u8
+    s3_phy_bbpll_en_usb(mut p, false)
+    assert s3_phy_param_get8(p, 0x2A6u64) == 0u8
 }
