@@ -9,4 +9,4 @@ Files read: skill SKILL.md 1-216 (EOF); chips/esp32s3/phy_bb_init.blood 1-59 (EO
 - Verified bb_init step order, guarded bits16/19 pbus/txdc steps, pwdet/txcap/freq/power/TX calibration sequence, tsens/rx table/saturation/gain table/phy reg init/11b/seed/AGC/2448m/noise floor/channel11/final wifi-enable path, and test expectations.
 - MEDIUM test-coverage note fixed: main test asserts p[0x124] nonzero and bits16/19 set; new skip test initializes both bits and asserts p[0x124]==0. LOW notes fixed: docs bits16/19 and p[0x2A7], helper get8 usage. No blocker/high/medium findings remain.
 
-Gate verified in isolated worktree: check ok, 669 passed, 0 lint findings.
+Gate verified in isolated worktree: check ok, 668 passed, 0 lint findings.

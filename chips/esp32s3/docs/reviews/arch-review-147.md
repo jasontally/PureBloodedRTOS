@@ -9,4 +9,4 @@ Files read: skill SKILL.md 1-216 (EOF); chips/esp32s3/phy_tsens.blood 42-123, 20
 - Verified tsens tables/code_to_temp clamp/temp_read bit22 path and dac_cal bounds; verified 2448m_spur_pwr sequence, update/exit rules, and p field stores; tests hand-checked.
 - MEDIUM failure cleanup fixed: loop uses ok flag, always stops tone and restores gain (0,54) after loop failures, returns false before p stores; u64 wrapping square sum; `_flag` naming; unsigned exit compare documented. Tsens idx>=5 defaults (lo=10, hi=55) confirmed from ROM disassembly. Added failure-path test asserting cleanup leaves p[0x2D7]/[0x2D8] unchanged. No blocker/high/medium findings remain.
 
-Gate verified in isolated worktree: check ok, 669 passed, 0 lint findings.
+Gate verified in isolated worktree: check ok, 668 passed, 0 lint findings.
