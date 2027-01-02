@@ -1,0 +1,72 @@
+/// Tests for ESP32-S3 PHY feature helpers.
+namespace esp32s3
+
+@derive(Copy)
+priv struct FeatureMockState {
+    r_c01c: u32,
+    r_c050: u32,
+    r_e060: u32,
+}
+
+priv service FeatureMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+}
+
+priv layer FeatureMockMmio: soc.Mmio, FeatureMock {
+    let state: std.sync.Shared<std.sync.Mutex<FeatureMockState>> =
+        std.sync.Shared.new_mutex<FeatureMockState>(FeatureMockState { r_c01c: 0u32, r_c050: 0u32, r_e060: 0u32 })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<FeatureMockState, u32>(state, |mut s: FeatureMockState| -> u32 {
+            if addr == 0x6001_C01Cu64 { return s.r_c01c }
+            if addr == 0x6001_C050u64 { return s.r_c050 }
+            if addr == 0x6000_E060u64 { return s.r_e060 }
+            assert false
+            0u32
+        })
+    }
+    fn write32(_addr: u64, _value: u32) { assert false }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<FeatureMockState, ()>(state, |mut s: FeatureMockState| {
+            s.r_c01c = 0u32; s.r_c050 = 0u32; s.r_e060 = 0u32
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<FeatureMockState, ()>(state, |mut s: FeatureMockState| {
+            if addr == 0x6001_C01Cu64 { s.r_c01c = v }
+            else if addr == 0x6001_C050u64 { s.r_c050 = v }
+            else if addr == 0x6000_E060u64 { s.r_e060 = v }
+            else { assert false }
+        })
+    }
+}
+
+test "S3 PHY feature getters extract CCA, noise floor, and TX rate" {
+    provide { FeatureMockMmio } {
+        FeatureMock.reset()
+        FeatureMock.set(0x6001_C01Cu64, 0x1234_56ABu32)
+        assert s3_phy_get_cca() == 0xABu8
+        FeatureMock.set(0x6001_C050u64, 0xFFFF_FFFFu32)
+        assert s3_phy_get_noise_floor() == -1i16
+        FeatureMock.set(0x6001_C050u64, 0u32)
+        assert s3_phy_get_noise_floor() == -1024i16
+        FeatureMock.set(0x6000_E060u64, 0x7F12_3456u32)
+        assert s3_phy_get_tx_rate() == 0x7Fu8
+        FeatureMock.set(0x6000_E060u64, 0x8000_0000u32)
+        assert s3_phy_get_tx_rate() == 0u8
+    }
+}
+
+test "S3 PHY feature param delay and init flag" {
+    let p = s3_phy_param_default()
+    s3_phy_param_set8(mut p, 0x1F4u64, 0u8)
+    s3_phy_param_set8(mut p, 0x1EDu64, 7u8)
+    s3_phy_param_set8(mut p, 0x1EEu64, 9u8)
+    assert s3_phy_internal_delay(p) == 7u8
+    s3_phy_param_set8(mut p, 0x1F4u64, 1u8)
+    assert s3_phy_internal_delay(p) == 9u8
+    s3_phy_param_set32(mut p, 0x120u64, 0xFFFF_FFFFu32)
+    s3_phy_init_flag(mut p)
+    assert s3_phy_param_get32(p, 0x120u64) == 0xFFFF_FFDFu32
+}
