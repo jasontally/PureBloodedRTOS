@@ -6,30 +6,45 @@ priv struct FeatureMockState {
     r_c01c: u32,
     r_c050: u32,
     r_e060: u32,
+    r_c11c: u32,
+    r_60b4: u32,
+    r_60b8: u32,
 }
 
 priv service FeatureMock {
     fn reset()
     fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
 }
 
 priv layer FeatureMockMmio: soc.Mmio, FeatureMock {
     let state: std.sync.Shared<std.sync.Mutex<FeatureMockState>> =
-        std.sync.Shared.new_mutex<FeatureMockState>(FeatureMockState { r_c01c: 0u32, r_c050: 0u32, r_e060: 0u32 })
+        std.sync.Shared.new_mutex<FeatureMockState>(FeatureMockState { r_c01c: 0u32, r_c050: 0u32, r_e060: 0u32, r_c11c: 0u32, r_60b4: 0u32, r_60b8: 0u32 })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<FeatureMockState, u32>(state, |mut s: FeatureMockState| -> u32 {
             if addr == 0x6001_C01Cu64 { return s.r_c01c }
             if addr == 0x6001_C050u64 { return s.r_c050 }
             if addr == 0x6000_E060u64 { return s.r_e060 }
+            if addr == 0x6001_C11Cu64 { return s.r_c11c }
+            if addr == 0x6000_60B4u64 { return s.r_60b4 }
+            if addr == 0x6000_60B8u64 { return s.r_60b8 }
             assert false
             0u32
         })
     }
-    fn write32(_addr: u64, _value: u32) { assert false }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<FeatureMockState, ()>(state, |mut s: FeatureMockState| {
+            if addr == 0x6001_C11Cu64 { s.r_c11c = value }
+            else if addr == 0x6000_60B4u64 { s.r_60b4 = value }
+            else if addr == 0x6000_60B8u64 { s.r_60b8 = value }
+            else { assert false }
+        })
+    }
     fn fence() {}
     fn reset() {
         std.sync.Shared.with_mutex<FeatureMockState, ()>(state, |mut s: FeatureMockState| {
             s.r_c01c = 0u32; s.r_c050 = 0u32; s.r_e060 = 0u32
+            s.r_c11c = 0u32; s.r_60b4 = 0u32; s.r_60b8 = 0u32
         })
     }
     fn set(addr: u64, v: u32) {
@@ -37,7 +52,18 @@ priv layer FeatureMockMmio: soc.Mmio, FeatureMock {
             if addr == 0x6001_C01Cu64 { s.r_c01c = v }
             else if addr == 0x6001_C050u64 { s.r_c050 = v }
             else if addr == 0x6000_E060u64 { s.r_e060 = v }
+            else if addr == 0x6001_C11Cu64 { s.r_c11c = v }
+            else if addr == 0x6000_60B4u64 { s.r_60b4 = v }
+            else if addr == 0x6000_60B8u64 { s.r_60b8 = v }
             else { assert false }
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<FeatureMockState, u32>(state, |mut s: FeatureMockState| -> u32 {
+            if addr == 0x6001_C11Cu64 { s.r_c11c }
+            else if addr == 0x6000_60B4u64 { s.r_60b4 }
+            else if addr == 0x6000_60B8u64 { s.r_60b8 }
+            else { assert false; 0u32 }
         })
     }
 }
@@ -69,4 +95,29 @@ test "S3 PHY feature param delay and init flag" {
     s3_phy_param_set32(mut p, 0x120u64, 0xFFFF_FFFFu32)
     s3_phy_init_flag(mut p)
     assert s3_phy_param_get32(p, 0x120u64) == 0xFFFF_FFDFu32
+}
+
+test "S3 PHY antenna config and FTM compensation helpers" {
+    provide { FeatureMockMmio } {
+        FeatureMock.reset()
+        s3_phy_ant_dft_cfg(true)
+        assert FeatureMock.get(0x6001_C11Cu64) == (1u32 << 11u32)
+        FeatureMock.set(0x6001_C11Cu64, 0xFFFF_FFFFu32)
+        s3_phy_ant_dft_cfg(false)
+        assert FeatureMock.get(0x6001_C11Cu64) == 0xFFFF_F7FFu32
+        FeatureMock.set(0x6000_60B4u64, 0xFFFF_FFFFu32)
+        FeatureMock.set(0x6000_60B8u64, 0xFFFF_FFFFu32)
+        s3_phy_ant_bttx_cfg(0xA5u8)
+        assert FeatureMock.get(0x6000_60B4u64) == 0xA5FF_FFFFu32
+        assert FeatureMock.get(0x6000_60B8u64) == 0xFFFF_FFA5u32
+    }
+    let p = s3_phy_param_default()
+    s3_phy_param_set8(mut p, 0x1F4u64, 0u8)
+    s3_phy_param_set8(mut p, 0x1EDu64, 7u8)
+    assert s3_phy_ftm_comp(p) == 260u16
+    s3_phy_param_set8(mut p, 0x1F4u64, 1u8)
+    assert s3_phy_ftm_comp(p) == 199u16
+    s3_phy_param_set8(mut p, 0x1F4u64, 2u8)
+    s3_phy_param_set8(mut p, 0x1EEu64, 9u8)
+    assert s3_phy_ftm_comp(p) == 160u16
 }
