@@ -63,3 +63,58 @@ pub fn s3_rom_get_chan_target_power(p: PhyParam, channel: u8, arg3: i16,
     }
     out
 }
+
+/// `rom_set_chan_cal_interp(table, channel)` at ROM 0x400366C0: for
+/// channel-1 in 0..5 interpolates table[0] -> table[1] by `idx`/5; for
+/// channel-1 in 6..10 interpolates table[1] -> table[2] by
+/// `(channel-6)`/5 starting at idx1; all other channels return table[2].
+/// Differences are signed 8-bit, the base byte is added unsigned, and the
+/// quotient truncates toward zero (Xin magic divide by 5).
+pub fn s3_rom_set_chan_cal_interp(p: PhyParam, table_off: u64, channel: u8) -> u8 {
+    let m1: u32 = channel.wrapping_sub(1u8).to_u32()
+    if m1 <= 5u32 {
+        let base: u8 = p.bytes[table_off]
+        let nxt: u8 = p.bytes[table_off + 1u64]
+        let diff: i32 = wifi_gain_sext8(nxt.to_u32()) - wifi_gain_sext8(base.to_u32())
+        let q: i32 = (diff * m1.to_i32()) / 5i32
+        ((q + base.to_i32()) & 0xFFi32).to_u8()
+    } else if m1 <= 10u32 {
+        let base: u8 = p.bytes[table_off + 1u64]
+        let nxt: u8 = p.bytes[table_off + 2u64]
+        let diff: i32 = wifi_gain_sext8(nxt.to_u32()) - wifi_gain_sext8(base.to_u32())
+        let q: i32 = (diff * (m1 - 5u32).to_i32()) / 5i32
+        ((q + base.to_i32()) & 0xFFi32).to_u8()
+    } else {
+        p.bytes[table_off + 2u64]
+    }
+}
+
+/// `rom_wifi_tx_dig_gain(buf[14])` at ROM 0x40037050: adds 4 to buf[0] and
+/// buf[1], adds 2 to buf[10..14), writes little-endian words from buf[0..4],
+/// buf[4..8], buf[8..12] to 0x60006024/28/2C, and writes
+/// buf[12] | (buf[13] repeated in bytes 1..3) to 0x60006030. Returns false
+/// for a short buffer.
+pub fn s3_rom_wifi_tx_dig_gain(mut buf: [u8]) -> bool needs { soc.Mmio } {
+    if buf.len() < 14u64 { return false }
+    buf[0] = buf[0].wrapping_add(4u8)
+    buf[1] = buf[1].wrapping_add(4u8)
+    let i: u64 = 10u64
+    while i < 14u64 {
+        buf[i] = buf[i].wrapping_add(2u8)
+        i += 1u64
+    }
+    let w0: u32 = buf[0].to_u32() | (buf[1].to_u32() << 8u32) |
+        (buf[2].to_u32() << 16u32) | (buf[3].to_u32() << 24u32)
+    let w1: u32 = buf[4].to_u32() | (buf[5].to_u32() << 8u32) |
+        (buf[6].to_u32() << 16u32) | (buf[7].to_u32() << 24u32)
+    let w2: u32 = buf[8].to_u32() | (buf[9].to_u32() << 8u32) |
+        (buf[10].to_u32() << 16u32) | (buf[11].to_u32() << 24u32)
+    let b13: u32 = buf[13].to_u32()
+    let w3: u32 = buf[12].to_u32() | (b13 << 8u32) | (b13 << 16u32) | (b13 << 24u32)
+    soc.reg_write32(0x6000_6024u64, w0)
+    soc.reg_write32(0x6000_6028u64, w1)
+    soc.reg_write32(0x6000_602Cu64, w2)
+    soc.reg_write32(0x6000_6030u64, w3)
+    soc.reg_fence()
+    true
+}
