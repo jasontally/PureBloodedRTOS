@@ -168,3 +168,52 @@ pub fn s3_phy_txiq_cover(p: PhyParam, arg2: u8, arg3: i16,
     reg_y = s3_phy_txiq_set_reg(reg_y, 0u8)
     Option<(u8, u8)>.Some((reg_x, reg_y))
 }
+
+/// `rfcal_txcap(arg2, arg3, debug, out[3])` from libphy phy_tx_cal.o: starts
+/// a tone, then scans candidate TX-cap codes descending for block 0x6B reg1
+/// low nibble (15..0, out[0]), reg2 low nibble (15..0, out[1]), and reg2 high
+/// nibble (7..0, out[2]), keeping the candidate with the largest SAR sample.
+/// Returns false on I2C/SAR failure (stops the tone); libphy is void.
+pub fn s3_phy_rfcal_txcap(arg2: u8, arg3: u8, _debug: u8, mut out: [u8],
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if out.len() < 3u64 { return false }
+    s3_phy_start_tx_tone_step(1u8, arg2.to_i16(), arg3, 0u8, 0i16, 0u8)
+    let round: u32 = 0u32
+    while round < 3u32 {
+        let reg: u32 = if round == 0u32 { 1u32 } else { 2u32 }
+        let msb: u32 = if round == 2u32 { 7u32 } else { 3u32 }
+        let lsb: u32 = if round == 2u32 { 4u32 } else { 0u32 }
+        let candidate: i32 = if round == 2u32 { 7i32 } else { 15i32 }
+        out[round.to_u64()] = candidate.to_u8()
+        let best_metric: i32 = 0i32
+        let cand: i32 = candidate
+        while cand >= 0i32 {
+            if !s3_phy_i2c_write_reg_mask(0x6Bu32, reg, msb, lsb, cand.to_u32(), max_polls) {
+                s3_phy_stop_tx_tone(1u8)
+                return false
+            }
+            let raw: u16 = s3_phy_get_tone_sar_dout(1u8, delay, max_polls) ?? {
+                s3_phy_stop_tx_tone(1u8)
+                return false
+            }
+            let sar: i32 = if raw >= 0x8000u16 { raw.to_i32() - 65536i32 } else { raw.to_i32() }
+            let out_pos: u64 = round.to_u64()
+            if best_metric < sar {
+                out[out_pos] = cand.to_u8()
+                best_metric = sar
+            }
+            let delta: i32 = best_metric - sar
+            if delta > 20i32 && cand < txcal_sext8(out[out_pos]) {
+                break
+            }
+            cand -= 1i32
+        }
+        if !s3_phy_i2c_write_reg_mask(0x6Bu32, reg, msb, lsb, out[round.to_u64()].to_u32(), max_polls) {
+            s3_phy_stop_tx_tone(1u8)
+            return false
+        }
+        round += 1u32
+    }
+    s3_phy_stop_tx_tone(1u8)
+    true
+}
