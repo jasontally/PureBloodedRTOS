@@ -160,3 +160,52 @@ test "S3 PHY pbus_rx_dco_cal_1step updates dco and stops unflagged" {
         assert dco[1u64] == 20i16
     }
 }
+
+test "S3 PHY pbus_rx_dco_cal zero path writes pair defaults" {
+    provide { DcoMockMmio } {
+        DcoMock.reset()
+        let dco: [i16; 4] = [10i16, 20i16, 0i16, 0i16]
+        assert s3_phy_pbus_rx_dco_cal(2u16, mut dco[0..4u64], 1u16, 0u8, 0u8,
+            dco_no_delay, 8u64)
+        assert dco[0u64] == 10i16
+        assert dco[1u64] == 20i16
+        assert dco[2u64] == 256i16
+        assert dco[3u64] == 256i16
+    }
+}
+
+test "S3 PHY pbus_rx_dco_cal applies residual corrections and clamps" {
+    provide { DcoMockMmio } {
+        DcoMock.reset()
+        // pbus_rd(1,2)=7 -> low4 popcount 3, high2 pop 0, pop 3, hi index 0.
+        DcoMock.set(0x6000_611Cu64, 7u32 << 18u32)
+        // I=32, Q=0, power=36/3=12 (power only affects in-range iq[2]).
+        DcoMock.set(0x6000_615Cu64, (32u32 * 3u32) << 6u32)
+        DcoMock.set(0x6000_6160u64, 0u32)
+        DcoMock.set(0x6000_6164u64, 36u32)
+        let dco: [i16; 4] = [20i16, 0i16, 0i16, 0i16]
+        assert s3_phy_pbus_rx_dco_cal(2u16, mut dco[0..4u64], 1u16, 0u8, 0u8,
+            dco_no_delay, 8u64)
+        // Pass 0 subtracts (6*80*32)>>11 = 7 per iteration, clamping at 0.
+        assert dco[0u64] == 0i16
+        assert dco[1u64] == 0i16
+        // Pass 1 subtracts (280*32)>>10 = 8 from 512; 4 iterations write
+        // 256,252,248,244 into dco[2].
+        assert dco[2u64] == 244i16
+        assert dco[3u64] == 256i16
+    }
+}
+
+test "S3 PHY pbus_rx_dco_cal rejects short dco and bad table index" {
+    provide { DcoMockMmio } {
+        DcoMock.reset()
+        let short: [i16; 3] = [0i16; 3]
+        assert !s3_phy_pbus_rx_dco_cal(2u16, mut short[0..3u64], 1u16, 0u8, 0u8,
+            dco_no_delay, 8u64)
+        // pbus_hi = 6 is outside the 6-entry gain table.
+        DcoMock.set(0x6000_611Cu64, 6u32 << 24u32)
+        let dco: [i16; 4] = [0i16; 4]
+        assert !s3_phy_pbus_rx_dco_cal(2u16, mut dco[0..4u64], 1u16, 0u8, 0u8,
+            dco_no_delay, 8u64)
+    }
+}

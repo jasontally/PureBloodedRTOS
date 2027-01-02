@@ -294,3 +294,132 @@ pub fn s3_phy_pbus_rx_dco_cal_1step(p: PhyParam, arg0: u8, arg1: u8,
     if !s3_rom_pbus_force_test(3u8, force_i, dq_f, max_polls) { return false }
     true
 }
+
+priv fn dco_pop_low(v: u32, bits: u32) -> u32 {
+    let n: u32 = 0u32
+    let b: u32 = 0u32
+    while b < bits {
+        n += (v >> b) & 1u32
+        b += 1u32
+    }
+    n
+}
+
+priv fn dco_trunc_3_2(x: i32) -> i32 {
+    let u: u32 = spur_u32(x).wrapping_mul(3u32)
+    let sign: u32 = (u >> 31u32) & 1u32
+    spur_s32(u.wrapping_add(sign)) >> 1i32
+}
+
+priv fn dco_clamp_3fe(v: i32) -> i32 {
+    if v < 0i32 { 0i32 } else if v > 0x3FEi32 { 0x3FEi32 } else { v }
+}
+
+/// `pbus_rx_dco_cal(count, dco, delay_us, log_flag, log_flag2)` from libphy
+/// phy_rx_cal.o: calibrates two DCO code pairs in `dco` (four i16 words) in
+/// two passes. Pass 0 starts from twice dco[0]/dco[1] with 12 inner
+/// iterations and threshold 15/5 from the PBUS popcount; pass 1 starts from
+/// 512/512 with 4 iterations and threshold 5/2. Each iteration writes
+/// ((code+1)>>1) through PBUS force_test index 2/3, delays delay_us, runs
+/// rom_dc_iq_est, and adjusts codes from I/Q residuals using the coarse gain
+/// table [0x50,0x47,0x3f,0x38,0x32,0x2c] (pass 0) or 280*x>>shift (pass 1),
+/// clamping codes to [0,0x3fe] (the Q branch inherits any +1 shift bump from
+/// the I branch in pass 0, matching the ROM). Exits a pass early when both residuals are
+/// within threshold. Logging is omitted. Returns false for short dco,
+/// invalid coarse-table index, or bounded helper failure (libphy void).
+pub fn s3_phy_pbus_rx_dco_cal(count: u16, mut dco: [i16], delay_us: u16,
+        log_flag: u8, log_flag2: u8, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if dco.len() < 4u64 { return false }
+    let table: [u8; 6] = [0x50u8, 0x47u8, 0x3Fu8, 0x38u8, 0x32u8, 0x2Cu8]
+    let pr: u32 = s3_rom_pbus_rd(1u8, 2u8).to_u32()
+    let low8: u32 = pr & 0xFFu32
+    let lo4: u32 = dco_pop_low(low8, 4u32)
+    let hi2: u32 = dco_pop_low(low8 & 0x30u32, 6u32)
+    let pop: u32 = (hi2 + lo4) & 0xFFu32
+    let pbus_hi: u32 = (pr >> 6u32) & 0xFFu32
+    if pbus_hi >= 6u32 { return false }
+    let gain: i32 = table[pbus_hi.to_u64()].to_i32()
+    if !s3_rom_pbus_force_test(2u8, 2u8, 0x100u16, max_polls) { return false }
+    if !s3_rom_pbus_force_test(3u8, 2u8, 0x100u16, max_polls) { return false }
+    let shift_p0_base: u32 = pop + 6u32
+    let shift_p1: u32 = if lo4 != 0u32 { lo4 + 7u32 } else { 6u32 }
+    let pass1_thr: i32 = if pop >= 4u32 { 5i32 } else { 2i32 }
+    let pass: u32 = 0u32
+    while pass < 2u32 {
+        let force_i: u8 = (pass + 1u32).to_u8()
+        let threshold: i32 = if pass == 0u32 {
+            if pop >= 3u32 { 15i32 } else { 5i32 }
+        } else { pass1_thr }
+        let loop_count: u32 = if pass == 0u32 { 12u32 } else { 4u32 }
+        let base: u64 = (pass * 2u32).to_u64()
+        let code_i: i32 = if pass == 0u32 {
+            dco_sext16((dco[base].to_i32() << 1i32).to_u32())
+        } else { 512i32 }
+        let code_q: i32 = if pass == 0u32 {
+            dco_sext16((dco[base + 1u64].to_i32() << 1i32).to_u32())
+        } else { 512i32 }
+        let iter: u32 = 0u32
+        let base_i: i32 = 0i32
+        let base_q: i32 = 0i32
+        let finished: bool = false
+        while !finished {
+            let wi: i32 = (code_i + 1i32) >> 1i32
+            let wq: i32 = (code_q + 1i32) >> 1i32
+            dco[base] = wi.to_i16()
+            dco[base + 1u64] = wq.to_i16()
+            if !s3_rom_pbus_force_test(2u8, force_i, wi.to_u16(), max_polls) { return false }
+            if !s3_rom_pbus_force_test(3u8, force_i, wq.to_u16(), max_polls) { return false }
+            delay(delay_us.to_u32())
+            let iq: [u32; 3] = [0u32, 0u32, 0u32]
+            if !s3_rom_dc_iq_est(1u8, count, mut iq[0..3u64], delay, max_polls) { return false }
+            let abs_i: i32 = s3_rom_abs_temp(spur_s32(iq[0u64]))
+            let abs_q: i32 = s3_rom_abs_temp(spur_s32(iq[1u64]))
+            if abs_i <= threshold && abs_q <= threshold {
+                finished = true
+            } else {
+                if iter == 0u32 {
+                    base_i = spur_s32(iq[0u64])
+                    base_q = spur_s32(iq[1u64])
+                }
+                if pass == 0u32 {
+                    let shift: u32 = shift_p0_base
+                    if abs_i > threshold {
+                        let diff_i: i32 = s3_rom_abs_temp(spur_s32(iq[0u64]) - base_i)
+                        let th_i: i32 = s3_rom_abs_temp(dco_trunc_3_2(spur_s32(iq[0u64])))
+                        if th_i < diff_i { shift = pop + 7u32 }
+                        let prod: i32 = spur_s32(spur_u32(gain).wrapping_mul(spur_u32(spur_s32(iq[0u64]))).wrapping_mul(6u32))
+                        let corr: i32 = prod >> ((shift + 2u32) & 31u32).to_i32()
+                        code_i = dco_sext16(spur_u32(code_i - corr))
+                    }
+                    if abs_q > threshold {
+                        let diff_q: i32 = s3_rom_abs_temp(spur_s32(iq[1u64]) - base_q)
+                        let th_q: i32 = s3_rom_abs_temp(dco_trunc_3_2(spur_s32(iq[1u64])))
+                        if th_q < diff_q { shift += 1u32 }
+                        let prod: i32 = spur_s32(spur_u32(gain).wrapping_mul(spur_u32(spur_s32(iq[1u64]))).wrapping_mul(6u32))
+                        let corr: i32 = prod >> ((shift + 2u32) & 31u32).to_i32()
+                        code_q = dco_sext16(spur_u32(code_q - corr))
+                    }
+                } else {
+                    if abs_i > threshold {
+                        let prod: i32 = spur_s32(spur_u32(spur_s32(iq[0u64])).wrapping_mul(280u32))
+                        let corr: i32 = prod >> (shift_p1 & 31u32).to_i32()
+                        code_i = dco_sext16(spur_u32(code_i - corr))
+                    }
+                    if abs_q > threshold {
+                        let prod: i32 = spur_s32(spur_u32(spur_s32(iq[1u64])).wrapping_mul(280u32))
+                        let corr: i32 = prod >> (shift_p1 & 31u32).to_i32()
+                        code_q = dco_sext16(spur_u32(code_q - corr))
+                    }
+                }
+                code_i = dco_clamp_3fe(code_i)
+                code_q = dco_clamp_3fe(code_q)
+                base_i = spur_s32(iq[0u64])
+                base_q = spur_s32(iq[1u64])
+                iter = (iter + 1u32) & 0xFFu32
+                if iter == loop_count { finished = true }
+            }
+        }
+        pass += 1u32
+    }
+    true
+}
