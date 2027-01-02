@@ -1,0 +1,10 @@
+/// Tests for ESP32-S3 ROM spur helpers.
+namespace esp32s3
+
+test "S3 ROM spur_cal computes signed threshold and wrapped result" {
+    assert s3_rom_spur_cal(101u16, 2u8, 10u16, 9u8) == -10i32
+    assert s3_rom_spur_cal(101u16, 1u8, 10u16, 9u8) == 1i32
+    assert s3_rom_spur_cal(100u16, 1u8, 10u16, 10u8) == 0i32
+    assert s3_rom_spur_cal(5u16, 3u8, 0u16, 9u8) == 0i32
+    assert s3_rom_spur_cal(5u16, 3u8, 10u16, 0u8) == 0i32
+}

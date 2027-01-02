@@ -1,0 +1,48 @@
+/// ESP32-S3 ROM spur helper ported from the ROM ELF: `rom_spur_cal`.
+namespace esp32s3
+
+priv fn spur_s32(v: u32) -> i32 {
+    let x: i64 = v.to_i64()
+    if x >= 0x8000_0000i64 { (x - 0x1_0000_0000i64).to_i32() } else { v.to_i32() }
+}
+
+priv fn spur_u32(v: i32) -> u32 {
+    if v < 0i32 { (v.to_i64() + 0x1_0000_0000i64).to_u32() } else { v.to_u32() }
+}
+
+priv fn spur_sext8(v: u32) -> i32 {
+    let x: u32 = v & 0xFFu32
+    if x >= 0x80u32 { x.to_i32() - 256i32 } else { x.to_i32() }
+}
+
+/// `rom_spur_cal(a2, a3, a4, a5)` at ROM 0x40055D70: returns 0 when a5 or a4
+/// is zero; otherwise computes the 32-bit signed quotient/remainder sequence
+/// with `mul16u`, signed truncating division, addx4/2, subx2/4, and returns
+/// either `-a8` when a8 < 10*sext8(a3), or the final wrapped value when it is
+/// below that threshold, else 0.
+pub fn s3_rom_spur_cal(a2_in: u16, a3: u8, a4_in: u16, a5_in: u8) -> i32 {
+    let a2: u32 = a2_in.to_u32()
+    let a4: u32 = a4_in.to_u32()
+    let a5: u32 = a5_in.to_u32()
+    if a5 == 0u32 || a4 == 0u32 { return 0i32 }
+    let prod: u32 = (a5 * a2) & 0xFFFF_FFFFu32
+    let q: i32 = spur_s32(prod) / a4.to_i32()
+    let a9_0: i32 = spur_s32(spur_u32(q).wrapping_mul(a4))
+    let a10_0: i32 = spur_sext8(a3.to_u32()) * 5i32
+    let a11_0: u32 = (spur_u32(a9_0).wrapping_mul(5u32) << 1u32)
+    let a8_0: u32 = a2.wrapping_mul(5u32)
+    let a11: i32 = spur_s32(a11_0) / a5.to_i32()
+    let a8: i32 = spur_s32((a8_0 << 1u32).wrapping_sub(spur_u32(a11)))
+    let a10: i32 = spur_s32((spur_u32(a10_0) << 1u32))
+    if a8 < a10 {
+        return spur_s32(0u32.wrapping_sub(spur_u32(a8)))
+    }
+    let a9_1: i32 = spur_s32(a4.wrapping_add(spur_u32(a9_0)))
+    let a8a: u32 = (a2 << 29u32).wrapping_sub(a2)
+    let a9a: u32 = (spur_u32(a9_1).wrapping_mul(5u32) << 1u32)
+    let a5q: i32 = spur_s32(a9a) / a5.to_i32()
+    let a2x: u32 = (a8a << 2u32).wrapping_sub(a2)
+    let a2y: u32 = spur_u32(a5q).wrapping_add(a2x << 1u32)
+    let r: i32 = spur_s32(a2y)
+    if r < a10 { r } else { 0i32 }
+}
