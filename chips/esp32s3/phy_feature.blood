@@ -90,3 +90,8 @@ pub fn s3_phy_get_max_power(p: PhyParam) -> u8 {
     }
     (best & 0xFFi32).to_u8()
 }
+
+/// `esp_tx_state_out` from libphy phy_feature.o: calls tx_state_set(1).
+pub fn s3_phy_esp_tx_state_out() needs { soc.Mmio } {
+    s3_phy_tx_state_set(1u8)
+}
