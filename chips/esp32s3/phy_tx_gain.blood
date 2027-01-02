@@ -65,3 +65,15 @@ pub fn s3_phy_dig_gain_check(gain: u16, dig_gain: u8) -> (u16, i16) {
     let dig_out: i16 = if dig_i >= 128i32 { (dig_i - 256i32).to_i16() } else { dig_i.to_i16() }
     (gain_out, dig_out)
 }
+
+/// `phy_get_txpwr_param` from libphy phy_tx_gain.o: returns the three
+/// parameter bytes from phy_param[0x16F..0x171]. Libphy also zeroes two bytes
+/// at a separate rate-limit output pointer; that side output is omitted here
+/// (callers initialize it to zero).
+pub fn s3_phy_get_txpwr_param(p: PhyParam) -> (u8, u8, u8) {
+    (
+        s3_phy_param_get8(p, 0x16Fu64),
+        s3_phy_param_get8(p, 0x170u64),
+        s3_phy_param_get8(p, 0x171u64),
+    )
+}

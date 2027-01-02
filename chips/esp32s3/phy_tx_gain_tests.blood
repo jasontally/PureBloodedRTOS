@@ -39,3 +39,12 @@ test "S3 PHY dig_gain_check maps gain and decrements digital gain" {
     let (g3, d3) = s3_phy_dig_gain_check(0u16, 0x80u8)
     assert g3 == 0u16 && d3 == -128i16
 }
+
+test "S3 PHY get_txpwr_param reads three parameter bytes" {
+    let p = s3_phy_param_default()
+    s3_phy_param_set8(mut p, 0x16Fu64, 11u8)
+    s3_phy_param_set8(mut p, 0x170u64, 22u8)
+    s3_phy_param_set8(mut p, 0x171u64, 33u8)
+    let (a, b, c) = s3_phy_get_txpwr_param(p)
+    assert a == 11u8 && b == 22u8 && c == 33u8
+}
