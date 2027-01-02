@@ -31,9 +31,10 @@ pub fn s3_phy_wr_rx_gain_mem(mut p: PhyParam, arg2: u8, arg3: u8,
     while a5 < count {
         let a8v: u32 = 0u32
         if arg3_nz {
-            // Unsigned magic 0xAAAAAAAB >> 2 = floor(a3/6), so 2q stays in
-            // the 10-byte (5-entry) table for all valid a3; remainder is a3%6.
+            // Unsigned magic 0xAAAAAAAB >> 2 = floor(a3/6); fail closed when
+            // q would pass the 5-entry table (a3 >= 30, count > 91).
             let q: u32 = a3.to_u32() / 6u32
+            if q >= 5u32 { return false }
             let ta: u32 = table_a[(2u32 * q).to_u64()].to_u32()
             let base_i: i32 = a3.to_i32() - (q.to_i32() * 6i32)
             let raw_i: i32 = base_i + ta.to_i32() * 8i32
@@ -46,14 +47,9 @@ pub fn s3_phy_wr_rx_gain_mem(mut p: PhyParam, arg2: u8, arg3: u8,
             let a8w: u32 = if (a5.to_u32() & 1u32) != 0u32 {
                 (entry >> 16u32) & 0xFFFFu32
             } else { entry & 0xFFFFu32 }
-            let pop: u32 = 0u32
-            let bit: u32 = 3u32
-            while bit < 9u32 {
-                pop = (pop + ((a8w >> bit) & 1u32)) & 0xFFu32
-                bit += 1u32
-            }
-            let low3: u32 = a8w & 7u32
-            a8v = (low3.wrapping_add(pop.wrapping_mul(6u32))) & 0xFFu32
+            // ROM keeps the full 16-bit gain in a8 (the low-byte formula
+            // computed into scratch a3 is dead on this path).
+            a8v = a8w
         }
         let a15: u32 = 0u32
         let a9: u32 = 0u32
@@ -63,12 +59,10 @@ pub fn s3_phy_wr_rx_gain_mem(mut p: PhyParam, arg2: u8, arg3: u8,
         if use120 {
             let idx4: u64 = a4.to_u64()
             if idx4 >= arg4.len() { return false }
-            loop {
-                let want: u32 = arg4[idx4].to_u32() << 8u32
-                if (a8v & 0xFFFF_FF00u32) == want { break }
+            let want: u32 = arg4[idx4].to_u32() << 8u32
+            if (a8v & 0xFFFF_FF00u32) != want {
                 a4 = a4.wrapping_add(1u8)
-                idx4 = a4.to_u64()
-                if idx4 >= arg4.len() { return false }
+                if a4.to_u64() >= arg4.len() { return false }
             }
             let entry5: u32 = s3_phy_param_get32(p, arg5_off + 4u64 * a4.to_u64())
             a15 = (entry5 >> 16u32) & 0xFFFFu32
@@ -268,6 +262,107 @@ priv fn dco_param_body(mut p: PhyParam, mode: u8, table3: [u8], arg7: u8,
     }
     if !s3_rom_pbus_xpd_rx_on(0u16, max_polls) { return false }
     s3_rom_pbus_workmode(delay)
+    soc.reg_fence()
+    true
+}
+
+/// `set_rx_gain_table(freq_raw u16, sel u8)` from libphy phy_rx_gain.o:
+/// stores the selected 9-byte table entry into phy_param[0xF1], generates
+/// the two RX gain tables (max 22 and 25 with their coarse/fine lookup
+/// tables), caps results into p[0x1F5] (<=76) and p[0x1F6] (<=82), calls
+/// set_rf_freq_offset(band p[0xF3], freq_raw, 0), runs set_rx_gain_param for
+/// mode1/mode0, writes gain memory with wr_rx_gain_mem, sets p[0x120] bit9,
+/// programs the common gain/clock registers 0x6001C02C (bits14..8; bit15 kept),
+/// 0x6001C13C/0D0/11848/0A4 and
+/// 0x6000607C, and when p[0x2DA]!=0 writes replicated (p[0x1F6]-5) to
+/// p[0xD4] and (p[0x1F5]-5) to p[0x2DC]. If p[0x120] bit9 is already set the
+/// generation/param/write phase is skipped. Returns false on bounds or
+/// bounded helper failure (libphy is void; partial state may remain).
+pub fn s3_phy_set_rx_gain_table(mut p: PhyParam, freq_raw: u16, sel_in: u8,
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let t_a1: [u8; 9] = [160u8, 132u8, 134u8, 226u8, 232u8, 208u8, 244u8, 248u8, 254u8]
+    let t_b1: [u8; 15] = [7u8, 9u8, 8u8, 5u8, 8u8, 12u8, 11u8, 7u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let t_c1: [u8; 15] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        4u8, 8u8, 10u8, 0u8, 0u8, 0u8, 0u8]
+    let t_a2: [u8; 9] = [160u8, 132u8, 142u8, 232u8, 238u8, 210u8, 242u8, 248u8, 254u8]
+    let t_b2: [u8; 15] = [7u8, 13u8, 10u8, 5u8, 12u8, 8u8, 5u8, 9u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let t_c2: [u8; 15] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        4u8, 4u8, 8u8, 0u8, 0u8, 0u8, 0u8]
+    let sel: u8 = 9u8.wrapping_sub(sel_in)
+    let sel_u: u64 = sel.to_u64()
+    if sel_u == 0u64 || sel_u > 9u64 { return false }
+    s3_phy_param_set8(mut p, 0xF1u64, t_a2[sel_u - 1u64])
+    let flags: u32 = s3_phy_param_get32(p, 0x120u64)
+    if (flags & 0x200u32) == 0u32 {
+        let out1: [u32; 64] = [0u32; 64]
+        let out2: [u32; 64] = [0u32; 64]
+        let r1 = s3_phy_gen_rx_gain_table(mut out1[0..64u64], 22u8,
+            t_a1[0..9u64], t_b1[0..15u64], t_c1[0..15u64], 9u8, false)
+        let v1: u8 = r1 ?? return false
+        s3_phy_param_set8(mut p, 0x1F5u64, if v1 > 76u8 { 76u8 } else { v1 })
+        let r2 = s3_phy_gen_rx_gain_table(mut out2[0..64u64], 25u8,
+            t_a2[0..9u64], t_b2[0..15u64], t_c2[0..15u64], 9u8, false)
+        let v2: u8 = r2 ?? return false
+        s3_phy_param_set8(mut p, 0x1F6u64, if v2 > 82u8 { 82u8 } else { v2 })
+        let band: u8 = s3_phy_param_get8(p, 0xF3u64)
+        if !s3_phy_set_rf_freq_offset(band, freq_raw, 0u16, delay, max_polls) {
+            return false
+        }
+        if !s3_phy_set_rx_gain_param(mut p, 1u8, t_a1[0..9u64], 9u8, delay, max_polls) {
+            return false
+        }
+        if !s3_phy_set_rf_freq_offset(band, freq_raw, 0u16, delay, max_polls) {
+            return false
+        }
+        if !s3_phy_set_rx_gain_param(mut p, 0u8, t_a2[0..9u64], sel, delay, max_polls) {
+            return false
+        }
+        let cnt1: u8 = s3_phy_param_get8(p, 0x1F5u64).wrapping_add(1u8)
+        if !s3_phy_wr_rx_gain_mem(mut p, 1u8, 0u8, t_a1[0..9u64],
+            0x248u64, 0x290u64, 0x210u64, cnt1, out1[0..64u64]) {
+            return false
+        }
+        let cnt2: u8 = s3_phy_param_get8(p, 0x1F6u64).wrapping_add(1u8)
+        if !s3_phy_wr_rx_gain_mem(mut p, 0u8, 0u8, t_a2[0..9u64],
+            0x26Cu64, 0x290u64, 0x210u64, cnt2, out2[0..64u64]) {
+            return false
+        }
+        let f2: u32 = s3_phy_param_get32(p, 0x120u64)
+        s3_phy_param_set32(mut p, 0x120u64, f2 | 0x200u32)
+    }
+    let p1f5: u8 = s3_phy_param_get8(p, 0x1F5u64)
+    let p1f6: u8 = s3_phy_param_get8(p, 0x1F6u64)
+    let r_c02c: u32 = soc.reg_read32(0x6001_C02Cu64)
+    soc.reg_write32(0x6001_C02Cu64, (r_c02c & 0xFFFF_80FFu32) |
+        ((p1f6.to_u32() & 0x7Fu32) << 8u32))
+    let r_c13c: u32 = soc.reg_read32(0x6001_C13Cu64)
+    let m76: u32 = if p1f6 > 76u8 { 76u32 } else { p1f6.to_u32() }
+    soc.reg_write32(0x6001_C13Cu64, (r_c13c & 0xFE03_FFFFu32) | (m76 << 18u32))
+    let r_c0d0: u32 = soc.reg_read32(0x6001_C0D0u64)
+    soc.reg_write32(0x6001_C0D0u64, (r_c0d0 & 0xFE01_FFFFu32) | 0x00A6_0000u32)
+    let r_1848: u32 = soc.reg_read32(0x6001_1848u64)
+    soc.reg_write32(0x6001_1848u64, (r_1848 & 0xFF00_FFFFu32) | 0x0053_0000u32)
+    let r_c0a4: u32 = soc.reg_read32(0x6001_C0A4u64)
+    soc.reg_write32(0x6001_C0A4u64, (r_c0a4 & 0xFFC0_7FFFu32) |
+        ((p1f5.to_u32() & 0x7Fu32) << 15u32))
+    let c0: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, c0 | 0x0000_0800u32)
+    let c1: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, c1 | 0x0000_1000u32)
+    let c2: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, c2 | 0x0800_0000u32)
+    let c3: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, c3 | 0x1000_0000u32)
+    if p.bytes[0x2DAu64] != 0u8 {
+        let b1: u32 = p1f6.to_u32().wrapping_sub(5u32) & 0xFFu32
+        let w1: u32 = b1 | (b1 << 8u32) | (b1 << 16u32) | (b1 << 24u32)
+        let b2: u32 = p1f5.to_u32().wrapping_sub(5u32) & 0xFFu32
+        let w2: u32 = b2 | (b2 << 8u32) | (b2 << 16u32) | (b2 << 24u32)
+        s3_phy_param_set32(mut p, 0xD4u64, w1)
+        s3_phy_param_set32(mut p, 0x2DCu64, w2)
+    }
     soc.reg_fence()
     true
 }

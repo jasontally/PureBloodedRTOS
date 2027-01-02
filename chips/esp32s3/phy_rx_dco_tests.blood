@@ -516,3 +516,51 @@ test "S3 PHY set_rx_gain_param mode0 runs channels 0-2" {
         assert (s3_phy_param_get32(p, 0x120u64) & 0x400u32) == 0x400u32
     }
 }
+
+test "S3 PHY set_rx_gain_table programs gains and common registers" {
+    provide { DcCalMockMmio } {
+        DcCalMock.reset()
+        DcCalMock.set_i2c(0x62u32, 7u32, 2u8)
+        let p = s3_phy_param_default()
+        s3_phy_param_set32(mut p, 0x120u64, 0x20u32)
+        s3_phy_param_set32(mut p, 0x2D8u64, 0x0000_0100u32)
+        assert s3_phy_set_rx_gain_table(mut p, 0x985u16, 0u8, dco_no_delay, 8u64)
+        assert s3_phy_param_get8(p, 0xF1u64) == 254u8
+        assert s3_phy_param_get8(p, 0x1F5u64) == 76u8
+        assert s3_phy_param_get8(p, 0x1F6u64) == 82u8
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x200u32) == 0x200u32
+        assert (DcCalMock.get(0x6001_C02Cu64) & 0x0000_FF00u32) == (82u32 << 8u32)
+        assert (DcCalMock.get(0x6001_C13Cu64) & 0x01FC_0000u32) == (76u32 << 18u32)
+        assert (DcCalMock.get(0x6001_C0A4u64) & 0x003F_8000u32) == (76u32 << 15u32)
+        assert (DcCalMock.get(0x6000_607Cu64) & 0x1800_1800u32) == 0x1800_1800u32
+    }
+}
+
+test "S3 PHY set_rx_gain_table skips generation when bit9 already set" {
+    provide { DcCalMockMmio } {
+        DcCalMock.reset()
+        let p = s3_phy_param_default()
+        s3_phy_param_set32(mut p, 0x120u64, 0x200u32)
+        s3_phy_param_set8(mut p, 0x1F5u64, 30u8)
+        s3_phy_param_set8(mut p, 0x1F6u64, 40u8)
+        assert s3_phy_set_rx_gain_table(mut p, 0x985u16, 0u8, dco_no_delay, 8u64)
+        assert s3_phy_param_get8(p, 0x1F5u64) == 30u8
+        assert s3_phy_param_get8(p, 0x1F6u64) == 40u8
+        assert s3_phy_param_get8(p, 0xF1u64) == 254u8
+        assert (DcCalMock.get(0x6001_C02Cu64) & 0x0000_FF00u32) == (40u32 << 8u32)
+    }
+}
+
+test "S3 PHY set_rx_gain_table replicates p2DA bytes" {
+    provide { DcCalMockMmio } {
+        DcCalMock.reset()
+        let p = s3_phy_param_default()
+        s3_phy_param_set32(mut p, 0x120u64, 0x200u32)
+        s3_phy_param_set8(mut p, 0x1F5u64, 30u8)
+        s3_phy_param_set8(mut p, 0x1F6u64, 40u8)
+        s3_phy_param_set8(mut p, 0x2DAu64, 1u8)
+        assert s3_phy_set_rx_gain_table(mut p, 0x985u16, 0u8, dco_no_delay, 8u64)
+        assert s3_phy_param_get32(p, 0xD4u64) == 0x2323_2323u32
+        assert s3_phy_param_get32(p, 0x2DCu64) == 0x1919_1919u32
+    }
+}
