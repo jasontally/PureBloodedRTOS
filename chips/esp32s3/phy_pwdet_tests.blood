@@ -215,12 +215,13 @@ test "S3 PHY get_fm_sar_dout and get_power_db compute deltas and dB" {
         s3_phy_param_set16(mut p, 0xDCu64, 100u16)
         let fm = s3_phy_get_fm_sar_dout(p, pwdet_no_delay, 4u64)
         assert fm == Option<(i16, i16)>.Some((350i16, 100i16))
-        assert s3_phy_get_power_db(p, pwdet_no_delay, 4u64) == Option<i16>.Some(84i16)
+        assert s3_phy_get_power_db(p, 0u16, pwdet_no_delay, 4u64) == Option<i16>.Some(84i16)
+        assert s3_phy_get_power_db(p, 224u16, pwdet_no_delay, 4u64) == Option<i16>.Some(308i16)
         s3_phy_param_set16(mut p, 0xDCu64, 40000u16)
-        assert s3_phy_get_power_db(p, pwdet_no_delay, 4u64) == Option<i16>.Some(-1131i16)
+        assert s3_phy_get_power_db(p, 0u16, pwdet_no_delay, 4u64) == Option<i16>.Some(-1131i16)
         PwdetMock.set_ready(false)
         assert s3_phy_get_fm_sar_dout(p, pwdet_no_delay, 3u64) == Option<(i16, i16)>.None
-        assert s3_phy_get_power_db(p, pwdet_no_delay, 3u64) == Option<i16>.None
+        assert s3_phy_get_power_db(p, 0u16, pwdet_no_delay, 3u64) == Option<i16>.None
     }
 }
 
@@ -232,6 +233,7 @@ test "S3 PHY meas_tone_pwr_db averages four readings and handles timeout" {
         s3_phy_param_set16(mut p, 0xDAu64, 0u16)
         s3_phy_param_set16(mut p, 0xDCu64, 100u16)
         assert s3_phy_meas_tone_pwr_db(p, 1u8, 100i16, 0u16, pwdet_no_delay, 4u64) == Option<i16>.Some(42i16)
+        assert s3_phy_meas_tone_pwr_db(p, 1u8, 100i16, 32u16, pwdet_no_delay, 4u64) == Option<i16>.Some(58i16)
         // DA=100, DC=107, sample=0 => delta (0,7), dB=-25, four-sum=-100;
         // sum+4 < 0 so +11 => -89 >> 3 = -12.
         PwdetMock.set_dout(1u64, 0u32)

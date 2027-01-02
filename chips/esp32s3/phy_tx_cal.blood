@@ -68,7 +68,7 @@ pub fn s3_phy_txiq_get_mis_pwr(p: PhyParam, arg2: u8, arg3: u8, arg4: i16,
 /// (delta+3) unsigned < 7. debug printing is omitted. Returns None if
 /// get_power_db fails.
 pub fn s3_phy_get_power_atten(p: PhyParam, tgt_power: i16, gain: u8, offset: u8,
-        _flag: u16, _debug: u8, delay: fn(u32) -> (), max_polls: u64) -> Option<i16> needs { soc.Mmio } {
+        flag: u16, _debug: u8, delay: fn(u32) -> (), max_polls: u64) -> Option<i16> needs { soc.Mmio } {
     let current: i16 = txcal_sext8(gain).to_i16()
     let prev_cur: i16 = 0i16
     let prev_meas: i16 = 0i16
@@ -76,7 +76,7 @@ pub fn s3_phy_get_power_atten(p: PhyParam, tgt_power: i16, gain: u8, offset: u8,
     while true {
         s3_phy_start_tx_tone_step(1u8, tgt_power, current.to_u8(), 0u8, 0i16, 0u8)
         delay(2u32)
-        let pdb: i16 = s3_phy_get_power_db(p, delay, max_polls) ?? return Option<i16>.None
+        let pdb: i16 = s3_phy_get_power_db(p, flag, delay, max_polls) ?? return Option<i16>.None
         let meas: i16 = pwdet_sext16((pdb.to_i32() >> 2i32).to_u32())
         let diff_u: u16 = meas.to_u16().wrapping_sub(offset.to_u16())
         let atten: i16 = diff_u.to_i16()

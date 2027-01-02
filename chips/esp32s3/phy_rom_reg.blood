@@ -1,7 +1,8 @@
 /// ESP32-S3 ROM PHY register helpers from the ROM ELF: `rom_bb_reg_init`,
 /// `rom_mac_enable_bb`, `rom_bb_wdg_cfg`, `rom_tx_paon_set`,
 /// `rom_noise_floor_auto_set`, `rom_write_gain_mem`, `rom_set_txclk_en`,
-/// `rom_set_rxclk_en`, `rom_loopback_mode_en`, and `rom_txbbgain_to_index`.
+/// `rom_set_rxclk_en`, `rom_loopback_mode_en`, `rom_set_txcap_reg`, and
+/// `rom_txbbgain_to_index`.
 namespace esp32s3
 
 /// `rom_bb_reg_init` at ROM 0x40038CFC: write 0x170433AF to 0x6001CC48.
@@ -88,6 +89,25 @@ pub fn s3_rom_loopback_mode_en(enable: bool, max_polls: u64) -> bool needs { soc
     s3_rom_set_txclk_en(enable)
     s3_rom_set_rxclk_en(enable)
     true
+}
+
+/// `rom_set_txcap_reg(table, channel)` at ROM 0x40036714: selects one of the
+/// three 3-byte TX cap rows at `table_off + 3*group` (group 0 for channel <4,
+/// 1 for channel <=8, 2 otherwise), writes block 0x6B reg1 bits3:0 from the
+/// first byte, then block 0x6B reg2 = second | ((third & 0xF) << 4). Returns
+/// false on a bounded I2C failure (ROM returns void and ignores status).
+pub fn s3_rom_set_txcap_reg(p: PhyParam, table_off: u64, channel: u8, max_polls: u64) -> bool needs { soc.Mmio } {
+    let group_off: u64 = if channel < 4u8 { table_off } else if channel <= 8u8 {
+        table_off + 3u64
+    } else { table_off + 6u64 }
+    let sel0: u32 = p.bytes[group_off].to_u32()
+    let sel1: u32 = p.bytes[group_off + 1u64].to_u32()
+    let sel2: u32 = p.bytes[group_off + 2u64].to_u32()
+    if !s3_phy_i2c_write_reg_mask(0x6Bu32, 1u32, 3u32, 0u32, sel0 & 0xFu32, max_polls) {
+        return false
+    }
+    let v2: u32 = (sel1 | ((sel2 & 0xFu32) << 4u32)) & 0xFFu32
+    s3_phy_i2c_write_reg(0x6Bu32, 2u32, v2, max_polls)
 }
 
 /// `rom_abs_temp` at ROM 0x40055BF4: signed 32-bit absolute value;

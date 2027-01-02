@@ -1,0 +1,212 @@
+/// ESP32-S3 TX power-control calibration from libphy `phy_tx_cal.o`:
+/// `rfcal_pwrctrl`, `tx_pwctrl_init_cal`, and `tx_pwctrl_init`.
+namespace esp32s3
+
+priv fn pwrctrl_sext8(v: u32) -> i32 {
+    let x: u32 = v & 0xFFu32
+    if x >= 0x80u32 { x.to_i32() - 256i32 } else { x.to_i32() }
+}
+
+priv fn pwrctrl_sext16(v: u32) -> i32 {
+    let x: u32 = v & 0xFFFFu32
+    if x >= 0x8000u32 { x.to_i32() - 65536i32 } else { x.to_i32() }
+}
+
+/// `rfcal_pwrctrl(arg2, table, arg4, arg5, out, arg7, debug)` from libphy
+/// phy_tx_cal.o: for each outer index down from arg4-1 to 0, optionally adds
+/// adjacent table differences to a running sum, then runs up to 10 inner
+/// tone-power steps (start TX tone step with target clamped from
+/// `sext8(phy_param[0xD8]) - sext8(-sum)`, clear E040 bit18, two
+/// get_power_db(arg7) calls averaged as (sum+4)>>3 with negative clamped to
+/// 0, delta clamped to +/-24, stopping on convergence rules, accumulating
+/// sum += delta minus delta>>2 when |delta| >= 3). Writes one signed byte per
+/// outer row at `phy_param[out_off + index]`:
+/// `max(sext8(target - arg5), -24)`. Stops TX tone (mode 1) at the end.
+/// Returns false after stopping the tone on bounded SAR failure (libphy is
+/// void and loops unbounded).
+pub fn s3_phy_rfcal_pwrctrl(mut p: PhyParam, out_off: u64, arg2: u8,
+        table: [u8], arg4: u8, arg5: u8, arg7: u16, debug: u8,
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if table.len() < arg4.to_u64() { return false }
+    let d8: i32 = pwrctrl_sext8(p.bytes[0xD8u64].to_u32())
+    let sum: i32 = 0i32
+    let sp16: u8 = arg4.wrapping_sub(1u8)
+    while pwrctrl_sext8(sp16.to_u32()) >= 0i32 {
+        let idx: i32 = pwrctrl_sext8(sp16.to_u32())
+        let a8: i32 = table[idx.to_u64()].to_i32()
+        if idx < (arg4.to_i32() - 1i32) {
+            let next: i32 = table[(idx + 1i32).to_u64()].to_i32()
+            sum = pwrctrl_sext16(sum.wrapping_add(next - a8).to_u32())
+        }
+        let iter: i32 = 0i32
+        let prev_delta: i32 = 2i32
+        let finished: bool = false
+        let target: i32 = 0i32
+        while !finished {
+            let neg_u: u32 = 0u32.wrapping_sub(sum.to_u32())
+            let neg_s: i32 = pwrctrl_sext8(neg_u & 0xFFu32)
+            let raw_t: i32 = d8 - neg_s
+            target = if raw_t < 0i32 { 0i32 } else if raw_t > 100i32 { 100i32 } else { raw_t }
+            s3_phy_start_tx_tone_step(1u8, arg2.to_i16(), target.to_u8(), 0u8, 0i16, 0u8)
+            let e40: u32 = soc.reg_read32(0x6000_6040u64)
+            soc.reg_write32(0x6000_6040u64, e40 & 0xFFFB_FFFFu32)
+            let first: i16 = s3_phy_get_power_db(p, arg7, delay, max_polls) ?? {
+                s3_phy_stop_tx_tone(1u8)
+                return false
+            }
+            let second: i16 = s3_phy_get_power_db(p, arg7, delay, max_polls) ?? {
+                s3_phy_stop_tx_tone(1u8)
+                return false
+            }
+            let sum2: i32 = first.to_i32().wrapping_add(second.to_i32())
+            let s16: i32 = pwrctrl_sext16(sum2.to_u32())
+            let shifted: i32 = (s16.wrapping_add(4i32)) >> 3i32
+            let measured: i32 = if shifted < 0i32 { 0i32 } else { pwrctrl_sext16(shifted.to_u32()) }
+            let delta: i32 = pwrctrl_sext16(measured.wrapping_sub(a8).to_u32())
+            if delta > 24i32 { delta = 24i32 } else if delta < -24i32 { delta = -24i32 }
+            if delta == 0i32 && iter > 0i32 { finished = true }
+            if !finished && delta == -1i32 && prev_delta == 1i32 { finished = true }
+            if !finished && prev_delta == 0i32 { finished = true }
+            if !finished {
+                if target == 0i32 && delta < 0i32 {
+                    finished = true
+                } else if target == 100i32 && delta > 0i32 {
+                    finished = true
+                } else {
+                    let d16: u32 = delta.to_u32() & 0xFFFFu32
+                    let tmp: u32 = d16.wrapping_add(2u32) & 0xFFFFu32
+                    let ns: i32 = pwrctrl_sext16(sum.wrapping_add(delta).to_u32())
+                    if tmp >= 5u32 {
+                        ns = pwrctrl_sext16(ns.wrapping_sub(delta >> 2i32).to_u32())
+                    }
+                    sum = ns
+                    iter += 1i32
+                    if iter == 10i32 {
+                        finished = true
+                    } else {
+                        prev_delta = delta
+                    }
+                }
+            }
+        }
+        let out_low: u8 = ((target - arg5.to_i32()) & 0xFFi32).to_u8()
+        let out_s: i32 = pwrctrl_sext8(out_low.to_u32())
+        let out_v: i32 = if out_s < -24i32 { -24i32 } else { out_s }
+        s3_phy_param_set8(mut p, out_off + idx.to_u64(), (out_v & 0xFFi32).to_u8())
+        sp16 = sp16.wrapping_sub(1u8)
+    }
+    s3_phy_stop_tx_tone(1u8)
+    true
+}
+
+/// `tx_pwctrl_init_cal(arg2, arg3, arg4, arg5)` from libphy phy_tx_cal.o:
+/// selects mode-specific constants (mode 0: 128/15/28/8/40; mode nonzero:
+/// set_txcap_reg(channel 6), 32/19/40/12/6), then for channels [1,6,11]
+/// sets the RF-PLL channel, optionally runs mode-0 txcap for the channel,
+/// runs rfcal_pwrctrl into `phy_param[a5_off + index]`, copies that result to
+/// `phy_param[a3_off + index]`, updates `phy_param[0xD8] = base + result`,
+/// and finally either writes 56 to `phy_param[a4_off]` when `a3_off[0]` is
+/// within [lower, upper], or clamps `(a3[0] - mid)` to [-40,40] and adjusts
+/// a4 and all three a3 bytes. Returns false on bounded calibration failure
+/// (libphy is void).
+pub fn s3_phy_tx_pwctrl_init_cal(mut p: PhyParam, mode: u8,
+        a3_off: u64, a4_off: u64, a5_off: u64,
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let stack16: u8 = 56u8
+    let stack40: u8 = 0u8
+    let stack44: i32 = 0i32
+    let stack32: u8 = 0u8
+    let stack36: u8 = 0u8
+    let base: u8 = 0u8
+    if mode == 0u8 {
+        stack40 = 128u8
+        stack44 = 15i32
+        stack32 = 28u8
+        stack36 = 8u8
+        base = 40u8
+    } else {
+        if !s3_rom_set_txcap_reg(p, 0x158u64, 6u8, max_polls) { return false }
+        stack40 = 32u8
+        stack44 = 19i32
+        stack32 = 40u8
+        stack36 = 12u8
+        base = 6u8
+    }
+    let table: [u8; 1] = [56u8]
+    let chans: [u8; 3] = [1u8, 6u8, 11u8]
+    let band: u8 = s3_phy_param_get8(p, 0xF3u64)
+    let i: u32 = 0u32
+    while i < 3u32 {
+        let ch: u8 = chans[i.to_u64()]
+        if !s3_phy_set_channel_rfpll_freq(mut p, ch, band, 0u16, delay, max_polls) {
+            return false
+        }
+        if mode == 0u8 {
+            if !s3_rom_set_txcap_reg(p, 0x158u64, ch, max_polls) { return false }
+        }
+        if !s3_phy_rfcal_pwrctrl(mut p, a5_off + i.to_u64(), stack40, table[0..1u64],
+            1u8, base, 224u16, 0u8, delay, max_polls) {
+            return false
+        }
+        let res: u8 = s3_phy_param_get8(p, a5_off + i.to_u64())
+        s3_phy_param_set8(mut p, a3_off + i.to_u64(), res)
+        s3_phy_param_set8(mut p, 0xD8u64, base.wrapping_add(res))
+        i += 1u32
+    }
+    let first_u: u32 = s3_phy_param_get8(p, a3_off).to_u32()
+    let first_s: i32 = pwrctrl_sext8(first_u)
+    if first_s >= stack36.to_i32() && first_s <= stack32.to_i32() {
+        s3_phy_param_set8(mut p, a4_off, stack16)
+        return true
+    }
+    let raw_u: u32 = first_u.wrapping_sub(stack44.to_u32()) & 0xFFu32
+    let raw_s: i32 = pwrctrl_sext8(raw_u)
+    let d: i32 = if raw_s > 40i32 { 40i32 } else if raw_s < -40i32 { -40i32 } else { raw_s }
+    let d_u: u32 = d.to_u32() & 0xFFu32
+    s3_phy_param_set8(mut p, a4_off, (stack16.to_u32().wrapping_add(d_u) & 0xFFu32).to_u8())
+    let k: u64 = 0u64
+    while k < 3u64 {
+        let b: u32 = s3_phy_param_get8(p, a3_off + k).to_u32()
+        s3_phy_param_set8(mut p, a3_off + k, (b.wrapping_sub(d_u) & 0xFFu32).to_u8())
+        k += 1u64
+    }
+    true
+}
+
+/// `tx_pwctrl_init()` from libphy phy_tx_cal.o: returns true immediately
+/// when phy_param[0x120] bit19 is set. Otherwise enters TX cal debug mode,
+/// sets channel 1, programs txcap from `phy_param[0x158]` channel 1, runs
+/// pwdet_ref_code(gain=80), sets phy_param[0xD8]=80, runs tx_pwctrl_init_cal
+/// mode 0 (offsets 0x16F/0x175/0x172) unless phy_param[0x204] low nibble is
+/// 1, restores work mode, sets bit19, and sets phy_param[0x1F2]=11. Returns
+/// false after restoring work mode on bounded calibration failure (libphy
+/// is void).
+pub fn s3_phy_tx_pwctrl_init(mut p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if (s3_phy_param_get32(p, 0x120u64) & 0x0010_0000u32) != 0u32 { return true }
+    s3_phy_txcal_debuge_mode(p, delay, max_polls)
+    let band: u8 = s3_phy_param_get8(p, 0xF3u64)
+    if !s3_phy_set_channel_rfpll_freq(mut p, 1u8, band, 0u16, delay, max_polls) {
+        s3_phy_txcal_work_mode(delay, max_polls)
+        return false
+    }
+    if !s3_rom_set_txcap_reg(p, 0x158u64, 1u8, max_polls) {
+        s3_phy_txcal_work_mode(delay, max_polls)
+        return false
+    }
+    if !s3_phy_pwdet_ref_code(mut p, 80u8, delay, max_polls) {
+        s3_phy_txcal_work_mode(delay, max_polls)
+        return false
+    }
+    s3_phy_param_set8(mut p, 0xD8u64, 80u8)
+    if (s3_phy_param_get8(p, 0x204u64) & 0x0Fu8) != 1u8 {
+        if !s3_phy_tx_pwctrl_init_cal(mut p, 0u8, 0x16Fu64, 0x175u64, 0x172u64,
+            delay, max_polls) {
+            s3_phy_txcal_work_mode(delay, max_polls)
+            return false
+        }
+    }
+    s3_phy_txcal_work_mode(delay, max_polls)
+    s3_phy_param_set32(mut p, 0x120u64, s3_phy_param_get32(p, 0x120u64) | 0x0010_0000u32)
+    s3_phy_param_set8(mut p, 0x1F2u64, 11u8)
+    true
+}

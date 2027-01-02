@@ -1,0 +1,265 @@
+/// Tests for ESP32-S3 ROM set_txcap_reg and TX power-control calibration.
+namespace esp32s3
+
+priv struct PwrCtrlMockState {
+    i2c: [u8; 48],
+    pending: bool,
+    last: u8,
+    busy_left: u32,
+    addrs: [u64; 96],
+    vals: [u32; 96],
+    n: u64,
+    dout: [u32; 8],
+    ready: bool,
+}
+
+priv service PwrCtrlMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+    fn set_dout(i: u64, v: u32)
+    fn set_ready(v: bool)
+    fn set_i2c(block: u32, reg: u32, v: u8)
+    fn get_i2c(block: u32, reg: u32) -> u8
+}
+
+priv fn pwrctrl_slot(block: u32, reg: u32) -> u64 {
+    if block == 0x62u32 && reg < 16u32 { reg.to_u64() }
+    else if block == 0x63u32 && reg < 16u32 { 16u64 + reg.to_u64() }
+    else if block == 0x6Bu32 && reg < 16u32 { 32u64 + reg.to_u64() }
+    else { 0xFFFFu64 }
+}
+
+priv layer PwrCtrlMockMmio: soc.Mmio, PwrCtrlMock {
+    let state: std.sync.Shared<std.sync.Mutex<PwrCtrlMockState>> =
+        std.sync.Shared.new_mutex<PwrCtrlMockState>(PwrCtrlMockState {
+            i2c: [0u8; 48], pending: false, last: 0u8, busy_left: 0u32,
+            addrs: [0u64; 96], vals: [0u32; 96], n: 0u64,
+            dout: [0u32; 8], ready: true,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PwrCtrlMockState, u32>(state, |mut s: PwrCtrlMockState| -> u32 {
+            if addr == 0x6000_E050u64 {
+                let base: u32 = 0u32
+                let i: u64 = 0u64
+                while i < s.n {
+                    if s.addrs[i] == addr { base = s.vals[i] & 0x00FF_FFFFu32; break }
+                    i += 1u64
+                }
+                return if s.ready { base | 0x0700_0000u32 } else { base }
+            }
+            if addr == 0x6000_E004u64 || addr == 0x6000_E000u64 {
+                if s.busy_left > 0u32 {
+                    s.busy_left -= 1u32
+                    return S3_PHY_I2C_BUSY_BIT
+                }
+                if s.pending { return s.last.to_u32() << 16u32 }
+                return 0u32
+            }
+            if addr == 0x6000_E044u64 || addr == 0x6000_E048u64 { return 0u32 }
+            if addr >= 0x6000_E080u64 && addr < 0x6000_E0A0u64 {
+                return s.dout[((addr - 0x6000_E080u64) / 4u64)]
+            }
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { return s.vals[i] }
+                i += 1u64
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PwrCtrlMockState, ()>(state, |mut s: PwrCtrlMockState| {
+            if addr == 0x6000_E044u64 || addr == 0x6000_E048u64 { return }
+            if addr == 0x6000_E004u64 || addr == 0x6000_E000u64 {
+                let is_write: bool = (value & 0x0100_0000u32) != 0u32
+                let is_read: bool = (value & 0x0400_0000u32) != 0u32
+                let block: u32 = value & 0xFFu32
+                let reg: u32 = (value >> 8u32) & 0xFFu32
+                let slot: u64 = pwrctrl_slot(block, reg)
+                if is_write && is_read && slot != 0xFFFFu64 {
+                    s.i2c[slot] = ((value >> 16u32) & 0xFFu32).to_u8()
+                    s.pending = false
+                } else if is_read && !is_write && slot != 0xFFFFu64 {
+                    s.last = s.i2c[slot]
+                    s.pending = true
+                } else {
+                    s.pending = false
+                }
+                return
+            }
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { s.vals[i] = value; return }
+                i += 1u64
+            }
+            assert s.n < 96u64
+            s.addrs[s.n] = addr
+            s.vals[s.n] = value
+            s.n += 1u64
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PwrCtrlMockState, ()>(state, |mut s: PwrCtrlMockState| {
+            s.i2c = [0u8; 48]
+            s.pending = false
+            s.last = 0u8
+            s.busy_left = 0u32
+            s.n = 0u64
+            s.dout = [0u32; 8]
+            s.ready = true
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<PwrCtrlMockState, ()>(state, |mut s: PwrCtrlMockState| {
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { s.vals[i] = v; return }
+                i += 1u64
+            }
+            assert s.n < 96u64
+            s.addrs[s.n] = addr
+            s.vals[s.n] = v
+            s.n += 1u64
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PwrCtrlMockState, u32>(state, |mut s: PwrCtrlMockState| -> u32 {
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { return s.vals[i] }
+                i += 1u64
+            }
+            0u32
+        })
+    }
+    fn set_dout(i: u64, v: u32) {
+        std.sync.Shared.with_mutex<PwrCtrlMockState, ()>(state, |mut s: PwrCtrlMockState| {
+            assert i < 8u64
+            s.dout[i] = v
+        })
+    }
+    fn set_ready(v: bool) {
+        std.sync.Shared.with_mutex<PwrCtrlMockState, ()>(state, |mut s: PwrCtrlMockState| { s.ready = v })
+    }
+    fn set_i2c(block: u32, reg: u32, v: u8) {
+        std.sync.Shared.with_mutex<PwrCtrlMockState, ()>(state, |mut s: PwrCtrlMockState| {
+            let slot: u64 = pwrctrl_slot(block, reg)
+            assert slot != 0xFFFFu64
+            s.i2c[slot] = v
+        })
+    }
+    fn get_i2c(block: u32, reg: u32) -> u8 {
+        std.sync.Shared.with_mutex<PwrCtrlMockState, u8>(state, |mut s: PwrCtrlMockState| -> u8 {
+            let slot: u64 = pwrctrl_slot(block, reg)
+            assert slot != 0xFFFFu64
+            s.i2c[slot]
+        })
+    }
+}
+
+priv fn pwrctrl_no_delay(_us: u32) {}
+
+test "S3 ROM set_txcap_reg selects rows by channel" {
+    provide { PwrCtrlMockMmio } {
+        PwrCtrlMock.reset()
+        let p = s3_phy_param_default()
+        s3_phy_param_set8(mut p, 0x158u64, 1u8)
+        s3_phy_param_set8(mut p, 0x159u64, 2u8)
+        s3_phy_param_set8(mut p, 0x15Au64, 3u8)
+        s3_phy_param_set8(mut p, 0x15Bu64, 4u8)
+        s3_phy_param_set8(mut p, 0x15Cu64, 5u8)
+        s3_phy_param_set8(mut p, 0x15Du64, 6u8)
+        s3_phy_param_set8(mut p, 0x15Eu64, 7u8)
+        s3_phy_param_set8(mut p, 0x15Fu64, 8u8)
+        s3_phy_param_set8(mut p, 0x160u64, 9u8)
+        assert s3_rom_set_txcap_reg(p, 0x158u64, 1u8, 8u64)
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 1u32) == 0x01u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 2u32) == 0x32u8
+        assert s3_rom_set_txcap_reg(p, 0x158u64, 6u8, 8u64)
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 1u32) == 0x04u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 2u32) == 0x65u8
+        assert s3_rom_set_txcap_reg(p, 0x158u64, 11u8, 8u64)
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 1u32) == 0x07u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 2u32) == 0x98u8
+    }
+}
+
+priv fn pwrctrl_prep_mock() needs { PwrCtrlMock } {
+    PwrCtrlMock.reset()
+    PwrCtrlMock.set_i2c(0x62u32, 5u32, 0x10u8)
+    PwrCtrlMock.set_i2c(0x62u32, 7u32, 0x02u8)
+    PwrCtrlMock.set_i2c(0x62u32, 12u32, 0x00u8)
+    PwrCtrlMock.set_dout(1u64, 300u32)
+    PwrCtrlMock.set(0x6000_6040u64, 0x2000_0000u32)
+}
+
+test "S3 PHY tx_pwctrl_init calibrates and sets bit19" {
+    provide { PwrCtrlMockMmio } {
+        pwrctrl_prep_mock()
+        let p = s3_phy_param_default()
+        s3_phy_param_set8(mut p, 0x15Eu64, 7u8)
+        s3_phy_param_set8(mut p, 0x15Fu64, 8u8)
+        s3_phy_param_set8(mut p, 0x160u64, 9u8)
+        assert s3_phy_tx_pwctrl_init(mut p, pwrctrl_no_delay, 8u64)
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x0010_0000u32) == 0x0010_0000u32
+        assert s3_phy_param_get8(p, 0x1F2u64) == 11u8
+        // Raw RF cal results are 60; the out-of-range correction clamps
+        // (60 - 15) to +40, so adjusted entries become 20 and a4 becomes 96.
+        assert s3_phy_param_get8(p, 0x172u64) == 60u8
+        assert s3_phy_param_get8(p, 0x173u64) == 60u8
+        assert s3_phy_param_get8(p, 0x174u64) == 60u8
+        assert s3_phy_param_get8(p, 0x16Fu64) == 20u8
+        assert s3_phy_param_get8(p, 0x170u64) == 20u8
+        assert s3_phy_param_get8(p, 0x171u64) == 20u8
+        assert s3_phy_param_get8(p, 0xD8u64) == 100u8
+        assert (PwrCtrlMock.get_i2c(0x6Bu32, 1u32) & 0x0Fu8) == 0x07u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 2u32) == 0x98u8
+        assert s3_phy_param_get8(p, 0x175u64) == 96u8
+        // Already calibrated skips without touching state.
+        let before6104: u32 = PwrCtrlMock.get(0x6000_6104u64)
+        let p2 = s3_phy_param_default()
+        s3_phy_param_set32(mut p2, 0x120u64, 0x0010_0000u32)
+        assert s3_phy_tx_pwctrl_init(mut p2, pwrctrl_no_delay, 8u64)
+        assert s3_phy_param_get8(p2, 0x1F2u64) == 0u8
+        assert PwrCtrlMock.get(0x6000_6104u64) == before6104
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 2u32) == 0x98u8
+    }
+}
+
+test "S3 PHY tx_pwctrl_init_cal in-range path leaves correction untouched" {
+    provide { PwrCtrlMockMmio } {
+        pwrctrl_prep_mock()
+        let p = s3_phy_param_default()
+        s3_phy_param_set8(mut p, 0x15Eu64, 7u8)
+        s3_phy_param_set8(mut p, 0x15Fu64, 8u8)
+        s3_phy_param_set8(mut p, 0x160u64, 9u8)
+        s3_phy_param_set8(mut p, 0xD8u64, 50u8)
+        s3_phy_param_set16(mut p, 0xDAu64, 300u16)
+        s3_phy_param_set16(mut p, 0xDCu64, 350u16)
+        assert s3_phy_tx_pwctrl_init_cal(mut p, 0u8, 0x16Fu64, 0x175u64, 0x172u64,
+            pwrctrl_no_delay, 8u64)
+        assert s3_phy_param_get8(p, 0x16Fu64) == 10u8
+        assert s3_phy_param_get8(p, 0x170u64) == 10u8
+        assert s3_phy_param_get8(p, 0x171u64) == 10u8
+        assert s3_phy_param_get8(p, 0xD8u64) == 50u8
+        assert s3_phy_param_get8(p, 0x175u64) == 56u8
+        assert (PwrCtrlMock.get_i2c(0x6Bu32, 1u32) & 0x0Fu8) == 0x07u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 2u32) == 0x98u8
+    }
+}
+
+test "S3 PHY tx_pwctrl_init bounded PWDET failure cleans up" {
+    provide { PwrCtrlMockMmio } {
+        pwrctrl_prep_mock()
+        PwrCtrlMock.set(0x6000_E05Cu64, 0xAAAA_0000u32)
+        PwrCtrlMock.set_ready(false)
+        let p = s3_phy_param_default()
+        assert !s3_phy_tx_pwctrl_init(mut p, pwrctrl_no_delay, 3u64)
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x0010_0000u32) == 0u32
+        assert (PwrCtrlMock.get(0x6000_6104u64) & 1u32) == 0u32
+        // pwdet_ref_code reached its first E05C clear before failing.
+        assert (PwrCtrlMock.get(0x6000_E05Cu64) & 0xFFFFu32) == 0u32
+    }
+}
