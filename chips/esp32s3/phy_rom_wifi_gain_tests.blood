@@ -1,0 +1,56 @@
+/// Tests for ESP32-S3 ROM rate FCC index and channel target power helpers.
+namespace esp32s3
+
+test "S3 ROM get_rate_fcc_index selects nibbles and clamps to 10" {
+    let p = s3_phy_param_default()
+    s3_phy_param_set8(mut p, 0x104u64, 0x7Au8)
+    s3_phy_param_set8(mut p, 0x105u64, 0x3Bu8)
+    s3_phy_param_set8(mut p, 0x106u64, 0x4Cu8)
+    s3_phy_param_set8(mut p, 0x10Eu64, 0x2Eu8)
+    s3_phy_param_set8(mut p, 0x10Fu64, 0x00u8)
+    s3_phy_param_set8(mut p, 0x112u64, 0x12u8)
+    s3_phy_param_set8(mut p, 0x113u64, 0x34u8)
+    s3_phy_param_set8(mut p, 0x114u64, 0x56u8)
+    s3_phy_param_set8(mut p, 0x115u64, 0x78u8)
+    s3_phy_param_set8(mut p, 0x116u64, 0x9Au8)
+    let a = s3_rom_get_rate_fcc_index(p, 1u8, 0x104u64, 0x112u64)
+    assert a == (10u8, 7u8, 0u8)
+    let b = s3_rom_get_rate_fcc_index(p, 3u8, 0x104u64, 0x112u64)
+    assert b == (10u8, 4u8, 2u8)
+    let c = s3_rom_get_rate_fcc_index(p, 2u8, 0x104u64, 0x112u64)
+    assert c == (10u8, 3u8, 0u8)
+    let d = s3_rom_get_rate_fcc_index(p, 11u8, 0x104u64, 0x112u64)
+    assert d == (10u8, 2u8, 10u8)
+    let e = s3_rom_get_rate_fcc_index(p, 12u8, 0x104u64, 0x112u64)
+    assert e == (0u8, 0u8, 0u8)
+    let f = s3_rom_get_rate_fcc_index(p, 0u8, 0x104u64, 0x112u64)
+    assert f == (0u8, 0u8, 0u8)
+}
+
+test "S3 ROM get_chan_target_power applies offsets and signed clamp" {
+    let p = s3_phy_param_default()
+    let i: u64 = 0u64
+    while i < 14u64 {
+        s3_phy_param_set8(mut p, 0xF4u64 + i, 0x0Cu8)
+        i += 1u64
+    }
+    let z = s3_rom_get_chan_target_power(p, 3u8, 100i16, 0u8, 0xF4u64, 0x104u64, 0x112u64)
+    assert z[0u64] == 12u8 && z[13u64] == 12u8
+    s3_phy_param_set8(mut p, 0x106u64, 0x21u8)
+    s3_phy_param_set8(mut p, 0x112u64, 0x02u8)
+    let v = s3_rom_get_chan_target_power(p, 3u8, 100i16, 1u8, 0xF4u64, 0x104u64, 0x112u64)
+    assert v[0u64] == 4u8
+    assert v[1u64] == 4u8
+    assert v[2u64] == 8u8
+    assert v[11u64] == 8u8
+    assert v[12u64] == 4u8
+    assert v[13u64] == 4u8
+    s3_phy_param_set8(mut p, 0xF4u64, 0x10u8)
+    s3_phy_param_set8(mut p, 0xF6u64, 0xF0u8)
+    let c = s3_rom_get_chan_target_power(p, 3u8, 20i16, 0u8, 0xF4u64, 0x104u64, 0x112u64)
+    assert c[0u64] == 16u8
+    assert c[2u64] == 0xF0u8
+    let n = s3_rom_get_chan_target_power(p, 3u8, -5i16, 0u8, 0xF4u64, 0x104u64, 0x112u64)
+    assert n[0u64] == 0xFBu8
+    assert n[2u64] == 0xF0u8
+}
