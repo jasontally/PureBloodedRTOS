@@ -77,6 +77,12 @@ pub fn s3_rom_set_rxclk_en(enable: bool) needs { soc.Mmio } {
     soc.reg_fence()
 }
 
+/// `rom_abs_temp` at ROM 0x40055BF4: signed 32-bit absolute value;
+/// `i32::MIN` wraps to itself, matching the ROM.
+pub fn s3_rom_abs_temp(v: i32) -> i32 {
+    if v < 0i32 { 0i32.wrapping_sub(v) } else { v }
+}
+
 /// `rom_txbbgain_to_index` at ROM 0x40055BC8: maps 32->3, 128->1, 160->4,
 /// 256->2, and all other values to 0.
 pub fn s3_rom_txbbgain_to_index(gain: u16) -> u8 {
@@ -229,4 +235,12 @@ test "S3 ROM clock enable masks and txbbgain index mapping" {
         assert s3_rom_txbbgain_to_index(0u16) == 0u8
         assert s3_rom_txbbgain_to_index(64u16) == 0u8
     }
+}
+
+test "S3 ROM abs_temp returns absolute value" {
+    assert s3_rom_abs_temp(0i32) == 0i32
+    assert s3_rom_abs_temp(7i32) == 7i32
+    assert s3_rom_abs_temp(-7i32) == 7i32
+    assert s3_rom_abs_temp(-0x1234i32) == 0x1234i32
+    assert s3_rom_abs_temp(-0x8000_0000i32) == -0x8000_0000i32
 }
