@@ -19,7 +19,7 @@ lp_core=1 lp_counter=1285
 mp3=1 pcm=46080
 silent=1
 H -> ack help cmd=touch|tap|status|rtc|battery|input|lp|radio|help backend=s3-partial
-R -> ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=5525520 iso=2860535936 clk=4294764479 rst=0 mac=132:199:187:96:42:56 i2c=1 i2c_r=1 reg=0 i2c_rw=1 phy_regs=15 init1=1 rf_init=1 bb_init=1
+R -> ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=5525520 iso=2860535936 clk=4294963135 rst=0 mac=132:199:187:96:42:56 i2c=1 i2c_r=1 reg=0 i2c_rw=1 phy_regs=15 init1=1 ble_ver=151001856 ble_core=1 rf_init=1 bb_init=1
 S -> ack status screen=0 frame=...
 P 93 117 -> touch_sim runs=1 hits=2 ok=1 (TOUCH tile)
 P 265 117 -> reg_start points=5 tol=40 (REG tile)
@@ -54,10 +54,13 @@ UART (USB-Serial-JTAG, 115200 8N1): `H` help, `S` status, `K` RTC self-test,
 Radio power/clock foundation: `chips/esp32s3/radio.blood` ports the
 ESP-IDF S3 modem power-domain and Wi-Fi/BT/PHY clock/reset sequence (clear
 RTC_CNTL WIFI_FORCE_PD/FORCE_ISO, pulse the SYSCON modem reset field while the
-common clock is on, then enable common/PHY/RNG clocks and release BT
-baseband/MAC/LP resets). UART `R` replays it and verifies the register state:
+common clock is on, then enable common/PHY/RNG and BT baseband/LC clocks and
+release BT baseband/MAC/LP resets). It also brings up the RW-BLE gen1 core at
+0x60031000 (`chips/esp32s3/ble.blood`): sets SYSTEM_BT_LPCK_DIV_INT/FRAC to
+XTAL/40 and reads VERSION at 0x60031004 (`ble_ver=151001856` = 0x09001B00,
+`ble_core=1`). UART `R` replays it and verifies the register state:
 `ack radio ok=1 powered=1 iso_off=1 clocks=1 bt_resets_off=1 pwc=5525520 iso=2860535936
-clk=4294764479 rst=0 mac=132:199:187:96:42:56 i2c=1 i2c_r=1 reg=0 i2c_rw=1 phy_regs=15 init1=1 rf_init=1 bb_init=1` (decimal bytes of the
+clk=4294963135 rst=0 mac=132:199:187:96:42:56 i2c=1 i2c_r=1 reg=0 i2c_rw=1 phy_regs=15 init1=1 ble_ver=151001856 ble_core=1 rf_init=1 bb_init=1` (decimal bytes of the
 factory base MAC 84:c7:bb:60:2a:38, read by `chips/esp32s3/efuse.blood` from
 the S3 MAC_0/MAC_1 eFuse words; the same file derives the IDF default
 STA/AP/BT/ETH offsets +0/+1/+2/+3 for future interface setup).
@@ -108,9 +111,11 @@ Motion tile probes the QMI8658 address 0x6B and logs
 `motion ok=0 backend=absent-imu` on this board (no IMU populated); if a sensor
 responds it reports `unsupported-imu`.
 
-Not yet ported on S3: the Wi-Fi/BLE MAC/controller paths (init1, analog-I2C,
-radio power/clock, `rf_init`, `bb_init`, and PHY helper probes are ported and
-hardware-verified). Wi-Fi and BLE tiles log `ok=0 backend=missing`.
+Not yet ported on S3: the Wi-Fi MAC/controller paths and the BLE
+MAC/advertising/connection procedures. Ported and hardware-verified:
+init1, analog-I2C, radio power/clock, BLE core LP-clock/version probe,
+`rf_init`, `bb_init`, and PHY helper probes. Wi-Fi and BLE tiles still log
+`ok=0 backend=missing`.
 
 Build (the linker reserves a 64 KiB main stack for the boot-time MP3 decode):
 

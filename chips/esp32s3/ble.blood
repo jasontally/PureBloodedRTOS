@@ -1,0 +1,103 @@
+/// ESP32-S3 Bluetooth LE core foundation (RW-BLE gen1 core at 0x60031000).
+/// Register addresses and LP-clock values follow the measured S3 silicon
+/// facts (esp-open-radio E169/E200/E203, MIT): core VERSION at +0x004 reads
+/// 0x09001B00 after power/clock bring-up; SYSTEM_BT_LPCK_DIV_INT/FRAC at
+/// 0x600C0028/0x600C002C select 40 MHz XTAL / 40 = 1 MHz.
+namespace esp32s3
+
+pub const S3_BT_LPCK_DIV_INT_REG: u64 = 0x600C_0028u64
+pub const S3_BT_LPCK_DIV_FRAC_REG: u64 = 0x600C_002Cu64
+pub const S3_BLE_CORE_BASE: u64 = 0x6003_1000u64
+pub const S3_BLE_VERSION_REG: u64 = S3_BLE_CORE_BASE + 0x004u64
+pub const S3_BLE_VERSION_EXPECTED: u32 = 0x0900_1B00u32
+
+/// Sets the BT low-power-clock divider to XTAL/40 (1 MHz): writes 0x28 to
+/// SYSTEM_BT_LPCK_DIV_INT and 0x04001000 to SYSTEM_BT_LPCK_DIV_FRAC. Values
+/// come from esp-open-radio docs/ble-learned.md S15 (E203 S3 stock controller
+/// init capture), which recorded INT 0x28 and FRAC 0x04001000 at init.
+pub fn s3_ble_lpclk_init() needs { soc.Mmio } {
+    soc.reg_write32(S3_BT_LPCK_DIV_INT_REG, 0x0000_0028u32)
+    soc.reg_write32(S3_BT_LPCK_DIV_FRAC_REG, 0x0400_1000u32)
+    soc.reg_fence()
+}
+
+/// Reads the RW-BLE core VERSION register at 0x60031004. Callers must first
+/// run the radio power/clock bring-up (`s3_radio_power_probe` or
+/// s3_wifi_bt_power_domain_on + s3_radio_clock_enable).
+pub fn s3_ble_core_version() -> u32 needs { soc.Mmio } {
+    soc.reg_read32(S3_BLE_VERSION_REG)
+}
+
+/// Initializes the BT LP clock and reports whether the core responds with the
+/// expected S3 version 0x09001B00. Requires the radio power/clock bring-up
+/// first (see s3_ble_core_version).
+pub fn s3_ble_core_probe() -> bool needs { soc.Mmio } {
+    s3_ble_lpclk_init()
+    s3_ble_core_version() == S3_BLE_VERSION_EXPECTED
+}
+
+@derive(Copy)
+priv struct BleMockState {
+    int_reg: u32,
+    frac_reg: u32,
+    version: u32,
+}
+
+priv service BleMock {
+    fn reset()
+    fn set_version(v: u32)
+    fn int_reg() -> u32
+    fn frac_reg() -> u32
+}
+
+priv layer BleMockMmio: soc.Mmio, BleMock {
+    let state: std.sync.Shared<std.sync.Mutex<BleMockState>> =
+        std.sync.Shared.new_mutex<BleMockState>(BleMockState {
+            int_reg: 0u32, frac_reg: 0u32, version: 0x0900_1B00u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<BleMockState, u32>(state, |mut s: BleMockState| -> u32 {
+            if addr == S3_BT_LPCK_DIV_INT_REG { s.int_reg }
+            else if addr == S3_BT_LPCK_DIV_FRAC_REG { s.frac_reg }
+            else if addr == S3_BLE_VERSION_REG { s.version }
+            else { 0u32 }
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<BleMockState, ()>(state, |mut s: BleMockState| {
+            if addr == S3_BT_LPCK_DIV_INT_REG { s.int_reg = value }
+            else if addr == S3_BT_LPCK_DIV_FRAC_REG { s.frac_reg = value }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<BleMockState, ()>(state, |mut s: BleMockState| {
+            s.int_reg = 0u32
+            s.frac_reg = 0u32
+            s.version = 0x0900_1B00u32
+        })
+    }
+    fn set_version(v: u32) {
+        std.sync.Shared.with_mutex<BleMockState, ()>(state, |mut s: BleMockState| {
+            s.version = v
+        })
+    }
+    fn int_reg() -> u32 {
+        std.sync.Shared.with_mutex<BleMockState, u32>(state, |mut s: BleMockState| -> u32 { s.int_reg })
+    }
+    fn frac_reg() -> u32 {
+        std.sync.Shared.with_mutex<BleMockState, u32>(state, |mut s: BleMockState| -> u32 { s.frac_reg })
+    }
+}
+
+test "S3 BLE LP clock init and core version probe" {
+    provide { BleMockMmio } {
+        BleMock.reset()
+        assert s3_ble_core_probe()
+        assert BleMock.int_reg() == 0x28u32
+        assert BleMock.frac_reg() == 0x0400_1000u32
+        assert s3_ble_core_version() == 0x0900_1B00u32
+        BleMock.set_version(0u32)
+        assert !s3_ble_core_probe()
+    }
+}
