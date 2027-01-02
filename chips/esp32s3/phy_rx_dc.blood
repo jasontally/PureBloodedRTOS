@@ -1,0 +1,42 @@
+/// ESP32-S3 RX DC calibration helpers from libphy phy_rx_cal.o.
+namespace esp32s3
+
+/// `rx_chan_dc_sort(entries, flags)` from libphy phy_rx_cal.o: sorts a
+/// 14-entry DC table by channel flags. Counts flags equal to 1 to pick
+/// target 1 when any exist, else target 2. For every entry whose flag is
+/// not 1, finds the nearest flag index (lowest index on ties) whose flag
+/// equals the target and copies its high 16 bits plus low 9 bits into the
+/// entry. Returns false if entries or flags have fewer than 14 elements
+/// (ROM uses raw pointers).
+pub fn s3_phy_rx_chan_dc_sort(mut entries: [u32], flags: [u8]) -> bool {
+    if entries.len() < 14u64 || flags.len() < 14u64 { return false }
+    let ones: u32 = 0u32
+    let i: u64 = 0u64
+    while i < 14u64 {
+        if flags[i] == 1u8 { ones += 1u32 }
+        i += 1u64
+    }
+    let target: u8 = if ones != 0u32 { 1u8 } else { 2u8 }
+    let idx: u64 = 0u64
+    while idx < 14u64 {
+        if flags[idx] != 1u8 {
+            let best_i: u64 = idx
+            let best_v: i32 = 20i32
+            let j: u64 = 0u64
+            while j < 14u64 {
+                if flags[j] == target {
+                    let d: i32 = s3_rom_abs_temp(idx.to_i32() - j.to_i32())
+                    if d < best_v {
+                        best_i = j
+                        best_v = d
+                    }
+                }
+                j += 1u64
+            }
+            let src: u32 = entries[best_i]
+            entries[idx] = (src & 0xFFFF_0000u32) | (src & 0x1FFu32)
+        }
+        idx += 1u64
+    }
+    true
+}

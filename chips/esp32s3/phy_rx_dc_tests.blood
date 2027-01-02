@@ -1,0 +1,54 @@
+/// Tests for ESP32-S3 RX DC calibration helpers.
+namespace esp32s3
+
+test "S3 PHY rx_chan_dc_sort copies nearest target flags" {
+    let flags: [u8; 14] = [1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let entries: [u32; 14] = [
+        0xABCD_FFFFu32, 0x1111_1111u32, 0x2222_2222u32, 0x3333_3333u32,
+        0x4444_4444u32, 0x5555_5555u32, 0x6666_6666u32, 0x7777_7777u32,
+        0x8888_8888u32, 0x9999_9999u32, 0xAAAA_AAAAu32, 0xBBBB_BBBBu32,
+        0xCCCC_CCCCu32, 0xDDDD_DDDDu32]
+    assert s3_phy_rx_chan_dc_sort(mut entries[0..14u64], flags[0..14u64])
+    // Flag 0 is target 1; every other entry takes its high16 + low9.
+    assert entries[0u64] == 0xABCD_FFFFu32
+    assert entries[1u64] == 0xABCD_01FFu32
+    assert entries[13u64] == 0xABCD_01FFu32
+}
+
+test "S3 PHY rx_chan_dc_sort no target flag keeps nearest self" {
+    let flags: [u8; 14] = [0u8; 14]
+    let entries: [u32; 14] = [0u32; 14]
+    entries[3u64] = 0x1234_FE01u32
+    assert s3_phy_rx_chan_dc_sort(mut entries[0..14u64], flags[0..14u64])
+    // No flag equals 2, so each entry keeps its own high16 + low9.
+    assert entries[3u64] == 0x1234_0001u32
+    assert entries[0u64] == 0u32
+}
+
+test "S3 PHY rx_chan_dc_sort picks nearest target and lowest index on tie" {
+    // Target 1 at indices 2 and 10, plus target 2 at index 6.
+    let flags: [u8; 14] = [0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 2u8,
+        0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8]
+    let entries: [u32; 14] = [
+        0x0000_0000u32, 0x0000_0000u32, 0x2222_0222u32, 0x0000_0000u32,
+        0x0000_0000u32, 0x0000_0000u32, 0x6666_0666u32, 0x0000_0000u32,
+        0x0000_0000u32, 0x0000_0000u32, 0xAAAA_0AAAu32, 0x0000_0000u32,
+        0x0000_0000u32, 0x0000_0000u32]
+    assert s3_phy_rx_chan_dc_sort(mut entries[0..14u64], flags[0..14u64])
+    // Index 1 nearest target 1 is index 2 (distance 1), not 10.
+    assert entries[1u64] == 0x2222_0022u32
+    // Index 8 nearest target 1 is index 10 (distance 2), not 2.
+    assert entries[8u64] == 0xAAAA_00AAu32
+    // Index 6 is equidistant to 2 and 10; lowest index 2 wins.
+    assert entries[6u64] == 0x2222_0022u32
+}
+
+test "S3 PHY rx_chan_dc_sort rejects short slices" {
+    let entries: [u32; 13] = [0u32; 13]
+    let full: [u8; 14] = [0u8; 14]
+    assert !s3_phy_rx_chan_dc_sort(mut entries[0..13u64], full[0..14u64])
+    let full_entries: [u32; 14] = [0u32; 14]
+    let short_flags: [u8; 13] = [0u8; 13]
+    assert !s3_phy_rx_chan_dc_sort(mut full_entries[0..14u64], short_flags[0..13u64])
+}
