@@ -44,3 +44,92 @@ pub fn s3_rom_set_noise_floor(value: i16) needs { soc.Mmio } {
     soc.reg_write32(0x6001_C018u64, r2 | 0x10u32)
     soc.reg_fence()
 }
+
+/// `rom_mhz2ieee(freq)` at ROM 0x40038FC8: 2484->14; freq<=2483 ->
+/// (freq-2407)/5 low byte; freq>2483 -> ((freq-2512)/5 + 15) low byte, with
+/// truncation toward zero (signed divide by 5).
+pub fn s3_rom_mhz2ieee(freq: u16) -> u8 {
+    let f: i32 = freq.to_i32()
+    if freq == 2484u16 { return 14u8 }
+    let q: i32 = if freq <= 2483u16 { (f - 2407i32) / 5i32 } else { (f - 2512i32) / 5i32 + 15i32 }
+    (q & 0xFFi32).to_u8()
+}
+
+/// `rom_mac_tx_chan_offset(channel)` at ROM 0x40039034: writes low 2 bits of
+/// 0x60033400: 3 for channel 2, 1 for channel 3, else 0.
+pub fn s3_rom_mac_tx_chan_offset(channel: u8) needs { soc.Mmio } {
+    let r: u32 = soc.reg_read32(0x6003_3400u64)
+    let v: u32 = if channel == 2u8 { r | 3u32 }
+        else if channel == 3u8 { (r & 0xFFFF_FFFCu32) | 1u32 }
+        else { r & 0xFFFF_FFFCu32 }
+    soc.reg_write32(0x6003_3400u64, v)
+    soc.reg_fence()
+}
+
+/// `rom_bb_bss_cbw40_dig(val)` at ROM 0x40038730: SYSCON 0x6002600C bits3..2
+/// = (val&1)<<2.
+pub fn s3_rom_bb_bss_cbw40_dig(val: u8) needs { soc.Mmio } {
+    let r: u32 = soc.reg_read32(0x6002_600Cu64)
+    let v: u32 = (r & 0xFFFF_FFF3u32) | ((val.to_u32() & 1u32) << 2u32)
+    soc.reg_write32(0x6002_600Cu64, v)
+    soc.reg_fence()
+}
+
+/// `rom_bb_bss_cbw40_ana(val)` at ROM 0x40035DC4: clears bit16, bit19,
+/// bits17..18 of 0x60006100; when val!=0 sets bit17 and writes bit20 while
+/// clearing bits20..21 first; when val==0 leaves bits17..18 clear and clears
+/// bits20..21.
+pub fn s3_rom_bb_bss_cbw40_ana(val: u8) needs { soc.Mmio } {
+    let r0: u32 = soc.reg_read32(0x6000_6100u64)
+    soc.reg_write32(0x6000_6100u64, r0 & 0xFFFE_FFFFu32)
+    let r1: u32 = soc.reg_read32(0x6000_6100u64)
+    soc.reg_write32(0x6000_6100u64, r1 & 0xFFF7_FFFFu32)
+    let r2: u32 = soc.reg_read32(0x6000_6100u64)
+    let base: u32 = r2 & 0xFFF9_FFFFu32
+    if val != 0u8 {
+        soc.reg_write32(0x6000_6100u64, base | 0x0002_0000u32)
+        let r3: u32 = soc.reg_read32(0x6000_6100u64)
+        soc.reg_write32(0x6000_6100u64, (r3 & 0xFFCF_FFFFu32) | 0x0010_0000u32)
+    } else {
+        soc.reg_write32(0x6000_6100u64, base)
+        let r3: u32 = soc.reg_read32(0x6000_6100u64)
+        soc.reg_write32(0x6000_6100u64, r3 & 0xFFCF_FFFFu32)
+    }
+    soc.reg_fence()
+}
+
+/// `rom_cbw2040_cfg(val)` at ROM 0x4003900C: 0x6001D000 bit6 = (val!=0).
+pub fn s3_rom_cbw2040_cfg(val: u8) needs { soc.Mmio } {
+    let r: u32 = soc.reg_read32(0x6001_D000u64)
+    let v: u32 = if val != 0u8 { r | 0x40u32 } else { r & 0xFFFF_FFBFu32 }
+    soc.reg_write32(0x6001_D000u64, v)
+    soc.reg_fence()
+}
+
+/// `rom_bb_bss_cbw40(channel)` at ROM 0x40039074: calls
+/// rom_mac_tx_chan_offset(channel); channel 0 runs cbw40_dig(0) and
+/// cbw40_ana(0); other channels run cbw40_dig(1); channel 1 runs
+/// cbw2040_cfg(1), cbw40_ana(0), and clears bit0 of 0x6001CC0C; channel 3
+/// runs cbw2040_cfg(0), cbw40_ana(1), and sets bit0; all other nonzero
+/// channels run cbw2040_cfg(0), cbw40_ana(1), and clear bit0.
+pub fn s3_rom_bb_bss_cbw40(channel: u8) needs { soc.Mmio } {
+    s3_rom_mac_tx_chan_offset(channel)
+    if channel == 0u8 {
+        s3_rom_bb_bss_cbw40_dig(0u8)
+        s3_rom_bb_bss_cbw40_ana(0u8)
+        return
+    }
+    s3_rom_bb_bss_cbw40_dig(1u8)
+    let ch: i32 = chan_sext8(channel.to_u32())
+    if ch == 1i32 {
+        s3_rom_cbw2040_cfg(1u8)
+        s3_rom_bb_bss_cbw40_ana(0u8)
+    } else {
+        s3_rom_cbw2040_cfg(0u8)
+        s3_rom_bb_bss_cbw40_ana(1u8)
+    }
+    let r: u32 = soc.reg_read32(0x6001_CC0Cu64)
+    let v: u32 = if ch == 3i32 { r | 1u32 } else { r & 0xFFFF_FFFEu32 }
+    soc.reg_write32(0x6001_CC0Cu64, v)
+    soc.reg_fence()
+}
