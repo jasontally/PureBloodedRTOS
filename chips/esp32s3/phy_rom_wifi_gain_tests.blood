@@ -57,7 +57,7 @@ test "S3 ROM get_chan_target_power applies offsets and signed clamp" {
 
 @derive(Copy)
 priv struct WifiGainMockState {
-    regs: [u32; 4],
+    regs: [u32; 7],
 }
 
 priv service WifiGainMock {
@@ -71,13 +71,16 @@ priv fn wifi_gain_mock_idx(addr: u64) -> u64 {
         0x6000_6028u64 => 1u64,
         0x6000_602Cu64 => 2u64,
         0x6000_6030u64 => 3u64,
+        0x6000_60CCu64 => 4u64,
+        0x6000_60C8u64 => 5u64,
+        0x6000_6000u64 => 6u64,
         _ => { assert false; 0u64 },
     }
 }
 
 priv layer WifiGainMockMmio: soc.Mmio, WifiGainMock {
     let state: std.sync.Shared<std.sync.Mutex<WifiGainMockState>> =
-        std.sync.Shared.new_mutex<WifiGainMockState>(WifiGainMockState { regs: [0u32; 4] })
+        std.sync.Shared.new_mutex<WifiGainMockState>(WifiGainMockState { regs: [0u32; 7] })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<WifiGainMockState, u32>(state, |mut s: WifiGainMockState| -> u32 {
             s.regs[wifi_gain_mock_idx(addr)]
@@ -91,7 +94,7 @@ priv layer WifiGainMockMmio: soc.Mmio, WifiGainMock {
     fn fence() {}
     fn reset() {
         std.sync.Shared.with_mutex<WifiGainMockState, ()>(state, |mut s: WifiGainMockState| {
-            s.regs = [0u32; 4]
+            s.regs = [0u32; 7]
         })
     }
     fn get(addr: u64) -> u32 {
@@ -136,5 +139,61 @@ test "S3 ROM wifi_tx_dig_gain mutates buffer and writes regs" {
         assert WifiGainMock.get(0x6000_6030u64) == 0x1010_100Fu32
         let short: [u8; 4] = [0u8; 4]
         assert !s3_rom_wifi_tx_dig_gain(mut short[0..4u64])
+    }
+}
+
+test "S3 ROM wifi_get_tx_gain writes delta, word, and gain rows" {
+    let p = s3_phy_param_default()
+    s3_phy_param_set8(mut p, 0x16Fu64, 10u8)
+    s3_phy_param_set8(mut p, 0x170u64, 20u8)
+    s3_phy_param_set8(mut p, 0x171u64, 30u8)
+    s3_phy_param_set8(mut p, 0x0Eu64, 0x55u8)
+    s3_phy_param_set16(mut p, 0x20u64, 0x1234u16)
+    s3_phy_param_set16(mut p, 0x44u64, 0u16)
+    let i: u64 = 0u64
+    while i < 14u64 {
+        s3_phy_param_set8(mut p, i, i.to_u8())
+        i += 1u64
+    }
+    let targets: [u8; 14] = [5u8; 14]
+    assert s3_rom_wifi_get_tx_gain(mut p, 1u8, targets[0..14u64], 0u8, 0u8, 0u8)
+    assert s3_phy_param_get8(p, 0x1BAu64) == 0xFBu8
+    assert s3_phy_param_get8(p, 0x1BBu64) == 0xFCu8
+    assert s3_phy_param_get8(p, 0x1C7u64) == 0x08u8
+    assert s3_phy_param_get16(p, 0x1C8u64) == 0x1234u16
+    assert s3_phy_param_get16(p, 0x1C8u64 + 26u64) == 0x1234u16
+    assert s3_phy_param_get8(p, 0x1E4u64) == 0x55u8
+    assert s3_phy_param_get8(p, 0x1F1u64) == 0x55u8
+    let short: [u8; 4] = [0u8; 4]
+    assert !s3_rom_wifi_get_tx_gain(mut p, 1u8, short[0..4u64], 0u8, 0u8, 0u8)
+}
+
+test "S3 ROM wifi_set_tx_gain runs full gain update" {
+    provide { WifiGainMockMmio } {
+        WifiGainMock.reset()
+        let p = s3_phy_param_default()
+        s3_phy_param_set8(mut p, 0x99u64, 0u8)
+        s3_phy_param_set8(mut p, 0x98u64, 0u8)
+        s3_phy_param_set8(mut p, 0x103u64, 0u8)
+        let i: u64 = 0u64
+        while i < 14u64 {
+            s3_phy_param_set8(mut p, 0xF4u64 + i, 0x10u8)
+            s3_phy_param_set8(mut p, 0x1BAu64 + i, 0x40u8)
+            i += 1u64
+        }
+        s3_phy_param_set8(mut p, 0x16Fu64, 10u8)
+        s3_phy_param_set8(mut p, 0x170u64, 20u8)
+        s3_phy_param_set8(mut p, 0x171u64, 30u8)
+        s3_phy_param_set8(mut p, 0x0Eu64, 0x55u8)
+        s3_phy_param_set16(mut p, 0x20u64, 0x1234u16)
+        s3_phy_param_set16(mut p, 0x44u64, 0u16)
+        assert s3_rom_wifi_set_tx_gain(mut p, 1u8, 0u8)
+        assert WifiGainMock.get(0x6000_6024u64) != 0u32
+        // early return when p[0x99] is nonzero
+        let p2 = s3_phy_param_default()
+        s3_phy_param_set8(mut p2, 0x99u64, 1u8)
+        WifiGainMock.reset()
+        assert s3_rom_wifi_set_tx_gain(mut p2, 1u8, 0u8)
+        assert WifiGainMock.get(0x6000_6024u64) == 0u32
     }
 }

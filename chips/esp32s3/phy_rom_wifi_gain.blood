@@ -118,3 +118,51 @@ pub fn s3_rom_wifi_tx_dig_gain(mut buf: [u8]) -> bool needs { soc.Mmio } {
     soc.reg_fence()
     true
 }
+
+/// `rom_wifi_get_tx_gain(channel, table, targets[14], arg5, arg6, arg7,
+/// word_table, threshold_table, out_bytes, out_words, out_gain, base, debug)`
+/// at ROM 0x40037118: for i=0..13, interpolates p[0x16F..0x172] for channel,
+/// computes target = sext8(targets[i]) - sext8(arg5) + sext8(arg6), calls
+/// get_tx_gain_value(target, byte=p+0x0E, word=p+0x20, thresh=p+0x44,
+/// count=18), writes (out3 - interp + p[i])&0xff to p[0x1BA+i], out2 to
+/// p[0x1C8+2i], and out1 to p[0x1E4+i]. Debug printing is omitted; returns
+/// false for a short target slice.
+pub fn s3_rom_wifi_get_tx_gain(mut p: PhyParam, channel: u8, targets: [u8],
+        arg5_byte: u8, arg6_byte: u8, _debug: u8) -> bool {
+    if targets.len() < 14u64 { return false }
+    let a5s: i32 = wifi_gain_sext8(arg5_byte.to_u32())
+    let a6s: i32 = wifi_gain_sext8(arg6_byte.to_u32())
+    let i: u64 = 0u64
+    while i < 14u64 {
+        let interp: u8 = s3_rom_set_chan_cal_interp(p, 0x16Fu64, channel)
+        let target: i32 = wifi_gain_sext8(targets[i].to_u32()) - a5s + a6s
+        let (o1, ow, o3) = s3_rom_get_tx_gain_value(p, target, 0x0Eu64, 0x20u64, 0x44u64, 18u8)
+        let base_b: u8 = p.bytes[i]
+        let b: u8 = o3.wrapping_sub(interp).wrapping_add(base_b)
+        s3_phy_param_set8(mut p, 0x1BAu64 + i, b)
+        s3_phy_param_set16(mut p, 0x1C8u64 + 2u64 * i, ow)
+        s3_phy_param_set8(mut p, 0x1E4u64 + i, o1)
+        i += 1u64
+    }
+    true
+}
+
+/// `rom_wifi_set_tx_gain(channel, arg3)` at ROM 0x40037894: returns true
+/// immediately when p[0x99] is nonzero. Otherwise computes 14 channel target
+/// powers (a6=p[0x103], input table p[0xF4..0x102], rate tables p[0x104] and
+/// p[0x112]), runs wifi_get_tx_gain with arg5=p[0x175] and
+/// arg6=p[0x1FB]-p[0x9A], runs set_tx_gain_mem(mode 0, count 14, byte table
+/// p[0x1E4], source p[0x1C8], DCO p[0x124], txcap p[0x14C]), then runs
+/// wifi_tx_dig_gain on p[0x1BA..0x1C8]. Returns false if the dig-gain slice
+/// fails (never in practice); libphy is void.
+pub fn s3_rom_wifi_set_tx_gain(mut p: PhyParam, channel: u8, arg3: u8) -> bool needs { soc.Mmio } {
+    if p.bytes[0x99u64] != 0u8 { return true }
+    let arg3_s: i16 = wifi_gain_sext8(p.bytes[0x98u64].to_u32()).to_i16()
+    let targets: [u8; 14] = s3_rom_get_chan_target_power(p, channel, arg3_s,
+        p.bytes[0x103u64], 0xF4u64, 0x104u64, 0x112u64)
+    let arg5: u8 = p.bytes[0x175u64]
+    let arg6: u8 = p.bytes[0x1FBu64].wrapping_sub(p.bytes[0x9Au64])
+    let _ = s3_rom_wifi_get_tx_gain(mut p, channel, targets[0..14u64], arg5, arg6, arg3)
+    s3_rom_set_tx_gain_mem(mut p, 0u8, 14u8, 0x1E4u64, 0x1C8u64, 0x124u64, 0x14Cu64)
+    s3_rom_wifi_tx_dig_gain(mut p.bytes[0x1BAu64..0x1C8u64])
+}
