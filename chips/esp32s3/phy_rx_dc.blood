@@ -502,13 +502,13 @@ priv fn dco_cal_body(mut p: PhyParam, arg0: u8, arg1: u8, arg2: u8,
                 }
                 if !s3_rom_pbus_set_rxgain(gain, max_polls) { return false }
                 if channel == 1u8 {
-                    let u46: u16 = s3_phy_param_get16(p, 0x2BEu64)
-                    let u44: u16 = s3_phy_param_get16(p, 0x2BCu64)
+                    let u46: u16 = s3_phy_param_get16(p, 0x276u64)
+                    let u44: u16 = s3_phy_param_get16(p, 0x274u64)
                     if !s3_rom_pbus_force_test(2u8, 1u8, u46, max_polls) { return false }
                     if !s3_rom_pbus_force_test(3u8, 1u8, u44, max_polls) { return false }
                 } else if channel == 2u8 {
-                    let u6: u16 = s3_phy_param_get16(p, 0x24Eu64)
-                    let u4: u16 = s3_phy_param_get16(p, 0x24Cu64)
+                    let u6: u16 = s3_phy_param_get16(p, 0x296u64)
+                    let u4: u16 = s3_phy_param_get16(p, 0x294u64)
                     if !s3_rom_pbus_force_test(2u8, 2u8, u6, max_polls) { return false }
                     if !s3_rom_pbus_force_test(3u8, 2u8, u4, max_polls) { return false }
                 } else {
@@ -526,12 +526,12 @@ priv fn dco_cal_body(mut p: PhyParam, arg0: u8, arg1: u8, arg2: u8,
                 let packed: u32 = ((dco_i.to_i32() & 0xFFFFi32).to_u32() << 16u32) |
                     (dco_q.to_i32() & 0xFFFFi32).to_u32()
                 if channel == 1u8 {
-                    let off: u64 = 0x248u64 + 4u64 * idx5.to_u64()
+                    let off: u64 = 0x290u64 + 4u64 * idx5.to_u64()
                     if off + 4u64 > S3_PHY_PARAM_LEN { return false }
                     s3_phy_param_set32(mut p, off, packed)
                     idx5 = idx5.wrapping_add(1u8)
                 } else if channel == 0u8 {
-                    let off: u64 = 0x290u64 + 4u64 * idx4.to_u64()
+                    let off: u64 = 0x248u64 + 4u64 * idx4.to_u64()
                     if off + 4u64 > S3_PHY_PARAM_LEN { return false }
                     s3_phy_param_set32(mut p, off, packed)
                     idx4 = idx4.wrapping_add(1u8)

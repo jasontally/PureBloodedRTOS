@@ -191,3 +191,83 @@ pub fn s3_phy_gen_rx_gain_table(mut out: [u32], max_idx: u8, table_a: [u8],
         if idx == 127u8 { return Option<u8>.Some(85u8) }
     }
 }
+
+priv fn dco_param_cleanup(delay: fn(u32) -> ()) needs { soc.Mmio } {
+    let c: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, c & 0xF7FF_FFFFu32)
+    let g: u32 = soc.reg_read32(0x6000_6110u64)
+    soc.reg_write32(0x6000_6110u64, g & 0xFFFF_3FFFu32)
+    s3_rom_pbus_workmode(delay)
+    soc.reg_fence()
+}
+
+/// `set_rx_gain_param(mode, table3, arg7)` from libphy phy_rx_gain.o:
+/// forces C110 bits14/15, enters PBUS debug mode, runs initial RX-on and
+/// either the mode-1 PBUS read/force pair or (mode 0) optional
+/// set_rx_gain_cal_iq when p[0x120] bit10 is clear (updating p[0x150] pair and
+/// setting bit10), clears C07C bit27, then runs mode-specific PBUS setup and
+/// set_rx_gain_cal_dc (mode1 channel0 only; mode0 channels0..2 with arg8=4),
+/// clears C110 bit15, runs final xpd-rx-on/workmode, and fences. The wrapper
+/// performs C07C/C110/workmode cleanup on any structured failure. Logging is
+/// omitted. Returns false on helper failure (libphy is void).
+pub fn s3_phy_set_rx_gain_param(mut p: PhyParam, mode: u8, table3: [u8],
+        arg7: u8, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let ok: bool = dco_param_body(mut p, mode, table3, arg7, delay, max_polls)
+    if !ok {
+        dco_param_cleanup(delay)
+        return false
+    }
+    true
+}
+
+priv fn dco_param_body(mut p: PhyParam, mode: u8, table3: [u8], arg7: u8,
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let g0: u32 = soc.reg_read32(0x6000_6110u64)
+    soc.reg_write32(0x6000_6110u64, g0 | 0x0000_4000u32)
+    let g1: u32 = soc.reg_read32(0x6000_6110u64)
+    soc.reg_write32(0x6000_6110u64, g1 | 0x0000_8000u32)
+    s3_rom_pbus_debugmode(delay)
+    if !s3_rom_pbus_xpd_rx_on(0u16, max_polls) { return false }
+    if mode != 0u8 {
+        let v: u16 = s3_rom_pbus_rd(1u8, 1u8)
+        if !s3_rom_pbus_force_test(1u8, 1u8, (v.to_u32() | 2u32).to_u16(), max_polls) {
+            return false
+        }
+    } else {
+        let flags: u32 = s3_phy_param_get32(p, 0x120u64)
+        if (flags & 0x400u32) == 0u32 {
+            let iqout: [u16; 2] = [0u16, 0u16]
+            iqout[0u64] = s3_phy_param_get16(p, 0x150u64)
+            iqout[1u64] = s3_phy_param_get16(p, 0x152u64)
+            if !s3_phy_set_rx_gain_cal_iq(p, 0u8, 128i16, mut iqout[0..2u64],
+                0u8, delay, max_polls) { return false }
+            s3_phy_param_set16(mut p, 0x150u64, iqout[0u64])
+            s3_phy_param_set16(mut p, 0x152u64, iqout[1u64])
+            s3_phy_param_set32(mut p, 0x120u64, flags | 0x400u32)
+        }
+    }
+    let c0: u32 = soc.reg_read32(0x6000_607Cu64)
+    soc.reg_write32(0x6000_607Cu64, c0 & 0xF7FF_FFFFu32)
+    if !s3_rom_pbus_xpd_rx_on(0u16, max_polls) { return false }
+    if mode != 0u8 {
+        let v: u16 = s3_rom_pbus_rd(1u8, 1u8)
+        if !s3_rom_pbus_force_test(1u8, 1u8, (v.to_u32() | 2u32).to_u16(), max_polls) {
+            return false
+        }
+        if !s3_rom_pbus_force_test(4u8, 2u8, 0u16, max_polls) { return false }
+        if !s3_phy_set_rx_gain_cal_dc(mut p, 1u8, 0u8, 1u8, table3, arg7,
+            0u8, delay, max_polls) { return false }
+    } else {
+        if !s3_phy_set_rx_gain_cal_dc(mut p, 0u8, 0u8, 3u8, table3, arg7,
+            4u8, delay, max_polls) { return false }
+    }
+    let g2: u32 = soc.reg_read32(0x6000_6110u64)
+    soc.reg_write32(0x6000_6110u64, g2 & 0xFFFF_7FFFu32)
+    if mode != 0u8 {
+        if !s3_rom_pbus_force_test(4u8, 2u8, 0u16, max_polls) { return false }
+    }
+    if !s3_rom_pbus_xpd_rx_on(0u16, max_polls) { return false }
+    s3_rom_pbus_workmode(delay)
+    soc.reg_fence()
+    true
+}

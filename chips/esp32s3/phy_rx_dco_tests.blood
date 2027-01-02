@@ -349,8 +349,8 @@ test "S3 PHY set_rx_gain_cal_dc mode1 channel0 path" {
         // mode1 restores block 0x67 reg3 bit2 to the saved 1.
         assert (DcCalMock.get_i2c(0x67u32, 3u32) & 4u8) == 4u8
         // channel0 writes 9 packed dco entries starting at p[0x290].
-        assert s3_phy_param_get32(p, 0x290u64) == 0x0100_0100u32
-        assert s3_phy_param_get32(p, 0x2B0u64) == 0x0100_0100u32
+        assert s3_phy_param_get32(p, 0x248u64) == 0x0100_0100u32
+        assert s3_phy_param_get32(p, 0x268u64) == 0x0100_0100u32
         // RX/TX clocks end disabled, configured by 0x60006110 bits17..14.
         assert (DcCalMock.get(0x6000_6110u64) & 0x0003_C000u32) == 0u32
     }
@@ -364,8 +364,8 @@ test "S3 PHY set_rx_gain_cal_dc mode0 channels 0-2 and sort" {
         let table3: [u8; 9] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8]
         assert s3_phy_set_rx_gain_cal_dc(mut p, 0u8, 0u8, 3u8,
             table3[0..9u64], 9u8, 4u8, dco_no_delay, 8u64)
-        assert s3_phy_param_get32(p, 0x248u64) == 0x0100_0100u32
-        assert s3_phy_param_get32(p, 0x2B4u64) == 0x0100_0100u32
+        assert s3_phy_param_get32(p, 0x290u64) == 0x0100_0100u32
+        assert s3_phy_param_get32(p, 0x29Cu64) == 0x0100_0100u32
         assert s3_phy_param_get32(p, 0x210u64) != 0u32
         assert s3_phy_param_get32(p, 0x240u64) != 0u32
         assert (DcCalMock.get(0x6000_6110u64) & 0x0003_C000u32) == 0u32
@@ -484,5 +484,35 @@ test "S3 PHY set_rx_gain_cal_iq restores i2c bit and clocks on failure" {
             dco_no_delay, 1u64)
         assert (DcCalMock.get_i2c(0x67u32, 3u32) & 4u8) == 4u8
         assert (DcCalMock.get(0x6000_6110u64) & 0x0003_C000u32) == 0u32
+    }
+}
+
+test "S3 PHY set_rx_gain_param mode1 writes channel0 and clears C07C bit27" {
+    provide { DcCalMockMmio } {
+        DcCalMock.reset()
+        let p = s3_phy_param_default()
+        s3_phy_param_set32(mut p, 0x120u64, 0x20u32)
+        let table3: [u8; 9] = [0u8; 9]
+        assert s3_phy_set_rx_gain_param(mut p, 1u8, table3[0..9u64], 9u8,
+            dco_no_delay, 8u64)
+        assert s3_phy_param_get32(p, 0x248u64) == 0x0100_0100u32
+        assert s3_phy_param_get32(p, 0x268u64) == 0x0100_0100u32
+        assert (DcCalMock.get(0x6000_607Cu64) & 0x0800_0000u32) == 0u32
+        assert (DcCalMock.get(0x6000_6110u64) & 0xC000u32) == 0u32
+    }
+}
+
+test "S3 PHY set_rx_gain_param mode0 runs channels 0-2" {
+    provide { DcCalMockMmio } {
+        DcCalMock.reset()
+        let p = s3_phy_param_default()
+        s3_phy_param_set32(mut p, 0x120u64, 0x420u32)
+        let table3: [u8; 9] = [0u8; 9]
+        assert s3_phy_set_rx_gain_param(mut p, 0u8, table3[0..9u64], 9u8,
+            dco_no_delay, 8u64)
+        assert s3_phy_param_get32(p, 0x26Cu64) == 0x0100_0100u32
+        assert s3_phy_param_get32(p, 0x290u64) == 0x0100_0100u32
+        assert s3_phy_param_get32(p, 0x210u64) != 0u32
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x400u32) == 0x400u32
     }
 }
