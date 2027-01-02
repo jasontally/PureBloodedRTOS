@@ -1,0 +1,90 @@
+/// Main-path and failure-path tests for tx_cap_init.
+namespace esp32s3
+
+priv struct TxCapMockState {
+    addrs: [u64; 128],
+    vals: [u32; 128],
+    n: u64,
+    fail_i2c: bool,
+}
+
+priv service TxCapMock {
+    fn reset()
+    fn set_fail(v: bool)
+}
+
+priv layer TxCapMockMmio: soc.Mmio, TxCapMock {
+    let state: std.sync.Shared<std.sync.Mutex<TxCapMockState>> =
+        std.sync.Shared.new_mutex<TxCapMockState>(TxCapMockState { addrs: [0u64; 128], vals: [0u32; 128], n: 0u64, fail_i2c: false })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<TxCapMockState, u32>(state, |mut s: TxCapMockState| -> u32 {
+            if addr == 0x6000_E050u64 { return 0x0700_0000u32 }
+            if addr == 0x6000_E084u64 { return 300u32 }
+            if addr == 0x6000_E000u64 || addr == 0x6000_E004u64 {
+                if s.fail_i2c { return 0x0200_0000u32 }
+                return 0x00FF_0000u32
+            }
+            if addr == 0x6000_E048u64 || addr == 0x6000_E044u64 { return 0x0001_FE00u32 }
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { return s.vals[i] }
+                i += 1u64
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<TxCapMockState, ()>(state, |mut s: TxCapMockState| {
+            if addr == 0x6000_E000u64 || addr == 0x6000_E004u64 || addr == 0x6000_E048u64 || addr == 0x6000_E044u64 { return }
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { s.vals[i] = value; return }
+                i += 1u64
+            }
+            if s.n < 128u64 {
+                s.addrs[s.n] = addr
+                s.vals[s.n] = value
+                s.n += 1u64
+            }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<TxCapMockState, ()>(state, |mut s: TxCapMockState| {
+            s.n = 0u64
+            s.fail_i2c = false
+        })
+    }
+    fn set_fail(v: bool) {
+        std.sync.Shared.with_mutex<TxCapMockState, ()>(state, |mut s: TxCapMockState| { s.fail_i2c = v })
+    }
+}
+
+priv fn txcap_no_delay(_us: u32) {}
+
+test "S3 PHY tx_cap_init main path sets bit18 and fills three cap rows" {
+    provide { TxCapMockMmio } {
+        TxCapMock.reset()
+        let p = s3_phy_param_default()
+        assert s3_phy_tx_cap_init(mut p, txcap_no_delay, 4u64)
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x0004_0000u32) != 0u32
+        let i: u64 = 0u64
+        while i < 3u64 {
+            let b: u64 = 0x158u64 + i * 3u64
+            assert s3_phy_param_get8(p, b) == 15u8
+            assert s3_phy_param_get8(p, b + 1u64) == 15u8
+            assert s3_phy_param_get8(p, b + 2u64) == 7u8
+            i += 1u64
+        }
+    }
+}
+
+test "S3 PHY tx_cap_init failure leaves bit18 clear" {
+    provide { TxCapMockMmio } {
+        TxCapMock.reset()
+        TxCapMock.set_fail(true)
+        let p = s3_phy_param_default()
+        assert !s3_phy_tx_cap_init(mut p, txcap_no_delay, 3u64)
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x0004_0000u32) == 0u32
+    }
+}
