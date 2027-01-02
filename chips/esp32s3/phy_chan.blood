@@ -1,0 +1,21 @@
+/// ESP32-S3 channel-change helpers from libphy phy_rfpll.o:
+/// `chip_v7_set_chan_misc` (and later `chip_v7_set_chan`).
+namespace esp32s3
+
+/// `chip_v7_set_chan_misc(channel)` from libphy phy_rfpll.o: runs
+/// wr_rx_gain_mem(arg2=0, arg3=1, arg4=[p[0xF1]], arg5=0x26C, arg6=0x290,
+/// arg7=0x210, count=(p[0x1F6]+1)&0xFF, stack1=zero/unused on the arg3!=0
+/// path), then rom_set_chan_reg(1), then rom_wifi_set_tx_gain(channel, 0).
+/// Returns false if a bounded sub-step fails (libphy is void).
+pub fn s3_phy_chip_v7_set_chan_misc(mut p: PhyParam, channel: u8,
+        max_polls: u64) -> bool needs { soc.Mmio } {
+    let arg4: [u8; 1] = [p.bytes[0xF1u64]]
+    let stack1: [u32; 1] = [0u32]
+    let count: u8 = p.bytes[0x1F6u64].wrapping_add(1u8)
+    if !s3_phy_wr_rx_gain_mem(mut p, 0u8, 1u8, arg4[0..1u64], 0x26Cu64,
+        0x290u64, 0x210u64, count, stack1[0..1u64]) {
+        return false
+    }
+    if !s3_rom_set_chan_reg(mut p, 1u8, max_polls) { return false }
+    s3_rom_wifi_set_tx_gain(mut p, channel, 0u8)
+}
