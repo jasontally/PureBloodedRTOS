@@ -61,3 +61,47 @@ pub fn s3_phy_txiq_get_mis_pwr(p: PhyParam, arg2: u8, arg3: u8, arg4: i16,
     let second: i16 = s3_phy_txtone_linear_pwr(p, delay, max_polls) ?? return Option<(i16, i16)>.None
     Option<(i16, i16)>.Some((first, second))
 }
+
+/// `get_power_atten(tgt_power, gain, offset, flag, debug)` from libphy
+/// phy_tx_cal.o: iterates up to six tone-power measurements, adjusting gain
+/// by the signed attenuation delta and clamping to [0,120]. Converges when
+/// (delta+3) unsigned < 7. debug printing is omitted. Returns None if
+/// get_power_db fails.
+pub fn s3_phy_get_power_atten(p: PhyParam, tgt_power: i16, gain: u8, offset: u8,
+        _flag: u16, _debug: u8, delay: fn(u32) -> (), max_polls: u64) -> Option<i16> needs { soc.Mmio } {
+    let current: i16 = gain.to_i16()
+    let prev_cur: i16 = 0i16
+    let prev_meas: i16 = 0i16
+    let iter: u32 = 0u32
+    while true {
+        s3_phy_start_tx_tone_step(1u8, tgt_power, current.to_u8(), 0u8, 0i16, 0u8)
+        delay(2u32)
+        let pdb: i16 = s3_phy_get_power_db(p, delay, max_polls) ?? return Option<i16>.None
+        let meas: i16 = pwdet_sext16((pdb.to_i32() >> 2i32).to_u32())
+        let diff_u: u16 = meas.to_u16().wrapping_sub(offset.to_u16())
+        let atten: i16 = diff_u.to_i16()
+        let cur2: i16 = current
+        if iter != 0u32 && prev_cur < cur2 && prev_meas < meas {
+            cur2 = pwdet_sext16(prev_cur.to_u32().wrapping_sub(20u32))
+        }
+        let edge_u: u16 = diff_u.wrapping_add(3u16)
+        if edge_u < 7u16 { return Option<i16>.Some(cur2) }
+        let adj: i16 = if atten < 1i16 {
+            let t: i16 = pwdet_sext16((atten.to_i32() * 3i32).to_u32())
+            let u: i16 = pwdet_sext16((t.to_i32() + 3i32).to_u32())
+            let v: i16 = if t < 0i16 { u } else { t }
+            pwdet_sext16((v.to_i32() >> 2i32).to_u32())
+        } else {
+            atten
+        }
+        let next_raw: i16 = pwdet_sext16((adj.to_i32().wrapping_add(cur2.to_i32())).to_u32())
+        let next: i16 = if next_raw < 0i16 { 0i16 } else if next_raw > 120i16 { 120i16 } else { next_raw }
+        let next_iter: u32 = iter + 1u32
+        if next_iter == 6u32 { return Option<i16>.Some(next) }
+        prev_meas = meas
+        prev_cur = cur2
+        current = next
+        iter = next_iter
+    }
+    Option<i16>.None
+}

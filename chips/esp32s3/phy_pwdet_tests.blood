@@ -235,3 +235,17 @@ test "S3 PHY txiq_get_mis_pwr returns both tone measurements" {
         assert s3_phy_txiq_get_mis_pwr(p, 1u8, 0u8, 0i16, pwdet_no_delay, 3u64) == Option<(i16, i16)>.None
     }
 }
+
+test "S3 PHY get_power_atten converges and clamps iteration" {
+    provide { PwdetMockMmio } {
+        PwdetMock.reset()
+        PwdetMock.set_dout(1u64, 300u32)
+        let p = s3_phy_param_default()
+        s3_phy_param_set16(mut p, 0xDAu64, 0u16)
+        s3_phy_param_set16(mut p, 0xDCu64, 100u16)
+        assert s3_phy_get_power_atten(p, 0i16, 0u8, 20u8, 0u16, 0u8, pwdet_no_delay, 4u64) == Option<i16>.Some(0i16)
+        assert s3_phy_get_power_atten(p, 0i16, 0u8, 0u8, 0u16, 0u8, pwdet_no_delay, 4u64) == Option<i16>.Some(120i16)
+        PwdetMock.set_ready(false)
+        assert s3_phy_get_power_atten(p, 0i16, 0u8, 0u8, 0u16, 0u8, pwdet_no_delay, 3u64) == Option<i16>.None
+    }
+}
