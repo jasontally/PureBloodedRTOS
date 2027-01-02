@@ -66,7 +66,7 @@ pub fn s3_phy_chip_v7_set_chan_offset(mut p: PhyParam, offset: i16, delay: fn(u3
 pub fn s3_rom_phy_reg_init(p: PhyParam) needs { soc.Mmio } {
     s3_rom_iq_corr_enable()
     s3_phy_rom_agc_reg_init(s3_phy_param_get8(p, 0x1F6u64), s3_phy_param_get8(p, 0x1F5u64))
-    s3_phy_rom_wifi_agc_sat_gain(s3_phy_param_get8(p, 0xD4u64).to_u32())
+    s3_phy_rom_wifi_agc_sat_gain(s3_phy_param_get32(p, 0xD4u64))
     s3_rom_bb_reg_init()
     s3_rom_bb_wdg_cfg()
     s3_rom_tx_paon_set()
@@ -271,7 +271,7 @@ test "S3 ROM phy_reg_init and phy_rx_table_init sequences" {
         let p = s3_phy_param_default()
         s3_rom_phy_reg_init(p)
         assert RfInitMock.reg(0x6000_607Cu64) == 0x1800_1800u32
-        assert RfInitMock.reg(0x6001_C064u64) == s3_phy_param_get8(p, 0xD4u64).to_u32()
+        assert RfInitMock.reg(0x6001_C064u64) == s3_phy_param_get32(p, 0xD4u64)
         assert RfInitMock.reg(0x6001_CC48u64) == 0x1704_33AFu32
         assert RfInitMock.reg(0x6001_D06Cu64) == 0x06E2_B49Eu32
         assert RfInitMock.reg(0x6001_C018u64) == 0x1080_0000u32
