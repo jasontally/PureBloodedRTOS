@@ -1,8 +1,8 @@
 /// ESP32-S3 ROM PHY register helpers from the ROM ELF: `rom_bb_reg_init`,
 /// `rom_mac_enable_bb`, `rom_bb_wdg_cfg`, `rom_tx_paon_set`,
 /// `rom_noise_floor_auto_set`, `rom_write_gain_mem`, `rom_set_txclk_en`,
-/// `rom_set_rxclk_en`, `rom_loopback_mode_en`, `rom_set_txcap_reg`, and
-/// `rom_txbbgain_to_index`.
+/// `rom_set_rxclk_en`, `rom_loopback_mode_en`, `rom_set_txcap_reg`,
+/// `rom_bt_index_to_bb`, `rom_bt_bb_to_index`, and `rom_txbbgain_to_index`.
 namespace esp32s3
 
 /// `rom_bb_reg_init` at ROM 0x40038CFC: write 0x170433AF to 0x6001CC48.
@@ -108,6 +108,18 @@ pub fn s3_rom_set_txcap_reg(p: PhyParam, table_off: u64, channel: u8, max_polls:
     }
     let v2: u32 = (sel1 | ((sel2 & 0xFu32) << 4u32)) & 0xFFu32
     s3_phy_i2c_write_reg(0x6Bu32, 2u32, v2, max_polls)
+}
+
+/// `rom_bt_index_to_bb(index)` at ROM 0x40055CEC: 1->0x80, 2->0x100,
+/// all other values->0.
+pub fn s3_rom_bt_index_to_bb(index: u16) -> u16 {
+    if index == 1u16 { 0x0080u16 } else if index == 2u16 { 0x0100u16 } else { 0u16 }
+}
+
+/// `rom_bt_bb_to_index(gain)` at ROM 0x40055D08: 0x80->1, 0x100->2,
+/// all other values->0.
+pub fn s3_rom_bt_bb_to_index(gain: u16) -> u8 {
+    if gain == 0x0080u16 { 1u8 } else if gain == 0x0100u16 { 2u8 } else { 0u8 }
 }
 
 /// `rom_abs_temp` at ROM 0x40055BF4: signed 32-bit absolute value;

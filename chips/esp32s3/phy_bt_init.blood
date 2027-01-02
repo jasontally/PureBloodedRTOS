@@ -1,0 +1,167 @@
+/// ESP32-S3 Bluetooth TX calibration wrappers from libphy phy_tx_cal.o:
+/// `bt_txdc_cal`, `bt_txiq_cal`, and `bt_tx_pwctrl_init`.
+namespace esp32s3
+
+priv fn bt_init_sext8(b: u8) -> i32 {
+    let v: i32 = b.to_i32()
+    if v >= 128i32 { v - 256i32 } else { v }
+}
+
+priv fn bt_restore_i2c(s28: u32, s29: u32, s30: u32, max_polls: u64) -> bool needs { soc.Mmio } {
+    let a: bool = s3_phy_i2c_write_reg(0x6Bu32, 28u32, s28, max_polls)
+    let b: bool = s3_phy_i2c_write_reg(0x6Bu32, 29u32, s29, max_polls)
+    let c: bool = s3_phy_i2c_write_reg(0x6Bu32, 30u32, s30, max_polls)
+    let d: bool = s3_phy_i2c_write_reg(0x6Bu32, 31u32, s30, max_polls)
+    a && b && c && d
+}
+
+/// `bt_txdc_cal()` from libphy phy_tx_cal.o: skips when phy_param[0x120]
+/// bit12 is set; otherwise enters TX cal debug mode, runs xpd_tx_on(15,32),
+/// pbus_rd(1,1) -> force_test(1,1,rd|2), force_test(4,2,24),
+/// force_test(1,2,bt_index_to_bb(0)), txdc_cal_v70 into phy_param[0x182..],
+/// xpd_rx_on(0), work mode, writes eight u16 0x0100 at [0x18A..0x19A), and
+/// sets bit12. Returns false after restoring work mode on bounded failure
+/// (libphy is void and ignores status).
+pub fn s3_phy_bt_txdc_cal(mut p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if (s3_phy_param_get32(p, 0x120u64) & 0x0000_1000u32) != 0u32 { return true }
+    s3_rom_pbus_debugmode(delay)
+    if !s3_rom_pbus_xpd_tx_on(15u16, 32u16, max_polls) {
+        s3_rom_pbus_workmode(delay)
+        return false
+    }
+    let rd: u16 = s3_rom_pbus_rd(1u8, 1u8)
+    if !s3_rom_pbus_force_test(1u8, 1u8, rd | 2u16, max_polls) {
+        s3_rom_pbus_workmode(delay)
+        return false
+    }
+    if !s3_rom_pbus_force_test(4u8, 2u8, 24u16, max_polls) {
+        s3_rom_pbus_workmode(delay)
+        return false
+    }
+    let bb: u16 = s3_rom_bt_index_to_bb(0u16)
+    if !s3_rom_pbus_force_test(1u8, 2u8, bb, max_polls) {
+        s3_rom_pbus_workmode(delay)
+        return false
+    }
+    if !s3_phy_txdc_cal_v70(mut p.bytes[0x182u64..0x18Au64], delay, max_polls) {
+        s3_rom_pbus_workmode(delay)
+        return false
+    }
+    let _ = s3_rom_pbus_xpd_rx_on(0u16, max_polls)
+    s3_rom_pbus_workmode(delay)
+    let i: u64 = 0u64
+    while i < 8u64 {
+        s3_phy_param_set16(mut p, 0x18Au64 + i * 2u64, 0x0100u16)
+        i += 1u64
+    }
+    s3_phy_param_set32(mut p, 0x120u64, s3_phy_param_get32(p, 0x120u64) | 0x0000_1000u32)
+    soc.reg_fence()
+    true
+}
+
+/// `bt_txiq_cal()` from libphy phy_tx_cal.o: skips when phy_param[0x120]
+/// bit11 is set; otherwise reads block 0x6B regs 28 and 29, clears both,
+/// runs rfcal_txiq(arg2=0, a3_off=0x182, a4_off=0x180, arg5=32,
+/// arg6=sext8(phy_param[0xD8]), mode=1), sets bit11, and restores regs 28/29.
+/// Returns false after restoring whichever I2C writes are needed on bounded
+/// failure (libphy is void and ignores status).
+pub fn s3_phy_bt_txiq_cal(mut p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if (s3_phy_param_get32(p, 0x120u64) & 0x0000_0800u32) != 0u32 { return true }
+    let s28: u32 = s3_phy_i2c_read_reg(0x6Bu32, 28u32, max_polls) ?? return false
+    let s29: u32 = s3_phy_i2c_read_reg(0x6Bu32, 29u32, max_polls) ?? return false
+    if !s3_phy_i2c_write_reg(0x6Bu32, 28u32, 0u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(0x6Bu32, 29u32, 0u32, max_polls) {
+        let _ = s3_phy_i2c_write_reg(0x6Bu32, 28u32, s28, max_polls)
+        return false
+    }
+    let d8: i16 = bt_init_sext8(s3_phy_param_get8(p, 0xD8u64)).to_i16()
+    let res = s3_phy_rfcal_txiq(mut p, 0u16, 0x182u64, 0x180u64, 32u8, d8, 1u8,
+        delay, max_polls)
+    if res is .Some(_) {
+        s3_phy_param_set32(mut p, 0x120u64, s3_phy_param_get32(p, 0x120u64) | 0x0000_0800u32)
+    }
+    let ok28: bool = s3_phy_i2c_write_reg(0x6Bu32, 28u32, s28, max_polls)
+    let ok29: bool = s3_phy_i2c_write_reg(0x6Bu32, 29u32, s29, max_polls)
+    if res is .None { return false }
+    ok28 && ok29
+}
+
+/// `bt_tx_pwctrl_init()` from libphy phy_tx_cal.o: skips when
+/// phy_param[0x120] bit15 is set; otherwise saves block 0x6B regs 28/29/30,
+/// writes 2 to regs 28..31, enters TX cal debug mode, runs force_test(5,1,31),
+/// force_test(1,2,0), pbus_set_dco from phy_param[0x182+8*idx] where
+/// idx=bt_bb_to_index(0), force_test(4,2,24), pbus_rd(1,1) and force_test(1,1,
+/// rd|2), then runs tx_pwctrl_init_cal mode 1 (offsets 0x176/0x17C/0x179)
+/// unless `(phy_param[0x204] & 0xF0) == 0x10`; zeros u16 at 0x17E, restores
+/// regs 28=s28,29=s29,30=s30,31=s30, restores work mode, and sets bit15.
+/// Returns false after cleanup on bounded failure (libphy is void).
+pub fn s3_phy_bt_tx_pwctrl_init(mut p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if (s3_phy_param_get32(p, 0x120u64) & 0x0000_8000u32) != 0u32 { return true }
+    let s28: u32 = s3_phy_i2c_read_reg(0x6Bu32, 28u32, max_polls) ?? return false
+    let s29: u32 = s3_phy_i2c_read_reg(0x6Bu32, 29u32, max_polls) ?? return false
+    let s30: u32 = s3_phy_i2c_read_reg(0x6Bu32, 30u32, max_polls) ?? return false
+    if !s3_phy_i2c_write_reg(0x6Bu32, 28u32, 2u32, max_polls) { return false }
+    if !s3_phy_i2c_write_reg(0x6Bu32, 29u32, 2u32, max_polls) {
+        let _ = s3_phy_i2c_write_reg(0x6Bu32, 28u32, s28, max_polls)
+        return false
+    }
+    if !s3_phy_i2c_write_reg(0x6Bu32, 30u32, 2u32, max_polls) {
+        let _ = s3_phy_i2c_write_reg(0x6Bu32, 28u32, s28, max_polls)
+        let _ = s3_phy_i2c_write_reg(0x6Bu32, 29u32, s29, max_polls)
+        return false
+    }
+    if !s3_phy_i2c_write_reg(0x6Bu32, 31u32, 2u32, max_polls) {
+        let _ = bt_restore_i2c(s28, s29, s30, max_polls)
+        return false
+    }
+    s3_phy_txcal_debuge_mode(p, delay, max_polls)
+    if !s3_rom_pbus_force_test(5u8, 1u8, 31u16, max_polls) {
+        s3_phy_txcal_work_mode(delay, max_polls)
+        let _ = bt_restore_i2c(s28, s29, s30, max_polls)
+        return false
+    }
+    if !s3_rom_pbus_force_test(1u8, 2u8, 0u16, max_polls) {
+        s3_phy_txcal_work_mode(delay, max_polls)
+        let _ = bt_restore_i2c(s28, s29, s30, max_polls)
+        return false
+    }
+    let idx: u8 = s3_rom_bt_bb_to_index(0u16)
+    let dco_off: u64 = 0x182u64 + 8u64 * idx.to_u64()
+    let dco: [u16; 4] = [
+        s3_phy_param_get16(p, dco_off),
+        s3_phy_param_get16(p, dco_off + 2u64),
+        s3_phy_param_get16(p, dco_off + 4u64),
+        s3_phy_param_get16(p, dco_off + 6u64),
+    ]
+    if !s3_rom_pbus_set_dco(dco[0..4u64], max_polls) {
+        s3_phy_txcal_work_mode(delay, max_polls)
+        let _ = bt_restore_i2c(s28, s29, s30, max_polls)
+        return false
+    }
+    if !s3_rom_pbus_force_test(4u8, 2u8, 24u16, max_polls) {
+        s3_phy_txcal_work_mode(delay, max_polls)
+        let _ = bt_restore_i2c(s28, s29, s30, max_polls)
+        return false
+    }
+    let rd: u16 = s3_rom_pbus_rd(1u8, 1u8)
+    if !s3_rom_pbus_force_test(1u8, 1u8, rd | 2u16, max_polls) {
+        s3_phy_txcal_work_mode(delay, max_polls)
+        let _ = bt_restore_i2c(s28, s29, s30, max_polls)
+        return false
+    }
+    if (s3_phy_param_get8(p, 0x204u64) & 0xF0u8) != 0x10u8 {
+        if !s3_phy_tx_pwctrl_init_cal(mut p, 1u8, 0x176u64, 0x17Cu64, 0x179u64,
+            delay, max_polls) {
+            s3_phy_txcal_work_mode(delay, max_polls)
+            let _ = bt_restore_i2c(s28, s29, s30, max_polls)
+            return false
+        }
+    }
+    s3_phy_param_set16(mut p, 0x17Eu64, 0u16)
+    let restore_ok: bool = bt_restore_i2c(s28, s29, s30, max_polls)
+    s3_phy_txcal_work_mode(delay, max_polls)
+    if !restore_ok { return false }
+    s3_phy_param_set32(mut p, 0x120u64, s3_phy_param_get32(p, 0x120u64) | 0x0000_8000u32)
+    soc.reg_fence()
+    true
+}
