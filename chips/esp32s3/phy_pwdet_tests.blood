@@ -165,3 +165,22 @@ test "S3 PHY get_sar_sig_ref computes signed reference deltas" {
     let (g, h) = s3_phy_get_sar_sig_ref(p, 65000u16)
     assert g == -486i16 && h == 0i16
 }
+
+test "S3 PHY txtone_linear_pwr averages twice and handles timeout" {
+    provide { PwdetMockMmio } {
+        PwdetMock.reset()
+        PwdetMock.set_dout(1u64, 300u32)
+        let p = s3_phy_param_default()
+        s3_phy_param_set16(mut p, 0xDAu64, 300u16)
+        s3_phy_param_set16(mut p, 0xDCu64, 400u16)
+        assert s3_phy_txtone_linear_pwr(p, pwdet_no_delay, 4u64) == Option<i16>.Some(1024i16)
+        s3_phy_param_set16(mut p, 0xDCu64, 300u16)
+        assert s3_phy_txtone_linear_pwr(p, pwdet_no_delay, 4u64) == Option<i16>.Some(-28672i16)
+        s3_phy_param_set16(mut p, 0xDAu64, 0u16)
+        s3_phy_param_set16(mut p, 0xDCu64, 40000u16)
+        PwdetMock.set_dout(1u64, 300u32)
+        assert s3_phy_txtone_linear_pwr(p, pwdet_no_delay, 4u64) == Option<i16>.Some(-28i16)
+        PwdetMock.set_ready(false)
+        assert s3_phy_txtone_linear_pwr(p, pwdet_no_delay, 3u64) == Option<i16>.None
+    }
+}

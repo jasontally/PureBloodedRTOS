@@ -107,3 +107,21 @@ pub fn s3_phy_get_sar_sig_ref(p: PhyParam, value: u16) -> (i16, i16) {
     let d1: u32 = if ref1 < ref0 { 0u32 } else { ref1 - ref0 }
     (pwdet_sext16(d0), pwdet_sext16(d1))
 }
+
+/// `txtone_linear_pwr()` from libphy phy_pwdet.o: repeats twice: reads
+/// get_tone_sar_dout(2), computes signed deltas via get_sar_sig_ref, replaces
+/// a zero denominator with 1, adds (delta0 << 10) / delta1 (truncating), and
+/// returns the signed 16-bit sum. Returns None if tone/SAR read fails.
+pub fn s3_phy_txtone_linear_pwr(p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> Option<i16> needs { soc.Mmio } {
+    let sum: i32 = 0i32
+    let iter: u32 = 0u32
+    while iter < 2u32 {
+        let val: u16 = s3_phy_get_tone_sar_dout(2u8, delay, max_polls) ?? return Option<i16>.None
+        let (d0, d1) = s3_phy_get_sar_sig_ref(p, val)
+        let denom: i32 = if d1 == 0i16 { 1i32 } else { d1.to_i32() }
+        let q: i32 = (d0.to_i32() << 10i32) / denom
+        sum = pwdet_sext16((sum + q).to_u32()).to_i32()
+        iter += 1u32
+    }
+    Option<i16>.Some(sum.to_i16())
+}
