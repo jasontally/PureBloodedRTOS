@@ -40,3 +40,108 @@ pub fn s3_phy_rx_chan_dc_sort(mut entries: [u32], flags: [u8]) -> bool {
     }
     true
 }
+
+/// `rom_iq_est_enable` at ROM 0x4003658C: enables the IQ estimator with
+/// count (low 15 bits shifted into bits16..2 of 0x60006144), delays 1 us,
+/// sets bits0..1 of 0x60006144, and waits for bit16 of 0x60006174. The ROM
+/// first argument is unused. Returns false if the ready poll exceeds
+/// max_polls (ROM spins forever).
+pub fn s3_rom_iq_est_enable(count: u16, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let r140: u32 = soc.reg_read32(0x6000_6140u64)
+    soc.reg_write32(0x6000_6140u64, (r140 & 0xF3FF_FFFFu32) | 0x0400_0000u32)
+    let r144a: u32 = soc.reg_read32(0x6000_6144u64)
+    soc.reg_write32(0x6000_6144u64, (r144a & 0xFFE7_FFFFu32) | 0x0010_0000u32)
+    let r144b: u32 = soc.reg_read32(0x6000_6144u64)
+    let shifted: u32 = (count.to_u32() & 0x7FFFu32) << 2u32
+    soc.reg_write32(0x6000_6144u64, (r144b & 0xFFFE_0003u32) | shifted)
+    let r144c: u32 = soc.reg_read32(0x6000_6144u64)
+    soc.reg_write32(0x6000_6144u64, r144c | 1u32)
+    delay(1u32)
+    let r144d: u32 = soc.reg_read32(0x6000_6144u64)
+    soc.reg_write32(0x6000_6144u64, r144d | 2u32)
+    let polls: u64 = 0u64
+    while polls < max_polls {
+        if (soc.reg_read32(0x6000_6174u64) & 0x0001_0000u32) != 0u32 {
+            soc.reg_fence()
+            return true
+        }
+        polls += 1u64
+    }
+    false
+}
+
+/// `rom_iq_est_disable` at ROM 0x4003660C: clears bit1 of 0x60006144,
+/// delays 1 us, then clears bit0.
+pub fn s3_rom_iq_est_disable(delay: fn(u32) -> ()) needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6000_6144u64)
+    soc.reg_write32(0x6000_6144u64, a & 0xFFFF_FFFDu32)
+    delay(1u32)
+    let b: u32 = soc.reg_read32(0x6000_6144u64)
+    soc.reg_write32(0x6000_6144u64, b & 0xFFFF_FFFEu32)
+    soc.reg_fence()
+}
+
+/// `rom_dc_iq_est(arg2, count, out)` at ROM 0x40036648: enables IQ
+/// estimation, reads I/Q/power from 0x6000615C/60/64 with signed >>6 on I/Q
+/// and truncating signed division by count+1, computes
+/// max(0, 8*power - I*I - Q*Q), converts it with rom_linear_to_db(.,0), and
+/// stores ((db+8)>>4) into out[2] after out[0]/out[1]. Disables the
+/// estimator. Returns false on short output, failed enable, or failed
+/// polling (libphy is void); an enable poll timeout returns without clearing
+/// C144, matching the ROM's bounded observation point.
+pub fn s3_rom_dc_iq_est(_arg2: u8, count: u16, mut out: [u32],
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if out.len() < 3u64 { return false }
+    if !s3_rom_iq_est_enable(count, delay, max_polls) { return false }
+    let p: i32 = count.to_i32() + 1i32
+    let ival: i32 = (spur_s32(soc.reg_read32(0x6000_615Cu64)) >> 6i32) / p
+    let qval: i32 = (spur_s32(soc.reg_read32(0x6000_6160u64)) >> 6i32) / p
+    let power: i32 = spur_s32(soc.reg_read32(0x6000_6164u64)) / p
+    out[0u64] = spur_u32(ival)
+    out[1u64] = spur_u32(qval)
+    let sum: u32 = spur_u32(ival).wrapping_mul(spur_u32(ival))
+        .wrapping_add(spur_u32(qval).wrapping_mul(spur_u32(qval)))
+    let diff: u32 = (spur_u32(power) << 3u32).wrapping_sub(sum)
+    let linear: u32 = if spur_s32(diff) > 0i32 { diff } else { 0u32 }
+    let db: i32 = s3_rom_linear_to_db(linear, 0u8).to_i32()
+    let mag: i32 = (db + 8i32) >> 4i32
+    out[2u64] = spur_u32(mag)
+    s3_rom_iq_est_disable(delay)
+    true
+}
+
+/// `rxdc_est_min(p, count, arg3, out)` from libphy phy_rx_cal.o: retries
+/// rom_dc_iq_est(1, count, tmp) up to 8 times, accepting tmp into out when
+/// tmp[2] < 100 and (p[0x2E0]==0 or p[0x2DA]==1). Returns once out[2] <= 47
+/// after at least 3 attempts, or as soon as out[2] <= 35. After 8 rejected
+/// attempts writes out[0]=out[1]=0 and out[2]=56. The ROM's third argument
+/// is unused. Returns false on short out or failed dc_iq_est (libphy void).
+pub fn s3_phy_rxdc_est_min(p: PhyParam, count: u16, mut out: [u32],
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if out.len() < 3u64 { return false }
+    let tmp: [u32; 3] = [0u32, 0u32, 0u32]
+    let attempts: u32 = 0u32
+    let a5: i32 = 100i32
+    while attempts < 8u32 {
+        if !s3_rom_dc_iq_est(1u8, count, mut tmp[0..3u64], delay, max_polls) { return false }
+        let a9: i32 = spur_s32(tmp[2u64])
+        if a9 < 100i32 {
+            let p2e0: u16 = s3_phy_param_get16(p, 0x2E0u64)
+            if p2e0 == 0u16 || p.bytes[0x2DAu64] == 1u8 {
+                out[0u64] = tmp[0u64]
+                out[1u64] = tmp[1u64]
+                out[2u64] = tmp[2u64]
+                a5 = a9
+            }
+        }
+        let flag1: bool = a5 <= 47i32
+        let flag2: bool = attempts >= 2u32
+        if flag1 && flag2 { return true }
+        if a5 <= 35i32 { return true }
+        attempts += 1u32
+    }
+    out[0u64] = 0u32
+    out[1u64] = 0u32
+    out[2u64] = 56u32
+    true
+}

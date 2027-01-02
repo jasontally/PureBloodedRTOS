@@ -52,3 +52,130 @@ test "S3 PHY rx_chan_dc_sort rejects short slices" {
     let short_flags: [u8; 13] = [0u8; 13]
     assert !s3_phy_rx_chan_dc_sort(mut full_entries[0..14u64], short_flags[0..13u64])
 }
+
+@derive(Copy)
+priv struct DcMockState {
+    regs: [u32; 6],
+}
+
+priv fn dc_mock_idx(addr: u64) -> u64 {
+    match addr {
+        0x6000_6140u64 => 0u64,
+        0x6000_6144u64 => 1u64,
+        0x6000_615Cu64 => 2u64,
+        0x6000_6160u64 => 3u64,
+        0x6000_6164u64 => 4u64,
+        0x6000_6174u64 => 5u64,
+        _ => { assert false; 0u64 },
+    }
+}
+
+priv service DcMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+}
+
+priv layer DcMockMmio: soc.Mmio, DcMock {
+    let state: std.sync.Shared<std.sync.Mutex<DcMockState>> =
+        std.sync.Shared.new_mutex<DcMockState>(DcMockState { regs: [0u32; 6] })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<DcMockState, u32>(state, |mut s: DcMockState| -> u32 {
+            s.regs[dc_mock_idx(addr)]
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<DcMockState, ()>(state, |mut s: DcMockState| {
+            s.regs[dc_mock_idx(addr)] = value
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<DcMockState, ()>(state, |mut s: DcMockState| {
+            s.regs = [0u32; 6]
+            s.regs[5] = 0x0001_0000u32
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<DcMockState, ()>(state, |mut s: DcMockState| {
+            s.regs[dc_mock_idx(addr)] = v
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<DcMockState, u32>(state, |mut s: DcMockState| -> u32 {
+            s.regs[dc_mock_idx(addr)]
+        })
+    }
+}
+
+priv fn dc_no_delay(_us: u32) {}
+
+test "S3 ROM dc_iq_est computes I Q magnitude and disables estimator" {
+    provide { DcMockMmio } {
+        DcMock.reset()
+        // count 2 -> divisor 3; C15C=(24<<6)=1536 -> I=24/3=8;
+        // C160=0 -> Q=0; power=36/3=12; linear=8*12-64=32.
+        DcMock.set(0x6000_615Cu64, (24u32) << 6u32)
+        DcMock.set(0x6000_6160u64, (0u32) << 6u32)
+        DcMock.set(0x6000_6164u64, 36u32)
+        let out: [u32; 3] = [0u32; 3]
+        // divisor 3: I=8, Q=0; power=12; 8*12-64=32.
+        assert s3_rom_dc_iq_est(1u8, 2u16, mut out[0..3u64], dc_no_delay, 4u64)
+        assert out[0u64] == 8u32
+        assert out[1u64] == 0u32
+        let exp_db: i32 = s3_rom_linear_to_db(32u32, 0u8).to_i32()
+        assert out[2u64] == ((exp_db + 8i32) >> 4i32).to_u32()
+        assert (DcMock.get(0x6000_6140u64) & 0x0C00_0000u32) == 0x0400_0000u32
+        assert (DcMock.get(0x6000_6144u64) & 3u32) == 0u32
+        assert (DcMock.get(0x6000_6144u64) & 0x3FFCu32) == ((2u32 << 2u32) & 0x3FFCu32)
+    }
+}
+
+test "S3 ROM dc_iq_est rejects short output and poll timeout" {
+    provide { DcMockMmio } {
+        DcMock.reset()
+        let short: [u32; 2] = [0u32; 2]
+        assert !s3_rom_dc_iq_est(1u8, 2u16, mut short[0..2u64], dc_no_delay, 4u64)
+        DcMock.set(0x6000_6174u64, 0u32)
+        let out: [u32; 3] = [0u32; 3]
+        assert !s3_rom_dc_iq_est(1u8, 2u16, mut out[0..3u64], dc_no_delay, 4u64)
+    }
+}
+
+test "S3 PHY rxdc_est_min accepts small result and times out blocked copy" {
+    provide { DcMockMmio } {
+        DcMock.reset()
+        DcMock.set(0x6000_615Cu64, 24u32 << 6u32)
+        DcMock.set(0x6000_6164u64, 36u32)
+        let p = s3_phy_param_default()
+        let out: [u32; 3] = [0u32; 3]
+        // p[0x2E0] defaults 0, so the first result is accepted and <=35 returns.
+        assert s3_phy_rxdc_est_min(p, 2u16, mut out[0..3u64], dc_no_delay, 4u64)
+        assert out[0u64] == 8u32
+        assert out[1u64] == 0u32
+        let exp_db: i32 = s3_rom_linear_to_db(32u32, 0u8).to_i32()
+        assert out[2u64] == ((exp_db + 8i32) >> 4i32).to_u32()
+        let p2 = s3_phy_param_default()
+        s3_phy_param_set16(mut p2, 0x2E0u64, 1u16)
+        let blocked: [u32; 3] = [0u32; 3]
+        assert s3_phy_rxdc_est_min(p2, 2u16, mut blocked[0..3u64], dc_no_delay, 4u64)
+        assert blocked[0u64] == 0u32
+        assert blocked[1u64] == 0u32
+        assert blocked[2u64] == 56u32
+    }
+}
+
+test "S3 ROM dc_iq_est clamps negative linear magnitude to zero" {
+    provide { DcMockMmio } {
+        DcMock.reset()
+        // I=64, Q=0, power=0 -> 8*0 - 4096 negative -> linear 0 -> db 0 -> mag 0.
+        DcMock.set(0x6000_615Cu64, (192u32) << 6u32)
+        DcMock.set(0x6000_6160u64, 0u32)
+        DcMock.set(0x6000_6164u64, 0u32)
+        let out: [u32; 3] = [0u32; 3]
+        assert s3_rom_dc_iq_est(1u8, 2u16, mut out[0..3u64], dc_no_delay, 4u64)
+        assert out[0u64] == 64u32
+        assert out[1u64] == 0u32
+        assert out[2u64] == 0u32
+    }
+}
