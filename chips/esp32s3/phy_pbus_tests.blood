@@ -1,0 +1,95 @@
+/// Tests for ESP32-S3 PBUS memory calibration helpers.
+namespace esp32s3
+
+@derive(Copy)
+priv struct PBusMockState {
+    r60c8: u32,
+    r60cc: u32,
+    re0: u32,
+    re4: u32,
+    re8: u32,
+    rec: u32,
+    rf0: u32,
+    rf4: u32,
+}
+
+priv service PBusMock {
+    fn reset()
+    fn get(addr: u64) -> u32
+}
+
+priv fn pb_idx(addr: u64) -> u64 {
+    match addr {
+        0x6000_60C8u64 => 0u64,
+        0x6000_60CCu64 => 1u64,
+        0x6000_60E0u64 => 2u64,
+        0x6000_60E4u64 => 3u64,
+        0x6000_60E8u64 => 4u64,
+        0x6000_60ECu64 => 5u64,
+        0x6000_60F0u64 => 6u64,
+        0x6000_60F4u64 => 7u64,
+        _ => { assert false; 0u64 },
+    }
+}
+
+priv layer PBusMockMmio: soc.Mmio, PBusMock {
+    let state: std.sync.Shared<std.sync.Mutex<PBusMockState>> =
+        std.sync.Shared.new_mutex<PBusMockState>(PBusMockState {
+            r60c8: 0u32, r60cc: 0u32, re0: 0u32, re4: 0u32, re8: 0u32,
+            rec: 0u32, rf0: 0u32, rf4: 0u32,
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PBusMockState, u32>(state, |mut s: PBusMockState| -> u32 {
+            match pb_idx(addr) {
+                0u64 => s.r60c8, 1u64 => s.r60cc, 2u64 => s.re0, 3u64 => s.re4,
+                4u64 => s.re8, 5u64 => s.rec, 6u64 => s.rf0, _ => s.rf4,
+            }
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PBusMockState, ()>(state, |mut s: PBusMockState| {
+            match pb_idx(addr) {
+                0u64 => s.r60c8 = value, 1u64 => s.r60cc = value, 2u64 => s.re0 = value,
+                3u64 => s.re4 = value, 4u64 => s.re8 = value, 5u64 => s.rec = value,
+                6u64 => s.rf0 = value, _ => s.rf4 = value,
+            }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PBusMockState, ()>(state, |mut s: PBusMockState| {
+            s.r60c8 = 0u32; s.r60cc = 0u32; s.re0 = 0u32; s.re4 = 0u32; s.re8 = 0u32
+            s.rec = 0u32; s.rf0 = 0u32; s.rf4 = 0u32
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PBusMockState, u32>(state, |mut s: PBusMockState| -> u32 {
+            match pb_idx(addr) {
+                0u64 => s.r60c8, 1u64 => s.r60cc, 2u64 => s.re0, 3u64 => s.re4,
+                4u64 => s.re8, 5u64 => s.rec, 6u64 => s.rf0, _ => s.rf4,
+            }
+        })
+    }
+}
+
+test "S3 PHY set_pbus_mem writes tables and saves PBUS registers" {
+    provide { PBusMockMmio } {
+        PBusMock.reset()
+        let p = s3_phy_param_default()
+        s3_phy_set_pbus_mem(mut p)
+        assert PBusMock.get(0x6000_60E0u64) == 0x0402_0000u32
+        assert PBusMock.get(0x6000_60E4u64) == 0x0F0D_0C05u32
+        assert PBusMock.get(0x6000_60E8u64) == 0x1413_1210u32
+        assert PBusMock.get(0x6000_60ECu64) == 0x1B19_1815u32
+        assert PBusMock.get(0x6000_60F0u64) == 0x2624_231Cu32
+        assert PBusMock.get(0x6000_60F4u64) == 0x2B2A_2927u32
+        assert PBusMock.get(0x6000_60CCu64) == 0x0054_01FFu32
+        assert PBusMock.get(0x6000_60C8u64) == 0x0000_2B00u32
+        assert s3_phy_param_get32(p, 0x2ACu64) == 0x0402_0000u32
+        assert s3_phy_param_get32(p, 0x2B0u64) == 0x0F0D_0C05u32
+        assert s3_phy_param_get32(p, 0x2B4u64) == 0x1413_1210u32
+        assert s3_phy_param_get32(p, 0x2B8u64) == 0x1B19_1815u32
+        assert s3_phy_param_get32(p, 0x2BCu64) == 0x2624_231Cu32
+        assert s3_phy_param_get32(p, 0x2C0u64) == 0x2B2A_2927u32
+    }
+}

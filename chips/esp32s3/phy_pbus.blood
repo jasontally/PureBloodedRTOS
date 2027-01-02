@@ -1,6 +1,5 @@
-/// ESP32-S3 PHY PBUS helpers from libphy `phy_pbus.o`: `save_pbus_reg` and
-/// `ram_pbus_force_mode`; remaining PBUS calibration helpers still to be
-/// ported.
+/// ESP32-S3 PHY PBUS helpers from libphy `phy_pbus.o`: `save_pbus_reg`,
+/// `ram_pbus_force_mode`, and `set_pbus_mem`.
 namespace esp32s3
 
 pub const S3_PHY_PBUS_SAVE_BASE: u64 = 0x6000_60E0u64
@@ -173,4 +172,61 @@ test "S3 PHY ram_pbus_force_mode debug, work, and SYSCON-gated top sequence" {
         s3_phy_ram_pbus_force_mode(false, pbus_no_delay)
         assert PbusSaveMock.get_addr(S3_PHY_PBUS_TOP_REG) == 0x3200_ABCDu32
     }
+}
+
+/// `set_pbus_mem()` from libphy phy_pbus.o: writes 12 fixed calibration
+/// tables (44 words) into PBUS memory via 0x600060C8/60CC registers
+/// 0x600060E0..F4, 0x600060C8, 0x600060CC, then saves the six PBUS registers
+/// into phy_param[0x2AC..0x2C0].
+pub fn s3_phy_set_pbus_mem(mut p: PhyParam) needs { soc.Mmio } {
+    let t_a: [u32; 8] = [0x0004_03FFu32, 0x0014_F9FFu32, 0x0018_01FFu32, 0x0048_01FFu32,
+        0x00F0_0000u32, 0x00F1_0000u32, 0x00F2_0000u32, 0x00F4_0000u32]
+    let t_0: [u32; 8] = [0x0004_03FFu32, 0x0014_F9FFu32, 0x0018_01FFu32, 0x0048_31FFu32,
+        0x00F0_0000u32, 0x00F1_0000u32, 0x00F2_0000u32, 0x00F4_0000u32]
+    let t_156: [u32; 3] = [0x0004_01FFu32, 0x0018_01FFu32, 0x0014_01FFu32]
+    let t_168: [u32; 2] = [0x0044_01FFu32, 0x0054_01FFu32]
+    let t_132: [u32; 3] = [0x0014_F9FFu32, 0x0044_FFFFu32, 0x00F3_0000u32]
+    let t_64: [u32; 4] = [0x0007_09FFu32, 0x0017_17FFu32, 0x00F5_0000u32, 0x00F6_0000u32]
+    let t_96: [u32; 3] = [0x0014_FDFFu32, 0x0044_FFFFu32, 0x00F3_0000u32]
+    let start: u32 = 0u32
+    let case: u32 = 0u32
+    while case < 12u32 {
+        let reg: u64 = 0x6000_60F4u64
+        let shift: u32 = 0u32
+        let count: u64 = 0u64
+        let words: [u32; 8] = [0u32; 8]
+        match case {
+            0u32 => { reg = 0x6000_60F4u64; shift = 16u32; count = 2u64; words[0] = t_168[0]; words[1] = t_168[1] },
+            1u32 => { reg = 0x6000_60E0u64; shift = 16u32; count = 3u64; words[0] = t_156[0]; words[1] = t_156[1]; words[2] = t_156[2] },
+            2u32 => { reg = 0x6000_60E4u64; shift = 0u32; count = 8u64; let k: u64 = 0u64; while k < 8u64 { words[k] = t_a[k]; k += 1u64 } },
+            3u32 => { reg = 0x6000_60E4u64; shift = 16u32; count = 3u64; words[0] = t_156[0]; words[1] = t_156[1]; words[2] = t_156[2] },
+            4u32 => { reg = 0x6000_60E8u64; shift = 0u32; count = 3u64; words[0] = t_132[0]; words[1] = t_132[1]; words[2] = t_132[2] },
+            5u32 => { reg = 0x6000_60E8u64; shift = 16u32; count = 2u64; words[0] = t_168[0]; words[1] = t_168[1] },
+            6u32 => { reg = 0x6000_60ECu64; shift = 0u32; count = 4u64; let k: u64 = 0u64; while k < 4u64 { words[k] = t_64[k]; k += 1u64 } },
+            7u32 => { reg = 0x6000_60ECu64; shift = 16u32; count = 3u64; words[0] = t_156[0]; words[1] = t_156[1]; words[2] = t_156[2] },
+            8u32 => { reg = 0x6000_60F0u64; shift = 0u32; count = 8u64; let k: u64 = 0u64; while k < 8u64 { words[k] = t_0[k]; k += 1u64 } },
+            9u32 => { reg = 0x6000_60F0u64; shift = 16u32; count = 3u64; words[0] = t_156[0]; words[1] = t_156[1]; words[2] = t_156[2] },
+            10u32 => { reg = 0x6000_60F4u64; shift = 0u32; count = 3u64; words[0] = t_96[0]; words[1] = t_96[1]; words[2] = t_96[2] },
+            _ => { reg = 0x6000_60F4u64; shift = 16u32; count = 2u64; words[0] = t_168[0]; words[1] = t_168[1] },
+        }
+        let next_start: u32 = start + count.to_u32()
+        let word16: u32 = (((next_start - 1u32) << 8u32) | start) & 0xFFFFu32
+        let old: u32 = soc.reg_read32(reg)
+        let keep: u32 = ~(0xFFFFu32 << shift)
+        soc.reg_write32(reg, (old & keep) | (word16 << shift))
+        let i: u64 = 0u64
+        while i < count {
+            let base: u32 = ((start + i.to_u32() + 0x200u32) & 0x3FFu32)
+            soc.reg_write32(0x6000_60CCu64, words[i])
+            let c: u32 = soc.reg_read32(0x6000_60C8u64)
+            soc.reg_write32(0x6000_60C8u64, (c & 0xFFFC_00FFu32) | (base << 8u32))
+            let c2: u32 = soc.reg_read32(0x6000_60C8u64)
+            soc.reg_write32(0x6000_60C8u64, c2 & 0xFFFC_FFFFu32)
+            i += 1u64
+        }
+        start = next_start
+        case += 1u32
+    }
+    soc.reg_fence()
+    s3_phy_save_pbus_reg(mut p)
 }
