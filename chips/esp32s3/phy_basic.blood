@@ -52,3 +52,30 @@ test "S3 PHY ram_set_chan_cal_interp channel ranges and signed bytes" {
     let short: [u8; 2] = [1u8, 2u8]
     assert s3_phy_ram_set_chan_cal_interp(short[0..2u64], 1u8) is .None
 }
+
+/// `phy_set_most_tpw(value)` from libphy phy_feature.o: stores value in
+/// phy_param[0x98], then calls rom_wifi_set_tx_gain with channel
+/// phy_param[0x1F2] and arg3 0. Returns false on bounded failure (libphy is
+/// void).
+pub fn s3_phy_set_most_tpw(mut p: PhyParam, value: u8) -> bool needs { soc.Mmio } {
+    s3_phy_param_set8(mut p, 0x98u64, value)
+    s3_rom_wifi_set_tx_gain(mut p, p.bytes[0x1F2u64], 0u8)
+}
+
+/// `chan14_mic_cfg(channel14_mode)` from libphy phy_basic.o: writes
+/// 0x6001C400 bits14..13 to 01 when arg2==1 (clearing bits14..13 first)
+/// using phy_param[0xE4] as the most-tpw value, else to 11 using
+/// phy_param[0x98]; then calls phy_set_most_tpw. Returns false on bounded
+/// failure (libphy is void).
+pub fn s3_phy_chan14_mic_cfg(mut p: PhyParam, arg2: u8) -> bool needs { soc.Mmio } {
+    let r: u32 = soc.reg_read32(0x6001_C400u64)
+    let base: u32 = r & 0xFFFF_9FFFu32
+    let value: u8 = if arg2 == 1u8 {
+        soc.reg_write32(0x6001_C400u64, base | 0x0000_2000u32)
+        p.bytes[0xE4u64]
+    } else {
+        soc.reg_write32(0x6001_C400u64, base | 0x0000_6000u32)
+        p.bytes[0x98u64]
+    }
+    s3_phy_set_most_tpw(mut p, value)
+}
