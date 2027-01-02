@@ -34,3 +34,30 @@ pub fn s3_phy_txcal_debuge_mode(p: PhyParam, delay: fn(u32) -> (), max_polls: u6
     let _ = s3_rom_pbus_set_dco(dco[0..4u64], max_polls)
     s3_rom_en_pwdet()
 }
+
+/// `txiq_get_mis_pwr(arg2, arg3, arg4)` from libphy phy_tx_cal.o: programs
+/// tone registers 0x60006040/0x60006050 for the first I/Q mismatch
+/// measurement, calls txtone_linear_pwr after delay(2), switches the tone
+/// register nibble for the second measurement, and returns both readings.
+/// Returns None if either txtone measurement fails (replaces libphy output pointers).
+pub fn s3_phy_txiq_get_mis_pwr(p: PhyParam, arg2: u8, arg3: u8, arg4: i16,
+        delay: fn(u32) -> (), max_polls: u64) -> Option<(i16, i16)> needs { soc.Mmio } {
+    let a4: i32 = arg4.to_i32()
+    let a2: u32 = arg2.to_u32() & 0xFFu32
+    let a3: u32 = (0u32.wrapping_sub(arg3.to_u32())) & 0xFFu32
+    let a8: u32 = ((a4 >> 2i32).to_u32() | 0x002C_0000u32)
+        | (a2 << 26u32) | (a3 << 10u32)
+    let old40: u32 = soc.reg_read32(0x6000_6040u64)
+    soc.reg_write32(0x6000_6040u64, (a8 & 0x0FFF_FFFFu32) | (old40 & 0xF000_0000u32))
+    let old50: u32 = soc.reg_read32(0x6000_6050u64)
+    soc.reg_write32(0x6000_6050u64, (old50 & 0xFFFF_FFFCu32) | (a4 & 3i32).to_u32())
+    delay(2u32)
+    let first: i16 = s3_phy_txtone_linear_pwr(p, delay, max_polls) ?? return Option<(i16, i16)>.None
+    let alt: u32 = (a2 ^ 1u32) & 1u32
+    let nibble: u32 = (((a2 << 3u32) | alt) & 0xFu32) << 24u32
+    let cur40: u32 = soc.reg_read32(0x6000_6040u64)
+    soc.reg_write32(0x6000_6040u64, nibble | (cur40 & 0xF0FF_FFFFu32))
+    delay(2u32)
+    let second: i16 = s3_phy_txtone_linear_pwr(p, delay, max_polls) ?? return Option<(i16, i16)>.None
+    Option<(i16, i16)>.Some((first, second))
+}
