@@ -133,3 +133,29 @@ test "S3 PHY txpwr_backoff adds delta to 14 bytes at offset 2" {
     s3_phy_txpwr_backoff(mut short[0..8u64], 9u8)
     assert short[0u64] == 1u8 && short[7u64] == 8u8
 }
+
+test "S3 PHY get_max_power signed maximum across 14 bytes" {
+    let p = s3_phy_param_default()
+    let k: u64 = 0u64
+    while k < 14u64 {
+        s3_phy_param_set8(mut p, 0xF4u64 + k, 0u8)
+        k += 1u64
+    }
+    s3_phy_param_set8(mut p, 0xF4u64, 0xFEu8)
+    s3_phy_param_set8(mut p, 0x100u64, 5u8)
+    s3_phy_param_set8(mut p, 0x101u64, 0xFFu8)
+    assert s3_phy_get_max_power(p) == 5u8
+    // Signed-vs-unsigned discriminator: 0x80 is -128 signed, so 0 wins.
+    s3_phy_param_set8(mut p, 0xF4u64, 0u8)
+    s3_phy_param_set8(mut p, 0x100u64, 0x80u8)
+    s3_phy_param_set8(mut p, 0x101u64, 0u8)
+    assert s3_phy_get_max_power(p) == 0u8
+    let i: u64 = 0u64
+    while i < 14u64 {
+        s3_phy_param_set8(mut p, 0xF4u64 + i, 0x80u8)
+        i += 1u64
+    }
+    s3_phy_param_set8(mut p, 0xF5u64, 0xFCu8)
+    s3_phy_param_set8(mut p, 0x101u64, 0xFFu8)
+    assert s3_phy_get_max_power(p) == 0xFFu8
+}

@@ -71,3 +71,22 @@ pub fn s3_phy_txpwr_backoff(mut buf: [u8], delta: u8) {
         i += 1u64
     }
 }
+
+priv fn feat_sext8(b: u8) -> i32 {
+    let v: i32 = b.to_i32()
+    if v >= 128i32 { v - 256i32 } else { v }
+}
+
+/// `get_max_power` from libphy phy_feature.o: signed maximum over 14 bytes
+/// phy_param[0xF4..0x101] (initial p[0xF4] plus 13 loop reads), returned as
+/// the low byte of the signed maximum.
+pub fn s3_phy_get_max_power(p: PhyParam) -> u8 {
+    let best: i32 = feat_sext8(s3_phy_param_get8(p, 0xF4u64))
+    let i: u64 = 0u64
+    while i < 13u64 {
+        let v: i32 = feat_sext8(s3_phy_param_get8(p, 0xF5u64 + i))
+        if v > best { best = v }
+        i += 1u64
+    }
+    (best & 0xFFi32).to_u8()
+}
