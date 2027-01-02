@@ -146,3 +146,22 @@ test "S3 PHY pwdet_ref_code returns false on SAR timeout and leaves param unchan
         assert PwdetMock.get(0x6000_E05Cu64) == 0u32
     }
 }
+
+test "S3 PHY get_sar_sig_ref computes signed reference deltas" {
+    let p = s3_phy_param_default()
+    s3_phy_param_set16(mut p, 0xDAu64, 300u16)
+    s3_phy_param_set16(mut p, 0xDCu64, 500u16)
+    let (a, b) = s3_phy_get_sar_sig_ref(p, 300u16)
+    assert a == 50i16 && b == 200i16
+    let (a0, b0) = s3_phy_get_sar_sig_ref(p, 250u16)
+    assert a0 == 0i16 && b0 == 200i16
+    let (c, d) = s3_phy_get_sar_sig_ref(p, 100u16)
+    assert c == 0i16 && d == 200i16
+    s3_phy_param_set16(mut p, 0xDAu64, 500u16)
+    let (e, f) = s3_phy_get_sar_sig_ref(p, 0u16)
+    assert e == 0i16 && f == 0i16
+    s3_phy_param_set16(mut p, 0xDAu64, 0u16)
+    s3_phy_param_set16(mut p, 0xDCu64, 0u16)
+    let (g, h) = s3_phy_get_sar_sig_ref(p, 65000u16)
+    assert g == -486i16 && h == 0i16
+}
