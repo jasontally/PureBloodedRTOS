@@ -1,0 +1,35 @@
+/// ESP32-S3 power-detector helpers from libphy `phy_pwdet.o`.
+namespace esp32s3
+
+/// `phy_set_pwdet_power` from libphy phy_pwdet.o is an empty weak stub on S3.
+pub fn s3_phy_set_pwdet_power() {}
+
+/// `pwdet_tone_start()` from libphy phy_pwdet.o: sets PWDET start bits in
+/// 0x60006040, delays 1 us, clears/sets 0x6000E050 bit1, delays 2 us, waits
+/// (bounded) for 0x6000E050 bits26..24 == 7, and clears 0x60006040 bit18.
+/// Returns false on bounded timeout (libphy loops unbounded); on timeout
+/// bit18 in 0x60006040 is left set.
+pub fn s3_phy_pwdet_tone_start(delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6000_6040u64)
+    soc.reg_write32(0x6000_6040u64, a | 0x0004_0000u32)
+    delay(1u32)
+    let b: u32 = soc.reg_read32(0x6000_E050u64)
+    soc.reg_write32(0x6000_E050u64, b & 0xFFFF_FFFDu32)
+    let c: u32 = soc.reg_read32(0x6000_E050u64)
+    soc.reg_write32(0x6000_E050u64, c | 2u32)
+    delay(2u32)
+    let polls: u64 = 0u64
+    let ok: bool = false
+    while polls < max_polls {
+        if ((soc.reg_read32(0x6000_E050u64) >> 24u32) & 7u32) == 7u32 {
+            ok = true
+            break
+        }
+        polls += 1u64
+    }
+    if !ok { return false }
+    let d: u32 = soc.reg_read32(0x6000_6040u64)
+    soc.reg_write32(0x6000_6040u64, d & 0xFFFB_FFFFu32)
+    soc.reg_fence()
+    true
+}

@@ -1,0 +1,77 @@
+/// Tests for ESP32-S3 power-detector helpers.
+namespace esp32s3
+
+@derive(Copy)
+priv struct PwdetMockState {
+    r6040: u32,
+    e050: u32,
+    ready: bool,
+}
+
+priv service PwdetMock {
+    fn reset()
+    fn set_ready(v: bool)
+    fn get(addr: u64) -> u32
+}
+
+priv layer PwdetMockMmio: soc.Mmio, PwdetMock {
+    let state: std.sync.Shared<std.sync.Mutex<PwdetMockState>> =
+        std.sync.Shared.new_mutex<PwdetMockState>(PwdetMockState { r6040: 0u32, e050: 0u32, ready: true })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PwdetMockState, u32>(state, |mut s: PwdetMockState| -> u32 {
+            if addr == 0x6000_6040u64 { return s.r6040 }
+            if addr == 0x6000_E050u64 {
+                let base: u32 = s.e050 & 0x00FF_FFFFu32
+                if s.ready { return base | 0x0700_0000u32 }
+                return base
+            }
+            assert false
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<PwdetMockState, ()>(state, |mut s: PwdetMockState| {
+            if addr == 0x6000_6040u64 { s.r6040 = value }
+            else if addr == 0x6000_E050u64 { s.e050 = value }
+            else { assert false }
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<PwdetMockState, ()>(state, |mut s: PwdetMockState| {
+            s.r6040 = 0u32; s.e050 = 0u32; s.ready = true
+        })
+    }
+    fn set_ready(v: bool) {
+        std.sync.Shared.with_mutex<PwdetMockState, ()>(state, |mut s: PwdetMockState| { s.ready = v })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<PwdetMockState, u32>(state, |mut s: PwdetMockState| -> u32 {
+            if addr == 0x6000_6040u64 { s.r6040 }
+            else if addr == 0x6000_E050u64 { s.e050 }
+            else { assert false; 0u32 }
+        })
+    }
+}
+
+priv fn pwdet_no_delay(_us: u32) {}
+
+test "S3 PHY pwdet_tone_start sets start bits and clears bit18 on ready" {
+    provide { PwdetMockMmio } {
+        PwdetMock.reset()
+        PwdetMock.set_ready(true)
+        assert s3_phy_pwdet_tone_start(pwdet_no_delay, 4u64)
+        assert (PwdetMock.get(0x6000_6040u64) & 0x0004_0000u32) == 0u32
+        assert (PwdetMock.get(0x6000_E050u64) & 2u32) == 2u32
+        s3_phy_set_pwdet_power()
+    }
+}
+
+test "S3 PHY pwdet_tone_start returns false on status timeout" {
+    provide { PwdetMockMmio } {
+        PwdetMock.reset()
+        PwdetMock.set_ready(false)
+        assert !s3_phy_pwdet_tone_start(pwdet_no_delay, 3u64)
+        assert (PwdetMock.get(0x6000_6040u64) & 0x0004_0000u32) != 0u32
+    }
+}
