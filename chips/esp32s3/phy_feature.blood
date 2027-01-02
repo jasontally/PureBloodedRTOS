@@ -60,3 +60,14 @@ pub fn s3_phy_ftm_comp(p: PhyParam) -> u16 {
         else if mode == 1u8 { 199u32 } else { 151u32 }
     ((base + s3_phy_internal_delay(p).to_u32()) & 0xFFFFu32).to_u16()
 }
+
+/// `phy_txpwr_backoff(buf, delta)` from libphy phy_feature.o: adds delta
+/// (u8 wrapping) to 14 bytes starting at buf[2] (libphy assumes >=16 bytes).
+pub fn s3_phy_txpwr_backoff(mut buf: [u8], delta: u8) {
+    if buf.len() < 16u64 { return }
+    let i: u64 = 0u64
+    while i < 14u64 {
+        buf[2u64 + i] = buf[2u64 + i].wrapping_add(delta)
+        i += 1u64
+    }
+}
