@@ -10,3 +10,27 @@ pub fn s3_phy_txcal_work_mode(delay: fn(u32) -> (), max_polls: u64) needs { soc.
     let _ = s3_rom_pbus_xpd_rx_on(0u16, max_polls)
     s3_rom_pbus_workmode(delay)
 }
+
+/// `txcal_debuge_mode()` from libphy phy_pbus.o: selects calibration row
+/// `phy_param[0x20C]`, enables TX clock, enters pbus debug mode, powers TX on
+/// with row gain bytes, programs the DCO entries at phy_param[0x124+8*index]
+/// selected by rom_txbbgain_to_index, and enables the power detector.
+pub fn s3_phy_txcal_debuge_mode(p: PhyParam, delay: fn(u32) -> (), max_polls: u64) needs { soc.Mmio } {
+    let idx: u64 = s3_phy_param_get8(p, 0x20Cu64).to_u64()
+    let arg0: u16 = s3_phy_param_get8(p, 14u64 + idx).to_u16()
+    let arg1: u16 = s3_phy_param_get16(p, 32u64 + 2u64 * idx)
+    s3_rom_set_txclk_en(true)
+    s3_rom_pbus_debugmode(delay)
+    // libphy txcal_debuge_mode is void and ignores status returns.
+    let _ = s3_rom_pbus_xpd_tx_on(arg0, arg1, max_polls)
+    let band_index: u64 = s3_rom_txbbgain_to_index(arg1).to_u64()
+    let base: u64 = 0x124u64 + 8u64 * band_index
+    let dco: [u16; 4] = [
+        s3_phy_param_get16(p, base),
+        s3_phy_param_get16(p, base + 2u64),
+        s3_phy_param_get16(p, base + 4u64),
+        s3_phy_param_get16(p, base + 6u64),
+    ]
+    let _ = s3_rom_pbus_set_dco(dco[0..4u64], max_polls)
+    s3_rom_en_pwdet()
+}

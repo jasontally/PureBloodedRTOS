@@ -1,9 +1,8 @@
 /// Tests for ESP32-S3 TX calibration mode helpers.
 namespace esp32s3
 
-@derive(Copy)
 priv struct TxCalMockState {
-    regs: [u32; 8],
+    regs: [u32; 24],
 }
 
 priv service TxCalMock {
@@ -22,13 +21,22 @@ priv fn txcal_mock_idx(addr: u64) -> u64 {
         0x6000_610Cu64 => 5u64,
         S3_SYSCON_REG_0C => 6u64,
         S3_PHY_PBUS_TOP_REG => 7u64,
+        0x6000_6048u64 => 8u64,
+        0x6000_E050u64 => 9u64,
+        0x6000_E05Cu64 => 10u64,
+        0x6000_E060u64 => 11u64,
+        0x6000_8830u64 => 12u64,
+        0x6000_8834u64 => 17u64,
+        0x6000_E040u64 => 13u64,
+        0x6000_E054u64 => 14u64,
+        0x6000_E058u64 => 15u64,
         _ => { assert false; 0u64 },
     }
 }
 
 priv layer TxCalMockMmio: soc.Mmio, TxCalMock {
     let state: std.sync.Shared<std.sync.Mutex<TxCalMockState>> =
-        std.sync.Shared.new_mutex<TxCalMockState>(TxCalMockState { regs: [0u32; 8] })
+        std.sync.Shared.new_mutex<TxCalMockState>(TxCalMockState { regs: [0u32; 24] })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<TxCalMockState, u32>(state, |mut s: TxCalMockState| -> u32 {
             s.regs[txcal_mock_idx(addr)]
@@ -42,7 +50,7 @@ priv layer TxCalMockMmio: soc.Mmio, TxCalMock {
     fn fence() {}
     fn reset() {
         std.sync.Shared.with_mutex<TxCalMockState, ()>(state, |mut s: TxCalMockState| {
-            s.regs = [0u32; 8]
+            s.regs = [0u32; 24]
         })
     }
     fn set(addr: u64, v: u32) {
@@ -71,5 +79,25 @@ test "S3 PHY txcal_work_mode stops tone and restores work mode" {
         assert TxCalMock.get(0x6000_61E4u64) == 0u32
         assert TxCalMock.get(0x6000_6104u64) == 0x0001_0004u32
         assert (TxCalMock.get(0x6000_6110u64) & 0x0003_0000u32) == 0u32
+    }
+}
+
+test "S3 PHY txcal_debuge_mode enables TX, DCO row, and PWDET" {
+    provide { TxCalMockMmio } {
+        TxCalMock.reset()
+        TxCalMock.set(0x6000_6110u64, 0x7FFF_FFFFu32)
+        let p = s3_phy_param_default()
+        s3_phy_param_set8(mut p, 0x20Cu64, 1u8)
+        s3_phy_param_set8(mut p, 15u64, 0x22u8)
+        s3_phy_param_set16(mut p, 34u64, 0x0100u16)
+        s3_phy_param_set16(mut p, 0x134u64, 0x1111u16)
+        s3_phy_param_set16(mut p, 0x136u64, 0x2222u16)
+        s3_phy_param_set16(mut p, 0x138u64, 0x3333u16)
+        s3_phy_param_set16(mut p, 0x13Au64, 0x4444u16)
+        s3_phy_txcal_debuge_mode(p, txcal_no_delay, 4u64)
+        assert (TxCalMock.get(0x6000_6110u64) & 0x0003_0000u32) == 0x0003_0000u32
+        assert TxCalMock.get(0x6000_6104u64) == 0x0001_110Du32
+        assert (TxCalMock.get(0x6000_6048u64) & 0x80u32) != 0u32
+        assert (TxCalMock.get(0x6000_E050u64) & 0xC0u32) == 0xC0u32
     }
 }
