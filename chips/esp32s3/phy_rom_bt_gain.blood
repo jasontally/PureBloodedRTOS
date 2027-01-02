@@ -1,0 +1,121 @@
+/// ESP32-S3 ROM Bluetooth gain helpers ported from the ROM ELF:
+/// `rom_get_tx_gain_value`, `rom_bt_get_tx_gain`, and `rom_set_tx_gain_mem`.
+namespace esp32s3
+
+priv fn bt_gain_sext8(v: u32) -> i32 {
+    let x: u32 = v & 0xFFu32
+    if x >= 0x80u32 { x.to_i32() - 256i32 } else { x.to_i32() }
+}
+
+priv fn bt_gain_sext16(v: u32) -> i32 {
+    let x: u32 = v & 0xFFFFu32
+    if x >= 0x8000u32 { x.to_i32() - 65536i32 } else { x.to_i32() }
+}
+
+/// `rom_get_tx_gain_value(target, out1, out2, out3, byte_table, word_table,
+/// threshold_table, count)` at ROM 0x40055C7C: scans the signed 16-bit
+/// threshold table from index 0 until `target >= threshold[idx]` or index
+/// reaches count-1 (matching the ROM's count-1 fallback), then returns
+/// byte_table[idx], word_table[idx], and (target - low byte of
+/// threshold[idx]) truncated to a byte. `target` is sign-extended from 16
+/// bits at entry. Pure; caller passes table offsets in phy_param.
+pub fn s3_rom_get_tx_gain_value(p: PhyParam, target_i: i32, byte_off: u64,
+        word_off: u64, thresh_off: u64, count: u8) -> (u8, u16, u8) {
+    let target: i32 = bt_gain_sext16(target_i.to_u32())
+    let n: u32 = count.to_u32()
+    let a8: u32 = 0u32
+    let done: bool = false
+    while !done {
+        if a8 == n {
+            a8 = a8.wrapping_sub(1u32) & 0xFFu32
+            done = true
+        } else {
+            let tv: i32 = bt_gain_sext16(
+                s3_phy_param_get16(p, thresh_off + 2u64 * a8.to_u64()).to_u32())
+            if target >= tv {
+                done = true
+            } else {
+                a8 = (a8 + 1u32) & 0xFFu32
+            }
+        }
+    }
+    let idx: u64 = a8.to_u64()
+    let out1: u8 = p.bytes[byte_off + idx]
+    let outw: u16 = s3_phy_param_get16(p, word_off + 2u64 * idx)
+    let thresh_low: u8 = p.bytes[thresh_off + 2u64 * idx]
+    let out2: u8 = ((target - thresh_low.to_i32()) & 0xFFi32).to_u8()
+    (out1, outw, out2)
+}
+
+/// `rom_bt_get_tx_gain(data, arg3, arg4, byte_table, word_table,
+/// threshold_table, delta_out, out, start_power, step, debug)` at ROM
+/// 0x40036F1C: 16 iterations sweep the target power from start_power while
+/// computing `target = sext8(cur) + sext8(arg4) - sext8(arg3)`, using the
+/// ROM caller's fixed threshold count 14 for get_tx_gain_value, writing
+/// `(out3 - data[1]) & 0xff` to delta_out[i] and out1 to out[i], then advancing
+/// cur by (step << 2) & 0xff. Debug printing is omitted. No MMIO; mutates p.
+pub fn s3_rom_bt_get_tx_gain(mut p: PhyParam, data_off: u64, arg3_byte: u8,
+        arg4_byte: u8, byte_off: u64, word_off: u64, thresh_off: u64,
+        delta_off: u64, out_off: u64, start_power: u8, step: u8, _debug: u8) {
+    let a3s: i32 = bt_gain_sext8(arg3_byte.to_u32())
+    let a4s: i32 = bt_gain_sext8(arg4_byte.to_u32())
+    let step_inc: u8 = ((step.to_u32() << 2u32) & 0xFFu32).to_u8()
+    let base_byte: u8 = p.bytes[data_off + 1u64]
+    let cur: u8 = start_power
+    let i: i32 = 0i32
+    while i < 16i32 {
+        let target: i32 = bt_gain_sext8(cur.to_u32()) + a4s - a3s
+        let (o1, _ow, o2) = s3_rom_get_tx_gain_value(p, target, byte_off,
+            word_off, thresh_off, 14u8)
+        s3_phy_param_set8(mut p, delta_off + i.to_u64(), o2.wrapping_sub(base_byte))
+        s3_phy_param_set8(mut p, out_off + i.to_u64(), o1)
+        cur = ((cur.to_u32().wrapping_add(step_inc.to_u32())) & 0xFFu32).to_u8()
+        i += 1i32
+    }
+}
+
+/// `rom_set_tx_gain_mem(mode, count, byte_table, source, dco_table, txcap)`
+/// at ROM 0x40036D94: for each index i < count, selects 4 u16 words from
+/// `dco_table + 8*index` (mode nonzero index from bt_bb_to_index of the
+/// constant source u16 at source_off; mode zero index from
+/// txbbgain_to_index of source[u16][i]) and writes a packed gain word through
+/// `rom_write_gain_mem` starting at channel index
+/// `((mode!=0 ? 16 : 0) + ((reg6000 >> 18) & 0xff) + i) & 0xff`.
+/// `byte_table[i]` and the u16 at txcap_off feed the packed fields.
+pub fn s3_rom_set_tx_gain_mem(mut p: PhyParam, mode: u8, count: u8,
+        byte_off: u64, source_off: u64, dco_off: u64, txcap_off: u64) needs { soc.Mmio } {
+    let mode_nz: bool = mode != 0u8
+    let base: u32 = if mode_nz { 16u32 } else { 0u32 }
+    let reg6000: u32 = soc.reg_read32(0x6000_6000u64)
+    let chan_byte: u8 = ((base + ((reg6000 >> 18u32) & 0xFFu32)) & 0xFFu32).to_u8()
+    let txcap: u16 = s3_phy_param_get16(p, txcap_off)
+    let i: u32 = 0u32
+    while i < count.to_u32() {
+        let val4: u16 = 0u16
+        if mode_nz {
+            val4 = s3_phy_param_get16(p, source_off)
+        } else {
+            val4 = s3_phy_param_get16(p, source_off + 2u64 * i.to_u64())
+        }
+        let idx: u8 = if mode_nz {
+            s3_rom_bt_bb_to_index(val4)
+        } else {
+            s3_rom_txbbgain_to_index(val4)
+        }
+        let woff: u64 = dco_off + 8u64 * idx.to_u64()
+        let t0: u32 = s3_phy_param_get16(p, woff).to_u32()
+        let t1: u32 = s3_phy_param_get16(p, woff + 2u64).to_u32()
+        let t2: u32 = s3_phy_param_get16(p, woff + 4u64).to_u32()
+        let t3: u32 = s3_phy_param_get16(p, woff + 6u64).to_u32()
+        let byte: u32 = p.bytes[byte_off + i.to_u64()].to_u32()
+        let v4: u32 = val4.to_u32()
+        let wb: u32 = ((t3 << 17u32) | (t2 << 26u32) | (byte << 10u32) |
+            ((v4 >> 6u32) & 0xFFu32) | ((v4 & 0x3Fu32) << 3u32))
+        let wa: u32 = ((t0 << 12u32) | (t1 << 3u32) | (t2 >> 6u32) |
+            (txcap.to_u32() << 21u32))
+        let chan_i: u8 = ((chan_byte.to_u32() + i) & 0xFFu32).to_u8()
+        s3_rom_write_gain_mem(wa, wb, chan_i)
+        i += 1u32
+    }
+    soc.reg_fence()
+}

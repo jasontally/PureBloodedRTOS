@@ -11,6 +11,8 @@ priv struct PwrCtrlMockState {
     n: u64,
     dout: [u32; 8],
     ready: bool,
+    cc_writes: [u32; 2],
+    cc_n: u64,
 }
 
 priv service PwrCtrlMock {
@@ -21,6 +23,7 @@ priv service PwrCtrlMock {
     fn set_ready(v: bool)
     fn set_i2c(block: u32, reg: u32, v: u8)
     fn get_i2c(block: u32, reg: u32) -> u8
+    fn get_cc(i: u64) -> u32
 }
 
 priv fn pwrctrl_slot(block: u32, reg: u32) -> u64 {
@@ -35,7 +38,7 @@ priv layer PwrCtrlMockMmio: soc.Mmio, PwrCtrlMock {
         std.sync.Shared.new_mutex<PwrCtrlMockState>(PwrCtrlMockState {
             i2c: [0u8; 96], pending: false, last: 0u8, busy_left: 0u32,
             addrs: [0u64; 96], vals: [0u32; 96], n: 0u64,
-            dout: [0u32; 8], ready: true,
+            dout: [0u32; 8], ready: true, cc_writes: [0u32; 2], cc_n: 0u64,
         })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<PwrCtrlMockState, u32>(state, |mut s: PwrCtrlMockState| -> u32 {
@@ -90,6 +93,11 @@ priv layer PwrCtrlMockMmio: soc.Mmio, PwrCtrlMock {
                 }
                 return
             }
+            if addr == 0x6000_60CCu64 {
+                s.cc_writes[0] = s.cc_writes[1]
+                s.cc_writes[1] = value
+                s.cc_n += 1u64
+            }
             let i: u64 = 0u64
             while i < s.n {
                 if s.addrs[i] == addr { s.vals[i] = value; return }
@@ -111,6 +119,8 @@ priv layer PwrCtrlMockMmio: soc.Mmio, PwrCtrlMock {
             s.n = 0u64
             s.dout = [0u32; 8]
             s.ready = true
+            s.cc_writes = [0u32; 2]
+            s.cc_n = 0u64
         })
     }
     fn set(addr: u64, v: u32) {
@@ -157,6 +167,13 @@ priv layer PwrCtrlMockMmio: soc.Mmio, PwrCtrlMock {
             let slot: u64 = pwrctrl_slot(block, reg)
             assert slot != 0xFFFFu64
             s.i2c[slot]
+        })
+    }
+    fn get_cc(i: u64) -> u32 {
+        std.sync.Shared.with_mutex<PwrCtrlMockState, u32>(state, |mut s: PwrCtrlMockState| -> u32 {
+            assert s.cc_n >= 2u64
+            assert i < 2u64
+            s.cc_writes[i]
         })
     }
 }
@@ -339,5 +356,103 @@ test "S3 PHY bt_tx_pwctrl_init bounded failure restores regs and work mode" {
         assert PwrCtrlMock.get_i2c(0x6Bu32, 30u32) == 0x33u8
         assert PwrCtrlMock.get_i2c(0x6Bu32, 31u32) == 0x33u8
         assert (PwrCtrlMock.get(0x6000_6104u64) & 1u32) == 0u32
+    }
+}
+
+test "S3 ROM get_tx_gain_value selects threshold row and outputs" {
+    let p = s3_phy_param_default()
+    s3_phy_param_set8(mut p, 0x68u64, 10u8)
+    s3_phy_param_set8(mut p, 0x69u64, 20u8)
+    s3_phy_param_set8(mut p, 0x6Au64, 30u8)
+    s3_phy_param_set16(mut p, 0x20u64, 100u16)
+    s3_phy_param_set16(mut p, 0x22u64, 200u16)
+    s3_phy_param_set16(mut p, 0x24u64, 300u16)
+    s3_phy_param_set16(mut p, 0x76u64, 40u16)
+    s3_phy_param_set16(mut p, 0x78u64, 20u16)
+    s3_phy_param_set16(mut p, 0x7Au64, 0u16)
+    let (o1, ow, o2) = s3_rom_get_tx_gain_value(p, 15i32, 0x68u64, 0x20u64, 0x76u64, 3u8)
+    assert o1 == 30u8 && ow == 300u16 && o2 == 15u8
+    let (a1, aw, a2) = s3_rom_get_tx_gain_value(p, 50i32, 0x68u64, 0x20u64, 0x76u64, 3u8)
+    assert a1 == 10u8 && aw == 100u16 && a2 == 10u8
+    let (b1, bw, b2) = s3_rom_get_tx_gain_value(p, -5i32, 0x68u64, 0x20u64, 0x76u64, 3u8)
+    assert b1 == 30u8 && bw == 300u16 && b2 == 251u8
+}
+
+test "S3 ROM bt_get_tx_gain sweeps 16 rows" {
+    provide { PwrCtrlMockMmio } {
+        let p = s3_phy_param_default()
+        s3_phy_param_set8(mut p, 0x17Au64, 5u8)
+        s3_phy_param_set8(mut p, 0x68u64, 10u8)
+        s3_phy_param_set8(mut p, 0x69u64, 20u8)
+        s3_phy_param_set8(mut p, 0x6Au64, 30u8)
+        s3_phy_param_set16(mut p, 0x20u64, 100u16)
+        s3_phy_param_set16(mut p, 0x22u64, 200u16)
+        s3_phy_param_set16(mut p, 0x24u64, 300u16)
+        s3_phy_param_set16(mut p, 0x76u64, 40u16)
+        s3_phy_param_set16(mut p, 0x78u64, 20u16)
+        s3_phy_param_set16(mut p, 0x7Au64, 0u16)
+        s3_rom_bt_get_tx_gain(mut p, 0x179u64, 0u8, 0u8, 0x68u64, 0x20u64,
+            0x76u64, 0x1AAu64, 0x19Au64, 0u8, 1u8, 0u8)
+        assert s3_phy_param_get8(p, 0x19Au64) == 30u8
+        assert s3_phy_param_get8(p, 0x19Bu64) == 30u8
+        assert s3_phy_param_get8(p, 0x19Fu64) == 20u8
+        assert s3_phy_param_get8(p, 0x1A4u64) == 10u8
+        assert s3_phy_param_get8(p, 0x1AAu64) == 251u8
+        assert s3_phy_param_get8(p, 0x1ABu64) == 255u8
+    }
+}
+
+test "S3 ROM set_tx_gain_mem packs and writes gain words" {
+    provide { PwrCtrlMockMmio } {
+        PwrCtrlMock.reset()
+        let p = s3_phy_param_default()
+        s3_phy_param_set16(mut p, 0x17Eu64, 0u16)
+        s3_phy_param_set16(mut p, 0x182u64, 0x1111u16)
+        s3_phy_param_set16(mut p, 0x184u64, 0x2222u16)
+        s3_phy_param_set16(mut p, 0x186u64, 0x3333u16)
+        s3_phy_param_set16(mut p, 0x188u64, 0x4444u16)
+        s3_phy_param_set16(mut p, 0x180u64, 5u16)
+        let i: u64 = 0u64
+        while i < 16u64 {
+            s3_phy_param_set8(mut p, 0x19Au64 + i, i.to_u8())
+            i += 1u64
+        }
+        s3_rom_set_tx_gain_mem(mut p, 1u8, 16u8, 0x19Au64, 0x17Eu64, 0x182u64, 0x180u64)
+        let t0: u32 = 0x1111u32
+        let t1: u32 = 0x2222u32
+        let t2: u32 = 0x3333u32
+        let t3: u32 = 0x4444u32
+        let wa: u32 = (t0 << 12u32) | (t1 << 3u32) | (t2 >> 6u32) | (5u32 << 21u32)
+        let wb: u32 = (t3 << 17u32) | (t2 << 26u32) | (15u32 << 10u32)
+        assert PwrCtrlMock.get_cc(0u64) == wb
+        assert PwrCtrlMock.get_cc(1u64) == wa
+        assert PwrCtrlMock.get(0x6000_60CCu64) == wa
+        assert PwrCtrlMock.get(0x6000_60C8u64) == ((31u32 << 8u32) + 0x0001_000Fu32)
+    }
+}
+
+test "S3 PHY bt_tx_gain_init runs full BT calibration chain" {
+    provide { PwrCtrlMockMmio } {
+        pwrctrl_prep_mock()
+        PwrCtrlMock.set_i2c(0x6Bu32, 28u32, 0x11u8)
+        PwrCtrlMock.set_i2c(0x6Bu32, 29u32, 0x22u8)
+        PwrCtrlMock.set_i2c(0x6Bu32, 30u32, 0x33u8)
+        PwrCtrlMock.set_i2c(0x6Bu32, 31u32, 0x44u8)
+        let p = s3_phy_param_default()
+        s3_phy_param_set16(mut p, 0xDAu64, 300u16)
+        s3_phy_param_set16(mut p, 0xDCu64, 350u16)
+        assert s3_phy_bt_tx_gain_init(mut p, pwrctrl_no_delay, 8u64)
+        assert (s3_phy_param_get32(p, 0x120u64) & 0x0000_9800u32) == 0x0000_9800u32
+        assert s3_phy_param_get16(p, 0x17Eu64) == 0u16
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 28u32) == 0x11u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 29u32) == 0x22u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 30u32) == 0x33u8
+        // BT restore writes reg31 from saved reg30 (0x33), not seeded 0x44.
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 31u32) == 0x33u8
+        assert PwrCtrlMock.get(0x6000_6014u64) == ((p.bytes[0x1AAu64].to_u32()) |
+            (p.bytes[0x1ABu64].to_u32() << 8u32) |
+            (p.bytes[0x1ACu64].to_u32() << 16u32) |
+            (p.bytes[0x1ADu64].to_u32() << 24u32))
+        assert PwrCtrlMock.get(0x6000_E0C4u64) == 0x0000_00FCu32
     }
 }

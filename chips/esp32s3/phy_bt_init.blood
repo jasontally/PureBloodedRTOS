@@ -165,3 +165,31 @@ pub fn s3_phy_bt_tx_pwctrl_init(mut p: PhyParam, delay: fn(u32) -> (), max_polls
     soc.reg_fence()
     true
 }
+
+/// `bt_set_tx_gain(mode)` (ROM `rom_bt_set_tx_gain` at 0x40037A7C, pure
+/// Blood): runs rom_bt_get_tx_gain on phy_param tables (offsets 0x179/0x17C/
+/// 0x1FC/0x68/0x20/0x76 -> outputs 0x1AA/0x19A, start -100/0x9C, step 3),
+/// then rom_set_tx_gain_mem(mode=1,count=16, offsets 0x19A/0x17E/0x182/
+/// 0x180), then rom_bt_tx_dig_gain from bytes 0x1AA..0x1BA. Returns false
+/// only if the 16-byte dig-gain slice is rejected (ROM is void).
+pub fn s3_phy_bt_set_tx_gain(mut p: PhyParam, mode: u8) -> bool needs { soc.Mmio } {
+    let arg3: u8 = p.bytes[0x17Cu64]
+    let arg4: u8 = p.bytes[0x1FCu64]
+    s3_rom_bt_get_tx_gain(mut p, 0x179u64, arg3, arg4, 0x68u64, 0x20u64,
+        0x76u64, 0x1AAu64, 0x19Au64, 0x9Cu8, 3u8, mode)
+    s3_rom_set_tx_gain_mem(mut p, 1u8, 16u8, 0x19Au64, 0x17Eu64, 0x182u64, 0x180u64)
+    s3_phy_rom_bt_tx_dig_gain(p.bytes[0x1AAu64..0x1BAu64])
+}
+
+/// `bt_tx_gain_init()` from libphy phy_tx_cal.o: runs bt_txdc_cal,
+/// bt_txiq_cal, bt_tx_pwctrl_init, bt_set_tx_gain(0), then bt_txpwr_freq on
+/// phy_param[0x179..0x17C]. Unlike libphy (void), returns false early if a
+/// bounded calibration step fails; bounded steps restore their own state.
+pub fn s3_phy_bt_tx_gain_init(mut p: PhyParam, delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    if !s3_phy_bt_txdc_cal(mut p, delay, max_polls) { return false }
+    if !s3_phy_bt_txiq_cal(mut p, delay, max_polls) { return false }
+    if !s3_phy_bt_tx_pwctrl_init(mut p, delay, max_polls) { return false }
+    if !s3_phy_bt_set_tx_gain(mut p, 0u8) { return false }
+    s3_bt_txpwr_freq(p.bytes[0x179u64..0x17Cu64])
+    true
+}
