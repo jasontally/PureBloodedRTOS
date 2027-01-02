@@ -133,3 +133,25 @@ pub fn s3_rom_bb_bss_cbw40(channel: u8) needs { soc.Mmio } {
     soc.reg_write32(0x6001_CC0Cu64, v)
     soc.reg_fence()
 }
+
+/// `rom_set_chan_reg(arg2)` at ROM 0x400373FC: runs bb_bss_cbw40 on
+/// phy_param[0x1F4], spur_coef_cfg with channel 0x1F2/arg3 0x1F4/arg4 0/
+/// arg5 0xF3/arg6 0x11C/arg7 0x118/stack0 0x11A, set_rx_comp on channel
+/// 0x1F2 with tables 0xB6/0xB9 and arg5 0xBC, set_noise_floor from signed
+/// u16 0x164, and when arg2 is nonzero runs set_txcap_reg on p[0x158] with
+/// channel 0x1F2. Returns the bounded set_txcap_reg result (true when
+/// skipped); libphy is void.
+pub fn s3_rom_set_chan_reg(mut p: PhyParam, arg2: u8, max_polls: u64) -> bool needs { soc.Mmio } {
+    s3_rom_bb_bss_cbw40(p.bytes[0x1F4u64])
+    let _ = s3_rom_spur_coef_cfg(p.bytes[0x1F2u64], p.bytes[0x1F4u64], 0u8,
+        p.bytes[0xF3u64], s3_phy_param_get16(p, 0x11Cu64),
+        s3_phy_param_get16(p, 0x118u64), p.bytes[0x11Au64])
+    s3_rom_set_rx_comp(p, p.bytes[0x1F2u64], 0xB6u64, 0xB9u64, p.bytes[0xBCu64])
+    let raw: u16 = s3_phy_param_get16(p, 0x164u64)
+    let nf: i16 = if raw >= 0x8000u16 { (raw.to_i32() - 65536i32).to_i16() } else { raw.to_i16() }
+    s3_rom_set_noise_floor(nf)
+    if arg2 != 0u8 {
+        return s3_rom_set_txcap_reg(p, 0x158u64, p.bytes[0x1F2u64], max_polls)
+    }
+    true
+}

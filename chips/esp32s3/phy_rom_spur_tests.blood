@@ -11,7 +11,7 @@ test "S3 ROM spur_cal computes signed threshold and wrapped result" {
 
 @derive(Copy)
 priv struct SpurMockState {
-    regs: [u32; 7],
+    regs: [u32; 8],
 }
 
 priv service SpurMock {
@@ -29,13 +29,14 @@ priv fn spur_mock_idx(addr: u64) -> u64 {
         0x6001_CC18u64 => 4u64,
         0x6001_CC1Cu64 => 5u64,
         0x6001_CCB0u64 => 6u64,
+        0x6001_CC48u64 => 7u64,
         _ => { assert false; 0u64 },
     }
 }
 
 priv layer SpurMockMmio: soc.Mmio, SpurMock {
     let state: std.sync.Shared<std.sync.Mutex<SpurMockState>> =
-        std.sync.Shared.new_mutex<SpurMockState>(SpurMockState { regs: [0u32; 7] })
+        std.sync.Shared.new_mutex<SpurMockState>(SpurMockState { regs: [0u32; 8] })
     fn read32(addr: u64) -> u32 {
         std.sync.Shared.with_mutex<SpurMockState, u32>(state, |mut s: SpurMockState| -> u32 {
             s.regs[spur_mock_idx(addr)]
@@ -49,7 +50,7 @@ priv layer SpurMockMmio: soc.Mmio, SpurMock {
     fn fence() {}
     fn reset() {
         std.sync.Shared.with_mutex<SpurMockState, ()>(state, |mut s: SpurMockState| {
-            s.regs = [0u32; 7]
+            s.regs = [0u32; 8]
         })
     }
     fn set(addr: u64, v: u32) {
@@ -91,5 +92,28 @@ test "S3 ROM spur_reg_write_one_tone packs words and updates tone field" {
         s3_rom_spur_reg_write_one_tone(0u8, 4096i32)
         // Initial word clear zeroes word2 before invalid groups write zero.
         assert SpurMock.get(0x6001_CC14u64) == 0u32
+    }
+}
+
+test "S3 ROM spur_coef_cfg branches configure tone and clock registers" {
+    provide { SpurMockMmio } {
+        SpurMock.reset()
+        SpurMock.set(0x6001_D014u64, 0xFFFF_FFFFu32)
+        SpurMock.set(0x6001_D018u64, 0xFFFF_FFFFu32)
+        SpurMock.set(0x6001_CC48u64, 0x0500_0000u32)
+        s3_rom_spur_coef_cfg(1u8, 0u8, 0u8, 0u8, 0u16, 0u16, 0u8)
+        assert SpurMock.get(0x6001_D014u64) == 0xFFFF_DFFFu32
+        assert SpurMock.get(0x6001_D018u64) == 0xFFFF_DFFFu32
+        assert SpurMock.get(0x6001_CC48u64) == 0x0500_0001u32
+        SpurMock.reset()
+        SpurMock.set(0x6001_CC48u64, 0x0500_0000u32)
+        s3_rom_spur_coef_cfg(1u8, 0u8, 0u8, 0u8, 0x4001u16, 40u16, 2u8)
+        assert (SpurMock.get(0x6001_D018u64) & 0x0000_2000u32) != 0u32
+        assert SpurMock.get(0x6001_CC18u64) != 0u32
+        assert SpurMock.get(0x6001_CC48u64) == 0x0500_0001u32
+        SpurMock.reset()
+        s3_rom_spur_coef_cfg(1u8, 0u8, 1u8, 0u8, 0u16, 0u16, 1u8)
+        assert SpurMock.get(0x6001_D014u64) == 0u32
+        assert SpurMock.get(0x6001_CC10u64) == 0u32
     }
 }

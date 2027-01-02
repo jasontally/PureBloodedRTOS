@@ -520,3 +520,29 @@ test "S3 PHY wr_rx_gain_mem packs gain words for chip channel" {
         assert PwrCtrlMock.get(0x6000_60C8u64) == 0x0001_980Fu32
     }
 }
+
+test "S3 ROM set_chan_reg runs channel sequence and optional txcap" {
+    provide { PwrCtrlMockMmio } {
+        PwrCtrlMock.reset()
+        let p = s3_phy_param_default()
+        s3_phy_param_set8(mut p, 0x1F2u64, 1u8)
+        s3_phy_param_set8(mut p, 0x1F4u64, 0u8)
+        s3_phy_param_set8(mut p, 0xF3u64, 0u8)
+        s3_phy_param_set16(mut p, 0x118u64, 0u16)
+        s3_phy_param_set8(mut p, 0x11Au64, 0u8)
+        s3_phy_param_set16(mut p, 0x11Cu64, 0u16)
+        s3_phy_param_set16(mut p, 0x164u64, 0u16)
+        s3_phy_param_set8(mut p, 0xBCu64, 0u8)
+        s3_phy_param_set8(mut p, 0x158u64, 1u8)
+        s3_phy_param_set8(mut p, 0x159u64, 2u8)
+        s3_phy_param_set8(mut p, 0x15Au64, 3u8)
+        assert s3_rom_set_chan_reg(mut p, 0u8, 8u64)
+        assert PwrCtrlMock.get(0x6001_C018u64) == 0x0000_5410u32
+        assert PwrCtrlMock.get(0x6001_CC48u64) == 0u32
+        assert PwrCtrlMock.get(0x6001_D014u64) == 0u32
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 1u32) == 0u8
+        assert s3_rom_set_chan_reg(mut p, 1u8, 8u64)
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 1u32) == 1u8
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 2u32) == 0x32u8
+    }
+}

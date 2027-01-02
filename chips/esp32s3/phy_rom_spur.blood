@@ -157,3 +157,58 @@ pub fn s3_rom_spur_reg_write_one_tone(tone: u8, value: i32) needs { soc.Mmio } {
     soc.reg_write32(0x6001_CCB0u64, (rcc & keep) | field)
     soc.reg_fence()
 }
+
+priv fn spur_scaled_100(sc: i32) -> i32 {
+    let w: u32 = (spur_u32(sc) << 10u32) & 0xFFFF_FFFFu32
+    spur_s32(w) / 100i32
+}
+
+/// `rom_spur_coef_cfg(arg2, arg3, arg4, arg5, arg6, arg7, stack0)` at ROM
+/// 0x400385CC: computes frequency from channel arg2, step 10 when
+/// sext8(arg3)<2 else 20, limit 40/26/24/40 for arg5 0/1/2/other; when arg4
+/// is nonzero calls spur_cal(freq, step, limit, 1), divides wrapped
+/// (sc<<10) by 100, and programs tone 0, else clears bit13 of 0x6001D014.
+/// When arg6 is nonzero tests bit ((arg6>>shift)&(arg6>>14))&1 with
+/// shift=(sext8(arg2)-1)&31, optionally programs tone 1 with
+/// spur_cal(freq, step, arg7, stack0) scaled /100, else clears bit13 of
+/// 0x6001D018. Finally updates 0x6001CC48 bits23..0 with
+/// (80 << bits28..24) / freq.
+pub fn s3_rom_spur_coef_cfg(arg2: u8, arg3: u8, arg4: u8, arg5: u8,
+        arg6: u16, arg7: u16, stack0: u8) needs { soc.Mmio } {
+    let a2s: i32 = spur_sext8(arg2.to_u32())
+    let a3s: i32 = spur_sext8(arg3.to_u32())
+    let step: i32 = if a3s < 2i32 { 10i32 } else { 20i32 }
+    let freq_u16: u16 = s3_phy_rom_chan_to_freq(arg2)
+    let freq: i32 = freq_u16.to_i32()
+    let limit: i32 = if arg5 == 0u8 { 40i32 } else if arg5 == 1u8 { 26i32 }
+        else if arg5 == 2u8 { 24i32 } else { 40i32 }
+    if arg4 != 0u8 {
+        let sc: i32 = s3_rom_spur_cal(freq_u16, step.to_u8(), limit.to_u16(), 1u8)
+        let val0: i32 = spur_scaled_100(sc)
+        s3_rom_spur_reg_write_one_tone(0u8, val0)
+    } else {
+        let r0: u32 = soc.reg_read32(0x6001_D014u64)
+        soc.reg_write32(0x6001_D014u64, r0 & 0xFFFF_DFFFu32)
+    }
+    let bit_set: bool = false
+    if arg6 != 0u16 {
+        let sh: u32 = ((a2s - 1i32).to_u32()) & 31u32
+        let top: u32 = (arg6.to_u32() >> 14u32) & 3u32
+        bit_set = (((arg6.to_u32() >> sh) & top) & 1u32) != 0u32
+    }
+    if arg6 != 0u16 {
+        let sc2: i32 = s3_rom_spur_cal(freq_u16, step.to_u8(), arg7, stack0)
+        let val1: i32 = if bit_set && sc2 != 0i32 { spur_scaled_100(sc2) } else { 0i32 }
+        s3_rom_spur_reg_write_one_tone(1u8, val1)
+    } else {
+        let r1: u32 = soc.reg_read32(0x6001_D018u64)
+        soc.reg_write32(0x6001_D018u64, r1 & 0xFFFF_DFFFu32)
+    }
+    let r48: u32 = soc.reg_read32(0x6001_CC48u64)
+    let field: u32 = ((r48 >> 24u32) & 0x1Fu32) & 31u32
+    let num: i32 = spur_s32((80u32 << field) & 0xFFFF_FFFFu32)
+    let q: i32 = num / freq
+    let low24: u32 = spur_u32(q) & 0x00FF_FFFFu32
+    soc.reg_write32(0x6001_CC48u64, (r48 & 0xFF00_0000u32) | low24)
+    soc.reg_fence()
+}
