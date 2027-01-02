@@ -56,6 +56,30 @@ pub fn s3_phy_ram_enable_wifi_agc() needs { soc.Mmio } {
     soc.reg_fence()
 }
 
+/// `rom_disable_wifi_agc` at ROM 0x40038020: sets byte2 of 0x6001C01C to
+/// 0x7F, sets 0x80 in 0x6001C038, and sets bit0 of 0x6001C080.
+pub fn s3_rom_disable_wifi_agc() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6001_C01Cu64)
+    soc.reg_write32(0x6001_C01Cu64, (a & 0xFF00_FFFFu32) | 0x007F_0000u32)
+    let b: u32 = soc.reg_read32(0x6001_C038u64)
+    soc.reg_write32(0x6001_C038u64, b | 0x80u32)
+    let c: u32 = soc.reg_read32(0x6001_C080u64)
+    soc.reg_write32(0x6001_C080u64, c | 1u32)
+    soc.reg_fence()
+}
+
+/// `rom_enable_wifi_agc` at ROM 0x40038068: clears bit0 of 0x6001C080, sets
+/// byte2 of 0x6001C01C to 0x20, and sets 0x80 in 0x6001C038.
+pub fn s3_rom_enable_wifi_agc() needs { soc.Mmio } {
+    let a: u32 = soc.reg_read32(0x6001_C080u64)
+    soc.reg_write32(0x6001_C080u64, a & 0xFFFF_FFFEu32)
+    let b: u32 = soc.reg_read32(0x6001_C01Cu64)
+    soc.reg_write32(0x6001_C01Cu64, (b & 0xFF00_FFFFu32) | 0x0020_0000u32)
+    let c: u32 = soc.reg_read32(0x6001_C038u64)
+    soc.reg_write32(0x6001_C038u64, c | 0x80u32)
+    soc.reg_fence()
+}
+
 /// `phy_close_pa(enable)`: enable true sets 0x800 in 0x60006110 after
 /// clearing bits11:10 and clears bits2/4 of 0x6000610C. Enable false sets
 /// bits2/4 of 0x6000610C and clears bits11:10 of 0x60006110.

@@ -588,3 +588,37 @@ test "S3 PHY chip_v7_set_chan_misc runs rx gain, chan regs, and tx gain" {
         assert PwrCtrlMock.get(0x6000_6024u64) != 0u32
     }
 }
+
+test "S3 PHY chip_v7_set_chan sequences channel change" {
+    provide { PwrCtrlMockMmio } {
+        PwrCtrlMock.reset()
+        let p = s3_phy_param_default()
+        s3_phy_param_set8(mut p, 0x1F2u64, 0u8)
+        s3_phy_param_set8(mut p, 0x1F4u64, 0u8)
+        s3_phy_param_set8(mut p, 0xF3u64, 0u8)
+        s3_phy_param_set16(mut p, 0xE0u64, 0u16)
+        s3_phy_param_set8(mut p, 0x2A8u64, 0u8)
+        s3_phy_param_set8(mut p, 0x1F6u64, 69u8)
+        s3_phy_param_set32(mut p, 0x210u64, 0u32)
+        s3_phy_param_set8(mut p, 0x11Au64, 0u8)
+        s3_phy_param_set16(mut p, 0x164u64, 0u16)
+        s3_phy_param_set8(mut p, 0xBCu64, 0u8)
+        s3_phy_param_set8(mut p, 0x158u64, 1u8)
+        s3_phy_param_set8(mut p, 0x159u64, 2u8)
+        s3_phy_param_set8(mut p, 0x15Au64, 3u8)
+        s3_phy_param_set8(mut p, 0xE6u64, 1u8)
+        s3_phy_param_set8(mut p, 0x98u64, 0u8)
+        s3_phy_param_set8(mut p, 0xEFu64, 0u8)
+        PwrCtrlMock.set_i2c(0x62u32, 7u32, 2u8)
+        let rf_no_delay: fn(u32) -> () = |_ticks: u32| {}
+        assert s3_phy_chip_v7_set_chan(mut p, 1u8, 0u8, rf_no_delay, 8u64)
+        assert p.bytes[0x1F2u64] == 1u8
+        assert p.bytes[0x1F4u64] == 0u8
+        assert p.bytes[0x1F3u64] == 0u8
+        assert p.bytes[0x2A8u64] == 1u8
+        assert (PwrCtrlMock.get(0x6001_C130u64) & 0x1000u32) != 0u32
+        assert (PwrCtrlMock.get(0x6001_C038u64) & 0x80u32) != 0u32
+        assert (PwrCtrlMock.get(0x6001_C080u64) & 1u32) == 0u32
+        assert PwrCtrlMock.get_i2c(0x6Bu32, 1u32) == 1u8
+    }
+}

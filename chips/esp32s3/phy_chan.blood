@@ -1,5 +1,5 @@
 /// ESP32-S3 channel-change helpers from libphy phy_rfpll.o:
-/// `chip_v7_set_chan_misc` (and later `chip_v7_set_chan`).
+/// `chip_v7_set_chan_misc` and `chip_v7_set_chan`.
 namespace esp32s3
 
 /// `chip_v7_set_chan_misc(channel)` from libphy phy_rfpll.o: runs
@@ -18,4 +18,63 @@ pub fn s3_phy_chip_v7_set_chan_misc(mut p: PhyParam, channel: u8,
     }
     if !s3_rom_set_chan_reg(mut p, 1u8, max_polls) { return false }
     s3_rom_wifi_set_tx_gain(mut p, channel, 0u8)
+}
+
+/// `chip_v7_set_chan(channel, bw, delay)` from libphy phy_rfpll.o: projects
+/// the channel into p[0x1F2] (setting bit12 of 0x6001C130 on change), stores
+/// bw in p[0x1F4], sets p[0x1F3]=(sext8(bw)!=0), p[0x2A8]=1, disables Wi-Fi
+/// AGC, forces TX/RX off, tunes the RF PLL with band p[0x1F3] and offset
+/// p[0xE0], runs rom_bb_bss_cbw40(bw) and chip_v7_set_chan_misc(channel),
+/// optionally runs chan14_mic_cfg when p[0xE6]!=0 and phy_11p_set when
+/// p[0xEF]!=0, then forces TX/RX on and re-enables AGC. Returns false on a
+/// bounded sub-step failure (libphy is void).
+pub fn s3_phy_chip_v7_set_chan(mut p: PhyParam, channel: u8, bw: u8,
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let ch_s: i32 = spur_sext8(channel.to_u32())
+    let bw_s: i32 = spur_sext8(bw.to_u32())
+    let old_ch: i32 = spur_sext8(p.bytes[0x1F2u64].to_u32())
+    if old_ch != ch_s {
+        let r130: u32 = soc.reg_read32(0x6001_C130u64)
+        soc.reg_write32(0x6001_C130u64, r130 | 0x1000u32)
+    }
+    s3_phy_param_set8(mut p, 0x1F4u64, bw)
+    s3_phy_param_set8(mut p, 0x1F2u64, channel)
+    let band: u8 = if bw_s != 0i32 { 1u8 } else { 0u8 }
+    s3_phy_param_set8(mut p, 0x1F3u64, band)
+    s3_phy_param_set8(mut p, 0x2A8u64, 1u8)
+    s3_rom_disable_wifi_agc()
+    s3_phy_force_txrx_off(true, delay)
+    let off: u16 = s3_phy_param_get16(p, 0xE0u64)
+    let ok: bool = s3_phy_set_channel_rfpll_freq(mut p, channel, band, off, delay, max_polls)
+    if !ok {
+        s3_phy_force_txrx_off(false, delay)
+        s3_rom_enable_wifi_agc()
+        return false
+    }
+    s3_rom_bb_bss_cbw40(bw)
+    if !s3_phy_chip_v7_set_chan_misc(mut p, channel, max_polls) {
+        s3_phy_force_txrx_off(false, delay)
+        s3_rom_enable_wifi_agc()
+        return false
+    }
+    if p.bytes[0xE6u64] != 0u8 {
+        let mic: u8 = if ch_s == 14i32 { 1u8 } else { 0u8 }
+        if !s3_phy_chan14_mic_cfg(mut p, mic) {
+            s3_phy_force_txrx_off(false, delay)
+            s3_rom_enable_wifi_agc()
+            return false
+        }
+    }
+    if p.bytes[0xEFu64] != 0u8 {
+        let en: u8 = p.bytes[0xEFu64]
+        let mode: u8 = p.bytes[0xF0u64]
+        if !s3_phy_11p_set(mut p, en, mode, max_polls) {
+            s3_phy_force_txrx_off(false, delay)
+            s3_rom_enable_wifi_agc()
+            return false
+        }
+    }
+    s3_phy_force_txrx_off(false, delay)
+    s3_rom_enable_wifi_agc()
+    true
 }
