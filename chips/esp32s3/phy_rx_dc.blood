@@ -423,3 +423,177 @@ pub fn s3_phy_pbus_rx_dco_cal(count: u16, mut dco: [i16], delay_us: u16,
     }
     true
 }
+
+/// Internal body for `set_rx_gain_cal_dc`: assumes clocks are enabled by the
+/// public wrapper and records block 0x67 bit2 save/clear state in `st` so the
+/// wrapper restores clocks and I2C bit on every exit path. Sets channel 14
+/// analog config, optionally saves and clears block 0x67 reg3 bit2 (mode
+/// arg0!=0), then for each channel runs the middle/inner loops using
+/// pbus_set_rxgain, force_test, pbus_rx_dco_cal_1step, and stores packed
+/// dco pairs into the p arrays at 0x290/0x248/0x210. In mode 0 it sorts the
+/// 14-entry p+0x210 table with rx_chan_dc_sort. Restores block 0x67 bit2 in
+/// mode 1 and disables RX/TX clocks. Logging is omitted. Returns false on
+/// slice/offset bounds or bounded helper failure (libphy is void). The local
+/// 14-byte flag array starts zeroed (ROM leaves unaddressed bytes undefined).
+@derive(Copy)
+priv struct S3RxDcCalState {
+    saved: u32,
+    cleared: bool,
+}
+
+priv fn dco_cal_body(mut p: PhyParam, arg0: u8, arg1: u8, arg2: u8,
+        table3: [u8], arg7: u8, arg8: u8, mut st: S3RxDcCalState,
+        delay: fn(u32) -> (), max_polls: u64) -> bool needs { soc.Mmio } {
+    let ro_vals: [u16; 5] = [0x1F3Fu16, 0x070Fu16, 0x0103u16, 0x0000u16, 0x2820u16]
+    if !s3_phy_chip_v7_set_chan_ana(mut p, 14u8, delay, max_polls) { return false }
+    if arg0 != 0u8 {
+        let rv = s3_phy_i2c_read_reg(103u32, 3u32, max_polls) ?? return false
+        st.saved = (rv >> 2u32) & 1u32
+        st.cleared = true
+        if !s3_phy_i2c_write_reg_mask(103u32, 3u32, 2u32, 2u32, 0u32, max_polls) {
+            return false
+        }
+    }
+    let start_idx4: u8 = if arg0 == 0u8 { 9u8 } else { 0u8 }
+    let flags: [u8; 14] = [0u8; 14]
+    let dco_i: i16 = 0i16
+    let dco_q: i16 = 0i16
+    let ch: u32 = arg1.to_u32()
+    while ch < arg2.to_u32() {
+        let channel: u8 = ch.to_u8()
+        let count: u32 = if channel == 1u8 { arg8.to_u32() }
+            else if channel == 0u8 { arg7.to_u32() } else { 1u32 }
+        let mid_count: u32 = if channel == 2u8 { 7u32 } else { 1u32 }
+        if channel == 0u8 || channel == 1u8 {
+            dco_i = 0x100i16
+            dco_q = 0x100i16
+        }
+        let idx4: u8 = start_idx4
+        let idx5: u8 = 0u8
+        let idx6: u8 = 0u8
+        let mid: u32 = 0u32
+        while mid < mid_count {
+            if channel == 2u8 {
+                let ch2: u8 = (((mid + 1u32) << 1u32) & 0xFFu32).to_u8()
+                if !s3_phy_chip_v7_set_chan_ana(mut p, ch2, delay, max_polls) {
+                    return false
+                }
+            }
+            if arg0 != 0u8 {
+                if channel > 7u8 { return false }
+                if !s3_phy_i2c_write_reg_mask(103u32, 3u32, channel.to_u32(),
+                    channel.to_u32(), 0u32, max_polls) { return false }
+            }
+            let inner: u32 = 0u32
+            while inner < count {
+                let gain: u16 = 0u16
+                if channel == 0u8 {
+                    if inner.to_u64() >= table3.len() { return false }
+                    gain = (table3[inner.to_u64()].to_u32() << 8u32).to_u16()
+                } else if channel == 1u8 {
+                    if table3.len() <= 2u64 || inner >= 5u32 { return false }
+                    let v: u32 = ro_vals[inner.to_u64()].to_u32() << 3u32
+                    let b: u32 = table3[2u64].to_u32() << 8u32
+                    gain = ((v | b) & 0xFFFFu32).to_u16()
+                } else {
+                    let off: u32 = arg7.to_u32().wrapping_sub(1u32)
+                    if off.to_u64() >= table3.len() { return false }
+                    gain = (table3[off.to_u64()].to_u32() << 8u32).to_u16()
+                }
+                if !s3_rom_pbus_set_rxgain(gain, max_polls) { return false }
+                if channel == 1u8 {
+                    let u46: u16 = s3_phy_param_get16(p, 0x2BEu64)
+                    let u44: u16 = s3_phy_param_get16(p, 0x2BCu64)
+                    if !s3_rom_pbus_force_test(2u8, 1u8, u46, max_polls) { return false }
+                    if !s3_rom_pbus_force_test(3u8, 1u8, u44, max_polls) { return false }
+                } else if channel == 2u8 {
+                    let u6: u16 = s3_phy_param_get16(p, 0x24Eu64)
+                    let u4: u16 = s3_phy_param_get16(p, 0x24Cu64)
+                    if !s3_rom_pbus_force_test(2u8, 2u8, u6, max_polls) { return false }
+                    if !s3_rom_pbus_force_test(3u8, 2u8, u4, max_polls) { return false }
+                } else {
+                    if !s3_rom_pbus_force_test(2u8, 2u8, 0x100u16, max_polls) { return false }
+                    if !s3_rom_pbus_force_test(3u8, 2u8, 0x100u16, max_polls) { return false }
+                }
+                let dco_pair: [i16; 2] = [dco_i, dco_q]
+                let out_arr: [u32; 3] = [0u32, 0u32, 0u32]
+                let flag_arr: [u8; 1] = [0u8]
+                if !s3_phy_pbus_rx_dco_cal_1step(p, arg0, channel, 0x800u16,
+                    mut dco_pair[0..2u64], mut out_arr[0..3u64],
+                    mut flag_arr[0..1u64], delay, max_polls) { return false }
+                dco_i = dco_pair[0u64]
+                dco_q = dco_pair[1u64]
+                let packed: u32 = ((dco_i.to_i32() & 0xFFFFi32).to_u32() << 16u32) |
+                    (dco_q.to_i32() & 0xFFFFi32).to_u32()
+                if channel == 1u8 {
+                    let off: u64 = 0x248u64 + 4u64 * idx5.to_u64()
+                    if off + 4u64 > S3_PHY_PARAM_LEN { return false }
+                    s3_phy_param_set32(mut p, off, packed)
+                    idx5 = idx5.wrapping_add(1u8)
+                } else if channel == 0u8 {
+                    let off: u64 = 0x290u64 + 4u64 * idx4.to_u64()
+                    if off + 4u64 > S3_PHY_PARAM_LEN { return false }
+                    s3_phy_param_set32(mut p, off, packed)
+                    idx4 = idx4.wrapping_add(1u8)
+                } else {
+                    let off: u64 = 0x210u64 + 8u64 * idx6.to_u64()
+                    if off + 8u64 > S3_PHY_PARAM_LEN { return false }
+                    s3_phy_param_set32(mut p, off, packed)
+                    s3_phy_param_set32(mut p, off + 4u64, packed)
+                    let fi: u64 = 2u64 * idx6.to_u64()
+                    if fi + 1u64 >= 14u64 { return false }
+                    flags[fi] = flag_arr[0u64]
+                    flags[fi + 1u64] = flags[fi]
+                    idx6 = idx6.wrapping_add(1u8)
+                }
+                inner += 1u32
+            }
+            mid += 1u32
+        }
+        ch += 1u32
+    }
+    if arg0 == 0u8 {
+        let entries: [u32; 14] = [0u32; 14]
+        let k: u64 = 0u64
+        while k < 14u64 {
+            entries[k] = s3_phy_param_get32(p, 0x210u64 + 4u64 * k)
+            k += 1u64
+        }
+        if !s3_phy_rx_chan_dc_sort(mut entries[0..14u64], flags[0..14u64]) {
+            return false
+        }
+        let k2: u64 = 0u64
+        while k2 < 14u64 {
+            s3_phy_param_set32(mut p, 0x210u64 + 4u64 * k2, entries[k2])
+            k2 += 1u64
+        }
+    }
+    true
+}
+
+/// `set_rx_gain_cal_dc(arg0, arg1, arg2, table3, arg4=p+0x290, arg5=p+0x248,
+/// stack0=p+0x210, arg7, arg8)` from libphy phy_rx_cal.o. Enables RX/TX
+/// clocks, runs the calibration body, restores block 0x67 reg3 bit2 when mode
+/// arg0!=0 cleared it, and always disables both clocks and fences, including
+/// on failure. Also notes that inner>=5 fails closed instead of indexing past
+/// the 5-entry ro_vals table. Logging is omitted. Returns false on
+/// slice/offset bounds or bounded helper failure (libphy is void). The local
+/// 14-byte flag array starts zeroed (ROM leaves unaddressed bytes undefined).
+pub fn s3_phy_set_rx_gain_cal_dc(mut p: PhyParam, arg0: u8, arg1: u8, arg2: u8,
+        table3: [u8], arg7: u8, arg8: u8, delay: fn(u32) -> (),
+        max_polls: u64) -> bool needs { soc.Mmio } {
+    s3_rom_set_rxclk_en(true)
+    s3_rom_set_txclk_en(true)
+    let st: S3RxDcCalState = S3RxDcCalState { saved: 0u32, cleared: false }
+    let ok: bool = dco_cal_body(mut p, arg0, arg1, arg2, table3, arg7, arg8,
+        mut st, delay, max_polls)
+    let rest_ok: bool = true
+    if st.cleared {
+        rest_ok = s3_phy_i2c_write_reg_mask(103u32, 3u32, 2u32, 2u32,
+            st.saved, max_polls)
+    }
+    s3_rom_set_rxclk_en(false)
+    s3_rom_set_txclk_en(false)
+    soc.reg_fence()
+    ok && rest_ok
+}

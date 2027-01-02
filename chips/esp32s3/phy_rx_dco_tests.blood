@@ -209,3 +209,168 @@ test "S3 PHY pbus_rx_dco_cal rejects short dco and bad table index" {
             dco_no_delay, 8u64)
     }
 }
+
+priv struct DcCalMockState {
+    addrs: [u64; 64],
+    vals: [u32; 64],
+    n: u64,
+    pending: bool,
+    last: u8,
+    i2c_regs: [u8; 256],
+}
+
+priv service DcCalMock {
+    fn reset()
+    fn set(addr: u64, v: u32)
+    fn get(addr: u64) -> u32
+    fn get_i2c(block: u32, reg: u32) -> u8
+    fn set_i2c(block: u32, reg: u32, v: u8)
+}
+
+priv layer DcCalMockMmio: soc.Mmio, DcCalMock {
+    let state: std.sync.Shared<std.sync.Mutex<DcCalMockState>> =
+        std.sync.Shared.new_mutex<DcCalMockState>(DcCalMockState {
+            addrs: [0u64; 64], vals: [0u32; 64], n: 0u64,
+            pending: false, last: 0u8, i2c_regs: [0u8; 256],
+        })
+    fn read32(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<DcCalMockState, u32>(state, |mut s: DcCalMockState| -> u32 {
+            if addr == 0x6000_E000u64 || addr == 0x6000_E004u64 {
+                if s.pending { return s.last.to_u32() << 16u32 }
+                return 0u32
+            }
+            if addr == 0x6000_E044u64 || addr == 0x6000_E048u64 { return 0u32 }
+            if addr == 0x6000_6174u64 { return 0x0001_0000u32 }
+            if addr == 0x6000_E148u64 { return 0x1000_0000u32 }
+            if addr == 0x6000_E0C4u64 { return 0x0040_0000u32 }
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { return s.vals[i] }
+                i += 1u64
+            }
+            0u32
+        })
+    }
+    fn write32(addr: u64, value: u32) {
+        std.sync.Shared.with_mutex<DcCalMockState, ()>(state, |mut s: DcCalMockState| {
+            if addr == 0x6000_E044u64 || addr == 0x6000_E048u64 { return }
+            if addr == 0x6000_E000u64 || addr == 0x6000_E004u64 {
+                let is_write: bool = (value & 0x0100_0000u32) != 0u32
+                let is_read: bool = (value & 0x0400_0000u32) != 0u32
+                let block: u32 = value & 0xFFu32
+                let reg: u32 = (value >> 8u32) & 0xFFu32
+                let slot: u64 = ((block & 0xFu32) * 16u32 + (reg & 0xFu32)).to_u64()
+                if is_write && is_read {
+                    s.i2c_regs[slot] = ((value >> 16u32) & 0xFFu32).to_u8()
+                    s.pending = false
+                } else if is_read && !is_write {
+                    s.last = s.i2c_regs[slot]
+                    s.pending = true
+                } else {
+                    s.pending = false
+                }
+                return
+            }
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { s.vals[i] = value; return }
+                i += 1u64
+            }
+            assert s.n < 64u64
+            s.addrs[s.n] = addr
+            s.vals[s.n] = value
+            s.n += 1u64
+        })
+    }
+    fn fence() {}
+    fn reset() {
+        std.sync.Shared.with_mutex<DcCalMockState, ()>(state, |mut s: DcCalMockState| {
+            s.n = 0u64
+            s.pending = false
+            s.last = 0u8
+            s.i2c_regs = [0u8; 256]
+        })
+    }
+    fn set(addr: u64, v: u32) {
+        std.sync.Shared.with_mutex<DcCalMockState, ()>(state, |mut s: DcCalMockState| {
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { s.vals[i] = v; return }
+                i += 1u64
+            }
+            assert s.n < 64u64
+            s.addrs[s.n] = addr
+            s.vals[s.n] = v
+            s.n += 1u64
+        })
+    }
+    fn get(addr: u64) -> u32 {
+        std.sync.Shared.with_mutex<DcCalMockState, u32>(state, |mut s: DcCalMockState| -> u32 {
+            let i: u64 = 0u64
+            while i < s.n {
+                if s.addrs[i] == addr { return s.vals[i] }
+                i += 1u64
+            }
+            0u32
+        })
+    }
+    fn get_i2c(block: u32, reg: u32) -> u8 {
+        std.sync.Shared.with_mutex<DcCalMockState, u8>(state, |mut s: DcCalMockState| -> u8 {
+            s.i2c_regs[((block & 0xFu32) * 16u32 + (reg & 0xFu32)).to_u64()]
+        })
+    }
+    fn set_i2c(block: u32, reg: u32, v: u8) {
+        std.sync.Shared.with_mutex<DcCalMockState, ()>(state, |mut s: DcCalMockState| {
+            s.i2c_regs[((block & 0xFu32) * 16u32 + (reg & 0xFu32)).to_u64()] = v
+        })
+    }
+}
+
+test "S3 PHY set_rx_gain_cal_dc mode1 channel0 path" {
+    provide { DcCalMockMmio } {
+        DcCalMock.reset()
+        DcCalMock.set_i2c(0x67u32, 3u32, 0x04u8)
+        let p = s3_phy_param_default()
+        s3_phy_param_set32(mut p, 0x120u64, 0x20u32)
+        let table3: [u8; 9] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8]
+        assert s3_phy_set_rx_gain_cal_dc(mut p, 1u8, 0u8, 1u8,
+            table3[0..9u64], 9u8, 0u8, dco_no_delay, 8u64)
+        // mode1 restores block 0x67 reg3 bit2 to the saved 1.
+        assert (DcCalMock.get_i2c(0x67u32, 3u32) & 4u8) == 4u8
+        // channel0 writes 9 packed dco entries starting at p[0x290].
+        assert s3_phy_param_get32(p, 0x290u64) == 0x0100_0100u32
+        assert s3_phy_param_get32(p, 0x2B0u64) == 0x0100_0100u32
+        // RX/TX clocks end disabled, configured by 0x60006110 bits17..14.
+        assert (DcCalMock.get(0x6000_6110u64) & 0x0003_C000u32) == 0u32
+    }
+}
+
+test "S3 PHY set_rx_gain_cal_dc mode0 channels 0-2 and sort" {
+    provide { DcCalMockMmio } {
+        DcCalMock.reset()
+        let p = s3_phy_param_default()
+        s3_phy_param_set32(mut p, 0x120u64, 0x20u32)
+        let table3: [u8; 9] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8]
+        assert s3_phy_set_rx_gain_cal_dc(mut p, 0u8, 0u8, 3u8,
+            table3[0..9u64], 9u8, 4u8, dco_no_delay, 8u64)
+        assert s3_phy_param_get32(p, 0x248u64) == 0x0100_0100u32
+        assert s3_phy_param_get32(p, 0x2B4u64) == 0x0100_0100u32
+        assert s3_phy_param_get32(p, 0x210u64) != 0u32
+        assert s3_phy_param_get32(p, 0x240u64) != 0u32
+        assert (DcCalMock.get(0x6000_6110u64) & 0x0003_C000u32) == 0u32
+    }
+}
+
+test "S3 PHY set_rx_gain_cal_dc restores clocks and i2c bit on failure" {
+    provide { DcCalMockMmio } {
+        DcCalMock.reset()
+        DcCalMock.set_i2c(0x67u32, 3u32, 0x04u8)
+        let p = s3_phy_param_default()
+        s3_phy_param_set32(mut p, 0x120u64, 0x20u32)
+        let empty: [u8; 1] = [0u8; 1]
+        assert !s3_phy_set_rx_gain_cal_dc(mut p, 1u8, 0u8, 1u8,
+            empty[0..1u64], 9u8, 0u8, dco_no_delay, 8u64)
+        assert (DcCalMock.get_i2c(0x67u32, 3u32) & 4u8) == 4u8
+        assert (DcCalMock.get(0x6000_6110u64) & 0x0003_C000u32) == 0u32
+    }
+}
